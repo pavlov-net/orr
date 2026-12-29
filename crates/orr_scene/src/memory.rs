@@ -123,7 +123,7 @@ impl Block {
     }
 
     /// `size` bytes from `at` in this block.
-    fn sub(&self, at: u64, size: u64) -> Self {
+    pub(crate) fn sub(&self, at: u64, size: u64) -> Self {
         assert!(at + size <= self.size, "sub-block outside its block");
         Self {
             gpu: self.gpu + at,

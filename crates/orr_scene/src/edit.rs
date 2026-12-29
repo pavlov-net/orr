@@ -31,7 +31,7 @@ use crate::accel::{
 };
 use crate::loading::{BlobSource, Loading, Msg, Queue, decoded, landed, read_stored};
 use crate::memory::{Block, UploadWindow};
-use crate::mount::{StagedCopy, page_infos, submit_copies};
+use crate::mount::{Staged, StagedCopy, page_infos, submit_copies};
 use crate::producer::scratch_align;
 use crate::scene::ModelId;
 use crate::shaders::accel::{AccelRoot, AddressJob};
@@ -442,7 +442,7 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<EditTask>) {
         Ok((block, staging, addresses)) => {
             let pages_bytes = block.size() / 2;
             let copies = [StagedCopy::Buffer {
-                src: staging,
+                src: Staged::whole(staging),
                 dst: block.gpu().address().0,
             }];
             let built = submit_copies(device, &copies, &[]).and_then(|copied| {

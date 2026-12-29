@@ -22,6 +22,7 @@
 mod tlas;
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -39,10 +40,11 @@ use crate::shaders::clusters::{
 use crate::shaders::orr_shaders::metal_triangle::METAL_MAX_GEOMETRY_INDEX;
 use crate::shaders::rtas::{PTLAS_TRANSLATE, PTLAS_UPDATE, PTLAS_WRITE, PTLAS_WRITE_STRIDE};
 use crate::shaders::types::Batch;
+use crate::workspace::Blocks;
 use crate::{
     ClassicKind, ClusterCaps, ClusterVertexFormat, Error, GpuAddress, GpuPtr, Hazards, MemoryKind,
     MoveKind, PtlasLimits, QueueKind, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc,
-    RtasSizes, ShaderModule, SpecData, Stages,
+    RtasSizes, ShaderModule, SpecData, Stages, Workspace,
 };
 
 pub(crate) use crate::shaders::clusters::object::CLASSIC_TAG;
@@ -114,9 +116,6 @@ const TRIANGLES_PER_STEP: u64 = 1 << 22;
 /// Bytes of a [`Block`] of several structures at most.
 const BLOCK_BYTES: u64 = 16 << 20;
 
-/// The frames that [`Working`] memory stays for after its last use.
-const WORKING_KEPT: u32 = 4;
-
 /// Bytes of a triangle's corners.
 const CORNER_BYTES: u64 = 36;
 /// Bytes of a partition's translation (`ptlas.slang`).
@@ -158,52 +157,48 @@ struct Structure {
     accel: ClassicAs,
     /// The most bytes a build of `accel` can take. The words start at the next multiple of 16.
     size: u64,
+    /// What it takes of `memory`, with its words.
+    place: Range<u64>,
     memory: Arc<Allocation<u8>>,
     /// What `memory` is named.
     name: &'static str,
     kept: Kept,
 }
 
+impl Structure {
+    /// The address of byte `at` of its place.
+    fn address(&self, at: u64) -> u64 {
+        self.memory.gpu().address().0 + self.place.start + at
+    }
+}
+
 /// What becomes of a [`Structure`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kept {
-    /// A move compacts it. It is alone in its memory.
+    /// A move compacts it.
     Compacts,
     /// The next build at its address can take it. It is alone in its memory.
     Reused,
-    /// It stays, in memory it can share.
+    /// It stays.
     Stays,
 }
 
-/// Memory for compacted structures that go together.
+/// Memory for structures that go together.
 struct Block {
     /// The start of the caller's allocation that their headers are in.
     caller: u64,
     name: &'static str,
     bytes: u64,
-    /// Whether it takes less than the memory they have, each at the start of an allocation.
-    shrinks: bool,
     placed: Vec<Placed>,
 }
 
-/// A structure of `size` bytes at `at` in a [`Block`], with `table` bytes of words after it.
+/// A structure of `size` bytes in a [`Block`], with `table` bytes of words at the end of its place.
 struct Placed {
-    /// Its index among the moves.
-    moved: usize,
-    at: u64,
+    /// Which one of the caller's it is.
+    index: usize,
+    place: Range<u64>,
     size: u64,
     table: u64,
-}
-
-/// Memory that builds of [`RtasFlags::TRANSIENT`] cluster BLAS on a queue work in one after another,
-/// each in a CPU step, which starts once the GPU is done with the ones before it. New memory each
-/// frame would cost more than the builds save: the GPU takes long over its first use.
-struct Working {
-    queue: QueueKind,
-    /// Shared with the builds being recorded or left for a later step.
-    memory: Arc<Allocation<u8>>,
-    /// The frames since its last use.
-    idle: u32,
 }
 
 /// The structure behind the header at an address.
@@ -253,7 +248,7 @@ struct Build {
     geometries: Vec<Geometry>,
     triangles: Triangles,
     /// The memory `triangles` point into, off Metal all but their words.
-    _memory: Arc<Allocation<u8>>,
+    _memory: Arc<Workspace>,
     scratch: u64,
 }
 
@@ -279,7 +274,7 @@ pub(crate) struct Clusters {
     most_runs: AtomicU32,
     most_runs_per_clas: AtomicU32,
     rejected: OnceLock<Rejected>,
-    working: Mutex<Vec<Working>>,
+    pub(crate) blocks: Arc<Blocks>,
 }
 
 /// The count of PTLAS builds the debug check has rejected, which the GPU adds to.
@@ -373,18 +368,6 @@ impl Clusters {
             gone
         };
         drop(gone);
-    }
-
-    fn working(&self) -> MutexGuard<'_, Vec<Working>> {
-        self.working.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Drops the working memory that no build has used for long; once a frame.
-    pub(crate) fn age(&self) {
-        self.working().retain_mut(|w| {
-            w.idle += 1;
-            w.idle <= WORKING_KEPT
-        });
     }
 
     /// Drops the structures of the objects in `[start, end)`, memory being freed.
@@ -711,6 +694,12 @@ struct Recorder<'a, 'q> {
     list: &'a mut CommandList<'q>,
     shared: Arc<Shared>,
     clusters: Arc<Clusters>,
+    /// The queue whose CPU step records, if one does.
+    step: Option<QueueKind>,
+    /// What it uploads, and the scratch of its builds.
+    memory: Workspace,
+    /// The triangles it lays out, kept so that no more of its work gets their memory.
+    triangles: Vec<Arc<Workspace>>,
 }
 
 /// Records `ops`, which don't read each other's results, then makes theirs visible to traces, builds
@@ -753,12 +742,33 @@ fn threads(items: u32) -> [u32; 3] {
 
 impl<'a, 'q> Recorder<'a, 'q> {
     fn new(list: &'a mut CommandList<'q>) -> Self {
+        Self::on(list, None)
+    }
+
+    /// As [`Self::new`], for all that a CPU step records.
+    fn in_step(list: &'a mut CommandList<'q>) -> Self {
+        let step = Some(list.queue_kind());
+        Self::on(list, step)
+    }
+
+    fn on(list: &'a mut CommandList<'q>, step: Option<QueueKind>) -> Self {
         let (shared, clusters) = list.clusters();
+        let memory = Workspace::new(&shared, &clusters.blocks, step);
         Self {
             list,
             shared,
             clusters,
+            step,
+            memory,
+            triangles: Vec::new(),
         }
+    }
+
+    /// `bytes` bytes that this list writes and a later CPU step of it reads.
+    fn readback(&self, bytes: u64) -> (Workspace, GpuPtr<u8>) {
+        let mut w = Workspace::new(&self.shared, &self.clusters.blocks, None);
+        let at = w.allocate(MemoryKind::Readback, bytes);
+        (w, at.unwrap_or_else(|e| panic!("cluster readback: {e}")))
     }
 
     fn dispatch<R: Pod>(&mut self, kernel: Kernel, root: &R, groups: [u32; 3]) {
@@ -779,12 +789,10 @@ impl<'a, 'q> Recorder<'a, 'q> {
             .barrier(stages, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
     }
 
-    /// `values` in memory that lasts until the list's submit completes.
-    fn upload<T: Pod>(&mut self, values: &[T], name: &str) -> GpuPtr<T> {
-        let mut m = allocate::<T>(&self.shared, MemoryKind::Upload, values.len() as u64, name);
-        m.as_mut_slice().unwrap()[..values.len()].copy_from_slice(values);
-        // Dropped while the list is open, it lasts as long as the list needs it.
-        m.gpu()
+    /// `values` in memory that lasts as long as the work it records.
+    fn upload<T: Pod>(&mut self, values: &[T]) -> GpuPtr<T> {
+        let uploaded = self.memory.upload(values);
+        uploaded.unwrap_or_else(|e| panic!("cluster input: {e}"))
     }
 
     /// Starts a batch of the records of `d`, each with `groups` groups, whose results go where `io`
@@ -865,7 +873,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             return;
         }
         let root = copies::Root {
-            copies: self.upload(ranges, "cluster copies"),
+            copies: self.upload(ranges),
             count: ranges.len() as u32,
             pad: 0,
         };
@@ -883,7 +891,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             Hazards::empty(),
         );
         self.list.split(Box::new(move |list| {
-            Recorder::new(list).build_listed(listed);
+            Recorder::in_step(list).build_listed(listed);
         }));
     }
 
@@ -908,6 +916,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             } else {
                 let (destinations, runs) = l.readback.read(records, used);
                 laid_out += self.lay_out(&l, &destinations, &runs, &mut builds);
+                l.readback.memory.free_now();
             }
         }
         self.list
@@ -948,11 +957,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
                 .min(LEAST_RUNS.max(most.saturating_add(most / 2)))
         };
         let sizes_only = d.mode == RtasMode::GetSizes;
-        let readback = RunList::new(
-            &self.shared,
-            limits.max_args,
-            if sizes_only { 0 } else { capacity },
-        );
+        let readback = RunList::new(self, limits.max_args, if sizes_only { 0 } else { capacity });
         let groups = (clas / limits.max_args.max(1) / CLAS_PER_GROUP).clamp(1, MAX_GROUPS);
         let batch = self.batch(d, io, groups);
         let root = runs::Root {
@@ -1011,8 +1016,15 @@ impl<'a, 'q> Recorder<'a, 'q> {
         } else {
             all().map(Geometry::data_bytes).sum()
         };
-        let memory = self.working(flags, data_at + data_bytes, "cluster BLAS triangles");
-        let corners = memory.gpu().address().0;
+        let mut memory = Workspace::new(&self.shared, &self.clusters.blocks, self.step);
+        let corners = work_memory(&mut memory, data_at + data_bytes);
+        let memory = Arc::new(memory);
+        self.triangles.push(Arc::clone(&memory));
+        let built: Vec<_> = (destinations.iter().zip(&blas))
+            .filter(|(_, (_, g))| !g.is_empty())
+            .map(|(&at, (_, g))| (at, &g[..]))
+            .collect();
+        let mut structures = self.blas_structures(l.name, flags, &built).into_iter();
         let mut from = Triangles {
             corners,
             data: corners + data_at,
@@ -1025,14 +1037,13 @@ impl<'a, 'q> Recorder<'a, 'q> {
                 headers.push(self.place_blas(at, 0, None));
                 continue;
             }
-            let sizes = self.shared.blas_sizes(&geometries, flags);
-            let structure = self.blas_structure(l.name, at, &geometries, flags, sizes.result_max);
+            let (structure, scratch) = structures.next().expect("one for each with triangles");
             let mut words = 0;
             if TABLES {
                 // Where each geometry's words start, then the words.
                 let count = geometries.len() as u32;
                 let table = geometries.iter().map(|g| count + g.data_words * g.first);
-                words = structure.memory.gpu().address().0 + words_at(structure.size);
+                words = structure.address(words_at(structure.size));
                 from.data = words + 4 * u64::from(count);
                 starts.push((words, table.collect()));
             }
@@ -1061,13 +1072,13 @@ impl<'a, 'q> Recorder<'a, 'q> {
                 geometries,
                 triangles: start,
                 _memory: Arc::clone(&memory),
-                scratch: sizes.scratch,
+                scratch,
             });
         }
         let mut ranges = self.headers(&headers);
         let tables: Vec<u32> = starts.iter().flat_map(|(_, t)| t).copied().collect();
         if !tables.is_empty() {
-            let mut from = self.upload(&tables, "cluster BLAS geometry starts");
+            let mut from = self.upload(&tables);
             for (to, table) in &starts {
                 ranges.push(copies::Copy {
                     from,
@@ -1082,7 +1093,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
         self.copies(&ranges);
         if !gathers.is_empty() {
             let root = gather::Root {
-                runs: self.upload(&gathers, "cluster BLAS runs"),
+                runs: self.upload(&gathers),
                 count: gathers.len() as u32,
                 pad: 0,
             };
@@ -1120,78 +1131,79 @@ impl<'a, 'q> Recorder<'a, 'q> {
 
     /// Records `builds`, some of them for a later CPU step where there are many.
     fn build_all(&mut self, mut builds: Vec<Build>) {
+        if builds.is_empty() {
+            return;
+        }
         let rest = builds.split_off(builds.len().min(BUILDS_PER_STEP));
         let align = u64::from(WIDE_ALIGN);
-        let (transient, others): (Vec<_>, Vec<_>) =
-            (builds.iter()).partition(|b| b.flags.contains(RtasFlags::TRANSIENT));
-        for builds in [transient, others] {
-            let Some(first) = builds.first() else {
-                continue;
-            };
-            let total = (builds.iter())
-                .map(|b| b.scratch.next_multiple_of(align))
-                .sum();
-            let scratch = self.working(first.flags, total, "cluster BLAS scratch");
-            let mut at = scratch.gpu().address();
-            let builds: Vec<_> = (builds.iter())
-                .map(|b| {
-                    let scratch = at;
-                    at.0 += b.scratch.next_multiple_of(align);
-                    BlasBuild {
-                        dst: &b.structure.accel,
-                        flags: b.flags,
-                        geometries: &b.geometries,
-                        triangles: b.triangles,
-                        scratch,
-                    }
-                })
-                .collect();
-            self.list.build_blas(&builds);
-        }
+        let total = (builds.iter())
+            .map(|b| b.scratch.next_multiple_of(align))
+            .sum();
+        let mut at = work_memory(&mut self.memory, total);
+        let builds: Vec<_> = (builds.iter())
+            .map(|b| {
+                let scratch = GpuAddress(at);
+                at += b.scratch.next_multiple_of(align);
+                BlasBuild {
+                    dst: &b.structure.accel,
+                    flags: b.flags,
+                    geometries: &b.geometries,
+                    triangles: b.triangles,
+                    scratch,
+                }
+            })
+            .collect();
+        self.list.build_blas(&builds);
         if !rest.is_empty() {
             self.list.split(Box::new(move |list| {
-                Recorder::new(list).build_all(rest);
+                Recorder::in_step(list).build_all(rest);
             }));
         }
     }
 
-    /// At least `bytes` bytes of `name` for builds with `flags` to work in.
-    fn working(&self, flags: RtasFlags, bytes: u64, name: &str) -> Arc<Allocation<u8>> {
-        let new = |bytes| {
-            let kind = MemoryKind::DeviceLocal;
-            Arc::new(allocate::<u8>(&self.shared, kind, bytes, name))
-        };
-        if !flags.contains(RtasFlags::TRANSIENT) {
-            return new(bytes);
+    /// Structures named `name` for builds with `flags` of cluster BLAS, each at an address and of
+    /// geometries, with the scratch each build takes. Those that a move can compact share memory where
+    /// their addresses are in one allocation.
+    fn blas_structures(
+        &self,
+        name: &'static str,
+        flags: RtasFlags,
+        wanted: &[(u64, &[Geometry])],
+    ) -> Vec<(Arc<Structure>, u64)> {
+        let sizes: Vec<_> = (wanted.iter())
+            .map(|(_, g)| self.shared.blas_sizes(g, flags))
+            .collect();
+        let scratch = sizes.iter().map(|s| s.scratch);
+        let wanted = || wanted.iter().zip(sizes.iter().map(|s| s.result_max));
+        if flags.contains(RtasFlags::TRANSIENT) {
+            return wanted()
+                .map(|(&(at, geometries), size)| self.reused(name, at, geometries, flags, size))
+                .zip(scratch)
+                .collect();
         }
-        let bytes = bytes.max(1);
-        let queue = self.list.queue_kind();
-        let mut kept = self.clusters.working();
-        let best = kept
-            .iter_mut()
-            .filter(|w| w.queue == queue && Arc::strong_count(&w.memory) == 1)
-            .filter(|w| fits(w.memory.size(), bytes))
-            .min_by_key(|w| w.memory.size());
-        if let Some(w) = best {
-            w.idle = 0;
-            return Arc::clone(&w.memory);
+        let mut blocks = Vec::new();
+        for (i, (&(at, geometries), size)) in wanted().enumerate() {
+            self.place(&mut blocks, (at, name), i, size, table_bytes(geometries));
         }
-        let memory = self
-            .shared
-            .allocate(MemoryKind::DeviceLocal, bytes + bytes / 4, name)
-            .map_or_else(|_| new(bytes), Arc::new);
-        kept.push(Working {
-            queue,
-            memory: Arc::clone(&memory),
-            idle: 0,
-        });
-        memory
+        let mut structures = Vec::with_capacity(sizes.len());
+        for b in blocks {
+            let memory = Arc::new(allocate(
+                &self.shared,
+                MemoryKind::DeviceLocal,
+                b.bytes,
+                name,
+            ));
+            structures.extend(b.placed.into_iter().map(|p| {
+                let place = (Arc::clone(&memory), p.place);
+                self.structure(ClassicKind::Blas, p.size, place, name, Kept::Compacts)
+            }));
+        }
+        structures.into_iter().zip(scratch).collect()
     }
 
-    /// A structure named `name` for a build with `flags` of the cluster BLAS of `geometries` at `at`,
-    /// which takes `size` bytes, with room for its words after it. A [`RtasFlags::TRANSIENT`] build
-    /// takes the one it replaces, or where that doesn't fit a new one with room to grow.
-    fn blas_structure(
+    /// The structure of the [`RtasFlags::TRANSIENT`] cluster BLAS at `at` for another build of it, of
+    /// `geometries` and `size` bytes at most, or where that doesn't fit a new one with room to grow.
+    fn reused(
         &self,
         name: &'static str,
         at: u64,
@@ -1199,24 +1211,6 @@ impl<'a, 'q> Recorder<'a, 'q> {
         flags: RtasFlags,
         size: u64,
     ) -> Arc<Structure> {
-        let kind = MemoryKind::DeviceLocal;
-        let transient = flags.contains(RtasFlags::TRANSIENT);
-        let kept = if transient {
-            Kept::Reused
-        } else {
-            Kept::Compacts
-        };
-        let structure = |size, memory| {
-            let memory = (Arc::new(memory), 0);
-            self.structure(ClassicKind::Blas, size, memory, name, kept)
-        };
-        let exact = || {
-            let memory = allocate(&self.shared, kind, blas_bytes(size, geometries), name);
-            structure(size, memory)
-        };
-        if !transient {
-            return exact();
-        }
         let replaced = self
             .clusters
             .objects()
@@ -1229,7 +1223,13 @@ impl<'a, 'q> Recorder<'a, 'q> {
                     && blas_bytes(s.size, geometries) <= s.memory.size()
                     && fits(s.memory.size(), blas_bytes(size, geometries))
             });
+        let structure = |size, memory: Allocation<u8>| {
+            let place = 0..memory.size();
+            let memory = (Arc::new(memory), place);
+            self.structure(ClassicKind::Blas, size, memory, name, Kept::Reused)
+        };
         replaced.unwrap_or_else(|| {
+            let kind = MemoryKind::DeviceLocal;
             let larger: Vec<Geometry> = (geometries.iter())
                 .map(|g| Geometry {
                     first: g.first + g.first / 4,
@@ -1237,28 +1237,73 @@ impl<'a, 'q> Recorder<'a, 'q> {
                     ..*g
                 })
                 .collect();
-            let size = self.shared.blas_sizes(&larger, flags).result_max.max(size);
-            let memory = self.shared.allocate(kind, blas_bytes(size, &larger), name);
-            memory.map_or_else(|_| exact(), |m| structure(size, m))
+            let room = self.shared.blas_sizes(&larger, flags).result_max.max(size);
+            let memory = self.shared.allocate(kind, blas_bytes(room, &larger), name);
+            memory.map_or_else(
+                |_| {
+                    let bytes = blas_bytes(size, geometries);
+                    structure(size, allocate(&self.shared, kind, bytes, name))
+                },
+                |m| structure(room, m),
+            )
         })
     }
 
-    /// A structure of `size` bytes at an offset of memory named `name`.
+    /// Puts a structure of `size` bytes with `table` bytes of words, the caller's `index`th, into the
+    /// last of `blocks`, or a new one where it doesn't fit there. Its object is at `to`. Structures
+    /// share a block of one name where the caller's memory for them is one allocation, which goes as a
+    /// whole: allocations are few that way, and each starts far more aligned than a structure has to
+    /// be.
+    fn place(
+        &self,
+        blocks: &mut Vec<Block>,
+        (to, name): (u64, &'static str),
+        index: usize,
+        size: u64,
+        table: u64,
+    ) {
+        let (bytes, align) = self.shared.accel_place(size);
+        let bytes = words_at(bytes) + table;
+        let caller = to - self.shared.locate(GpuAddress(to), HEADER_BYTES.into()).1;
+        let shared = blocks
+            .last()
+            .filter(|b| b.caller == caller && b.name == name && b.bytes + bytes <= BLOCK_BYTES);
+        if shared.is_none() {
+            blocks.push(Block {
+                caller,
+                name,
+                bytes: 0,
+                placed: Vec::new(),
+            });
+        }
+        let b = blocks.last_mut().unwrap();
+        let at = b.bytes.next_multiple_of(align);
+        b.bytes = at + bytes;
+        b.placed.push(Placed {
+            index,
+            place: at..at + bytes,
+            size,
+            table,
+        });
+    }
+
+    /// A structure of `size` bytes in a place of memory named `name`.
     fn structure(
         &self,
         kind: ClassicKind,
         size: u64,
-        (memory, offset): (Arc<Allocation<u8>>, u64),
+        (memory, place): (Arc<Allocation<u8>>, Range<u64>),
         name: &'static str,
         kept: Kept,
     ) -> Arc<Structure> {
         let accel = self
             .shared
-            .create_accel(kind, size, &memory, offset)
+            .create_accel(kind, size, &memory, place.start)
             .unwrap_or_else(|e| panic!("a {kind:?} for clusters: {e}"));
         Arc::new(Structure {
             accel,
             size,
+            place,
             memory,
             name,
             kept,
@@ -1268,7 +1313,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
     /// The copies that write `headers` to their addresses.
     fn headers(&mut self, headers: &[(u64, [u64; 8])]) -> Vec<copies::Copy> {
         let words: Vec<[u64; 8]> = headers.iter().map(|(_, h)| *h).collect();
-        let from = self.upload(&words, "cluster headers");
+        let from = self.upload(&words);
         headers
             .iter()
             .enumerate()
@@ -1285,14 +1330,9 @@ impl<'a, 'q> Recorder<'a, 'q> {
     /// their new addresses.
     fn move_blas(&mut self, d: &RtasOpDesc, io: &RtasIo) {
         let max = u64::from(d.max_args());
-        let mut readback = allocate::<u64>(
-            &self.shared,
-            MemoryKind::Readback,
-            1 + 2 * max,
-            "cluster BLAS moves",
-        );
-        readback.as_mut_slice().unwrap()[0] = 0;
-        let to = readback.gpu();
+        let (mut readback, to) = self.readback(8 * (1 + 2 * max));
+        let to = to.cast::<u64>();
+        readback.write(to, &[0]);
         self.list
             .barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
         self.list.copy(to.cast(), io.count.cast(), 4);
@@ -1306,8 +1346,8 @@ impl<'a, 'q> Recorder<'a, 'q> {
             .barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
         let (mode, io) = (d.mode, *io);
         self.list.split(Box::new(move |list| {
-            let mut r = Recorder::new(list);
-            let read = readback.as_slice().unwrap();
+            let mut r = Recorder::in_step(list);
+            let read = readback.read(to, 1 + 2 * max as usize);
             let count = read[0].min(max) as usize;
             let sources = &read[1..][..count];
             let bytes = u64::from(HEADER_BYTES);
@@ -1331,7 +1371,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             let mut ranges = Vec::new();
             if mode == RtasMode::Implicit {
                 ranges.push(copies::Copy {
-                    from: r.upload(&destinations, "cluster BLAS addresses").cast(),
+                    from: r.upload(&destinations).cast(),
                     to: io.dst_addresses.cast(),
                     words: 2 * count as u32,
                     pad: 0,
@@ -1340,7 +1380,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             if io.dst_sizes != GpuPtr::NULL {
                 let sizes = vec![HEADER_BYTES; count];
                 ranges.push(copies::Copy {
-                    from: r.upload(&sizes, "cluster BLAS sizes"),
+                    from: r.upload(&sizes),
                     to: io.dst_sizes,
                     words: count as u32,
                     pad: 0,
@@ -1348,6 +1388,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             }
             r.compute_after(Stages::ALL);
             r.copies(&ranges);
+            readback.free_now();
             r.land_all(destinations.into_iter().zip(moved).collect());
         }));
     }
@@ -1367,18 +1408,16 @@ impl<'a, 'q> Recorder<'a, 'q> {
             self.land_all(rest);
             return;
         }
-        let sizes = allocate::<u64>(
-            &self.shared,
-            MemoryKind::Readback,
-            accels.len() as u64,
-            "compacted sizes",
-        );
-        self.list.compacted_sizes(&accels, sizes.gpu());
+        let count = accels.len();
+        let (readback, sizes) = self.readback(8 * count as u64);
+        let sizes = sizes.cast::<u64>();
+        self.list.compacted_sizes(&accels, sizes);
         self.list
             .barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
         self.list.split(Box::new(move |list| {
-            let mut r = Recorder::new(list);
-            r.land(moves, sizes.as_slice().unwrap());
+            let mut r = Recorder::in_step(list);
+            r.land(moves, readback.read(sizes, count));
+            readback.free_now();
             r.land_all(rest);
         }));
     }
@@ -1397,9 +1436,9 @@ impl<'a, 'q> Recorder<'a, 'q> {
             };
             let memory = Arc::new(memory);
             for p in b.placed {
-                let o = &mut moves[p.moved].1;
+                let o = &mut moves[p.index].1;
                 if p.table > 0 {
-                    let to = memory.gpu().address().0 + p.at + words_at(p.size);
+                    let to = memory.gpu().address().0 + p.place.end - p.table;
                     ranges.push(copies::Copy {
                         from: pointer(o.words),
                         to: pointer(to),
@@ -1409,7 +1448,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
                     o.words = to;
                 }
                 let kind = ClassicKind::Blas;
-                let place = (Arc::clone(&memory), p.at);
+                let place = (Arc::clone(&memory), p.place);
                 let to = self.structure(kind, p.size, place, b.name, Kept::Stays);
                 let from = o.structure.replace(Arc::clone(&to)).unwrap();
                 pairs.push((to, from));
@@ -1428,46 +1467,20 @@ impl<'a, 'q> Recorder<'a, 'q> {
     }
 
     /// The blocks that those of `moves` that compact go into, as structures of the next of `sizes`
-    /// bytes. Structures share one where the caller's memory for them is one allocation, which goes as
-    /// a whole: allocations are few that way, and each starts far more aligned than a structure has
-    /// to be.
+    /// bytes.
     fn blocks(&self, moves: &[(u64, Object)], sizes: &[u64]) -> Vec<Block> {
-        let mut blocks: Vec<Block> = Vec::new();
+        let mut blocks = Vec::new();
         let compact = (moves.iter().enumerate())
-            .filter_map(|(moved, (to, o))| Some((moved, *to, o.words, compacting(o)?)));
-        for ((moved, to, words, from), &size) in compact.zip(sizes) {
-            let (mut bytes, align) = self.shared.accel_place(size);
-            let mut table = 0;
-            if TABLES {
-                table = from.memory.gpu().address().0 + from.memory.size() - words;
-                bytes = words_at(bytes) + table;
-            }
-            let offset = self.shared.locate(GpuAddress(to), HEADER_BYTES.into()).1;
-            let caller = to - offset;
-            let shared = blocks.last().filter(|b| {
-                b.caller == caller && b.name == from.name && b.bytes + bytes <= BLOCK_BYTES
-            });
-            if shared.is_none() {
-                blocks.push(Block {
-                    caller,
-                    name: from.name,
-                    bytes: 0,
-                    shrinks: false,
-                    placed: Vec::new(),
-                });
-            }
-            let b = blocks.last_mut().unwrap();
-            let at = b.bytes.next_multiple_of(align);
-            b.bytes = at + bytes;
-            b.shrinks |= at > 0 || bytes < from.memory.size();
-            b.placed.push(Placed {
-                moved,
-                at,
-                size,
-                table,
-            });
+            .filter_map(|(i, (to, o))| Some((i, *to, o.words, compacting(o)?)));
+        for ((i, to, words, from), &size) in compact.zip(sizes) {
+            let taken = from.place.end - from.place.start;
+            let table = if TABLES {
+                from.address(taken) - words
+            } else {
+                0
+            };
+            self.place(&mut blocks, (to, from.name), i, size, table);
         }
-        blocks.retain(|b| b.shrinks);
         blocks
     }
 
@@ -1580,9 +1593,16 @@ impl<'a, 'q> Recorder<'a, 'q> {
         let size = self.shared.tlas_sizes(instances, build).result_max;
         let name = "PTLAS";
         let memory = allocate(&self.shared, MemoryKind::DeviceLocal, size, name);
-        let memory = (Arc::new(memory), 0);
+        let memory = (Arc::new(memory), 0..size);
         self.structure(ClassicKind::Tlas, size, memory, name, Kept::Stays)
     }
+}
+
+/// The address of `bytes` bytes of `memory` for builds to work in.
+fn work_memory(memory: &mut Workspace, bytes: u64) -> u64 {
+    let at = memory.allocate::<u8>(MemoryKind::DeviceLocal, bytes);
+    let at = at.unwrap_or_else(|e| panic!("cluster BLAS builds: {e}"));
+    at.address().0
 }
 
 /// Where the words of a cluster BLAS are in its memory, after a structure of `size` bytes.
@@ -1592,11 +1612,16 @@ fn words_at(size: u64) -> u64 {
 
 /// The bytes of a cluster BLAS of `geometries` whose structure takes `size`, with its words.
 fn blas_bytes(size: u64, geometries: &[Geometry]) -> u64 {
+    words_at(size) + table_bytes(geometries)
+}
+
+/// The bytes of the words of a cluster BLAS of `geometries`, which off Metal are beside it.
+fn table_bytes(geometries: &[Geometry]) -> u64 {
     if !TABLES {
-        return size;
+        return 0;
     }
     let words: u64 = geometries.iter().map(Geometry::data_bytes).sum();
-    words_at(size) + 4 * geometries.len() as u64 + words
+    4 * geometries.len() as u64 + words
 }
 
 /// How many triangles `r` has.
@@ -1651,38 +1676,42 @@ fn geometries(runs: &[Run]) -> Vec<Geometry> {
 /// What the runs of `BuildClusterBlas` records are read back into: their count, how many runs
 /// they have, where each record's BLAS goes, then the runs.
 struct RunList {
-    memory: Allocation<u8>,
+    memory: Workspace,
+    start: GpuPtr<u8>,
     runs_at: u64,
 }
 
 impl RunList {
     const DESTINATIONS_AT: u64 = 16;
 
-    fn new(shared: &Arc<Shared>, records: u32, runs: u32) -> Self {
+    fn new(r: &Recorder<'_, '_>, records: u32, runs: u32) -> Self {
         let runs_at = Self::DESTINATIONS_AT + 8 * u64::from(records);
         let bytes = runs_at + size_of::<Run>() as u64 * u64::from(runs);
-        let mut memory = allocate::<u8>(shared, MemoryKind::Readback, bytes, "cluster BLAS runs");
-        memory.as_mut_slice().unwrap()[..8].fill(0);
-        Self { memory, runs_at }
+        let (mut memory, start) = r.readback(bytes);
+        memory.write(start.cast(), &[0_u32; 2]);
+        Self {
+            memory,
+            start,
+            runs_at,
+        }
     }
 
     fn at<T>(&self, offset: u64) -> GpuPtr<T> {
-        self.memory.gpu().offset(offset).cast()
+        self.start.offset(offset).cast()
     }
 
     /// How many records there are, and how many runs they have.
     fn counts(&self) -> [u32; 2] {
-        bytemuck::pod_read_unaligned(&self.memory.as_slice().unwrap()[..8])
+        self.memory.read(self.at(0), 1)[0]
     }
 
     /// Where each of `records` BLAS goes, and their `runs` runs, in the order they go into them:
     /// the same from the same clusters, whatever order kernels listed them in.
     fn read(&self, records: u32, runs: u32) -> (Vec<u64>, Vec<Run>) {
-        let bytes = self.memory.as_slice().unwrap();
-        let (head, tail) = bytes.split_at(self.runs_at as usize);
-        let destinations = bytemuck::cast_slice::<_, u64>(&head[Self::DESTINATIONS_AT as usize..]);
-        let runs = bytemuck::cast_slice::<_, Run>(&tail[..size_of::<Run>() * runs as usize]);
-        (destinations[..records as usize].to_vec(), in_order(runs))
+        let destinations = self.at(Self::DESTINATIONS_AT);
+        let destinations = self.memory.read(destinations, records as usize).to_vec();
+        let runs = self.memory.read(self.at(self.runs_at), runs as usize);
+        (destinations, in_order(runs))
     }
 }
 

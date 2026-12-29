@@ -5,7 +5,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use orr_gpu::{Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages};
+use orr_gpu::{Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages, Workspace};
 use tests::gpu::shaders::gate;
 use tests::gpu::{assert_clean, device, readback, render, upload};
 
@@ -138,4 +138,26 @@ fn a_list_dropped_unsubmitted_holds_no_frees() {
     );
     drop(later);
     assert_clean();
+}
+
+/// A workspace gives its memory to later ones, but not while a list open at its drop could still use
+/// it.
+#[test]
+fn a_workspace_waits_for_open_lists_before_its_memory_goes_to_another() {
+    let _turn = one_at_a_time();
+    let d = device();
+    // More than other work of this process has asked for.
+    let start = |w: &mut Workspace| {
+        let start = w.allocate::<u8>(MemoryKind::DeviceLocal, 48 << 20);
+        start.unwrap().address()
+    };
+    let list = d.queue(QueueKind::Render).unwrap().command_list().unwrap();
+    let mut first = d.workspace();
+    let given = start(&mut first);
+    drop(first);
+    let mut second = d.workspace();
+    assert_ne!(start(&mut second), given, "reused under an open list");
+    drop(list);
+    let mut third = d.workspace();
+    assert_eq!(start(&mut third), given, "not reused");
 }
