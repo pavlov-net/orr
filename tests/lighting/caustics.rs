@@ -1872,7 +1872,7 @@ fn the_world_cache_holds_the_caustics_on_its_surfaces() {
         render_paths(&mut bed, &lit, 48, 1);
         // Other settings empty the cache and leave the photons' grid as it has settled, so its cells
         // hold what the frames after them add alone. The view shows them before its own paths add.
-        let mut settings = SceneLightingSettings::default();
+        let mut settings = *bed.lighting.settings();
         settings.world_cache.cell_lifetime = 100;
         bed.lighting.set_settings(&settings).unwrap();
         render_paths(&mut bed, &lit, 24, 1);
