@@ -461,7 +461,6 @@ fn aggregate_stands_in(posed: bool) {
             drawn.iter().all(|&slot| slot == aggregate || !stands),
             "frame {frame}: copies drawn beside the aggregate: {drawn:?}"
         );
-        // Two frames on one side settle the PTLAS.
         let blocks: Vec<u32> = read_buffer(
             root.blocks,
             u64::from(BLOCK_FIRST + 2 * (placed.count / SLOT_BLOCK)),
@@ -473,6 +472,7 @@ fn aggregate_stands_in(posed: bool) {
             stands || !asleep,
             "frame {frame}: copies asleep beside no aggregate"
         );
+        // Two frames on one side settle the PTLAS.
         let settled = i >= 2 && frames[i - 1].1 == stands && frames[i - 2].1 == stands;
         if settled {
             let written = |slot: u32| states[slot as usize].rt_flags & RT_WRITTEN != 0;
