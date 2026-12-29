@@ -3,12 +3,19 @@ module air;
 
 import orr_shaders.abi;
 
-/// How far, in radians, the wind of a field has carried the gusts at a place past where
-/// `AirGpu.velocity` has, per wave, for each of the two drifts that take turns.
-public struct GustLeadsGpu
+/// s by which trees trail the wind and its gusts, each a critically damped spring that by itself swings
+/// at 1 / `TREES_LAG` rad/s and that they push.
+[Host] public static const float TREES_LAG = 0.5;
+
+/// What the wind of a field has done at a place.
+public struct AirCellGpu
 {
-    float4 first;  ///< for the first drift
-    float4 second; ///< for the second
+    /// How far, in radians, it has carried the gusts past where `AirGpu.velocity` has, per wave, for the
+    /// first of the two drifts that take turns.
+    float4 first;
+    float4 second; ///< as `first`, for the second
+    float2 trees;  ///< the wind as trees there take it up, without its gusts, m/s
+    float2 change; ///< of `trees`, m/s per s
 }
 
 /// The air at one time, about the origin of the space it is read in. Its gusts are four waves, one to
@@ -19,11 +26,14 @@ public struct AirGpu
     float4 across_z;     ///< rad per m along z
     float4 phase;        ///< rad: at the origin
     float4 swing;        ///< how far each swells and slackens the wind, as a share of it
+    float4 trees_swing;  ///< `swing` as trees take it up
     float4 second;       ///< the second drift's share of each, the first's being the rest
     float2* field;       ///< the wind by place, as `velocity`, cell rows along x; null: `velocity` everywhere
-    GustLeadsGpu* leads; ///< per cell; null: `velocity` alone has carried the gusts
+    AirCellGpu* cells;   ///< by place, as `field`; null: the wind has had no field of late
     float2 velocity;     ///< the wind without a field, m/s along world x and z, 10 m above the ground
-    float2 corner;       ///< the least x and z of the cells of `field` and `leads`
+    float2 trees;        ///< `velocity` as trees take it up, m/s
+    float2 change;       ///< of `trees`, m/s per s
+    float2 corner;       ///< the least x and z of the cells of `field` and `cells`
     uint2 size;          ///< cells along x and z
     float cell;          ///< m: the edge of a cell
     uint _pad0;          ///< padding
@@ -49,19 +59,25 @@ struct Around
     }
 }
 
-/// How far the wind of its field has carried the gusts of `air` ahead at `p`, x and z.
-public GustLeadsGpu leads_at(AirGpu* air, float2 p)
+/// What the wind has done at `p`, x and z: between the centers of cells, from one to the other.
+public AirCellGpu air_cell(AirGpu* air, float2 p)
 {
-    GustLeadsGpu found = GustLeadsGpu();
-    if (air.leads == nullptr)
+    AirCellGpu found = AirCellGpu();
+    if (air.cells == nullptr)
+    {
+        found.trees = air.trees;
+        found.change = air.change;
         return found;
+    }
     Around around = Around(air, p);
     [ForceUnroll]
     for (uint i = 0; i < 4; i++)
     {
-        GustLeadsGpu cell = air.leads[around.cells[i]];
+        AirCellGpu cell = air.cells[around.cells[i]];
         found.first += around.shares[i] * cell.first;
         found.second += around.shares[i] * cell.second;
+        found.trees += around.shares[i] * cell.trees;
+        found.change += around.shares[i] * cell.change;
     }
     return found;
 }
@@ -79,37 +95,38 @@ public float2 mean_wind(AirGpu* air, float2 p)
     return wind;
 }
 
-// Waves at `phase` as what trails them by `lag` s feels them, which go by at `rate` rad/s: the answer
-// of a critically damped spring to each, 1 / (1 + i rate lag)^2.
-float4 trailed_waves(float4 phase, float4 rate, float lag)
+// Waves at `phase`, which go by at `rate` rad/s, or as `trees` feel them: the answer of the spring to
+// each, 1 / (1 + i rate lag)^2.
+float4 waves_at(float4 phase, float4 rate, bool trees)
 {
-    if (lag == 0.0)
+    if (!trees)
         return sin(phase);
-    float4 r = rate * lag;
+    float4 r = rate * TREES_LAG;
     float4 share = 1.0 / (1.0 + r * r);
     return share * share * ((1.0 - r * r) * sin(phase) + 2.0 * r * cos(phase));
 }
 
-/// The velocity of `air` over `p`, m/s along world x and z, 10 m above the ground, for what trails its
-/// gusts by `lag` s: as a critically damped spring that by itself swings at 1 / `lag` rad/s and that
-/// they push.
-public float2 air_at(AirGpu* air, float3 p, float lag = 0.0)
+/// The velocity of `air` over `p`, m/s along world x and z, 10 m above the ground, or as `trees` take
+/// it up (`TREES_LAG`).
+public float2 air_at(AirGpu* air, float3 p, bool trees = false)
 {
     float2 wind = mean_wind(air, p.xz);
     float4 phase = air.phase + p.x * air.across_x + p.z * air.across_z;
+    AirCellGpu cell = air_cell(air, p.xz);
+    if (trees)
+        wind = cell.trees;
     float4 rate = wind.x * air.across_x + wind.y * air.across_z;
-    GustLeadsGpu leads = leads_at(air, p.xz);
-    float4 waves = trailed_waves(phase - leads.first, rate, lag);
-    if (air.leads != nullptr)
-        waves = lerp(waves, trailed_waves(phase - leads.second, rate, lag), air.second);
-    return wind * (1.0 + dot(air.swing, waves));
+    float4 waves = waves_at(phase - cell.first, rate, trees);
+    if (air.cells != nullptr)
+        waves = lerp(waves, waves_at(phase - cell.second, rate, trees), air.second);
+    return wind * (1.0 + dot(trees ? air.trees_swing : air.swing, waves));
 }
 
-/// How far `air` at `p` bends a plant that wind of `half_bent` m/s bends half as far as any does and
-/// that trails the gusts by `lag` s: downwind along world x and z, 0 to 1 long. Air pushes with the
+/// How far `air` at `p` bends a plant that wind of `half_bent` m/s bends half as far as any does,
+/// or one of the `trees` (`air_at`): downwind along world x and z, 0 to 1 long. Air pushes with the
 /// square of its speed, and a plant gives way less the farther it is bent.
-public float2 air_bend(AirGpu* air, float3 p, float half_bent, float lag = 0.0)
+public float2 air_bend(AirGpu* air, float3 p, float half_bent, bool trees = false)
 {
-    float2 wind = air_at(air, p, lag);
+    float2 wind = air_at(air, p, trees);
     return wind * (length(wind) / (dot(wind, wind) + half_bent * half_bent));
 }

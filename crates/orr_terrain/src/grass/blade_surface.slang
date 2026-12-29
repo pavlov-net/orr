@@ -150,8 +150,10 @@ public struct BladeSurface : ISurface
         s = solid_blade(i);
         Field* f = (Field*)i.data;
         BladePlace place = BladePlace(i.uv[0].uv);
-        float passes = i.cluster_user == 0 ? blade_skin(i, place, s) : 1.0;
-        if (place.stands)
+        bool tuft = i.cluster_user != 0;
+        float passes = tuft ? 1.0 : blade_skin(i, place, s);
+        // A tuft stands for blades that face every way, so its arms never shade as single ones.
+        if (tuft || place.stands)
         {
             wear_stand(s, f, i.object_position, -i.view_direction);
             return true;

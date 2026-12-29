@@ -4,8 +4,7 @@
 //! under a striped studio environment. The scene cooks at startup as one model, its glass
 //! tracing as a dielectric by its clusters' class, with no cook cache. The keys 1 to 7 switch
 //! between the glTF's cameras, and each averages its frames in a scene-referred hook. Windowed
-//! runs denoise with DLSS ray reconstruction where NGX is available, and an overlay shows frame
-//! and GPU pass times.
+//! runs denoise with ray reconstruction, and an overlay shows frame and GPU pass times.
 //!
 //! `cornell-box [--assets DIR] [--camera NAME] [--reference] [--photons N] [--caustic-history N]
 //! [--caustic-jitter F] [--no-vsync] [--frames N] [--headless] [--out file.png]`: `DIR` holds

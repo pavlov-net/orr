@@ -12,6 +12,7 @@ use orr_gpu::{
 };
 
 use crate::residency::InFlight;
+pub use crate::shaders::air::TREES_LAG;
 pub use crate::shaders::cut::{CUT_EMPTY, CUT_FALLBACK, CUT_FELL_BACK, CUT_LOST, RT_CUT_BUILT};
 pub use crate::shaders::gbuffer::ORIGIN_STRAND;
 pub use crate::shaders::ptlas::REST_LOOKS;

@@ -37,10 +37,10 @@ __exported import orr_scene.displacement;
 extern struct Displace : IDisplacement = TextureDisplacement;
 
 static const uint MAX_FACTOR = MAX_DICE * MAX_DICE * MAX_DICE * MAX_DICE * FACTOR_ONE;
-// The area of an even triangle of sides of 1.
-static const float EVEN_AREA = 0.4330127;
+// The sides of an even triangle, relative to the radius of the circle through its corners.
+static const float EVEN_SIDE = 1.7320508;
 // How high a triangle is over its longest side, relative to that, for one too thin to have points inside.
-static const float THIN = 0.2;
+static const float THIN = 0.1;
 // How many times faster than its edge's factor the next two pieces of a split grow.
 static const uint SPLIT_GROWS = 4;
 // How far from an edge's middle the triangles on both sides of it reach, by its length, where they
@@ -336,7 +336,9 @@ Asked subpatch_factors(Rates r, float3 p[3], float3 p0[3], uint64_t data)
     Asked a;
     // NaN asks for one segment.
     a.edges = select(f >= float(FACTOR_ONE), uint3(min(f, float(MAX_FACTOR))), uint3(FACTOR_ONE));
-    // Inside, triangles as large as even ones of the edges' mean segments per m.
+    // Inside, triangles whose corners lie on circles as large as those of even ones of the edges'
+    // mean segments per m: how far a triangle's slope is off what it stands for goes with that circle,
+    // far larger for a blunt triangle than for an even one of its area.
     float3 u = mul(r.focus.linear, p[1] - p[0]);
     float3 v = mul(r.focus.linear, p[2] - p[0]);
     float3 sides = float3(length(u), length(v - u), length(v));
@@ -345,8 +347,10 @@ Asked subpatch_factors(Rates r, float3 p[3], float3 p0[3], uint64_t data)
     a.inside = 0.0;
     if (twice > THIN * longest * longest)
     {
-        float3 per_m = float3(a.edges) / sides;
-        a.inside = min(sqrt(0.5 * twice / EVEN_AREA) * (per_m.x + per_m.y + per_m.z) / 3.0, float(max_component(a.edges)));
+        // The circle's radius is the product of the sides over twice `twice`, so an edge's segments
+        // per m times it leaves the other two sides.
+        float across = dot(float3(a.edges), sides.yzx * sides.zxy) / (2.0 * twice);
+        a.inside = min(EVEN_SIDE * across / 3.0, float(max_component(a.edges)));
     }
     return a;
 }
@@ -375,7 +379,10 @@ void classify(inout PatchItem item, Asked asked, uint level)
         InterlockedAdd(g.counters[TESS_QUEUE + level], 1, at);
         if (at < g.queue_capacity)
         {
-            float inside = asked.inside > 0.0 ? float(split_factor(uint(asked.inside))) : 0.0;
+            // Beside an edge that stays whole, a point inside would leave a subpatch as long as the edge
+            // and nearly flat. So those inside come all at once, when the last edge splits.
+            bool points = asked.inside > 0.0 && all(split > FACTOR_ONE);
+            float inside = points ? float(split_factor(uint(asked.inside))) : 0.0;
             pack_factors(uint4(split, fit_inside(inside, split)), item.factors);
             g.queue[level & 1][at] = item;
             uint* grid = g.args + TESS_ARGS_SPLIT + 3 * level;
@@ -454,8 +461,17 @@ float steered()
 {
     TessStateGpu* st = root.state;
     float last = st.rate_scale;
-    if (last > 0.0)
-        note(st.usage, last);
+    bool viewed = root.view_count > 0;
+    if (viewed && st.viewed == 0)
+    {
+        // With no view to tell what is out of sight, all edges asked at the full rate, far more than
+        // they do from now on.
+        last = 0.0;
+        st.need = 0.0;
+        st.need_before = 0.0;
+        st.held = 0;
+    }
+    st.viewed = uint(viewed);
     float need = max(st.need, st.need_before);
     if (++st.held == HELD)
     {
@@ -464,8 +480,9 @@ float steered()
         st.held = 0;
     }
     float to = need > FULL ? sqrt(FULL / need) : 1.0;
-    // A new entry, or one drawn uncut last frame, has no rate to step from.
-    return last > 0.0 ? clamp(to, last / RATE_STEP, last * RATE_STEP) : to;
+    // A new entry, one a view shows first, or one drawn uncut last frame has no rate to step from.
+    st.before = last > 0.0 ? last : to;
+    return clamp(to, st.before / RATE_STEP, st.before * RATE_STEP);
 }
 
 // The rate to cut the patches at again where what they were cut into at the last one did not fit.
@@ -497,12 +514,7 @@ void begin(uint3 id: SV_DispatchThreadID)
     TessGpu* t = root.tess;
     TessStateGpu* st = root.state;
     if (root.level == 0)
-    {
-        float last = st.rate_scale;
-        float scale = steered();
-        st.before = last > 0.0 ? last : scale;
-        st.rate_scale = scale;
-    }
+        st.rate_scale = steered();
     else if (fits())
     {
         // Neither the patches nor the split passes run again.
@@ -720,13 +732,14 @@ void emit_batch(uint c, ProducerClusterGpu k, uint triangles, uint vertices)
     }
 }
 
-// Sizes the dice pass and keeps the capacity asked for.
+// Sizes the dice pass and keeps the capacity asked for, unless the patches are drawn uncut.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void args(uint3 id: SV_DispatchThreadID)
 {
     TessGpu* t = root.tess;
-    root.state.usage = asked();
+    if (root.state.rate_scale > 0.0)
+        note(asked(), root.state.rate_scale);
     uint small = min(t.counters[TESS_SMALL], t.dice_capacity);
     write_grid(t.args + TESS_ARGS_DICE, min(t.counters[TESS_DICE], t.dice_capacity) + (small + DICE_PACK - 1) / DICE_PACK);
 }

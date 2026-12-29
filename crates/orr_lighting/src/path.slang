@@ -253,7 +253,10 @@ public struct PathRoot
     // A view's first lights (`FirstLight`), one per pixel at the G-buffer's extent, which its
     // paths' first vertices on the G-buffer take in place of their candidates; null for none.
     FirstLight* first_lights;
-    uint max_bounces;
+    // The bounces after which a path ends in the low 16 bits, and those after which one ends at a
+    // strand of hair or a surface that a ray off one meets, no fewer, in the high 16
+    // (`max_bounces`, `strand_bounces`).
+    uint bounces;
     uint roulette_depth;         // Russian roulette ends paths from this bounce on
     uint mode;                   // PATH_*
     uint frame;
@@ -409,7 +412,11 @@ uint2 layer_tile_pixel(PathRoot r, uint entry, uint2 lane)
     return uint2(index % columns, index / columns) * LAYER_TILE + lane;
 }
 
-// The pixel of invocation `lane` of an 8 x 4 workgroup of the dispatch over the listed tiles,
+// The workgroup of the dispatch over the listed tiles: half a tile.
+public static const uint LAYER_GROUP_X = LAYER_TILE;
+public static const uint LAYER_GROUP_Y = LAYER_TILE / 2;
+
+// The pixel of invocation `lane` of a workgroup of the dispatch over the listed tiles,
 // two workgroups to a tile; false past the list or the extent.
 public bool layer_group_pixel(PathRoot r, uint3 group, uint2 lane, out uint2 pixel)
 {
@@ -418,7 +425,7 @@ public bool layer_group_pixel(PathRoot r, uint3 group, uint2 lane, out uint2 pix
     pixel = uint2(0);
     if ((g >> 1) >= layer_tile_args(r.layers, extent)[0])
         return false;
-    pixel = layer_tile_pixel(r, g >> 1, lane + uint2(0, 4 * (g & 1)));
+    pixel = layer_tile_pixel(r, g >> 1, lane + uint2(0, LAYER_GROUP_Y * (g & 1)));
     return all(pixel < extent);
 }
 
@@ -845,6 +852,18 @@ interface IScatter
     float3 eval_and_pdf(float3 wi, out float pdf, out float3 diffuse);
     // Whether `eval_and_pdf` gives 0 toward every direction.
     bool specular_only();
+}
+
+// The bounces after which a path ends, and those after which one ends at a strand of hair or a
+// surface that a ray off one meets.
+public uint max_bounces(PathRoot r)
+{
+    return r.bounces & 0xFFFF;
+}
+
+public uint strand_bounces(PathRoot r)
+{
+    return r.bounces >> 16;
 }
 
 // Light candidates a path's first vertex draws, and each later vertex.
@@ -1286,10 +1305,17 @@ public struct CacheUpdate
     private uint carry[UPDATE_VERTICES];    // the cell's `CacheCell.carry`, for the cells above it
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
+    // What the sample of the vertex that feeds a cell of `cache_deep_normal` weighs there, in parts of
+    // CACHE_SAMPLE_PARTS, 0 until one does. View paths weigh the cell's light by their throughput
+    // times the strand's albedo, so its mean does too. That is about the albedo squared where a path
+    // came straight off a strand like it, which this divides by, so that cells in dark hair settle
+    // after as many samples as others.
+    private uint deep_parts;
 
     __init()
     {
         count = 0;
+        deep_parts = 0;
         for (uint i = 0; i < UPDATE_VERTICES; i++)
         {
             keys[i] = 0;
@@ -1310,6 +1336,18 @@ public struct CacheUpdate
         fed = uint3(0);
         if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
             return false;
+        // View paths end at the first strand they meet off another, so only that one feeds deep cells.
+        if (cache_deep(normal))
+        {
+            if (deep_parts != 0)
+                normal = float3(0.0);
+            else
+            {
+                float own = max_component(unpack_rgb9e5(albedo));
+                float share = min(max_component(weight) / max(own * own, 1e-6), 16.0);
+                deep_parts = uint(ceil(share * float(CACHE_SAMPLE_PARTS)));
+            }
+        }
         CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
         fed = uint3(cell.key, cell.carry);
         keys[count] = cell.key;
@@ -1328,7 +1366,7 @@ public struct CacheUpdate
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
-            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]));
+            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]), i == 0, cache_deep_key(keys[i]) ? deep_parts : CACHE_SAMPLE_PARTS);
         }
     }
 }
@@ -1591,8 +1629,9 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
         bool found = cache_lookup(r.cache, r.scene, cell, x1.surface.position, cache_normal(x1.surface), rng, cached);
         if (r.mode == PATH_CACHE)
         {
-            LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : vertex_bsdf(x1, x1.surface.bsdf).albedo();
-            radiance = pre_exposure * cache_albedo(albedo, x1.surface.bsdf) * cached;
+            BsdfParams p = x1.surface.bsdf;
+            float3 albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).mean_albedo(p) : bsdf_mean_albedo(p);
+            radiance = pre_exposure * albedo * cached;
         }
         else
             radiance = float3(float(cell.level), found ? 1.0 : 0.0, unit_float(cache_hash(cell.key) * 2654435761u));

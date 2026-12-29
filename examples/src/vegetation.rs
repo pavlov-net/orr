@@ -379,7 +379,11 @@ impl Settings {
                 "--grass-density" => s.blades.density = number(value()),
                 "--grass-range" => s.blades.range = number(value()),
                 "--grass-full" => s.blades.full = number(value()),
-                "--grass-tufts" => s.blades.tuft_start = number(value()),
+                "--grass-tufts" => {
+                    let start = number(value());
+                    s.blades.tuft_full += start - s.blades.tuft_start;
+                    s.blades.tuft_start = start;
+                }
                 "--tuftedness" => s.blades.tuftedness = [0.0, 1.0].map(|_| number(value())),
                 "--exact-blades" => s.blades.exact_blades = number(value()) as u32,
                 "--chords" => s.blades.chords = number(value()) as u32,

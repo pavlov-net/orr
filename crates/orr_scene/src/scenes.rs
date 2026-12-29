@@ -629,7 +629,8 @@ impl<'a> SceneCompute<'a, '_> {
     /// Records orr's wind writer for `copies`: it writes the pose of every part of each copy whose
     /// model's joints sway ([`orr_pack::mesh::MeshHeader::joints`]) and which the scene may pose
     /// this frame. Each joint leans downwind and sways in a wave of its own, by the scene's wind
-    /// ([`SceneWriter::set_wind`]) at the copy; a copy takes the part level of its model at its
+    /// ([`SceneWriter::set_wind`]) at the copy, a new one of which trees take up over a second or
+    /// two; a copy takes the part level of its model at its
     /// distance, in finer ones where its joints turn past the angles the cook bounded them by,
     /// blending toward the next level, the next chain step's first, or rest where it stops swaying.
     /// `wake`, a body brushing through the copies, pushes the joints it meets aside. Copies of
@@ -755,6 +756,8 @@ struct Core {
     in_flight: VecDeque<InFlight>,
     /// The last two output lists submitted on the Compute queue, newest first.
     outputs: [Option<TimelinePoint>; 2],
+    /// The newest of [`Self::outputs`] times its passes exactly.
+    exact_output: bool,
     stats: FrameStats,
     high_water: u64,
     /// Frames begun now time their passes exactly.
@@ -937,6 +940,7 @@ impl Scenes {
                 completed_frame: 0,
                 in_flight: VecDeque::new(),
                 outputs: [None; 2],
+                exact_output: false,
                 stats: FrameStats::default(),
                 high_water: 0,
                 exact_timing: false,
@@ -1791,8 +1795,9 @@ impl Scenes {
 
     /// Times every pass of the frames begun from now on exactly while `exact`, on every queue
     /// they use ([`orr_gpu::CommandList::set_exact_timing`]): their passes stop overlapping
-    /// one another, so such a frame takes longer, and each pass's time in
-    /// [`FrameStats::gpu`] is its own, with [`orr_gpu::PassResult::exact`] set.
+    /// one another and the frames before and after, so such a frame takes longer, and each
+    /// pass's time in [`FrameStats::gpu`] is its own, with [`orr_gpu::PassResult::exact`] set.
+    /// Only loading and presenting still run beside it.
     pub fn set_exact_timing(&mut self, exact: bool) {
         self.core.exact_timing = exact;
     }
@@ -1967,6 +1972,15 @@ impl Scenes {
                 scene.free_skinned(cpu, first, count);
             }
             cpu.ptlas.retire(completed);
+            // The last frame was dropped.
+            if core.window_open
+                && let Some((_, air, shown)) = cpu.air_before.take_if(|b| b.0 == frame - 1)
+            {
+                let wind = cpu.air.wind;
+                cpu.air = air;
+                cpu.air.wind = wind;
+                cpu.air_shown = shown;
+            }
             cpu.air.wait(desc.time.delta);
             scene.retire(cpu, completed);
         }
@@ -2679,7 +2693,7 @@ impl<'a> Frame<'a> {
         let mut records = std::mem::take(&mut *core.global.lock().unwrap());
         let mut copies = Vec::new();
         let mut shifts = Vec::new();
-        // Each scene's air now, and how its gusts cross a wind field.
+        // Each scene's air now, and how its wind field's cells are filled.
         let mut airs = Vec::new();
         // Entries written without motion: their final transforms, copied to the previous
         // buffer after the frame's writes and a move's shift.
@@ -2912,13 +2926,11 @@ impl<'a> Frame<'a> {
             let (run_states, run_state_free, run_state_released, run_state_capacity) =
                 cpu.ptlas.run_state_tables();
             let origin = crate::world::render_origin(cpu.origin_cell, core.cell_log2);
-            let air = cpu.air.updated(device, &mut cpu.lead_cells)?;
+            let air = cpu.air.updated(device, &mut cpu.air_cells)?;
             let air_now = window.put(device, &air.about(origin))?;
-            let air_before = match cpu.air_shown {
-                Some(shown) => window.put(device, &shown.about(origin))?,
-                None => air_now,
-            };
-            airs.push((id, air, air.carry(air_now, &cpu.air, air_before)));
+            let shown = cpu.air_shown.map(|a| window.put(device, &a.about(origin)));
+            let shown = shown.transpose()?;
+            airs.push((id, air, air.carry(air_now, &cpu.air, shown)));
             let root = SceneRoot {
                 instances: t.instances.gpu(),
                 slot_state: t.slot_state.gpu(),
@@ -2948,7 +2960,7 @@ impl<'a> Frame<'a> {
                 medium: cpu.medium.unwrap_or(0),
                 surface_data: cpu.surface_data,
                 air: air_now,
-                air_before,
+                air_before: shown.unwrap_or(air_now),
                 tlas: tlas.unwrap_or_else(|| device.empty_tlas()),
                 part_slots: cpu.ptlas.part_slots(),
                 part_pixels: cpu.ptlas.part_pixels(),
@@ -3107,19 +3119,20 @@ impl<'a> Frame<'a> {
             list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
-        if airs.iter().any(|(_, air, _)| air.lead_count() > 0) {
+        if airs.iter().any(|(_, air, _)| air.cell_count() > 0) {
             list.begin_pass("gusts", false);
-            for (_, air, r) in airs.iter().filter(|(_, air, _)| air.lead_count() > 0) {
+            for (_, air, r) in airs.iter().filter(|(_, air, _)| air.cell_count() > 0) {
                 let ptr = window.put_root(device, r)?;
                 let p = self.pipelines.get(own.carry_gusts);
-                list.dispatch(p, ptr, thread_grid(air.lead_count()));
+                list.dispatch(p, ptr, thread_grid(air.cell_count()));
             }
             list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
-        // Only now, so that an update that fails before leaves the last one's gusts to the next.
+        // Only now, so that an update that fails before leaves the last one's air to the next.
         for (id, air, _) in airs {
             let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
+            cpu.air_before = Some((self.id, cpu.air, cpu.air_shown));
             cpu.air = air;
             cpu.air_shown = Some(air);
         }
@@ -3498,14 +3511,19 @@ impl<'a> Frame<'a> {
 
     /// While the previous frame's output list may still run on the Compute queue, submits
     /// the scene update so it overlaps that work, and has the rest of the frame's render
-    /// work, which overwrites the targets the output passes read, wait for it.
+    /// work, which overwrites the targets the output passes read, wait for it. Where either
+    /// frame is timed exactly, the scene update waits too.
     fn overlap_output(&mut self) -> Result<()> {
         let Some(previous) = self.core.outputs[0].filter(|p| !self.device.is_complete(*p)) else {
             return Ok(());
         };
+        self.after_output = Some(previous);
+        if self.core.exact_timing || self.core.exact_output {
+            self.exclusive = true;
+            return Ok(());
+        }
         let _zone = orr_gpu::zone!("submit scene update");
         self.submit_so_far(None)?;
-        self.after_output = Some(previous);
         Ok(())
     }
 
@@ -3882,6 +3900,7 @@ impl<'a> Frame<'a> {
             self.time.delta,
             opaque.is_some(),
         );
+        let exposure = constants.exposure.offset(constants.exposure_slot.into());
         let window = &core.windows[core.window];
         let list = self.list.as_mut().expect("frame list");
         let mut all = ViewTargets::requests(&sizes);
@@ -4002,6 +4021,7 @@ impl<'a> Frame<'a> {
             features,
             history: view.history,
             sky_stats,
+            exposure,
             focus,
             light_tables,
         };
@@ -4049,7 +4069,7 @@ impl<'a> Frame<'a> {
 
     /// [`Self::transparency`] without the composite: the overlay, RGBA16F at the render extent,
     /// is for ray reconstruction to composite after denoising, and holds its contents through
-    /// [`ViewStep::Rr`]. Always returns an initialized overlay (clearing it if `hook` drew
+    /// [`ViewStep::Exposure`]. Always returns an initialized overlay (clearing it if `hook` drew
     /// nothing) so reconstruction's input set stays steady across frames.
     pub fn transparency_overlay(
         &mut self,
@@ -4213,6 +4233,7 @@ impl<'a> Frame<'a> {
             let point = compute.submit(vec![output], &points[points.len() - 1..])?;
             points.push(point);
             self.core.outputs = [Some(point), self.core.outputs[0]];
+            self.core.exact_output = self.core.exact_timing;
         }
         self.core
             .preprocess

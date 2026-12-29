@@ -335,6 +335,12 @@ public interface IBsdf : IVertexScatter
 {
     // Directional albedo from the view, by kind.
     LobeAlbedo albedo();
+    // About the albedo over all directions of a surface of parameters `p`, its subsurface share
+    // taken as diffuse reflection of its color: what the world cache's light, which every surface
+    // of a cell shares, scales by there. It must not depend on the view: paths look at a cell's
+    // surfaces from other sides than those that fill it, and at a flat angle much of a surface's
+    // albedo is a specular lobe that holds little of its light. Hair's follows its view.
+    float3 mean_albedo(BsdfParams p);
     // Directional albedo from the view of what `eval_and_pdf`'s `diffuse` holds, on the view's
     // side and on the other.
     float3 diffuse_reflection();
@@ -591,6 +597,11 @@ public struct Bsdf : IDifferentiable, IBsdf
     LobeAlbedo albedo()
     {
         return estimate;
+    }
+
+    float3 mean_albedo(BsdfParams p)
+    {
+        return bsdf_mean_albedo(p);
     }
 
     // Directional albedo from the view of what `eval`'s `diffuse` holds: on the view's side,
@@ -1711,6 +1722,35 @@ float fresnel_albedo(float eta)
     for (uint i = 0; i < 8; i++)
         albedo += GAUSS8_ALBEDO_WEIGHTS[i] * openpbr_fresnel(e, GAUSS8_NODES[i]);
     return eta < 1.0 ? 1.0 - sq(eta) * (1.0 - albedo) : albedo;
+}
+
+// `fresnel_albedo` to within 0.01 from one fraction: the fit of Kulla and Conty, "Revisiting
+// Physically Based Shading at Imageworks" (2017).
+float fresnel_albedo_fit(float eta)
+{
+    float e = eta < 1.0 ? 1.0 / max(eta, 1e-3) : eta;
+    float albedo = (e - 1.0) / (4.08567 + 1.00071 * e);
+    return eta < 1.0 ? 1.0 - sq(eta) * (1.0 - albedo) : albedo;
+}
+
+// `IBsdf.mean_albedo` of a surface of `p`.
+public float3 bsdf_mean_albedo(BsdfParams p)
+{
+    float3 body = (1.0 - p.transmission_weight) * lerp(p.base_color, p.subsurface_color, p.subsurface_weight);
+    float3 dielectric = lerp(body, p.specular_color, fresnel_albedo_fit(bsdf_base_ior(p)));
+    float3 albedo = lerp(dielectric, saturate(p.specular_weight) * p.base_color, p.metalness);
+    if (may(MAY_COAT) && (p.flags & BSDF_COAT) != 0)
+    {
+        float3 tint = lerp(float3(1.0), p.coat_color, p.coat_weight);
+        albedo = lerp(albedo * tint, float3(1.0), p.coat_weight * fresnel_albedo_fit(p.coat_ior));
+    }
+    if (may(MAY_FUZZ) && (p.flags & BSDF_FUZZ) != 0)
+    {
+        // Within 0.02 of the fuzz table's albedo, averaged over all directions.
+        float fuzz = sq(p.fuzz_roughness) * (0.53 - 0.06 * p.fuzz_roughness);
+        albedo = lerp(albedo, p.fuzz_color, p.fuzz_weight * fuzz);
+    }
+    return albedo;
 }
 
 // A thin wall's tint along the refracted path, from its tint at normal incidence.

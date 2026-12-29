@@ -34,7 +34,7 @@ automatically.
 | `LinkPoint::Environment` | [`IEnvironment`](/slang/orr_lighting/environment/ienvironment/) | Sky / background environment evaluation (at most one per build, e.g. [`AtmosphereSky`](/slang/orr_atmosphere/atmosphere/atmospheresky/)) |
 | `LinkPoint::Medium` | [`IMedium`](/slang/orr_lighting/media/imedium/) | Participating medium / atmospheric scattering (at most one per build, e.g. [`AtmosphereMedium`](/slang/orr_atmosphere/atmosphere/atmospheremedium/)) |
 | `LinkPoint::Site` | [`ISite`](/slang/orr_terrain/grass/inputs/isite/) | The ground that [`orr_terrain`](/rust/orr_terrain/)'s grass grows on, and how densely (at most one per build) |
-| `LinkPoint::Land` | [`ILand`](/slang/orr_terrain/ground/land_inputs/iland/) | The heights and layers of the land that `orr_terrain`'s ground shows (at most one per build) |
+| `LinkPoint::Land` | [`ILand`](/slang/orr_terrain/ground/land_inputs/iland/) | The heights and layers of the land that `orr_terrain`'s ground shows and its ocean calms over (at most one per build) |
 
 ### Registering your shader directory and linking types
 

@@ -4,13 +4,17 @@
 //! between.
 //!
 //! `terrain [--materials DIR] [--cache DIR] [--view x,y,z,yaw,pitch,fov] [--sun ELEVATION,AZIMUTH]
-//! [--no-grass] [--reference] [--extent WxH] [--reconstruction off|native|upscale|quality|performance] [--ev100 V]
-//! [--frames N] [--headless] [--timings] [--out frame.png]`. The textures are photographs published by Poly Haven
-//! under CC0, downloaded once and kept in the system's temporary directory, or `--materials` reads them from
-//! `DIR/{soil,meadow,gravel,rock}`, each holding `albedo`, `normal`, `roughness` and `height` images;
-//! `--cache` keeps what it cooks of them in a directory for the next run. Windowed runs fly the
-//! camera with WASD, Q and E and the right mouse button; `P` prints the camera as a `--view` value,
-//! whose y is its height over the ground. Headless runs hold it still and write the last frame.
+//! [--no-grass] [--reference] [--extent WxH]
+//! [--reconstruction off|native|upscale|quality|balanced|performance|ultra-performance]
+//! [--frame-generation] [--ev100 V] [--frames N] [--headless] [--timings] [--out frame.png]`. The
+//! textures are photographs published by Poly Haven under CC0, downloaded once and kept in the
+//! system's temporary directory, or `--materials` reads them from `DIR/{soil,meadow,gravel,rock}`,
+//! each holding `albedo`, `normal`, `roughness` and `height` images; `--cache` keeps what it cooks of
+//! them in a directory for the next run. Windowed runs fly the camera with WASD, Q and E and the right
+//! mouse button; on macOS a left click also locks the pointer to look around until Escape.
+//! `--frame-generation` presents a generated image between rendered frames, and `F` switches it. `P`
+//! prints the camera as a `--view` value, whose y is its height over the ground. Headless runs hold it
+//! still and write the last frame.
 //! `--timings` prints the time from one frame to the next and the GPU time of each pass, the median
 //! over the second half of the run.
 #![allow(clippy::print_stdout, reason = "the example's own output")]
@@ -51,8 +55,8 @@ use orr_examples::shaders::altitude;
 use orr_examples::shaders::types::Mountains;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, breeze, device, enable_reconstruction, fixed_time,
-    mount_at,
+    Capture, FrameGenerationSwitch, Options, Workers, assert_clean, breeze, device,
+    enable_reconstruction, fixed_time, mount_at,
 };
 use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun};
 use orr_terrain::ground::{
@@ -357,7 +361,8 @@ fn run(options: &Options) -> Option<Capture> {
 
     let gpu = device();
     camera.position.y += land_height(gpu, camera.position.x, camera.position.z);
-    let mut window = (!options.headless).then(|| Window::new("orr terrain", extent[0], extent[1]));
+    let mut window = (!options.headless)
+        .then(|| Window::new("orr terrain", extent[0], extent[1]).lock_on_click());
     let desc = RendererDesc {
         kernels: &linked::KERNELS,
         ..RendererDesc::default()
@@ -365,6 +370,7 @@ fn run(options: &Options) -> Option<Capture> {
     let mut display = window
         .as_ref()
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+    let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off {
         enable_reconstruction(&mut renderer);
@@ -522,10 +528,15 @@ fn run(options: &Options) -> Option<Capture> {
         previous = t;
         if let Some(w) = window.as_mut() {
             camera.fly(w, SPEED, time.delta);
-            if w.take_keys().contains(&KeyCode::KeyP) {
-                let mut over = camera;
-                over.position.y -= land_height(gpu, over.position.x, over.position.z);
-                note_view("terrain", &over);
+            for key in w.take_keys() {
+                if key == KeyCode::KeyP {
+                    let mut over = camera;
+                    over.position.y -= land_height(gpu, over.position.x, over.position.z);
+                    note_view("terrain", &over);
+                }
+                if let Some(d) = display.as_mut() {
+                    frame_generation.press(d, key);
+                }
             }
         }
 

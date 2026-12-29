@@ -12,6 +12,8 @@ use tests_gpu::gpu;
 pub mod libtest;
 #[cfg(feature = "lighting")]
 pub mod lighting;
+#[cfg(feature = "ocean")]
+pub mod ocean;
 #[cfg(feature = "output")]
 pub mod output;
 #[cfg(feature = "pack")]

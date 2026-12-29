@@ -67,6 +67,8 @@ void classify(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
             r.a.store(pixel, uint4(0));
             r.b.store(pixel, uint2(0));
             r.motion.store(pixel, sky_motion(v, d));
+            if (r.gbuffer.depth_change.index != IMAGE_NONE)
+                r.gbuffer.depth_change.store(pixel, 0.0);
             r.depth[index] = 0.0;
         }
         else
@@ -174,8 +176,11 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     // Depth and motion of the offset point.
     float3 view_pos = view_from_relative(v, relative);
     float4 clip = mul(v.clip_from_view_jittered, float4(view_pos, 1.0));
-    float2 motion = visible_motion(s, v, vc, hit, visibility_triangle(w), relative);
+    float depth_change;
+    float2 motion = visible_motion(s, v, vc, hit, visibility_triangle(w), relative, depth_change);
     r.motion.store(pixel, motion);
+    if (r.gbuffer.depth_change.index != IMAGE_NONE)
+        r.gbuffer.depth_change.store(pixel, depth_change);
     r.gbuffer.origins[index] = origin_word(hit.origin_scale, offset);
     r.depth[index] = clip.z / clip.w;
 }

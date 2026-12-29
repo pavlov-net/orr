@@ -1,19 +1,26 @@
 //! MetalFX as the backend of ray reconstruction, temporal upscaling and frame generation.
 
-use orr_gpu::{CommandList, Device, Texture};
+use std::mem::offset_of;
+
+use orr_gpu::{
+    CommandList, Device, Format, Hazards, Stages, Texture, TextureDesc, TextureMemory,
+    TextureRegion, TextureUsage,
+};
 use orr_math::jitter::{jitter, jitter_phases, mip_bias};
 use orr_math::{DMat4, DVec3};
 use orr_metalfx::{
     DenoisedInputs, DenoisedScaler, Float4x4, FrameInterpolator, InterpolatorInputs, ScaleRange,
     TemporalInputs, TemporalScaler,
 };
+use orr_scene::ExposureState;
 
 use crate::frame_generation::FAR_M;
+use crate::modes::{nearest_mode, quality_render};
 use crate::{
     Error, FrameGenerationBackend, FrameGenerationCamera, FrameGenerationFeature,
     FrameGenerationInputs, GuideReads, InterpolationCheck, ReconstructionBackend,
     ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport, Result,
-    UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleMode, UpscaleQuality,
+    UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleQuality,
 };
 
 /// MetalFX's effects on one device, as a [`ReconstructionBackend`], an [`UpscaleBackend`] and a
@@ -48,21 +55,13 @@ impl MetalFx {
             mode,
             phases: jitter_phases(render, output),
             anchor: None,
+            level: self.device.create_texture(
+                &TextureDesc::d2(Format::R16Float, 1, 1, TextureUsage::SAMPLED),
+                TextureMemory::Dedicated,
+                "exposure level",
+            )?,
         }))
     }
-}
-
-/// The render size of `quality` at `output`, and the mode it names.
-fn quality_render(output: [u32; 2], quality: UpscaleQuality) -> ([u32; 2], UpscaleMode) {
-    let mode = match quality {
-        UpscaleQuality::Auto => auto_mode(output),
-        UpscaleQuality::Fixed(m) => m,
-    };
-    let scale = mode_scale(mode);
-    (
-        output.map(|e| ((f64::from(e) / scale).round() as u32).max(1)),
-        mode,
-    )
 }
 
 fn range_support(range: Option<ScaleRange>) -> ReconstructionSupport {
@@ -71,48 +70,6 @@ fn range_support(range: Option<ScaleRange>) -> ReconstructionSupport {
         dlaa: range.is_some_and(|r| r.contains(1.0)),
         min_output: [1, 1],
         scale: range.map(|r| [r.min, r.max]),
-    }
-}
-
-/// Output over render size for `mode`: the scales DLSS's modes name.
-fn mode_scale(mode: UpscaleMode) -> f64 {
-    match mode {
-        UpscaleMode::Quality => 1.5,
-        UpscaleMode::Balanced => 1.0 / 0.58,
-        UpscaleMode::Performance => 2.0,
-        UpscaleMode::UltraPerformance => 3.0,
-    }
-}
-
-/// The mode whose scale is nearest rendering at `render` for `output`, compared as render over
-/// output, as DLSS reports it; only a DLAA request runs at the output size.
-fn nearest_mode(render: [u32; 2], output: [u32; 2]) -> UpscaleMode {
-    let scale = f64::from(render[0]) / f64::from(output[0]);
-    [
-        UpscaleMode::Quality,
-        UpscaleMode::Balanced,
-        UpscaleMode::Performance,
-        UpscaleMode::UltraPerformance,
-    ]
-    .into_iter()
-    .min_by(|a, b| {
-        (1.0 / mode_scale(*a) - scale)
-            .abs()
-            .total_cmp(&(1.0 / mode_scale(*b) - scale).abs())
-    })
-    .expect("the list is not empty")
-}
-
-/// The mode that suits `output`: Quality up to 1440p, Performance up to 4K, Ultra Performance
-/// above.
-fn auto_mode(output: [u32; 2]) -> UpscaleMode {
-    let pixels = u64::from(output[0]) * u64::from(output[1]);
-    if pixels <= 2560 * 1440 {
-        UpscaleMode::Quality
-    } else if pixels <= 3840 * 2160 {
-        UpscaleMode::Performance
-    } else {
-        UpscaleMode::UltraPerformance
     }
 }
 
@@ -125,7 +82,7 @@ impl ReconstructionBackend for MetalFx {
         GuideReads {
             roughness: true,
             specular_hit_distance: true,
-            depth_of_field_guide: false,
+            ..GuideReads::default()
         }
     }
 
@@ -164,6 +121,8 @@ struct Denoiser {
     phases: u32,
     /// The camera position the matrices' world is relative to, from the last history reset.
     anchor: Option<DVec3>,
+    /// [`ExposureState::level`] of the frame.
+    level: Texture,
 }
 
 impl ReconstructionFeature for Denoiser {
@@ -204,10 +163,18 @@ impl ReconstructionFeature for Denoiser {
         let roughness = inputs
             .roughness
             .expect("MetalFX reads the roughness guide, which views then hold");
+        let level = offset_of!(ExposureState, level) as u64;
+        list.copy_to_texture(
+            &self.level,
+            &TextureRegion::whole_mip(self.level.desc(), 0),
+            inputs.exposure.cast::<u8>().offset(level),
+        );
+        list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
         self.scaler.record(
             list,
             &DenoisedInputs {
                 color: inputs.color,
+                exposure: &self.level,
                 depth: inputs.depth,
                 motion: inputs.motion,
                 diffuse_albedo: inputs.diffuse_albedo,

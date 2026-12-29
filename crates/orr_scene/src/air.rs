@@ -8,14 +8,16 @@
 //! (`gusts.slang`), so the gusts go on from where they are as the wind changes.
 
 use std::f64::consts::TAU;
+use std::ops::{Add, Mul, Sub};
 
 use bytemuck::Zeroable;
 use orr_gpu::{Allocation, Device, GpuPtr, MemoryKind};
-use orr_math::{DVec2, DVec3, UVec2, Vec2, Vec3Swizzles};
+use orr_math::{DVec2, DVec3, UVec2, Vec2, Vec3Swizzles, Vec4};
 
 use crate::Result;
+use crate::shaders::air::TREES_LAG;
 use crate::shaders::gusts;
-use crate::shaders::types::{AirGpu, GustLeadsGpu};
+use crate::shaders::types::{AirCellGpu, AirGpu};
 
 /// The wind over a scene ([`SceneWriter::set_wind`](crate::SceneWriter::set_wind)).
 ///
@@ -25,8 +27,8 @@ use crate::shaders::types::{AirGpu, GustLeadsGpu};
 #[derive(Clone, Copy, Debug)]
 pub struct Wind {
     /// m/s along world x and z, 10 m above the ground, as weather reports give it: 5 m/s is a
-    /// gentle breeze, 15 m/s a near gale. What moves in the wind takes a new one at once, so change
-    /// it over seconds, as weather does.
+    /// gentle breeze, 15 m/s a near gale. Trees take up a new wind over a second or two and all
+    /// else at once, so change it over seconds, as weather does.
     pub velocity: Vec2,
     /// How far gusts swell and slacken the wind at the most, as a share of it, 0 to 1. They travel
     /// with the wind.
@@ -58,13 +60,30 @@ pub struct WindField {
     /// Cells along x and z, each at least 1.
     pub size: UVec2,
     /// The world position of the corner of cell (0, 0) with the least x and z; its height is
-    /// ignored.
+    /// ignored. Move a field by whole cells: while it moves by anything else, trees feel a smoother
+    /// wind than it holds.
     pub corner: DVec3,
     /// The edge of a cell, m.
     pub cell: f32,
     /// The shortest gusts the cells hold themselves, m from crest to crest: only shorter ones swell
     /// and slacken this wind. `f32::INFINITY` where the cells hold none.
     pub gusts: f32,
+}
+
+impl WindField {
+    /// m along x and z.
+    fn extent(&self) -> DVec2 {
+        self.size.as_dvec2() * f64::from(self.cell)
+    }
+
+    fn middle(&self) -> DVec2 {
+        self.corner.xz() + 0.5 * self.extent()
+    }
+
+    fn covers(&self, at: DVec2) -> bool {
+        let past = at - self.corner.xz();
+        past.cmpge(DVec2::ZERO).all() && past.cmple(self.extent()).all()
+    }
 }
 
 /// Per wave of the gusts, m from crest to crest and the radians its direction turns from x to z.
@@ -76,20 +95,47 @@ const WAVES: [(f64, f64); 4] = [(97.0, 0.0), (53.0, 2.4), (29.0, 4.8), (16.0, 7.
 /// a shorter one shows them fade.
 const DRIFT: f64 = 16.0;
 
-/// The cells over which a field's wind carries the gusts (`GustLeadsGpu`).
+/// What a field's wind has done by place (`AirCellGpu`).
 #[derive(Clone, Copy, Debug)]
-struct Leads {
-    cells: GpuPtr<GustLeadsGpu>,
-    /// Which of the scene's [`LeadCells`] these are.
+struct Cells {
+    cells: GpuPtr<AirCellGpu>,
+    /// Which of the scene's [`HeldCells`] these are.
     slot: usize,
     /// The field they lie as.
     field: WindField,
-    /// s until every drift has set out anew since the wind last had a field.
-    left: f32,
+    /// s since the wind last had a field.
+    gone: f32,
+    /// Trees outside the last field have long stood in this wind.
+    settled: bool,
 }
 
-/// What holds an update's [`Leads`] and those of the one before, by turns.
-pub(crate) type LeadCells = [Option<Allocation<GustLeadsGpu>>; 2];
+/// What holds an update's [`Cells`] and those of the one before, by turns.
+pub(crate) type HeldCells = [Option<Allocation<AirCellGpu>>; 2];
+
+/// What trees take up of the wind: each a value and its change per s.
+#[derive(Clone, Copy, Debug)]
+struct Trees {
+    /// The wind where it has no field, m/s.
+    velocity: [Vec2; 2],
+    /// `AirGpu::trees_swing`.
+    swing: [Vec4; 2],
+}
+
+/// `at`, which changes by `change` per s, after `since` s as a critically damped spring that `push`
+/// has pushed all along, as `gusts.slang` steps those of the cells.
+fn sprung<V>([at, change]: [V; 2], push: V, since: f32) -> [V; 2]
+where
+    V: Copy + Add<Output = V> + Sub<Output = V> + Mul<f32, Output = V>,
+{
+    let t = since / TREES_LAG;
+    let off = at - push;
+    let drift = change * TREES_LAG + off;
+    let decay = (-t).exp();
+    [
+        push + (off + drift * t) * decay,
+        (change - drift * (t / TREES_LAG)) * decay,
+    ]
+}
 
 /// A scene's air at its last update, and the wind since.
 #[derive(Clone, Copy, Debug, Default)]
@@ -101,39 +147,54 @@ pub(crate) struct Air {
     drifted: f64,
     /// s since that update.
     since: f32,
-    leads: Option<Leads>,
+    /// None before the first update.
+    trees: Option<Trees>,
+    cells: Option<Cells>,
 }
 
 impl Air {
     /// The air as kernels read it, in a space about the world point `origin`.
     pub(crate) fn about(&self, origin: DVec3) -> AirGpu {
         let wind = &self.wind;
-        // The velocities of eddies go with the cube root of their sizes (Kolmogorov 1941).
-        let total: f64 = WAVES.iter().map(|w| w.0.cbrt()).sum();
-        let held = f64::from(wind.field.map_or(f32::INFINITY, |f| f.gusts));
         let across = WAVES.map(|(length, heading)| DVec2::from_angle(heading) * (TAU / length));
+        let trees = self.trees.expect("kernels read the air of an update");
         let mut air = AirGpu {
             across_x: across.map(|a| a.x as f32),
             across_z: across.map(|a| a.y as f32),
             phase: across.map(|a| a.dot(origin.xz() - self.carried).rem_euclid(TAU) as f32),
-            swing: WAVES.map(|(length, _)| {
-                let gustiness = if length < held { wind.gustiness } else { 0.0 };
-                (f64::from(gustiness) * length.cbrt() / total) as f32
-            }),
+            swing: self.swing().to_array(),
+            trees_swing: trees.swing[0].to_array(),
             second: self
                 .drifts()
                 .map(|since| (2.0 * since / DRIFT as f32 - 1.0).abs()),
             velocity: wind.velocity.to_array(),
+            trees: trees.velocity[0].to_array(),
+            change: trees.velocity[1].to_array(),
             ..AirGpu::zeroed()
         };
-        if let Some(field) = wind.field.or_else(|| self.leads.map(|l| l.field)) {
+        if let Some(field) = wind.field.or_else(|| self.cells.map(|c| c.field)) {
             air.corner = (field.corner - origin).xz().as_vec2().to_array();
             air.size = field.size.to_array();
             air.cell = field.cell;
         }
         air.field = wind.field.map_or(GpuPtr::NULL, |f| f.cells);
-        air.leads = self.leads.map_or(GpuPtr::NULL, |l| l.cells);
+        air.cells = self.cells.map_or(GpuPtr::NULL, |c| c.cells);
         air
+    }
+
+    /// `AirGpu::swing`.
+    fn swing(&self) -> Vec4 {
+        // The velocities of eddies go with the cube root of their sizes (Kolmogorov 1941).
+        let total: f64 = WAVES.iter().map(|w| w.0.cbrt()).sum();
+        let held = f64::from(self.wind.field.map_or(f32::INFINITY, |f| f.gusts));
+        Vec4::from_array(WAVES.map(|(length, _)| {
+            let gustiness = if length < held {
+                self.wind.gustiness
+            } else {
+                0.0
+            };
+            (f64::from(gustiness) * length.cbrt() / total) as f32
+        }))
     }
 
     /// Per wave, s since its first drift set out. They set out one after another, so that the waves
@@ -143,33 +204,45 @@ impl Air {
     }
 
     /// The air at an update of the scene now, which `held` has cells for. `gusts.slang` fills them.
-    pub(crate) fn updated(&self, device: &Device, held: &mut LeadCells) -> Result<Self> {
-        let (field, left) = match (self.wind.field, self.leads) {
-            (Some(field), _) => (field, DRIFT as f32),
-            (None, Some(last)) if last.left > 0.0 => (last.field, last.left - self.since),
+    pub(crate) fn updated(&self, device: &Device, held: &mut HeldCells) -> Result<Self> {
+        let slot = self.cells.map_or(0, |last| 1 - last.slot);
+        let mut hold = |size: UVec2| -> Result<GpuPtr<AirCellGpu>> {
+            let count = u64::from(size.element_product());
+            Ok(match &held[slot] {
+                Some(cells) if cells.len() >= count => cells.gpu(),
+                _ => held[slot]
+                    .insert(device.gpu_malloc(MemoryKind::DeviceLocal, count, "air cells")?)
+                    .gpu(),
+            })
+        };
+        let cells = match (self.wind.field, self.cells) {
+            (Some(field), last) => Cells {
+                cells: hold(field.size)?,
+                slot,
+                field,
+                gone: 0.0,
+                // Trees outside the last field felt the wind at its edge. Where the middle of this
+                // one lies there, that says nothing of the wind they have stood in.
+                settled: self.trees.is_none()
+                    || last.is_some_and(|l| l.gone == 0.0 && !l.field.covers(field.middle())),
+            },
+            (None, Some(last)) if last.gone < DRIFT as f32 => Cells {
+                cells: hold(last.field.size)?,
+                slot,
+                gone: last.gone + self.since,
+                settled: false,
+                ..last
+            },
             (None, last) => {
                 // The motion vectors of this update still read the last one's.
                 if last.is_none() {
-                    *held = LeadCells::default();
+                    *held = HeldCells::default();
                 }
                 return Ok(self.passed());
             }
         };
-        let count = u64::from(field.size.element_product());
-        let slot = self.leads.map_or(0, |last| 1 - last.slot);
-        let cells = match &held[slot] {
-            Some(cells) if cells.len() >= count => cells.gpu(),
-            _ => held[slot]
-                .insert(device.gpu_malloc(MemoryKind::DeviceLocal, count, "gust leads")?)
-                .gpu(),
-        };
         Ok(Self {
-            leads: Some(Leads {
-                cells,
-                slot,
-                field,
-                left,
-            }),
+            cells: Some(cells),
             ..self.passed()
         })
     }
@@ -177,38 +250,49 @@ impl Air {
     /// The air at an update of the scene now, where only `velocity` carries the gusts.
     fn passed(&self) -> Self {
         let since = f64::from(self.since);
+        let (velocity, swing) = (self.wind.velocity, self.swing());
+        let trees = self.trees.map_or(
+            Trees {
+                velocity: [velocity, Vec2::ZERO],
+                swing: [swing, Vec4::ZERO],
+            },
+            |trees| Trees {
+                velocity: sprung(trees.velocity, velocity, self.since),
+                swing: sprung(trees.swing, swing, self.since),
+            },
+        );
         Self {
             carried: self.carried + self.wind.velocity.as_dvec2() * since,
             drifted: (self.drifted + since).rem_euclid(DRIFT),
             since: 0.0,
-            leads: None,
+            trees: Some(trees),
+            cells: None,
             ..*self
         }
     }
 
-    /// How `gusts.slang` fills the leads of this update, whose air is at `air`, from those of the
-    /// last one, `last`, whose air is at `before`.
+    /// How `gusts.slang` fills the cells of this update, whose air is at `air`, from the last one,
+    /// `last`, whose air is at `before`.
     pub(crate) fn carry(
         &self,
         air: GpuPtr<AirGpu>,
         last: &Self,
-        before: GpuPtr<AirGpu>,
+        before: Option<GpuPtr<AirGpu>>,
     ) -> gusts::Root {
-        let led = last.leads.is_some();
         gusts::Root {
             air,
-            before: if led { before } else { GpuPtr::NULL },
+            before: before.unwrap_or(GpuPtr::NULL),
             since: self.drifts(),
-            elapsed: if led { last.since } else { 0.0 },
+            elapsed: last.since,
             drift: DRIFT as f32,
+            settled: u32::from(self.cells.is_some_and(|c| c.settled)),
             _pad0: 0,
-            _pad1: 0,
         }
     }
 
-    /// The cells of the gusts' leads; 0: none.
-    pub(crate) fn lead_count(&self) -> u32 {
-        self.leads.map_or(0, |l| l.field.size.element_product())
+    /// How many cells there are; 0: none.
+    pub(crate) fn cell_count(&self) -> u32 {
+        self.cells.map_or(0, |c| c.field.size.element_product())
     }
 
     /// The air goes on for `delta` s.

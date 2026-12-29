@@ -294,6 +294,9 @@ public struct LocalLights
     // them, as an estimate of at least `SEEN_MIN` and less than 1: a half where they took none. A
     // pixel reads its own tile's, as the one it draws its lights from may lie across a shadow's edge.
     float directional_seen;
+    // Whether it reached some of those vertices and missed others: 1 or 0.
+    uint directional_parts;
+    uint _pad[3];
     // The tile's surfaces this frame, where a slot's entry holds a tree: a sphere around their
     // points (render space, radius in w; radius below 0 for none or not bounded) and a cone
     // around their normals (axis, cosine of its half angle in w).

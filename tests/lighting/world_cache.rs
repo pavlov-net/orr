@@ -57,8 +57,13 @@ impl Cell {
 /// The key of render-space `p` under the render origin at `origin` (cells of 2^`cell_log2`
 /// m), from the world position in f64: `world_cache`'s packing.
 fn expected_key(world: [f64; 3], k: i32, level: u32, bucket: u64) -> u64 {
-    let mask = (1u64 << 19) - 1;
-    let c = world.map(|w| ((w / 2f64.powi(k)).floor() as i64 as u64) & mask);
+    // Cells deep in hair, of bucket 0, keep a bit of their octant above each coordinate.
+    let (bucket, octant) = (bucket & 7, bucket >> 3);
+    let bits = if bucket == 0 { 18 } else { 19 };
+    let c = [0, 1, 2].map(|a| {
+        let voxel = (world[a] / 2f64.powi(k)).floor() as i64 as u64;
+        (voxel & ((1 << bits) - 1)) | (((octant >> a) & 1) << bits)
+    });
     c[0] | (c[1] << 19) | (c[2] << 38) | (u64::from(level) << 57) | (bucket << 61)
 }
 
@@ -134,13 +139,24 @@ impl Cache {
         write: impl FnOnce(&mut SceneWriter<'_>),
         samples: &[(u64, [f32; 3])],
     ) -> Vec<Cell> {
+        self.frame_seen(write, samples, &[])
+    }
+
+    /// [`Self::frame`], with the samples `seen` of paths' first vertices added after `samples`.
+    fn frame_seen(
+        &mut self,
+        write: impl FnOnce(&mut SceneWriter<'_>),
+        samples: &[(u64, [f32; 3])],
+        seen: &[(u64, [f32; 3])],
+    ) -> Vec<Cell> {
         self.scene.write(|w, _| write(w));
-        let samples: Vec<_> = samples
-            .iter()
-            .map(|&(key, v)| cache_probe::CacheSample {
+        let bounces = samples.iter().map(|&s| (s, 0));
+        let samples: Vec<_> = bounces
+            .chain(seen.iter().map(|&s| (s, 1)))
+            .map(|((key, v), fills)| cache_probe::CacheSample {
                 key: [key as u32, (key >> 32) as u32],
+                fills,
                 _pad0: 0,
-                _pad1: 0,
                 value: [v[0], v[1], v[2], 0.0],
             })
             .collect();
@@ -238,6 +254,10 @@ fn keys_hold_across_render_origins() {
         ([1.0, 0.0, 0.0], 1),
         ([0.0, 0.3, -0.9], 6),
         ([0.0, 0.0, 0.0], 7),
+        // `cache_deep_normal`
+        ([2.0, 2.0, 2.0], 0),
+        ([2.0, -2.0, 2.0], 2 << 3),
+        ([-2.0, 2.0, -2.0], 5 << 3),
     ];
     let mut cases = Vec::new();
     let mut expected = Vec::new();
@@ -638,6 +658,26 @@ fn a_cell_settles_free_of_a_far_brighter_lamps_light() {
     assert_clean();
 }
 
+/// An emptied cache holds no old light, so its cells settle as they do without a change.
+#[test]
+fn a_cache_emptied_as_a_lamp_dims_settles_as_a_new_one_does() {
+    let mut cache = Cache::new(settings(6, 10));
+    let sample = [(key64(&spread_keys(&cache, 1)[0]), [1.0; 3])];
+    let mut id = None;
+    cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
+    let id = id.unwrap();
+    for _ in 0..70 {
+        cache.frame(|_| {}, &sample);
+    }
+    cache.lighting.reset_history();
+    cache.frame(|w| w.set_light(id, &lamp(25.0)).unwrap(), &sample);
+    for k in 1..12 {
+        let cell = only_cell(cache.frame(|_| {}, &sample));
+        assert_eq!(cell.settled, k >= 8, "{k} samples: {cell:?}");
+    }
+    assert_clean();
+}
+
 /// A fall of the sun dims every cell, so for a while none settles, though few samples do that
 /// after a lamp's switch.
 #[test]
@@ -805,9 +845,41 @@ fn a_cell_under_skewed_static_noise_stays_unbiased() {
     assert_clean();
 }
 
-/// Real steps (`0 -> 1`, `1 -> 1000` past the 256x firefly guard, post-spike `1 -> 2` / `1 -> 0`,
-/// and moderate `1 -> 1.35`) all trigger responsive history within 30 frames, while a single 10x
-/// firefly spike does not.
+/// A cell that both bounces and the camera see holds the bounces' light, and one that only the
+/// camera sees stays in the cache and follows its light.
+#[test]
+fn the_camera_feeds_the_cells_no_bounce_reaches() {
+    let mut cache = Cache::new(settings(6, 10));
+    let keys: Vec<_> = spread_keys(&cache, 2)
+        .iter()
+        .map(|k| (key64(k), k.check))
+        .collect();
+    let run = |cache: &mut Cache, frames: u32, light: f32| {
+        let mut held = [0.0; 2];
+        for frame in 0..frames {
+            let camera: Vec<_> = (0..8).map(|i| (keys[i % 2].0, [3.0 * light; 3])).collect();
+            let cells = cache.frame_seen(|_| {}, &[(keys[0].0, [light; 3])], &camera);
+            if light > 1.0 || frame > 0 {
+                held = [0, 1].map(|i| {
+                    let cell = cells.iter().find(|c| c.check == keys[i].1);
+                    cell.unwrap_or_else(|| panic!("cell {i} is gone in frame {frame}"))
+                        .radiance[1]
+                });
+            }
+        }
+        held
+    };
+    let [both, camera] = run(&mut cache, 200, 1.0);
+    assert!((both - 1.0).abs() < 0.05, "holds {both} of the bounces' 1");
+    assert!((camera - 3.0).abs() < 0.05, "holds {camera} of 3");
+    let [both, camera] = run(&mut cache, 150, 2.0);
+    assert!((both - 2.0).abs() < 0.1, "reached {both} of 2");
+    assert!((camera - 6.0).abs() < 0.3, "reached {camera} of 6");
+    assert_clean();
+}
+
+/// Real steps (`0 -> 1`, `1 -> 1000`, post-spike `1 -> 2` / `1 -> 0`, and moderate `1 -> 1.35`) all
+/// trigger responsive history within 30 frames, while a single 10x firefly spike does not.
 #[test]
 fn a_dim_or_spiked_cell_stays_responsive_to_lighting_changes() {
     let mut cache = Cache::new(WorldCacheSettings {

@@ -15,7 +15,7 @@ use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FocusPoint;
-use crate::air::{Air, LeadCells, Wind};
+use crate::air::{Air, HeldCells, Wind};
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::groom::{self, GroomDesc, GroomPose};
@@ -1172,7 +1172,10 @@ pub(crate) struct SceneCpu {
     pub(crate) air: Air,
     /// The air of the scene's last update.
     pub(crate) air_shown: Option<Air>,
-    pub(crate) lead_cells: LeadCells,
+    /// The frame of that update, and `air` and `air_shown` before it, which come back if the frame
+    /// is dropped: what fills the cells of its air never ran.
+    pub(crate) air_before: Option<(u64, Air, Option<Air>)>,
+    pub(crate) air_cells: HeldCells,
     pub(crate) near_range: f32,
     pub(crate) ptlas: Ptlas,
     pub(crate) lights: crate::lights::LightKinds,
@@ -2676,7 +2679,8 @@ impl Scene {
                 surface_data: 0,
                 air: Air::default(),
                 air_shown: None,
-                lead_cells: LeadCells::default(),
+                air_before: None,
+                air_cells: HeldCells::default(),
                 near_range: 256.0,
                 ptlas: Ptlas::new(device, desc)?,
                 lights: crate::lights::LightKinds::default(),

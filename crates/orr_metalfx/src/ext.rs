@@ -91,10 +91,10 @@ pub(crate) fn enable_interpolator_distortion(desc: &MTLFXFrameInterpolatorDescri
 /// Sets the distortion field of an interpolator made with distortion enabled.
 pub(crate) fn set_interpolator_distortion(
     interpolator: &ProtocolObject<dyn MTLFXFrameInterpolatorBase>,
-    field: Option<&ProtocolObject<dyn MTLTexture>>,
+    field: &ProtocolObject<dyn MTLTexture>,
 ) {
     // SAFETY: the interpolator was made with distortion enabled, so it implements the selector,
-    // which takes an optional texture.
+    // which takes a texture.
     unsafe {
         let _: () = msg_send![interpolator, setDistortionTexture: field];
     }

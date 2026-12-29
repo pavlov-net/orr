@@ -1,0 +1,28 @@
+[package]
+name = "orr_oidn"
+description = "Open Image Denoise's temporal denoiser and upscaler on orr's GPU interface, for any Vulkan GPU."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://orr.graphics/rust/orr_oidn/"
+keywords = ["oidn", "denoising", "upscaling", "vulkan"]
+categories = ["rendering", "graphics"]
+links = "orr_oidn"
+
+# The crate is empty on Apple targets, where orr_gpu has no Vulkan backend.
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+bytemuck.workspace = true
+half.workspace = true
+orr_color.workspace = true
+orr_gpu.workspace = true
+orr_shaders.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+orr_shaders = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true
