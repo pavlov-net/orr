@@ -104,7 +104,7 @@ Most examples accept:
 | Example | What it demonstrates |
 | --- | --- |
 | `viewer` | Complete starter app: cooked scene, physical sky, auto exposure, ray reconstruction, and `egui` overlay. Great reference for structuring your own app (`examples/viewer.rs` + `examples/src/scene.rs`). |
-| `scene-viewer` | Cooking and placing arbitrary glTF and USD layouts (`add_partition`), USD lights/cameras, subdivision cages, and an interactive `egui` panel. |
+| `scene-viewer` | Cooking and placing arbitrary glTF and USD layouts (`add_partition`), USD lights/cameras, subdivision cages, and an interactive `egui` panel. `examples/usd/glass_bar.usda` is a bar full of glasses and bottles to try it on. |
 | `cornell-box` | Classic Cornell box path tracing benchmark. |
 | `sponza` | Downloading, cooking, and flying through Sponza. |
 
@@ -115,6 +115,7 @@ Most examples accept:
 | `sky` | `orr_atmosphere`'s spectral sky and aerial haze, with towers fading into the air (`--fog` adds height fog). |
 | `dielectrics` | Displaced water, nested glass, absorption, caustics, and random-walk subsurface scattering (`--dive`, `--turbid`). |
 | `many-lights` | Night square lit by many local lights and emissive signs guided by per-pixel light feedback. |
+| `night-scenes` | Four small places at night in which something always moves (`--place`): a market with some 250 lamps, a dim room with a door onto a bright hall, a workshop full of metal, and a dark hall lit by a carried torch. |
 
 ### Animation, geometry & streaming
 
@@ -126,7 +127,7 @@ Most examples accept:
 | `dense-vegetation` | Forest, a meadow of `orr_terrain`'s grass, pond, and particles over a large heightfield (pass `--synthetic` to generate stand-in trees without external content). |
 | `bench` | GPU timings along fixed camera routes. Try `--script lakeside` with optional GLB or USD trees, static or rigged, via `--grove FILE`, and `--grove-node NAME` to pick trees out of a file that holds several. |
 | `rigid-parts` | Articulated rigid-part animation. |
-| `physics` | A USD stage simulated with Jolt through `orr_jolt`: crates, a lantern on a chain, a motor, a bridge that breaks, a cloth, and a person with hair and loose clothes who falls over when something hits them. Space throws balls, the left mouse button drags things around, and `C` (or `--shapes`) draws the collision shapes. |
+| `physics` | A USD stage simulated with Jolt through `orr_jolt`: crates, a lantern on a chain, a motor, a bridge that breaks, a cloth, and a person with hair and loose clothes who falls over when something hits them. Space throws balls, the left mouse button drags things around, and `C` (or `--shapes`) draws the collision shapes. `--setting` picks the air and the light: `yard`, `fog`, `dusk`, or `smoke`. |
 | `nvidia-forest` | The content pack of NVIDIA's forest ray tracing sample, from a copy you download (`--scene DIR`): SpeedTree plants on instance pages across 5 km of `orr_terrain`'s ground and grass, swaying near the camera, with ferns and stones scattered around it. `--stand X,Z,YAW,PITCH,FOV` puts the camera at eye height. |
 | `streaming-stress` | Heavy meshlet and texture streaming under VRAM budgets. |
 
