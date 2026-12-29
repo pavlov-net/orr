@@ -7,9 +7,7 @@
 //! mirrors the sun does not reach, against its illuminance.
 
 use orr_gpu::KernelSet;
-use orr_lighting::{
-    CausticSettings, CausticStats, LightingDebugView, SceneLightingSettings, ViewLighting,
-};
+use orr_lighting::{CausticStats, LightingDebugView, ViewLighting};
 use orr_math::{Affine3, DVec2, DVec3, Mat3, Vec2, Vec3};
 use orr_scene::{DirectionalLight, DiscProfile, Light};
 use tests::lighting::assert_clean;
@@ -29,6 +27,18 @@ fn paths(settings: ViewLighting) -> Paths {
 
 fn render_paths(bed: &mut Bed, paths: &Paths, frames: u32, seed: u32) -> Accumulated {
     bed.accumulate(frames, seed, &mut |list, f| paths.record(list, f))
+}
+
+/// Photons a frame starts at most where few of them reach what a test looks at.
+const MANY_PHOTONS: u32 = 1 << 18;
+
+/// Has a scene at rest, whose photons run in every eighth frame, start as many of them over the
+/// frames a test accumulates as [`MANY_PHOTONS`] in every frame would.
+fn make_up_for_pauses(bed: &mut Bed) {
+    bed.set_caustics(|c| {
+        c.photons = 8 * MANY_PHOTONS;
+        c.cell_photons *= 8.0;
+    });
 }
 
 fn at(model: &'static str, at: Vec3) -> Item {
@@ -134,14 +144,7 @@ fn a_grazing_lamp_lights_a_pool_floor_by_its_refracted_beam() {
         let patch = pixel_of(&spec, below_floor);
         let mut bed = Bed::with(spec);
         if !photons {
-            let no_photons = SceneLightingSettings {
-                caustics: CausticSettings {
-                    photons: 0,
-                    ..bed.lighting.settings().caustics
-                },
-                ..*bed.lighting.settings()
-            };
-            bed.lighting.set_settings(&no_photons).unwrap();
+            bed.set_caustics(|c| c.photons = 0);
         }
         let view = ViewLighting {
             camera_medium: Some(bed.material(CLEAR_POOL)),
@@ -204,15 +207,10 @@ fn a_ball_across_a_floors_straight_way_to_a_lamp_passes_its_chain_on() {
     let patch = pixel_of(&spec, below_floor);
     for (photons, tolerance) in [(true, 0.15), (false, 0.04)] {
         let mut bed = Bed::with(spec.clone());
-        if !photons {
-            let no_photons = SceneLightingSettings {
-                caustics: CausticSettings {
-                    photons: 0,
-                    ..bed.lighting.settings().caustics
-                },
-                ..*bed.lighting.settings()
-            };
-            bed.lighting.set_settings(&no_photons).unwrap();
+        if photons {
+            make_up_for_pauses(&mut bed);
+        } else {
+            bed.set_caustics(|c| c.photons = 0);
         }
         let mut sum = [0.0; 3];
         for debug_view in [LightingDebugView::DirectOnly, LightingDebugView::Caustics] {
@@ -281,16 +279,11 @@ fn a_strip_across_where_a_ball_meets_a_floors_way_to_a_lamp_takes_the_lamps_chai
         .map(|&z| pixel_of(&spec, Vec3::new(0.0, pool_floor as f32, z as f32)))
         .collect();
     let mut bed = Bed::with(spec);
-    let coarse = SceneLightingSettings {
-        caustics: CausticSettings {
-            photons: 1 << 20,
-            cell_photons: 256.0,
-            base_cell_log2: -5,
-            ..bed.lighting.settings().caustics
-        },
-        ..*bed.lighting.settings()
-    };
-    bed.lighting.set_settings(&coarse).unwrap();
+    bed.set_caustics(|c| {
+        c.photons = 1 << 20;
+        c.cell_photons = 256.0;
+        c.base_cell_log2 = -5;
+    });
     let medium = Some(bed.material(CLEAR_POOL));
     let views = [LightingDebugView::DirectOnly, LightingDebugView::Caustics].map(|debug_view| {
         paths(ViewLighting {
@@ -409,15 +402,10 @@ fn a_lamp_beyond_a_water_box_edge_lights_its_floor_through_two_faces() {
         };
         let patch = pixel_of(&spec, target);
         let mut bed = Bed::with(spec);
-        if !photons {
-            let no_photons = SceneLightingSettings {
-                caustics: CausticSettings {
-                    photons: 0,
-                    ..bed.lighting.settings().caustics
-                },
-                ..*bed.lighting.settings()
-            };
-            bed.lighting.set_settings(&no_photons).unwrap();
+        if photons {
+            make_up_for_pauses(&mut bed);
+        } else {
+            bed.set_caustics(|c| c.photons = 0);
         }
         let mut sum = [0.0; 3];
         for debug_view in [LightingDebugView::DirectOnly, LightingDebugView::Caustics] {
@@ -500,14 +488,7 @@ fn a_rough_reflection_that_starts_a_track_takes_the_lights_past_its_surface() {
     let [with_photons, without] = [true, false].map(|photons| {
         let mut bed = Bed::with(spec.clone());
         if !photons {
-            let no_photons = SceneLightingSettings {
-                caustics: CausticSettings {
-                    photons: 0,
-                    ..bed.lighting.settings().caustics
-                },
-                ..*bed.lighting.settings()
-            };
-            bed.lighting.set_settings(&no_photons).unwrap();
+            bed.set_caustics(|c| c.photons = 0);
         }
         render_paths(&mut bed, &paths(first_vertex()), 256, 1).around(patch, 4)
     });
@@ -570,14 +551,7 @@ fn a_slope_facing_away_from_the_sun_under_water_takes_the_bent_sun() {
         let patch = pixel_of(&spec, at_floor);
         let mut bed = Bed::with(spec);
         if !photons {
-            let no_photons = SceneLightingSettings {
-                caustics: CausticSettings {
-                    photons: 0,
-                    ..bed.lighting.settings().caustics
-                },
-                ..*bed.lighting.settings()
-            };
-            bed.lighting.set_settings(&no_photons).unwrap();
+            bed.set_caustics(|c| c.photons = 0);
         }
         let view = ViewLighting {
             camera_medium: Some(bed.material(CLEAR_POOL)),
@@ -631,14 +605,7 @@ fn a_column_of_lamps_over_a_pool_lights_its_floor_once() {
     };
     let patch = pixel_of(&spec, below_floor);
     let mut bed = Bed::with(spec);
-    let no_photons = SceneLightingSettings {
-        caustics: CausticSettings {
-            photons: 0,
-            ..bed.lighting.settings().caustics
-        },
-        ..*bed.lighting.settings()
-    };
-    bed.lighting.set_settings(&no_photons).unwrap();
+    bed.set_caustics(|c| c.photons = 0);
     let view = ViewLighting {
         camera_medium: Some(bed.material(CLEAR_POOL)),
         ..first_vertex()
@@ -820,14 +787,7 @@ fn local_lights_over_glass_light_the_floor_by_its_apparent_depth() {
                 let render = |specialize| {
                     let mut bed = Bed::with(spec.clone());
                     if !photons {
-                        let no_photons = SceneLightingSettings {
-                            caustics: CausticSettings {
-                                photons: 0,
-                                ..bed.lighting.settings().caustics
-                            },
-                            ..*bed.lighting.settings()
-                        };
-                        bed.lighting.set_settings(&no_photons).unwrap();
+                        bed.set_caustics(|c| c.photons = 0);
                     }
                     let camera_medium = (glass == CLEAR_POOL).then(|| bed.material(CLEAR_POOL));
                     let mut walks = paths(ViewLighting {
@@ -962,14 +922,7 @@ fn rays_straight_on_through_solid_glass_leave_the_sun_to_the_estimate() {
     for photons in [true, false] {
         let mut bed = Bed::with(spec.clone());
         if !photons {
-            let no_photons = SceneLightingSettings {
-                caustics: CausticSettings {
-                    photons: 0,
-                    ..bed.lighting.settings().caustics
-                },
-                ..*bed.lighting.settings()
-            };
-            bed.lighting.set_settings(&no_photons).unwrap();
+            bed.set_caustics(|c| c.photons = 0);
         }
         // A sample that meets the disc would pass the image's ceiling.
         let pre_exposure = 1.0 / 1024.0;
@@ -1503,6 +1456,7 @@ fn a_split_path_keeps_the_grid_s_light_where_it_splits() {
     };
     let lit = pixel_of(&spec, Vec3::ZERO);
     let mut bed = Bed::with(spec);
+    bed.set_caustics(|c| c.photons = MANY_PHOTONS);
     bed.set_pre_exposure(1.0 / 64.0);
     let mut render = |dispersion| {
         let settings = ViewLighting {
@@ -1590,6 +1544,7 @@ fn specialized_pipelines_gather_the_grid_s_light_under_a_caster() {
     let mut render = |spec: &Spec, specialize| {
         paths.specialize = specialize;
         let mut bed = Bed::with(spec.clone());
+        bed.set_caustics(|c| c.photons = MANY_PHOTONS);
         let image = render_paths(&mut bed, &paths, 8, 1);
         let stats = bed.lighting.stats(bed.last_frame()).unwrap().caustics;
         (image.around(focus, 8)[1], stats)
@@ -1663,14 +1618,7 @@ fn the_grid_comes_with_a_scene_s_first_caster_and_goes_with_its_last() {
 
     // Too few photons to light the patch anew.
     let settings = *bed.lighting.settings();
-    let few = SceneLightingSettings {
-        caustics: CausticSettings {
-            photons: 1,
-            ..settings.caustics
-        },
-        ..settings
-    };
-    bed.lighting.set_settings(&few).unwrap();
+    bed.set_caustics(|c| c.photons = 1);
     let image = render_paths(&mut bed, &gathered, 1, 6);
     let kept = image.around(first, 6)[1];
     assert!(kept > 0.5 * lit, "{kept} of {lit} left with other settings");
@@ -1694,6 +1642,84 @@ fn the_grid_comes_with_a_scene_s_first_caster_and_goes_with_its_last() {
         image.around(third, 6)[1] > 0.0,
         "the third mirror lights nothing"
     );
+    assert_clean();
+}
+
+/// The photons of a scene at rest pause once the light they brought has settled, until a ball
+/// crosses the sun's way to the mirror they start on, or appears there: while light and mirror
+/// rest, the mirror's patch on the floor goes dark as fast as with photons in every frame.
+#[test]
+fn a_ball_across_the_sun_s_way_to_a_mirror_ends_the_photons_pause() {
+    let center = Vec3::new(0.0, 0.5, -1.0);
+    let spec = Spec {
+        copies: vec![
+            at(WHITE_FLOOR, Vec3::ZERO),
+            mirror(center, Vec3::new(0.0, 2.5, 5.0).normalize(), 0.6),
+        ],
+        lights: vec![Light::Directional(SUN)],
+        environment: None,
+        eye: Vec3::new(0.0, 3.0, 4.0),
+        target: Vec3::new(0.0, 0.0, -0.5),
+        fov_y: 0.9,
+        focus: None,
+    };
+    let normal = (spec.eye - center).normalize();
+    let to_sun = SUN.direction_to_light.normalize();
+    let off = 2.0 * to_sun.dot(normal) * normal - to_sun;
+    let lit = pixel_of(&spec, center - off * (center.y / off.y));
+    let gathered = paths(gathered());
+
+    // The ball rests beside the beam.
+    let across = Vec3::X.cross(to_sun).normalize();
+    let ball = |way: f32| Item {
+        model: BLACK_SPHERE,
+        linear: Mat3::from_diagonal(Vec3::splat(0.5)),
+        at: center + 1.2 * to_sun + 1.5 * (1.0 - way) * across,
+    };
+    for appears in [false, true] {
+        let mut bed = Bed::with(spec.clone());
+        bed.set_pre_exposure(1.0 / 64.0);
+        let group = (!appears).then(|| bed.add_traced(ball(0.0)));
+
+        render_paths(&mut bed, &gathered, 160, 1);
+        // With no camera cut, which would have photons run.
+        let render = |bed: &mut Bed, frames, seed| {
+            bed.accumulate_on(0, frames, seed, &mut |list, f| gathered.record(list, f))
+        };
+        let mut paused = 0;
+        let mut before = 0.0;
+        for seed in 0..8 {
+            before = render(&mut bed, 1, 2 + seed).around(lit, 2)[1];
+            let stats = bed.lighting.stats(bed.last_frame()).unwrap();
+            paused += u32::from(stats.caustics.started == 0);
+        }
+        assert!(
+            paused > 3,
+            "photons ran in {} of 8 frames at rest",
+            8 - paused
+        );
+
+        match group {
+            Some(group) => {
+                for step in 1..=8 {
+                    let Item { linear, at, .. } = ball(step as f32 / 8.0);
+                    let moved = Affine3::from_mat3_translation(linear, at);
+                    bed.write(|w| w.transforms(group, 0, 1).unwrap()[0] = moved.into());
+                    render(&mut bed, 1, 10 + step);
+                }
+            }
+            None => {
+                bed.add_traced(ball(1.0));
+                render(&mut bed, 8, 10);
+            }
+        }
+        render(&mut bed, 23, 19);
+        let after = render(&mut bed, 1, 20).around(lit, 2)[1];
+        assert!(
+            after < 0.2 * before,
+            "{after} of {before} left 24 frames after the ball cut off the sun"
+        );
+    }
     assert_clean();
 }
 
@@ -1729,6 +1755,7 @@ fn photons_find_the_one_lit_mirror_of_a_producer() {
         }))
         .collect();
     let mut bed = Bed::with(spec);
+    bed.set_caustics(|c| c.photons = MANY_PHOTONS);
     let pre_exposure = 1.0 / 64.0;
     bed.set_pre_exposure(pre_exposure);
     bed.set_mirror_quads(&mirrors, Affine3::IDENTITY);
@@ -1923,6 +1950,7 @@ fn photons_chain_through_two_mirrors() {
     };
     let lit = pixel_of(&spec, patch);
     let mut bed = Bed::with(spec);
+    bed.set_caustics(|c| c.photons = MANY_PHOTONS);
     let pre_exposure = 1.0 / 64.0;
     bed.set_pre_exposure(pre_exposure);
     let want = f64::from(pre_exposure) * f64::from(WHITE_FLOOR_ALBEDO) / std::f64::consts::PI
@@ -1932,23 +1960,16 @@ fn photons_chain_through_two_mirrors() {
         debug_view: LightingDebugView::Caustics,
         ..reference(2)
     });
-    for (what, settings, frames) in [("grid", &paths(gathered()), 8), ("map", &map, 32)] {
+    for (what, settings) in [("grid", &paths(gathered())), ("map", &map)] {
         // The beam's footprint on the floor is a few pixels across, so its middle alone.
-        let got = render_paths(&mut bed, settings, frames, 1).around(lit, 1)[1];
+        let got = render_paths(&mut bed, settings, 32, 1).around(lit, 1)[1];
         assert!(
             (got / want - 1.0).abs() < 0.03,
             "the {what}'s patch by both mirrors shows {got}, not {want}"
         );
     }
-    let wide = SceneLightingSettings {
-        caustics: CausticSettings {
-            base_cell_log2: -5,
-            ..bed.lighting.settings().caustics
-        },
-        ..*bed.lighting.settings()
-    };
-    bed.lighting.set_settings(&wide).unwrap();
-    let got = render_paths(&mut bed, &paths(gathered()), 8, 2).around(lit, 1)[1];
+    bed.set_caustics(|c| c.base_cell_log2 = -5);
+    let got = render_paths(&mut bed, &paths(gathered()), 32, 2).around(lit, 1)[1];
     assert!(
         (got / want - 1.0).abs() < 0.03,
         "the grid of wide cells' patch shows {got}, not {want}"

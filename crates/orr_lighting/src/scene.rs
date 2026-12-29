@@ -565,7 +565,7 @@ impl SceneLighting {
         list.barrier(
             Stages::COMPUTE,
             Stages::ALL | Stages::HOST,
-            Hazards::empty(),
+            Hazards::DRAW_ARGUMENTS,
         );
         list.end_pass();
         Ok(())

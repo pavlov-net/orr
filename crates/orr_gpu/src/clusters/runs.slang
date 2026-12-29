@@ -1,5 +1,5 @@
 // Lists for the CPU the runs of triangles of the CLAS of each ClusterBlas record
-// (`orr_gpu.rtas`), one group a record, and places the cluster BLAS.
+// (`orr_gpu.rtas`), whose groups along z share its CLAS, and places the cluster BLAS.
 #include "orr_root.h"
 
 import orr_shaders.abi;
@@ -53,7 +53,7 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (blas >= root.batch.count)
         return;
     uint* record = root.records + 4 * blas;
-    if (thread == 0)
+    if (group.z == 0 && thread == 0)
     {
         uint64_t destination = place(root.batch, blas, HEADER_BYTES);
         if (root.batch.mode != PLACE_NONE)
@@ -62,7 +62,8 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (root.batch.mode == PLACE_NONE)
         return;
     uint64_t* clas = (uint64_t*)get64(record, 2);
-    for (uint i = thread; i < record[0]; i += THREADS)
+    uint stride = THREADS * root.batch.groups.z;
+    for (uint i = THREADS * group.z + thread; i < record[0]; i += stride)
     {
         uint* o = (uint*)clas[i];
         uint met = o[8];

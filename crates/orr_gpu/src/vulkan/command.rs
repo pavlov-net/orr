@@ -148,6 +148,10 @@ impl<'q> CommandList<'q> {
         )
     }
 
+    pub(crate) fn queue_kind(&self) -> crate::QueueKind {
+        self.queue.kind
+    }
+
     /// Leaves `step` to the submit, between what is recorded so far and the rest.
     pub(crate) fn split(&mut self, step: HostStep) {
         assert!(self.rendering.is_none(), "a CPU step inside rendering");

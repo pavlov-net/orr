@@ -209,67 +209,72 @@ impl CommandList<'_> {
         self.queue().shared.caps.cluster
     }
 
-    /// [`Self::rtas_execute`] where the device has cluster acceleration structures of its own;
+    /// [`Self::rtas_execute_all`] where the device has cluster acceleration structures of its own;
     /// returns whether it does.
-    pub(crate) fn native_rtas_execute(&mut self, d: &RtasOpDesc, io: &RtasIo) -> bool {
+    pub(crate) fn native_rtas_execute(&mut self, ops: &[(RtasOpDesc, RtasIo)]) -> bool {
         let shared = &self.queue().shared;
         let Some(native) = &shared.native_clusters else {
             return false;
         };
-        if d.op == RtasOp::Ptlas {
-            with_ptlas_input(d, |input| {
-                let info = vk::BuildPartitionedAccelerationStructureInfoNV {
-                    input: *input,
-                    src_acceleration_structure_data: io.src.0,
-                    dst_acceleration_structure_data: io.dst_implicit.0,
-                    scratch_data: io.scratch.0,
-                    src_infos: io.args.0,
-                    src_infos_count: io.count.address().0,
-                    ..Default::default()
-                };
-                // SAFETY: recording; every address is in live memory, and those the records hold
-                // are the caller's.
-                unsafe {
-                    native
-                        .ptlas
-                        .cmd_build_partitioned_acceleration_structures(self.cmd(), &info);
-                }
-            });
-        } else {
-            let n = u64::from(d.max_args());
-            let stride = u64::from(d.op.args_stride());
-            let region = |address: u64, stride: u64| {
-                if address == 0 {
-                    vk::StridedDeviceAddressRegionKHR::default()
-                } else {
-                    vk::StridedDeviceAddressRegionKHR {
-                        device_address: address,
-                        stride,
-                        size: stride * n,
+        for (d, io) in ops {
+            if d.op == RtasOp::Ptlas {
+                with_ptlas_input(d, |input| {
+                    let info = vk::BuildPartitionedAccelerationStructureInfoNV {
+                        input: *input,
+                        src_acceleration_structure_data: io.src.0,
+                        dst_acceleration_structure_data: io.dst_implicit.0,
+                        scratch_data: io.scratch.0,
+                        src_infos: io.args.0,
+                        src_infos_count: io.count.address().0,
+                        ..Default::default()
+                    };
+                    // SAFETY: recording; every address is in live memory, and those the records hold
+                    // are the caller's.
+                    unsafe {
+                        native
+                            .ptlas
+                            .cmd_build_partitioned_acceleration_structures(self.cmd(), &info);
                     }
-                }
-            };
-            with_cluster_input(d, |input| {
-                let commands = vk::ClusterAccelerationStructureCommandsInfoNV::default()
-                    .input(*input)
-                    .dst_implicit_data(if d.mode == RtasMode::Implicit {
-                        io.dst_implicit.0
+                });
+            } else {
+                let n = u64::from(d.max_args());
+                let stride = u64::from(d.op.args_stride());
+                let region = |address: u64, stride: u64| {
+                    if address == 0 {
+                        vk::StridedDeviceAddressRegionKHR::default()
                     } else {
-                        0
-                    })
-                    .scratch_data(io.scratch.0)
-                    .dst_addresses_array(region(io.dst_addresses.address().0, 8))
-                    .dst_sizes_array(region(io.dst_sizes.address().0, 4))
-                    .src_infos_array(region(io.args.0, stride))
-                    .src_infos_count(io.count.address().0);
-                // SAFETY: recording; every address is in live memory, and those the records hold
-                // are the caller's.
-                unsafe {
-                    native
-                        .cluster
-                        .cmd_build_cluster_acceleration_structure_indirect(self.cmd(), &commands);
-                }
-            });
+                        vk::StridedDeviceAddressRegionKHR {
+                            device_address: address,
+                            stride,
+                            size: stride * n,
+                        }
+                    }
+                };
+                with_cluster_input(d, |input| {
+                    let commands = vk::ClusterAccelerationStructureCommandsInfoNV::default()
+                        .input(*input)
+                        .dst_implicit_data(if d.mode == RtasMode::Implicit {
+                            io.dst_implicit.0
+                        } else {
+                            0
+                        })
+                        .scratch_data(io.scratch.0)
+                        .dst_addresses_array(region(io.dst_addresses.address().0, 8))
+                        .dst_sizes_array(region(io.dst_sizes.address().0, 4))
+                        .src_infos_array(region(io.args.0, stride))
+                        .src_infos_count(io.count.address().0);
+                    // SAFETY: recording; every address is in live memory, and those the records hold
+                    // are the caller's.
+                    unsafe {
+                        native
+                            .cluster
+                            .cmd_build_cluster_acceleration_structure_indirect(
+                                self.cmd(),
+                                &commands,
+                            );
+                    }
+                });
+            }
         }
         self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
         true

@@ -374,18 +374,19 @@ impl Op {
     }
 
     pub(crate) fn record(&self, list: &mut CommandList<'_>, scratch: GpuAddress) {
-        list.rtas_execute(
-            &self.desc,
-            &RtasIo {
-                args: self.records,
-                count: self.count,
-                dst_implicit: self.results.gpu().address(),
-                dst_addresses: self.addresses,
-                dst_sizes: GpuPtr::NULL,
-                scratch,
-                src: GpuAddress(0),
-            },
-        );
+        list.rtas_execute(&self.desc, &self.io(scratch));
+    }
+
+    fn io(&self, scratch: GpuAddress) -> RtasIo {
+        RtasIo {
+            args: self.records,
+            count: self.count,
+            dst_implicit: self.results.gpu().address(),
+            dst_addresses: self.addresses,
+            dst_sizes: GpuPtr::NULL,
+            scratch,
+            src: GpuAddress(0),
+        }
     }
 }
 
@@ -1458,6 +1459,12 @@ pub(crate) fn record(
             Hazards::ACCEL_STRUCT,
         );
     };
+    let execute = |list: &mut CommandList<'_>, s: &mut Scratch, ops: Vec<&Op>| {
+        let ops: Vec<_> = (ops.iter())
+            .map(|op| (op.desc, op.io(s.take(op.scratch(device)))))
+            .collect();
+        list.rtas_execute_all(&ops);
+    };
     list.begin_pass("producers", false);
     if jobs.iter().any(|j| j.templates().is_some()) {
         for (j, &r) in jobs.iter().zip(&roots) {
@@ -1466,10 +1473,8 @@ pub(crate) fn record(
             }
         }
         to_build(list);
-        let mut s = scratch();
-        for op in jobs.iter().filter_map(Job::templates) {
-            op.record(list, s.take(op.scratch(device)));
-        }
+        let templates = jobs.iter().filter_map(Job::templates).collect();
+        execute(list, &mut scratch(), templates);
         to_compute(list);
     }
     for &r in &roots {
@@ -1499,13 +1504,10 @@ pub(crate) fn record(
         list.dispatch_indirect(p.get(k.records), r, j.accel().grid);
     }
     to_build(list);
-    let mut s = scratch();
-    for j in jobs {
-        let a = j.accel();
-        for op in a.instantiate.iter().chain(&a.direct) {
-            op.record(list, s.take(op.scratch(device)));
-        }
-    }
+    let clas = (jobs.iter().map(Job::accel))
+        .flat_map(|a| a.instantiate.iter().chain(&a.direct))
+        .collect();
+    execute(list, &mut scratch(), clas);
     to_compute(list);
     let step = |list: &mut CommandList<'_>| {
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
@@ -1527,11 +1529,12 @@ pub(crate) fn record(
     }
     to_build(list);
     let mut s = scratch();
+    let blas = (jobs.iter())
+        .filter_map(|j| j.accel().blas.as_ref())
+        .collect();
+    execute(list, &mut s, blas);
     for j in jobs {
         let a = j.accel();
-        if let Some(op) = &a.blas {
-            op.record(list, s.take(op.scratch(device)));
-        }
         if let Some(w) = &a.classic {
             let build = ClassicBuild {
                 desc: &w.desc,

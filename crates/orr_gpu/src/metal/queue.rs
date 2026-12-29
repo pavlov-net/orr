@@ -590,9 +590,10 @@ impl Device {
         Some(found.map_or_default(|(_, r)| r.clone()))
     }
 
-    /// Releases what dropped objects held once the GPU is done with them.
+    /// Releases what dropped objects held once the GPU is done with them. Call once a frame.
     pub fn collect_garbage(&self) {
         let _zone = crate::zone!("collect garbage");
+        self.clusters.age();
         self.shared.collect();
     }
 }

@@ -5,11 +5,11 @@
 use orr_gpu::KernelSet;
 use orr_lighting::{GuideKind, LightingDebugView, ViewLighting};
 use orr_math::{Mat3, Quat, Vec2, Vec3};
-use orr_scene::Light;
-use orr_scene::ViewDesc;
+use orr_pack::material::{Material, slot};
+use orr_scene::{BoundTexture, GlowRange, Light, MaterialGpu, ViewDesc};
 use tests::lighting::assert_clean;
 use tests::lighting::bed::{
-    Analytic, Bed, EXTENT, FLOOR, GLASS_SLAB, GuideImages, Item, MIRROR, Paths, SKY,
+    Analytic, Bed, EMITTER, EXTENT, FLOOR, GLASS_SLAB, GuideImages, Item, MIRROR, Paths, SKY,
     SLAB_THICKNESS, SUN, Spec, StrandRow, TINTED_SLAB, look,
 };
 
@@ -124,6 +124,62 @@ fn cornell_box_walls_take_their_base_colors_and_the_emitter_its_emission() {
         counts[..3].iter().all(|&n| n > 100) && counts[3] > 0,
         "{counts:?}"
     );
+    assert_clean();
+}
+
+/// A denoiser that takes a range for surfaces that glow gets a colored lamp far brighter than white
+/// with its hue in both the guide and the radiance, and every albedo over the range's divisor.
+#[test]
+fn a_glow_range_keeps_the_hue_of_a_lamp_brighter_than_white() {
+    const EMISSION: Vec3 = Vec3::new(40.0, 10.0, 2.5);
+    let glow = GlowRange {
+        albedo: 16.0,
+        divisor: 4.0,
+        radiance: 32.0,
+    };
+    let mut bed = Bed::new(Analytic::CornellBox);
+    let lamp = Material {
+        base_color: [0.0; 3],
+        specular_weight: 0.0,
+        emission_color: (EMISSION / EMISSION.x).to_array(),
+        emission_luminance: EMISSION.x,
+        ..Material::default()
+    };
+    let lamp = MaterialGpu::new(&lamp, &[BoundTexture::NONE; slot::COUNT]);
+    let id = bed.material(EMITTER);
+    bed.write_materials(|w| w.update(id, &lamp).unwrap());
+    let [(g, light), (ranged_g, ranged_light)] = [None, Some(glow)].map(|glow| {
+        let mut p = paths(ViewLighting::default());
+        p.glow = glow;
+        let light = bed.accumulate(1, 0, &mut |list, f| p.record(list, f));
+        (bed.guides(), light.mean)
+    });
+    // Half floats round by at most this share of a value.
+    let is = |got: [f32; 4], want: Vec3| {
+        (rgb(got) - want).abs().max_element() <= 2f32.powi(-10) * want.max_element()
+    };
+    let (mut lamps, mut walls) = (0, 0);
+    for i in 0..g.depth.len() {
+        if g.depth[i][0] == 0.0 {
+            continue;
+        }
+        let (diffuse, ranged) = (g.diffuse_albedo[i], ranged_g.diffuse_albedo[i]);
+        if rgb(diffuse) == Vec3::ONE {
+            lamps += 1;
+            assert!(is(light[i], EMISSION), "lamp {i}: {:?}", light[i]);
+            let guide = EMISSION * (glow.albedo / EMISSION.x / glow.divisor);
+            assert!(is(ranged, guide), "lamp {i}: {ranged:?}");
+            let kept = EMISSION * (glow.radiance / EMISSION.x);
+            assert!(is(ranged_light[i], kept), "lamp {i}: {:?}", ranged_light[i]);
+        } else {
+            walls += 1;
+            let want = rgb(diffuse) / glow.divisor;
+            assert!(is(ranged, want), "wall {i}: {ranged:?} {want}");
+        }
+        let (specular, ranged) = (rgb(g.specular_albedo[i]), ranged_g.specular_albedo[i]);
+        assert!(is(ranged, specular / glow.divisor), "pixel {i}: {ranged:?}");
+    }
+    assert!(lamps > 0 && walls > 100, "{lamps} {walls}");
     assert_clean();
 }
 

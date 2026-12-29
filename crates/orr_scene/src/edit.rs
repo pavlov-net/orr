@@ -1156,11 +1156,10 @@ impl EditRecorder<'_> {
             list.dispatch(&self.kernels.records, recorded, [k.div_ceil(64), 1, 1]);
         }
         list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
-        for (&(m, at), &(.., records, count, addresses)) in rests.iter().zip(&builds) {
-            let block = &m.memory.as_ref().expect("only masks with BLAS build").block;
-            list.rtas_execute(
-                &m.desc(),
-                &RtasIo {
+        let blas: Vec<_> = (rests.iter().zip(&builds))
+            .map(|(&(m, at), &(.., records, count, addresses))| {
+                let block = &m.memory.as_ref().expect("only masks with BLAS build").block;
+                let io = RtasIo {
                     args: records.address(),
                     count,
                     dst_implicit: block.gpu().address(),
@@ -1168,9 +1167,11 @@ impl EditRecorder<'_> {
                     dst_sizes: GpuPtr::NULL,
                     scratch: GpuAddress(base + at),
                     src: GpuAddress(0),
-                },
-            );
-        }
+                };
+                (m.desc(), io)
+            })
+            .collect();
+        list.rtas_execute_all(&blas);
         list.barrier(Stages::AS_BUILD, Stages::TRANSFER, Hazards::empty());
         for (&(m, _), &(.., addresses)) in rests.iter().zip(&builds) {
             for (j, (_, slots)) in (0u64..).zip(&m.blas) {

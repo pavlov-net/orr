@@ -8,8 +8,8 @@ use orr_gpu::{Hazards, KernelSet, Stages, TextureIndex};
 use orr_lighting::LocalLights;
 use orr_lighting::path_may::MAY_VIEW;
 use orr_lighting::{
-    CausticSettings, DofBackgroundPass, LightReuse, LightSetGpu, LightingDebugView, OriginProbes,
-    ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting,
+    DofBackgroundPass, LightReuse, LightSetGpu, LightingDebugView, OriginProbes, ReferenceSettings,
+    SceneLightingSettings, ThinLens, ViewLighting,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_scene::testing::renderer_desc;
@@ -265,14 +265,7 @@ fn glass_cases(run: std::ops::Range<usize>) {
         let mut bed = Bed::with(spec);
         bed.set_pre_exposure(1.0 / 64.0);
         if !photons {
-            let no_photons = SceneLightingSettings {
-                caustics: CausticSettings {
-                    photons: 0,
-                    ..bed.lighting.settings().caustics
-                },
-                ..*bed.lighting.settings()
-            };
-            bed.lighting.set_settings(&no_photons).unwrap();
+            bed.set_caustics(|c| c.photons = 0);
         }
         let camera_medium = under_water.then(|| bed.material(WATER_BOX));
         let truth = render_paths(
@@ -348,14 +341,7 @@ fn mean_and_worst_block(a: &Accumulated, truth: &Accumulated) -> (f64, f64) {
 fn real_time_paths_converge_through_scattering_interiors() {
     let mut bed = Bed::with(glass_scene("milk"));
     bed.set_pre_exposure(1.0 / 64.0);
-    let no_photons = SceneLightingSettings {
-        caustics: CausticSettings {
-            photons: 0,
-            ..bed.lighting.settings().caustics
-        },
-        ..*bed.lighting.settings()
-    };
-    bed.lighting.set_settings(&no_photons).unwrap();
+    bed.set_caustics(|c| c.photons = 0);
     let truth = render_paths(&mut bed, &paths(reference(3)), 1024, 7);
     let real_time = paths(ViewLighting::default());
     render_paths(&mut bed, &real_time, 32, 3);

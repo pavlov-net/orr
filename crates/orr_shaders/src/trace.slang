@@ -592,6 +592,7 @@ Candidate candidate<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
             c.primitive_index = d[2];
         }
         c.custom_index &= 0xffffff;
+        c.instance_index = traced.tlas().ptlas_instance(c.instance_index);
     default:
         if (CLUSTER_STRUCTURES)
         {
@@ -606,6 +607,7 @@ Candidate candidate<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
                 c.cluster_id = at.cluster_id;
                 c.primitive_index = at.triangle;
             }
+            c.instance_index = traced.tlas().ptlas_instance(c.instance_index);
         }
     }
     c.class_id = class_of(traced, c.custom_index, c.instance_index, c.cluster_id);
@@ -739,6 +741,8 @@ Hit committed<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
             h.primitive_index = d[2];
         }
         h.custom_index &= 0xffffff;
+        if (h.hit)
+            h.instance_index = traced.tlas().ptlas_instance(h.instance_index);
     default:
         if (CLUSTER_STRUCTURES)
         {
@@ -753,6 +757,8 @@ Hit committed<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
                 h.cluster_id = at.cluster_id;
                 h.primitive_index = at.triangle;
             }
+            if (h.hit)
+                h.instance_index = traced.tlas().ptlas_instance(h.instance_index);
         }
     }
     h.class_id = class_of(traced, h.custom_index, h.instance_index, h.cluster_id);

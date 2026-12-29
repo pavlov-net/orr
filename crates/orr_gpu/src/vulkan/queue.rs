@@ -1166,6 +1166,7 @@ impl Device {
     /// results. Call once a frame.
     pub fn collect_garbage(&self) {
         let _zone = crate::zone!("collect garbage");
+        self.clusters.age();
         self.shared.collect();
         for queue in QueueKind::ALL.iter().filter_map(|&k| self.queue(k)) {
             drop(queue.retire(queue.completed()));

@@ -278,6 +278,10 @@ public static const uint RUN_STATE_TOP = 1;      ///< the free stack's height
 public static const uint RUN_STATE_RELEASED = 2; ///< how many `SceneRoot.run_state_released` holds
 public static const uint RUN_STATE_STACK = 4;    ///< the free stack's first word
 
+/// Frames without a transform change after which a copy counts as at rest and returns to its cell's
+/// PTLAS partition.
+public static const uint MOVER_FRAMES = 30;
+
 /// `SceneRoot.blocks`: the instance slots in blocks of SLOT_BLOCK, of which the kernels over the slots
 /// walk those that are awake (`awake_slot`). A block sleeps while each of its slots is empty or holds a
 /// copy that stands aside for its page's aggregate, and nothing is left to do for it.
@@ -303,7 +307,7 @@ public uint* block_state(SceneRoot* s, uint b)
 public struct SlotStateGpu
 {
     uint8_t rt_lod;          ///< the mesh cut it was written or updated with, RT_CUT_BUILT for a BLAS built that frame
-    uint8_t stable_frames;   ///< frames since its transform last moved, saturating
+    uint8_t stable_frames;   ///< frames since its transform last moved, saturating; from MOVER_FRAMES on for one new to rays
     uint8_t chain_step;      ///< CHAIN_*
     uint8_t fade;            ///< frames into a chain fade, 1 to CHAIN_FADE_FRAMES - 1; 0: none
     uint last_visible_frame; ///< the last frame a view drew one of its clusters

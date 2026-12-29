@@ -246,7 +246,7 @@ fn instance_and_material_tables_read_back_as_written() {
     // Zeroed when handed out; then the PTLAS kernel marks each slot seen, and traces none of
     // the copies whose flags hide them from every ray.
     let untraced = SlotStateGpu {
-        stable_frames: 255,
+        stable_frames: 30,
         rt_flags: 8,
         ..bytemuck::Zeroable::zeroed()
     };

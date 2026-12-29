@@ -114,8 +114,8 @@ use orr_output::{
     ExposureTelemetry, GlarePass, GuideReads, HookInputsPass, HookPass, HookPoint, Hooks, Image,
     MotionBlurPass, OutputDebug, OutputKernels, OutputView, OverlayFront, Primaries,
     Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
-    ReconstructionMode, ReconstructionSupport, ResolvedDisplay, SceneCapturePass, Screenshot,
-    ScreenshotRequest, TonemapImages, TonemapPass, UI_PASS, UiPass, ViewOutput,
+    ReconstructionMode, ReconstructionSupport, RelightPass, ResolvedDisplay, SceneCapturePass,
+    Screenshot, ScreenshotRequest, TonemapImages, TonemapPass, UI_PASS, UiPass, ViewOutput,
 };
 use orr_pack::clip::Clip;
 use orr_pack::groom::GroomSection;
@@ -282,9 +282,10 @@ pub struct LitView<'a> {
     /// generation, ray reconstruction and lighting drop their history, and exposure and white
     /// balance start over: the frame is lit as [`output::Exposure::start`] gives and shown at the
     /// exposure and white point it meters. Under auto exposure ray reconstruction drops its history
-    /// again on the first frame lit with what the cut's frame metered, and, on this view as on any,
-    /// wherever the pre-exposure steps later
-    /// ([`OutputView::pre_exposure_steps`](output::OutputView::pre_exposure_steps)). Under manual
+    /// again on the first frame lit with what the cut's frame metered. On this view as on any, it also
+    /// does wherever the pre-exposure steps later
+    /// ([`OutputView::pre_exposure_steps`](output::OutputView::pre_exposure_steps)), and as soon as a
+    /// frame has completed in which much of the light shown came or went at once. Under manual
     /// exposure the view starts at its exposure. A view's first render, its first on another scene and its
     /// first after [`SceneWriter::reset_lighting_history`] are cuts without it. Set it where the
     /// camera teleports or cuts to another shot: history carries over however far a camera moves
@@ -491,7 +492,7 @@ struct ViewState {
 struct ViewReconstruction {
     feature: Box<dyn ReconstructionFeature>,
     request: Reconstruction,
-    /// No render has used it yet, so it has no history.
+    /// Its next render starts its history over, as its first does.
     fresh: bool,
 }
 
@@ -2023,6 +2024,7 @@ impl<'a> Frame<'a> {
             seed: lighting.seed,
             dof_background: None,
             frosted_glass: frosts(reads, features),
+            glow: reads.glow,
             overlay_front: shutter > 0.0 || depth_of_field.is_some(),
             scene_features: features,
             particle_lighting: hooks.transparency.is_some(),
@@ -2114,10 +2116,8 @@ impl<'a> Frame<'a> {
             kernels.record_frosted_glass(list, paths, &pass, guide);
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
-        let blurred = state.output.depth_of_field_color().filter(|_| dof_guides);
         let delta = self.scenes.time().delta;
         let completed = self.scenes.completed();
-        let stepped = state.output.pre_exposure_steps();
         let overlaps = self.scenes.output_overlaps_paths();
         let (list, arena) = self.scenes.output_list_and_arena(view.history)?;
         let (rr_output, rr_output_store) = match state.reconstruction.as_mut() {
@@ -2131,6 +2131,20 @@ impl<'a> Frame<'a> {
                     // this one may have raised it.
                     list.set_occupancy(0.5, 0.0);
                 }
+                r.fresh |= self.output.kernels.relight(
+                    list,
+                    &mut state.output,
+                    &RelightPass {
+                        source: paths.radiance_index(),
+                        motion: paths.motion_index(),
+                        extent: render,
+                        view: raster.view,
+                        frame: id,
+                        completed,
+                        cut: history_reset || r.fresh,
+                    },
+                );
+                let blurred = state.output.depth_of_field_color().filter(|_| dof_guides);
                 list.begin_pass("ray_reconstruction", false);
                 let recorded = r.feature.record(
                     list,
@@ -2153,12 +2167,13 @@ impl<'a> Frame<'a> {
                             .map(|(texture, _)| &**texture),
                         depth_of_field_guide: paths.depth_of_field_guide(),
                         output: target.texture(),
-                        reset: std::mem::take(&mut r.fresh) || history_reset || stepped,
+                        reset: r.fresh,
                         view: &desc,
                     },
                 );
                 list.end_pass();
                 recorded?;
+                r.fresh = false;
                 list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
                 if overlaps && lighting.traced_primary {
                     // Ahead of the next frame's paths, which would hold these short passes up on

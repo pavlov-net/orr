@@ -49,7 +49,8 @@ public struct GuideRoot
     GBufferGpu* gbuffer;
     // This frame's layer memory (`layer_tile_bits`); null for none.
     LayerGuide* layers;
-    WImage2D<float4> radiance;           // the view's, written only for a GUIDE_* debug view
+    // The view's, written only on pixels brighter than `glow_radiance` and for a GUIDE_* debug view.
+    RWImage2D<float4> radiance;
     WImage2D<float4> diffuse_albedo;     // RGBA16F
     WImage2D<float4> specular_albedo;    // RGBA16F
     WImage2D<float4> normal_roughness;   // RGBA16F
@@ -70,9 +71,11 @@ public struct GuideRoot
     float motion_roughness;              // specular motion below this roughness
     uint debug;                          // GUIDE_*
     uint dielectric_depth;               // layers a dielectric's refraction chain crosses
-    uint _pad0;
-    uint _pad1;
-    uint _pad2;
+    // `GlowRange`: the largest channel of the diffuse albedo, 0 to stop both albedos at 1 and leave
+    // the radiance; what divides both; and the largest channel of a glowing pixel's radiance.
+    float glow_albedo;
+    float glow_divisor;
+    float glow_radiance;
 }
 
 // A view's overlay front words, and the targets `guides/overlay_front` resolves them into.
@@ -85,6 +88,12 @@ public struct OverlayFrontRoot
     TextureIndex overlay;        // the premultiplied overlay; NONE without one
     uint width;
     uint height;
+}
+
+// `c`, scaled where its largest channel is over `limit` so that it lands there.
+float3 fit_channels(float3 c, float limit)
+{
+    return c * (limit / max(max_component(c), limit));
 }
 
 // The frosted-glass term: on each pixel whose dominant layer is rough transmission, the
@@ -687,8 +696,24 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
             }
         }
     }
-    r.diffuse_albedo.store(pixel, float4(saturate(g.diffuse), 1.0));
-    r.specular_albedo.store(pixel, float4(saturate(g.specular), 1.0));
+    float3 diffuse = saturate(g.diffuse);
+    float3 specular = saturate(g.specular);
+    if (r.glow_albedo > 0.0)
+    {
+        // A denoiser takes the albedos out of the light it averages. A flame many times brighter
+        // than an albedo of 1 stays that much brighter than its neighbors, and is averaged away.
+        diffuse = fit_channels(max(g.diffuse, 0.0), r.glow_albedo) / r.glow_divisor;
+        specular /= r.glow_divisor;
+        if (max_component(g.diffuse) > r.glow_radiance)
+        {
+            RWTexture2D<float4> radiance = r.radiance.get();
+            float4 texel = radiance[pixel];
+            if (max_component(texel.rgb) > r.glow_radiance)
+                radiance[pixel] = float4(fit_channels(texel.rgb, r.glow_radiance), texel.a);
+        }
+    }
+    r.diffuse_albedo.store(pixel, float4(diffuse, 1.0));
+    r.specular_albedo.store(pixel, float4(specular, 1.0));
     r.normal_roughness.store(pixel, float4(g.normal, g.roughness));
     r.specular_motion.store(pixel, specular_motion);
     r.depth.store(pixel, depth);

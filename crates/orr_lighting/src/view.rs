@@ -10,9 +10,9 @@ use orr_gpu::{
     TextureIndex, TextureMemory, TextureUsage,
 };
 use orr_scene::{
-    ArenaRequest, ArenaTexture, DEPTH_CHANGE, GBufferGpu, HitTableWriter, JobResult, LightTables,
-    Loading, MaterialId, RasterGpu, SceneFeatures, SceneRoot, Span, Urgency, ViewArena,
-    ViewConstants, ViewDesc, ViewStep,
+    ArenaRequest, ArenaTexture, DEPTH_CHANGE, GBufferGpu, GlowRange, HitTableWriter, JobResult,
+    LightTables, Loading, MaterialId, RasterGpu, SceneFeatures, SceneRoot, Span, Urgency,
+    ViewArena, ViewConstants, ViewDesc, ViewStep,
 };
 
 use crate::caustics::PhotonMap;
@@ -1252,6 +1252,9 @@ pub struct ViewPass {
     /// The view dispatch keeps what [`LightingKernels::record_frosted_glass`] reads: set while
     /// ray reconstruction reads a depth-of-field guide.
     pub frosted_glass: bool,
+    /// The range [`LightingKernels::record_guides`] fits the albedo guides and the radiance of
+    /// surfaces that glow into; [`None`] leaves the radiance and stops the albedos at 1.
+    pub glow: Option<GlowRange>,
     /// The view keeps a front layer for each pixel ([`LightingView::overlay_depth`]), which
     /// [`LightingKernels::record_overlay_front`] resolves: set while output's
     /// transparency-aware circle of confusion and velocity are on. `false` frees it.
@@ -1359,9 +1362,9 @@ impl SupportKernels {
     }
 }
 
-/// Slots a view keeps for the scene's photons at most: the photons of a frame at
-/// [`crate::CausticSettings`]'s default count. More photons than that run in slices of as many.
-const PHOTON_SLOTS: u32 = 1 << 18;
+/// Slots a view keeps for the scene's photons at most. More photons than that run in slices of as
+/// many, each by its extent in [`Caustics::launches`].
+pub(crate) const PHOTON_SLOTS: u32 = 1 << 18;
 
 const SUPPORT: &str = "lighting compute kernels";
 
@@ -3174,6 +3177,9 @@ impl LightingKernels {
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let caustics = scene.caustics();
         let grid = caustics.root(slot);
+        if view.history_reset() {
+            caustics.cut();
+        }
         // Until the photons' pipeline is ready the view's paths gather none.
         let Some(set) = self.paths.sets.ready(may, &PIPELINE) else {
             view.photon_map = None;
@@ -3242,8 +3248,6 @@ impl LightingKernels {
             ..*path
         };
         list.begin_pass("caustic photons", false);
-        // As many slots as the photons of a frame at its default count: more photons
-        // than that run in slices that each hold as many.
         let slots = photons.min(PHOTON_SLOTS);
         let launch = set.member(0).get().expect("the set's pipeline is ready");
         let parts = SlotParts {
@@ -3269,7 +3273,19 @@ impl LightingKernels {
         let memory = view.launched_photons.as_ref().expect("made above");
         let (pipeline, groups) = launch.hit_pipeline();
         let table = hits.table(list, pipeline, groups)?;
-        launch.record(list, &table, &photon_root, memory, photons);
+        if lighting.reference.is_some() {
+            launch.record(list, &table, &photon_root, memory, photons);
+        } else {
+            // Slots for fewer paths than asked for would not fit the extents the GPU chose.
+            assert_eq!(memory.slots(), slots);
+            let listed = ListedLaunches {
+                header: memory.header(),
+                slots,
+                extents: caustics.launches(),
+                launches: photons.div_ceil(PHOTON_SLOTS),
+            };
+            launch.record_indirect(list, &table, &photon_root, &listed);
+        }
         view.launched_ran.held.push(Arc::clone(&set));
         if lighting.stage_passes {
             list.end_pass();
@@ -3411,6 +3427,11 @@ impl LightingKernels {
         };
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let dof_guide = view.depth_of_field_guide_storage();
+        let glow = pass.glow.unwrap_or(GlowRange {
+            albedo: 0.0,
+            divisor: 1.0,
+            radiance: 0.0,
+        });
         let storage =
             |t: &Option<ArenaTexture>| t.as_ref().map_or(StorageImageIndex::NONE, |t| t.storage(0));
         let root = view.guide_roots.write(
@@ -3433,9 +3454,9 @@ impl LightingKernels {
                 motion_roughness: lighting.guides.specular_motion_roughness,
                 debug,
                 dielectric_depth: dielectric_depth(lighting),
-                _pad0: 0,
-                _pad1: 0,
-                _pad2: 0,
+                glow_albedo: glow.albedo,
+                glow_divisor: glow.divisor,
+                glow_radiance: glow.radiance,
             },
         );
         let [w, h] = view.extent;

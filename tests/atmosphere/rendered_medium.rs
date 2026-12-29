@@ -202,6 +202,10 @@ fn mirror_shows_the_medium_on_long_segments() {
             at: Vec3::new(0.0, 0.0, -0.75 * MIRROR_HALF),
         });
         let mut bed = bed(&atmosphere, copies);
+        // Nothing shades the reference's medium.
+        for i in 0..surfaces.len() {
+            bed.drop_shadow(i);
+        }
         let points = surfaces.map(|s| {
             let image = center(s) * Vec3::new(1.0, -1.0, 1.0);
             pixel_of(&bed.spec, image)
