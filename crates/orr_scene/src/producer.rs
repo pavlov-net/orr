@@ -1141,7 +1141,11 @@ pub(crate) fn build(
                 RtasOpDesc {
                     op: RtasOp::BuildClusterBlas,
                     mode: RtasMode::Implicit,
-                    flags: RtasFlags::FAST_TRACE,
+                    flags: if tessellated || desc.update == ProducerUpdate::EveryFrame {
+                        RtasFlags::FAST_TRACE | RtasFlags::TRANSIENT
+                    } else {
+                        RtasFlags::FAST_TRACE
+                    },
                     vertex_format: ClusterVertexFormat::F32x3,
                     limits: RtasLimits::Blas(BlasLimits {
                         max_args: 1,

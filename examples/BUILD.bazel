@@ -23,9 +23,14 @@ _SCREENSHOTS = [
     "cluster-rt.rs",
     "dielectrics.rs",
     "gpu-basics.rs",
+    "night-scenes.rs",
+    "night-scenes/people.rs",
+    "night-scenes/places.rs",
+    "night-scenes/props.rs",
     "ocean.rs",
     "physics.rs",
     "physics/clothes.rs",
+    "physics/smoke.rs",
     "physics/walker.rs",
     "producer-field.rs",
     "reconstruction.rs",
@@ -73,6 +78,11 @@ orr_test(
         lib = ":examples",
     )
     for name, root, srcs in [
+        (
+            "night-scenes",
+            "night-scenes.rs",
+            glob(["night-scenes/*.rs"]),
+        ),
         (
             "nvidia-forest",
             "nvidia-forest.rs",

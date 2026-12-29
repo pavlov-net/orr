@@ -158,8 +158,21 @@ static const uint WAVELENGTH_STREAM = 0xD3A2646C;
 // Vertices of an update path that add samples to the cache.
 static const uint UPDATE_VERTICES = 4;
 
-// Segments at least this long add the medium's in-scatter as well as its transmittance.
+// Segments at least this long, m, add the medium's in-scatter as well as its transmittance.
 public static const float INSCATTER_SEGMENT = 500.0;
+
+// Shorter ones in front of what the camera sees in a mirror or through glass add it where the medium
+// takes at least this share of the light, about what clear air takes over INSCATTER_SEGMENT. Where it
+// takes less, some of them add as much more of it, so that no edge shows (`inscatter_chance`).
+static const float INSCATTER_OPACITY = 0.01;
+
+// The chance that a segment under INSCATTER_SEGMENT that the camera sees along adds the medium's
+// in-scatter, which is weighed by 1 over it, by the segment's `transmittance`. Its floor bounds that
+// weight for a medium that emits more than it absorbs.
+public float inscatter_chance(float3 transmittance)
+{
+    return clamp((1.0 - luminance_rec2020(transmittance)) / INSCATTER_OPACITY, 1.0 / 16.0, 1.0);
+}
 
 // Next-event estimation on a metal smoother than this runs with probability roughness /
 // `NEE_METAL_ROUGHNESS`; BSDF rays carry the rest.
@@ -253,7 +266,10 @@ public struct PathRoot
     // A view's first lights (`FirstLight`), one per pixel at the G-buffer's extent, which its
     // paths' first vertices on the G-buffer take in place of their candidates; null for none.
     FirstLight* first_lights;
-    uint max_bounces;
+    // The bounces after which a path ends in the low 16 bits, and those after which one ends at a
+    // strand of hair or a surface that a ray off one meets, no fewer, in the high 16
+    // (`max_bounces`, `strand_bounces`).
+    uint bounces;
     uint roulette_depth;         // Russian roulette ends paths from this bounce on
     uint mode;                   // PATH_*
     uint frame;
@@ -851,6 +867,18 @@ interface IScatter
     bool specular_only();
 }
 
+// The bounces after which a path ends, and those after which one ends at a strand of hair or a
+// surface that a ray off one meets.
+public uint max_bounces(PathRoot r)
+{
+    return r.bounces & 0xFFFF;
+}
+
+public uint strand_bounces(PathRoot r)
+{
+    return r.bounces >> 16;
+}
+
 // Light candidates a path's first vertex draws, and each later vertex.
 public uint primary_candidates(PathRoot r)
 {
@@ -1290,10 +1318,17 @@ public struct CacheUpdate
     private uint carry[UPDATE_VERTICES];    // the cell's `CacheCell.carry`, for the cells above it
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
+    // What the sample of the vertex that feeds a cell of `cache_deep_normal` weighs there, in parts of
+    // CACHE_SAMPLE_PARTS, 0 until one does. View paths weigh the cell's light by their throughput
+    // times the strand's albedo, so its mean does too. That is about the albedo squared where a path
+    // came straight off a strand like it, which this divides by, so that cells in dark hair settle
+    // after as many samples as others.
+    private uint deep_parts;
 
     __init()
     {
         count = 0;
+        deep_parts = 0;
         for (uint i = 0; i < UPDATE_VERTICES; i++)
         {
             keys[i] = 0;
@@ -1314,6 +1349,18 @@ public struct CacheUpdate
         fed = uint3(0);
         if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
             return false;
+        // View paths end at the first strand they meet off another, so only that one feeds deep cells.
+        if (cache_deep(normal))
+        {
+            if (deep_parts != 0)
+                normal = float3(0.0);
+            else
+            {
+                float own = max_component(unpack_rgb9e5(albedo));
+                float share = min(max_component(weight) / max(own * own, 1e-6), 16.0);
+                deep_parts = uint(ceil(share * float(CACHE_SAMPLE_PARTS)));
+            }
+        }
         CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
         fed = uint3(cell.key, cell.carry);
         keys[count] = cell.key;
@@ -1332,7 +1379,7 @@ public struct CacheUpdate
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
-            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]), i == 0);
+            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]), i == 0, cache_deep_key(keys[i]) ? deep_parts : CACHE_SAMPLE_PARTS);
         }
     }
 }

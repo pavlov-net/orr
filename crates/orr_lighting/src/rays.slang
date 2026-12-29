@@ -75,7 +75,7 @@ public struct RayJob
 
 // `ShadowResult.status`.
 static const uint SHADOW_THIN = 0;    // the thin tracer's: the candidates' product along a ray that crosses no interior surface
-static const uint SHADOW_FLAGGED = 1; // left to the full handling
+public static const uint SHADOW_FLAGGED = 1; // left to the full handling
 public static const uint SHADOW_FULL = 2;    // the full handling's, with `ShadowFull` at the job's index
 public static const uint SHADOW_WALKS = 3;   // left by the full handling to the client's walk (JOB_WALKS), which writes it
 
@@ -268,7 +268,7 @@ struct ThinShadow<S : ISurfaces> : ICandidate
 // where the ray is blocked; a flagged one holds nothing. A ray past SHADOW_CANDIDATES non-opaque
 // candidates in one of its traces adds 1 to `overflows` where its result is thin, and the full
 // handling counts it otherwise.
-ShadowResult trace_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, RayJob job, uint* overflows)
+public ShadowResult trace_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, RayJob job, uint* overflows)
 {
     uint mode = job_mode(job);
     HitContext context = job_context(job);
