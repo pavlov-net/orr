@@ -23,13 +23,18 @@ use crate::{
     UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleQuality,
 };
 
-/// What the denoiser multiplies the radiance by; both albedo guides are divided by it. At 1 it
-/// averages candle flames and other small bright things into what is around them.
-const PRE_EXPOSURE: f32 = 4.0;
+/// What the denoiser divides the radiance by. It averages in a scale that flattens bright light, so
+/// at 1 candle flames and other small bright things lose most of theirs. The higher this is, the
+/// longer old light lingers when lamps dim.
+const PRE_EXPOSURE: f32 = 2.0;
 
-/// The largest channel of radiance times [`PRE_EXPOSURE`] the denoiser holds. Past it each channel
-/// stops by itself, which turns an orange flame yellow and then white.
-const MAX_RADIANCE: f32 = 2048.0;
+/// What both albedo guides are divided by. This too brings back light, and old light lingers no
+/// longer for it.
+const ALBEDO_DIVISOR: f32 = 4.0;
+
+/// The largest channel of a glowing pixel's radiance. Brighter ones lose their hue in the denoiser:
+/// an orange torch gets a yellow-green halo.
+const MAX_RADIANCE: f32 = 256.0;
 
 /// The largest channel of a glowing surface's albedo guide. A higher one gives light bulbs wide
 /// halos.
@@ -96,8 +101,8 @@ impl ReconstructionBackend for MetalFx {
             specular_hit_distance: true,
             glow: Some(GlowRange {
                 albedo: MAX_ALBEDO,
-                divisor: PRE_EXPOSURE,
-                radiance: MAX_RADIANCE / PRE_EXPOSURE,
+                divisor: ALBEDO_DIVISOR,
+                radiance: MAX_RADIANCE,
             }),
             ..GuideReads::default()
         }

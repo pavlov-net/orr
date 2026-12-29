@@ -24,8 +24,8 @@ pub struct DenoisedInputs<'a> {
     /// $1 \times 1$, R16F: what brings [`Self::color`] to the brightness it is shown at. The output is
     /// in the units of `color`, whatever this is.
     pub exposure: &'a Texture,
-    /// What the effect multiplies [`Self::color`] by while it denoises. The output has it taken
-    /// out again.
+    /// What the effect divides [`Self::color`] by before it denoises. The output is in the units
+    /// of `color` all the same.
     pub pre_exposure: f32,
     /// Reverse-Z device depth.
     pub depth: &'a Texture,

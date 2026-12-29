@@ -114,7 +114,7 @@ pub struct GlowRange {
     /// The largest channel of the diffuse albedo guide before [`Self::divisor`] divides it. A
     /// brighter color keeps its hue.
     pub albedo: f32,
-    /// Both albedo guides are divided by this, so that a glowing surface's fits.
+    /// Both albedo guides are divided by this.
     pub divisor: f32,
     /// The largest channel of the pre-exposed radiance of a pixel whose guide shows a surface that
     /// glows brighter than this. A brighter color keeps its hue.
