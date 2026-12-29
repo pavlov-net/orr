@@ -206,6 +206,17 @@ public struct Tlas
         return t;
     }
 
+    /// The PTLAS instance that instance `built` of the structure standing in for a PTLAS is, whose
+    /// header holds the address of their numbers at byte 56: 0 where they are the same, as for a TLAS.
+    [ForceInline]
+    uint ptlas_instance(uint built)
+    {
+        if (CLUSTER_STRUCTURES)
+            return built;
+        uint* numbers = *(uint**)(address + 56);
+        return numbers != nullptr ? numbers[built] : built;
+    }
+
     /// The Metal resource ID of the structure. A classic BLAS's address is its resource ID tagged
     /// in bit 63; a TLAS's, a cluster BLAS's or a PTLAS's is memory whose header holds the ID at
     /// byte 8, and a TLAS's header the address of its Metal instance descriptors at byte 40.

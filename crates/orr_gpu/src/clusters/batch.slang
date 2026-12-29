@@ -26,6 +26,14 @@ public uint item_of(uint3 group, uint thread)
     return record_of(group) * ITEMS + thread;
 }
 
+// The groups of a dispatch of one thread per item of `items`.
+public uint[3] grid(uint items)
+{
+    uint groups = (items + ITEMS - 1) / ITEMS;
+    uint[3] g = { min(groups, GROUP_ROW), (groups + GROUP_ROW - 1) / GROUP_ROW, 1 };
+    return g;
+}
+
 public struct Batch
 {
     uint3 groups;        // the arguments of its dispatch

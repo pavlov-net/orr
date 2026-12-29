@@ -34,13 +34,33 @@ public float3x4 get_transform(uint* r)
     return m;
 }
 
+// Words of a PtlasWrite.
+public static const uint WRITE_WORDS = PTLAS_WRITE_STRIDE / 4;
+
+// The instance that write `r` makes in a partition with translation `translation`.
+public Instance placed(uint* r, float3 translation)
+{
+    Instance v;
+    v.transform = get_transform(r);
+    for (uint row = 0; row < 3; row++)
+        v.transform[row][3] += translation[row];
+    v.custom = r[18] & 0xffffff;
+    v.mask = r[19] & 0xff;
+    v.record = r[20] & 0xffffff;
+    v.flags = r[21] & 0xf;
+    v.blas = get64(r, 24);
+    return v;
+}
+
 // Writes the header at `header` of the TLAS of structure `structure` over the instances at
-// `instances`, whose table is at `table`.
-public void put_tlas_header(uint* header, uint64_t structure, uint64_t instances, uint64_t* table)
+// `instances`, whose table is at `table` and whose numbers, where they are not their places, at
+// `numbers`.
+public void put_tlas_header(uint* header, uint64_t structure, uint64_t instances, uint64_t* table, uint* numbers = nullptr)
 {
     put64(header, 2, structure);
     put64(header, 10, instances);
     put64(header, 12, (uint64_t)table);
+    put64(header, 14, (uint64_t)numbers);
 }
 
 // Writes `v` as instance `i` of `instances` and, off Metal, of `table`, where
