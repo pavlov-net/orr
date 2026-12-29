@@ -276,12 +276,14 @@ ShadowWalk no_shadow_walk()
 }
 
 // Traces a visibility ray to its first hit and marks a miss in the payload, as the shadow miss
-// shader would, without running a stage.
-void trace_visibility(PathRoot r, uint mask, RayDesc ray, inout Payload p)
+// shader would, without running a stage. Returns the PTLAS instance it hit, or
+// 0xffffffff, which is no copy's.
+uint trace_visibility(PathRoot r, uint mask, RayDesc ray, inout Payload p)
 {
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
     if (h.miss())
         p.words.w |= SHADOW_MISSED;
+    return h.hit() ? h.instance_index() : 0xffffffff;
 }
 
 // A caster may be visible only to shadow rays. They report in the same squares as the path's hits.
@@ -2950,6 +2952,30 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
     r.dof_background.store(pixel, float4(quantize_half(texel.rgb, 0.5), texel.a));
 }
 
+// Counts a photon's hit on PTLAS instance `instance` where that may be in the light's way otherwise than
+// when photons last ran, while every light and caster rests: a copy that is new, has moved, or is
+// posed or skinned, and a producer without casters, whose surfaces no print holds, that was built or
+// moved.
+void watch_mover(PathRoot r, uint instance)
+{
+    if (maps_photons(r.caustics))
+        return;
+    SceneRoot* s = r.scene;
+    bool moves = false;
+    uint copy, entry;
+    if (hit_copy(s, instance, copy))
+    {
+        uint slot = copy_slot(copy);
+        moves = uint(s.slot_state[slot].stable_frames) <= MOVER_FRAMES + CAUSTIC_PAUSE_MOST || copy_posed(s, copy, false)
+            || (s.instances[slot].flags & INSTANCE_SKINNED) != 0;
+    }
+    else if (hit_producer(s, instance, entry))
+        moves = s.producer_state[entry].stable_frames <= CAUSTIC_PAUSE_MOST
+            && r.caustics.source.entries[s.producers[entry].emissive].count == 0;
+    if (moves)
+        count_moved(r.caustics);
+}
+
 // Traces the ray of `slot`'s photon toward its light from its hot words `at`, where its start left
 // it in the shadow job's words: it ends at every surface it commits and at every dielectric
 // (SHADOW_PHOTON). What its candidates and the medium proxies with a volume it passed let through
@@ -2968,7 +2994,7 @@ bool photon_light_reaches(PathRoot r, PathWords at)
     if (!may(MAY_PROXIES) && mask == MASK_MEDIUM)
         p.words.w |= SHADOW_MISSED;
     else
-        trace_visibility(r, mask, ray, p);
+        watch_mover(r, trace_visibility(r, mask, ray, p));
     if ((p.words.w & SHADOW_MISSED) == 0)
         return false;
     float3 passed = asfloat(p.words.xyz);
@@ -3174,6 +3200,8 @@ public void photon_paths(PathRoot r)
             h = traced_nothing();
             p.words = uint4(0);
         }
+        if (live)
+            watch_mover(r, h.instance_index());
         invoke_path<true>(h, INVOKE_VERTEX, p);
         if (live)
         {
@@ -3235,6 +3263,8 @@ public void photon_paths(PathRoot r)
             h = traced_nothing();
             p.words = uint4(0);
         }
+        if (live)
+            watch_mover(r, h.instance_index());
         invoke_path<true>(h, INVOKE_VERTEX, p);
         if (!live)
             continue;

@@ -1362,9 +1362,9 @@ impl SupportKernels {
     }
 }
 
-/// Slots a view keeps for the scene's photons at most: the photons of a frame at
-/// [`crate::CausticSettings`]'s default count. More photons than that run in slices of as many.
-const PHOTON_SLOTS: u32 = 1 << 18;
+/// Slots a view keeps for the scene's photons at most. More photons than that run in slices of as
+/// many, each by its extent in [`Caustics::launches`].
+pub(crate) const PHOTON_SLOTS: u32 = 1 << 18;
 
 const SUPPORT: &str = "lighting compute kernels";
 
@@ -3178,6 +3178,9 @@ impl LightingKernels {
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let caustics = scene.caustics();
         let grid = caustics.root(slot);
+        if view.history_reset() {
+            caustics.cut();
+        }
         // Until the photons' pipeline is ready the view's paths gather none.
         let Some(set) = self.paths.sets.ready(may, &PIPELINE) else {
             view.photon_map = None;
@@ -3226,9 +3229,6 @@ impl LightingKernels {
                     view.launched_photons = None;
                     return Ok(grid);
                 }
-                if !caustics.launches(slot) {
-                    return Ok(grid);
-                }
                 (grid, caustics.photons())
             }
         };
@@ -3249,8 +3249,6 @@ impl LightingKernels {
             ..*path
         };
         list.begin_pass("caustic photons", false);
-        // As many slots as the photons of a frame at its default count: more photons
-        // than that run in slices that each hold as many.
         let slots = photons.min(PHOTON_SLOTS);
         let launch = set.member(0).get().expect("the set's pipeline is ready");
         let parts = SlotParts {
@@ -3276,7 +3274,19 @@ impl LightingKernels {
         let memory = view.launched_photons.as_ref().expect("made above");
         let (pipeline, groups) = launch.hit_pipeline();
         let table = hits.table(list, pipeline, groups)?;
-        launch.record(list, &table, &photon_root, memory, photons);
+        if lighting.reference.is_some() {
+            launch.record(list, &table, &photon_root, memory, photons);
+        } else {
+            // Slots for fewer paths than asked for would not fit the extents the GPU chose.
+            assert_eq!(memory.slots(), slots);
+            let listed = ListedLaunches {
+                header: memory.header(),
+                slots,
+                extents: caustics.launches(),
+                launches: photons.div_ceil(PHOTON_SLOTS),
+            };
+            launch.record_indirect(list, &table, &photon_root, &listed);
+        }
         view.launched_ran.held.push(Arc::clone(&set));
         if lighting.stage_passes {
             list.end_pass();

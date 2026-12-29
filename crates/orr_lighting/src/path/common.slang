@@ -227,10 +227,12 @@ public uint path_stream(PathRoot r)
     return r.seed ^ (from_background(r) ? DOF_STREAM : from_update(r) ? UPDATE_STREAM : from_photon(r) ? PHOTON_STREAM : 0u);
 }
 
-// The sampler a path of `pixel` of the root's source starts with.
+// The sampler a path of `pixel` of the root's source starts with. The grid's photons number their
+// samples by the frames they run in, so the frames between leave no gaps in their sequences.
 public Sampler path_sampler(PathRoot r, uint2 pixel)
 {
-    return Sampler(pixel, r.frame, path_stream(r));
+    bool shots = from_photon(r) && !maps_photons(r.caustics);
+    return Sampler(pixel, shots ? r.caustics.source.shots : r.frame, path_stream(r));
 }
 
 // Whether `pixel` lies on a tile the view's layer guides traced.
