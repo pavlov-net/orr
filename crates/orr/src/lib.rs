@@ -810,13 +810,6 @@ fn see_view(
     })
 }
 
-/// Whether a view keeps what the frosted-glass term reads: ray reconstruction reads the guide
-/// the term goes into, and the scene may hold a layer, the one thing a pixel's rough transmission
-/// can lie on. Without a layer no pixel has the term, whatever the output asks for.
-fn frosts(reads: GuideReads, features: orr_scene::SceneFeatures) -> bool {
-    reads.depth_of_field_guide && features.contains(orr_scene::SceneFeatures::LAYERS)
-}
-
 const RECONSTRUCTED: &str = "reconstructed radiance";
 
 /// An image of the view at `format` and `extent`, from `first` to the end of the frame, with
@@ -1662,7 +1655,7 @@ impl<'a> Frame<'a> {
         let reads = guide_reads(&self.output.reconstruction, reconstructed);
         Ok(PathNeeds {
             features,
-            frosted_glass: frosts(reads, features),
+            frosted_glass: reads.depth_of_field_guide,
             dof_background: false,
             particle_lighting,
         })
@@ -2092,7 +2085,7 @@ impl<'a> Frame<'a> {
             sample_index: state.samples,
             seed: lighting.seed,
             dof_background: None,
-            frosted_glass: frosts(reads, features),
+            frosted_glass: reads.depth_of_field_guide,
             glow: reads.glow,
             overlay_front: shutter > 0.0 || depth_of_field.is_some(),
             scene_features: features,

@@ -121,7 +121,6 @@ const STATED: &[(&str, Follows)] = &[
     ("launched update", Fixed),
     ("launched update paths", Extent),
     ("launched update path records", Extent),
-    ("layer guides", Extent),
     ("light feedback", Extent),
     ("local light samplers", Extent),
     ("overlay front words", Extent),

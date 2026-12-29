@@ -2724,7 +2724,7 @@ void add_replay(PathRoot r, uint2 pixel, float3 light, bool second, bool blurred
     if (!second)
         add_radiance(r, pixel, light);
     if (frost_pass(r) && blurred)
-        r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].background += guide_luminance(light);
+        layer_backgrounds(r.layers, r.gbuffer.extent)[pixel.y * r.gbuffer.extent.x + pixel.x] += guide_luminance(light);
 }
 
 // A pixel and its companions enter the same inlined path loop. Only the pixel starts at the
@@ -2860,7 +2860,7 @@ public void view_paths<M : IMedium>(PathRoot r)
         {
             if (two)
             {
-                r.layers[index].background = guide_luminance(pre_exposure * radiance);
+                layer_backgrounds(r.layers, r.gbuffer.extent)[index] = guide_luminance(pre_exposure * radiance);
                 kept.background = guide_luminance(walked);
             }
             break;
@@ -2910,7 +2910,7 @@ public void view_paths<M : IMedium>(PathRoot r)
         if ((r.light_flags & LIGHT_FEEDBACK_COUNT) != 0 && lights.feedback != NO_LIGHT)
             count_feedback(r.set, lights.feedback);
         if (frost_pass(r) && !two)
-            r.layers[index].background = guide_luminance(pre_exposure * radiance);
+            layer_backgrounds(r.layers, r.gbuffer.extent)[index] = guide_luminance(pre_exposure * radiance);
     }
     if (full && walks_for_block(r))
         store_block_light(r, pixel, kept);
@@ -3091,7 +3091,7 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
     if (live)
     {
         RayJob job = f.trace.jobs[i];
-        Interior around = may(MAY_INTERIORS) ? Interior(f.around[job.user]) : Interior();
+        Interior around = froxel_around(f.around, job.user);
         bool point = froxel_job_point(job);
         // A winner's ray stops short of the point drawn on its light by a part in 10^4.
         float3 target = point ? job.origin + job.direction * (job.t_max / (1.0 - 1e-4)) : job.direction;
@@ -3153,7 +3153,7 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
         RayJob job = f.trace.jobs[i];
         if (!froxel_job_point(job))
         {
-            uint inner = may(MAY_INTERIORS) ? f.around[job.user].innermost() : MATERIAL_NONE;
+            uint inner = froxel_around(f.around, job.user).innermost();
             float3 sigma = interior_medium(r.scene, inner).sigma_t;
             full.depth = select(sigma > 0.0, sigma * asfloat(load_coherent(words + WALK_POINT).w), float3(0.0));
         }

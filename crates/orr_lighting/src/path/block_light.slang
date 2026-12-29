@@ -42,7 +42,7 @@ void main(uint3 id : SV_DispatchThreadID)
             if (any(left != 0.0))
                 add_radiance(r, pixel, left);
             if (frosts)
-                r.layers[y * r.gbuffer.extent.x + x].background += kept.background;
+                layer_backgrounds(r.layers, r.gbuffer.extent)[y * r.gbuffer.extent.x + x] += kept.background;
         }
     }
 }

@@ -288,7 +288,8 @@ public struct PathRoot
     // (`fed_word`), 0 without x1.
     WImage2D<uint2> feedback;
     uint local_columns;
-    // The view's layer memory (`layer_tile_bits`), its froxels this frame (null for none), the
+    // The view's layer memory (`layer_tile_bits`; null in a frame without layer guides, whose
+    // pixels meet no layer and start in no interior), its froxels this frame (null for none), the
     // layer vertices a path may have, the dielectric whose interior holds the eye (MATERIAL_NONE
     // for none) and DIELECTRIC_* flags.
     LayerGuide* layers;
@@ -381,11 +382,6 @@ public struct LayerGuide
     float medium_end;
     // The interiors at the pixel's near-plane point.
     EyeInterior near_interior;
-    // Written by the view dispatch with DIELECTRIC_FROST, on every pixel whether its tile was
-    // traced or not: `guide_luminance` of what the frosted-glass term blurs, the pixel's radiance
-    // or, where it has a blur in a tile the term reads (TILE_BLURRED), that of the path from its
-    // G-buffer surface.
-    float background;
     // With DIELECTRIC_FROST on a pixel whose dominant layer is rough transmission: half
     // floats of the blur its lobes give the background, as a radius in pixels (low), and of
     // the transmission's `guide_luminance` (high); 0 elsewhere.
@@ -401,7 +397,8 @@ public static const uint TILE_BLURRED = 1 << 1;
 
 // A view's layer memory at G-buffer extent `extent`, from `LayerGuide*`: a guide per pixel in
 // rows of extent.x; then per LAYER_TILE tile, in rows, a word of TILE_* bits; then the indices of
-// the traced ones; then their count and the workgroups of the layer guides' dispatch over them.
+// the traced ones; then their count and the workgroups of the layer guides' dispatch over them;
+// then, where the view runs with DIELECTRIC_FROST, a background per pixel (`layer_backgrounds`).
 public uint* layer_tile_bits(LayerGuide* layers, uint2 extent)
 {
     return (uint*)(layers + extent.x * extent.y);
@@ -415,6 +412,15 @@ public uint* layer_tile_list(LayerGuide* layers, uint2 extent)
 public uint* layer_tile_args(LayerGuide* layers, uint2 extent)
 {
     return layer_tile_list(layers, extent) + layer_tile_count(extent);
+}
+
+// Written by the view dispatch with DIELECTRIC_FROST, on every pixel whether its tile was traced
+// or not: `guide_luminance` of what the frosted-glass term blurs, the pixel's radiance or, where it
+// has a blur in a tile the term reads (TILE_BLURRED), that of the path from its G-buffer surface. In
+// rows of extent.x, apart from the guides, so that the term's reads share cache lines.
+public float* layer_backgrounds(LayerGuide* layers, uint2 extent)
+{
+    return (float*)(layer_tile_args(layers, extent) + 4);
 }
 
 // The pixel of invocation `lane` (row-major in its tile) of listed tile `entry`.

@@ -748,9 +748,11 @@ pub struct LightingView {
     local_tiles: [u32; 2],
     _slots: ImageSlots,
     /// The layer memory: each pixel's first layer for the guide
-    /// resolve, the traced tiles and their arguments (`layer_tile_bits` in `path.slang`); the
-    /// frame that last wrote it, and whether it kept the frosted-glass term's inputs.
-    layers: Allocation<LayerGuide>,
+    /// resolve, the traced tiles and their arguments (`layer_tile_bits` in `path.slang`), from the
+    /// first frame that runs the layer guides on, and the frosted-glass term's backgrounds from the
+    /// first that takes that term; the frame that last wrote it, and whether it kept the term's
+    /// inputs.
+    layers: Option<Allocation<LayerGuide>>,
     layers_frame: Option<u64>,
     layers_frost: bool,
     layer_tile_roots: Ring<LayerTilesRoot>,
@@ -920,7 +922,6 @@ impl LightingView {
             u64::from(local_tiles[0]) * u64::from(local_tiles[1]),
             "local light samplers",
         )?;
-        let layers = device_local(device, LayerMemory::new(extent).guides, "layer guides")?;
         Ok(Self {
             device: device.clone(),
             extent,
@@ -932,7 +933,7 @@ impl LightingView {
             local,
             local_tiles,
             _slots: slots,
-            layers,
+            layers: None,
             layers_frame: None,
             layers_frost: false,
             layer_tile_roots: Ring::new(device, "layer tile roots")?,
@@ -1159,13 +1160,25 @@ impl LightingView {
 }
 
 impl LightingView {
-    /// The layer guides of `frame`; null when its paths did not run.
+    /// The layer guides of `frame`; null when it ran none.
     pub(crate) fn layer_guides(&self, frame: u64) -> GpuPtr<LayerGuide> {
-        if self.layers_frame == Some(frame) {
-            self.layers.gpu()
-        } else {
-            GpuPtr::NULL
-        }
+        self.layers
+            .as_ref()
+            .filter(|_| self.layers_frame == Some(frame))
+            .map_or(GpuPtr::NULL, Allocation::gpu)
+    }
+
+    /// The layer memory for a frame that runs the layer guides, with the frosted-glass term's
+    /// backgrounds where `frosts`. A frame writes what it reads of it, so memory made again for
+    /// the backgrounds starts empty.
+    fn layer_memory(&mut self, frosts: bool) -> Result<GpuPtr<LayerGuide>, Error> {
+        let guides = LayerMemory::new(self.extent, frosts).guides;
+        let held = self.layers.take().filter(|l| l.len() >= guides);
+        let layers = match held {
+            Some(layers) => layers,
+            None => device_local(&self.device, guides, "layer guides")?,
+        };
+        Ok(self.layers.insert(layers).gpu())
     }
 
     /// The background layer's storage view when the background dispatch of `frame` wrote it.
@@ -1218,12 +1231,14 @@ struct LayerMemory {
 }
 
 impl LayerMemory {
-    fn new([w, h]: [u32; 2]) -> Self {
+    fn new([w, h]: [u32; 2], frosts: bool) -> Self {
+        let pixels = u64::from(w) * u64::from(h);
         let tiles = u64::from(w.div_ceil(LAYER_TILE)) * u64::from(h.div_ceil(LAYER_TILE));
         let guide = size_of::<LayerGuide>() as u64;
-        let args = guide * u64::from(w) * u64::from(h) + 8 * tiles;
+        let args = guide * pixels + 8 * tiles;
+        let backgrounds = if frosts { 4 * pixels } else { 0 };
         Self {
-            guides: (args + 4 * 4).div_ceil(guide),
+            guides: (args + 4 * 4 + backgrounds).div_ceil(guide),
             args,
         }
     }
@@ -1234,7 +1249,6 @@ const LAYER_TILE: u32 = 8;
 
 /// `LayerTilesRoot.flags` (`dielectric.slang`).
 const LAYER_TILES_EVERYWHERE: u32 = 1 << 0;
-const LAYER_TILES_NONE: u32 = 1 << 1;
 
 /// What the view's paths and the guide resolve read for one view and frame.
 #[derive(Clone, Copy, Debug)]
@@ -1260,8 +1274,9 @@ pub struct ViewPass {
     /// A dispatch beside the view's traces its background layer
     /// ([`LightingView::dof_background_index`]); [`None`] frees it.
     pub dof_background: Option<DofBackgroundPass>,
-    /// The view dispatch keeps what [`LightingKernels::record_frosted_glass`] reads: set while
-    /// ray reconstruction reads a depth-of-field guide.
+    /// Ray reconstruction reads a depth-of-field guide, which
+    /// [`LightingKernels::record_frosted_glass`] adds to: the view dispatch keeps what it reads
+    /// where the scene may hold a layer, the one thing rough transmission can lie on.
     pub frosted_glass: bool,
     /// The range [`LightingKernels::record_guides`] fits the albedo guides and the radiance of
     /// surfaces that glow into; [`None`] leaves the radiance and stops the albedos at 1.
@@ -1553,6 +1568,12 @@ impl PathMay {
     };
 }
 
+/// Whether a frame with [`ViewPass::frosted_glass`] as `frosted_glass` takes the frosted-glass term
+/// in a scene that may hold `features`.
+fn frosts(frosted_glass: bool, features: SceneFeatures) -> bool {
+    frosted_glass && features.contains(SceneFeatures::LAYERS)
+}
+
 fn bit(on: bool, bit: u128) -> u128 {
     if on { bit } else { 0 }
 }
@@ -1835,7 +1856,7 @@ fn support_may(
         | bit(froxels, MAY_FROXELS)
         | bit(path_debug(lighting.debug_view), MAY_DEBUG)
         | bit(reference, MAY_REFERENCE)
-        | bit(frosted_glass, MAY_FROST)
+        | bit(frosts(frosted_glass, features), MAY_FROST)
         | bit(local_share(lighting) > 0.0, MAY_LOCAL)
         | bit(!reference, MAY_CACHE)
 }
@@ -1923,7 +1944,7 @@ fn predict(
         | state
         | bit(layer, MAY_DEBUG)
         | bit(reference, MAY_REFERENCE)
-        | bit(needs.frosted_glass, MAY_FROST)
+        | bit(frosts(needs.frosted_glass, features), MAY_FROST)
         | bit(local_share(lighting) > 0.0, MAY_LOCAL)
         | bit(!reference, MAY_CACHE);
     // Sparse paths' update paths add the premultiplied light their view's read. The scene pass
@@ -2718,6 +2739,12 @@ impl LightingKernels {
                 view.extent,
                 TextureIndex::NONE,
             );
+            // The layer guides and the paths write the words.
+            list.barrier(
+                Stages::COMPUTE,
+                Stages::COMPUTE | Stages::RAY,
+                Hazards::empty(),
+            );
         }
         let (dof_background, dof_mask, dof_focus, dof_aperture) =
             match (pass.dof_background, view.dof.as_mut()) {
@@ -2778,9 +2805,15 @@ impl LightingKernels {
         if lighting.dispersion {
             flags |= DIELECTRIC_DISPERSION;
         }
-        if pass.frosted_glass {
+        let frosts = frosts(pass.frosted_glass, pass.scene_features);
+        if frosts {
             flags |= DIELECTRIC_FROST;
         }
+        let layers = if self.masked_frame(pass, lighting).runs.layer_guides {
+            view.layer_memory(frosts)?
+        } else {
+            GpuPtr::NULL
+        };
         let path_root = PathRoot {
             scene: pass.scene,
             view: pass.view,
@@ -2823,7 +2856,7 @@ impl LightingKernels {
                 } else {
                     0
                 },
-            layers: view.layers.gpu(),
+            layers,
             froxels,
             dielectric_depth: dielectric_depth(lighting),
             camera_medium: lighting.camera_medium.map_or(NO_MATERIAL, |m| m.0),
@@ -3322,7 +3355,8 @@ impl LightingKernels {
     }
 
     /// Records the tiles of `pass` that hold layers and the layer guides over them, before any
-    /// path of the frame reads them.
+    /// path of the frame reads them, where the frame runs them: elsewhere the scene holds no layer
+    /// and the view lists no tile itself, and `path` holds no layer memory.
     fn record_layers(
         &self,
         list: &mut CommandList<'_>,
@@ -3331,28 +3365,25 @@ impl LightingKernels {
         lighting: &ViewLighting,
         path: &PathRoot,
     ) -> Result<(), Error> {
+        let masked = self.masked_frame(pass, lighting);
+        if !masked.runs.layer_guides {
+            return Ok(());
+        }
         // The layer guides run none of the view's sparse paths.
         let path = &PathRoot {
             cache_flags: path.cache_flags & !CACHE_SPARSE,
             ..*path
         };
-        let masked = self.masked_frame(pass, lighting);
         let may = masked.may;
         let asks = scene_may(pass.scene_features) | root_may(path);
         assert!(
             asks & !may == 0,
             "the layer guides' root asks for {asks:#x}, beyond the {may:#x} their pipeline holds"
         );
-        // No tile is listed where the scene holds no layer and the view lists none itself.
-        let guides = if masked.runs.layer_guides {
-            Some(masked.take(Masked::LayerGuides)?)
-        } else {
-            None
-        };
+        let set = masked.take(Masked::LayerGuides)?;
+        let guides = set.get(Masked::LayerGuides).expect("taken above");
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
-        let tile_flags = if guides.is_none() {
-            LAYER_TILES_NONE
-        } else if lighting.camera_medium.is_some() || lighting.reference.is_some() {
+        let tile_flags = if lighting.camera_medium.is_some() || lighting.reference.is_some() {
             LAYER_TILES_EVERYWHERE
         } else {
             0
@@ -3361,7 +3392,7 @@ impl LightingKernels {
             slot,
             LayerTilesRoot {
                 gbuffer: pass.gbuffer,
-                layers: view.layers.gpu(),
+                layers: path.layers,
                 flags: tile_flags,
                 _pad0: 0,
                 _pad1: 0,
@@ -3369,12 +3400,11 @@ impl LightingKernels {
             },
         );
         view.layers_frame = Some(pass.frame);
-        view.layers_frost = pass.frosted_glass;
-        let args = view
+        view.layers_frost = path.dielectric_flags & DIELECTRIC_FROST != 0;
+        let args = path
             .layers
-            .gpu()
             .cast::<u8>()
-            .offset(LayerMemory::new(view.extent).args);
+            .offset(LayerMemory::new(view.extent, view.layers_frost).args);
         list.begin_pass("layer guides", false);
         list.barrier(
             Stages::COMPUTE | Stages::RAY,
@@ -3390,17 +3420,14 @@ impl LightingKernels {
             tiles_root,
             [tx.div_ceil(gx), ty.div_ceil(gy), 1],
         );
-        if let Some(set) = &guides {
-            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch(&self.support.layer_args, tiles_root, [1, 1, 1]);
-            list.barrier(
-                Stages::COMPUTE,
-                Stages::COMPUTE | Stages::RAY,
-                Hazards::DRAW_ARGUMENTS,
-            );
-            let guides = set.get(Masked::LayerGuides).expect("taken above");
-            list.dispatch_indirect_inline(guides, path, args.offset(4).cast());
-        }
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        list.dispatch(&self.support.layer_args, tiles_root, [1, 1, 1]);
+        list.barrier(
+            Stages::COMPUTE,
+            Stages::COMPUTE | Stages::RAY,
+            Hazards::DRAW_ARGUMENTS,
+        );
+        list.dispatch_indirect_inline(guides, path, args.offset(4).cast());
         list.barrier(
             Stages::COMPUTE,
             Stages::COMPUTE | Stages::RAY,
@@ -3526,7 +3553,7 @@ impl LightingKernels {
         let root = view.frost_roots.write(
             slot,
             FrostRoot {
-                layers: view.layers.gpu(),
+                layers: view.layer_guides(pass.frame),
                 guide,
                 width: view.extent[0],
                 height: view.extent[1],

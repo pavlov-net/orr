@@ -118,7 +118,8 @@ public struct RayList
 
 // The thin shadow tracer's root (`rays/shadow.slang`), over a client's shadow rays: a lane per
 // job of `lists[0]`, whose results it writes and whose flagged jobs' indices it appends to
-// `flagged`, counted and dispatched by `lists[1]`. The client's full handling writes `full`.
+// `flagged`, counted and dispatched by `lists[1]`. The client's full handling writes `full`. Those
+// two are null where no ray can be flagged: the scene holds no layer and no medium proxy.
 public struct ShadowTraceRoot
 {
     SceneRoot* scene;

@@ -168,7 +168,7 @@ public struct FroxelRoot
     TextureIndex chain_history;
     FroxelQueue* queue;
     uint* lit;                           // the froxels the light pass lights, `queue.froxels.count` of them, as `froxel_index`
-    EyeInterior* around;                 // per listed froxel, the interiors around its sample point, with MAY_INTERIORS
+    EyeInterior* around;                 // per listed froxel, the interiors around its sample point; null where the frame can hold none, whose `froxel_walk` doesn't run
     FroxelRays* rays;                    // per listed froxel
     ShadowTraceRoot* trace;              // the shadow rays' jobs, light j's of listed froxel k at j x `queue.froxels.count` + k and the local winners' after; its lists `queue.jobs` and `queue.flagged`
     RayList* froxels;                    // `queue.froxels`
@@ -177,7 +177,7 @@ public struct FroxelRoot
     // of them at most, nearest first, each as its distance from the eye and its material with
     // EYE_FRONT where the ray meets the front, and after them the distance up to which they are
     // all of them with MATERIAL_NONE, +inf where the search reached its end: EYE_CROSSING_SLOTS
-    // two-word entries a column. Null without the light pass.
+    // two-word entries a column. Null where `around` is.
     uint* crossings;
 }
 
@@ -1076,7 +1076,7 @@ public void froxel_view_lane<S : ISurfaces>(FroxelRoot r, uint3 group, uint lane
     c.position = kept.y;
     c.triangle = kept.z;
     c.point = job.origin + job.direction * (job.t_max / (1.0 - 1e-4));
-    rays.view_layer = emitter_view_layer<S>(r.set, c, interior_ior(r.scene, froxel_around(r, k).innermost()));
+    rays.view_layer = emitter_view_layer<S>(r.set, c, interior_ior(r.scene, froxel_around(r.around, k).innermost()));
     rays.scale = -rays.scale;
     r.rays[k] = rays;
 }
@@ -1195,10 +1195,10 @@ RayJob froxel_light_job(FroxelRoot r, float3 x, float3 dir, uint k, bool walks)
     return job;
 }
 
-// The interiors around listed froxel `k`'s sample point.
-Interior froxel_around(FroxelRoot r, uint k)
+// The interiors around listed froxel `k`'s sample point, from `FroxelRoot.around`.
+public Interior froxel_around(EyeInterior* around, uint k)
 {
-    return may(MAY_INTERIORS) ? Interior(r.around[k]) : Interior();
+    return may(MAY_INTERIORS) && around != nullptr ? Interior(around[k]) : Interior();
 }
 
 // Finds the interiors around the point listed froxel `k` samples this frame. A light at a finite
@@ -1357,7 +1357,7 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         float3 x = froxel_sample(r, f, rng);
         FroxelLocal local = froxel_local(r, f, x, rng);
         // Whether the froxel's jobs walk and it lies in an interior, as the walk kernel found.
-        uint walking = may(MAY_INTERIORS) ? r.rays[k].winner : r.walks != nullptr ? FROXEL_WALKS : 0;
+        uint walking = may(MAY_INTERIORS) && r.around != nullptr ? r.rays[k].winner : r.walks != nullptr ? FROXEL_WALKS : 0;
         walks = (walking & FROXEL_WALKS) != 0;
         inside = (walking & FROXEL_INSIDE) != 0;
         // Its seeded walks run this frame by their chance (`seed_chance`), outside every interior
@@ -1451,7 +1451,7 @@ void froxel_retrace<S : ISurfaces, M : IMedium>(FroxelRoot r, uint i)
     float3 depth;
     bool glass;
     ShadowResult result;
-    result.transmittance = surface_visibility<S, M, SHADOW_UNBENT>(r.scene, r.view, job.origin, job.direction, job.t_max, job_ray_flags(job), job_context(job), job_environment(job), froxel_around(r, job.user), r.set.shadow_overflows, depth, glass, (job.flags & JOB_MEDIA_ONLY) != 0);
+    result.transmittance = surface_visibility<S, M, SHADOW_UNBENT>(r.scene, r.view, job.origin, job.direction, job.t_max, job_ray_flags(job), job_context(job), job_environment(job), froxel_around(r.around, job.user), r.set.shadow_overflows, depth, glass, (job.flags & JOB_MEDIA_ONLY) != 0);
     // The job's flags again, past the trace, so that nothing of them is held across it.
     result.status = glass && (r.trace.jobs[i].flags & JOB_WALKS) != 0 ? SHADOW_WALKS : SHADOW_FULL;
     r.trace.results[i] = result;
@@ -1500,7 +1500,7 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
     uint active = r.queue.froxels.count;
     EyeColumn eye_column = r.volume.eye[f.y * r.volume.grid.x + f.x];
     float3 eye_sigma = interior_medium(r.scene, eye_column.interior.innermost()).sigma_t;
-    Interior around = froxel_around(r, k);
+    Interior around = froxel_around(r.around, k);
     FroxelRays rays = r.rays[k];
     float3 l = float3(0.0);
     float stands = 1.0;
