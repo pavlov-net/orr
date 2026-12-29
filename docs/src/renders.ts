@@ -1,6 +1,7 @@
 // Renders the docs' illustrations with orr itself: `bun run renders [--frames N] [NAME...]`.
 // Each stage is written here as USD and rendered headless by the scene-viewer example under
-// orr_atmosphere's sky, all of its images in one run, then saved as WebP in src/assets/renders/.
+// orr_atmosphere's sky, all of its images in one run, then saved as WebP in docs/renders/,
+// for `bun run pictures:add` to upload.
 // Rendering needs a GPU and orr's setup.
 
 import { execFileSync } from "node:child_process";
@@ -13,7 +14,7 @@ import sharp from "sharp";
 type Vec3 = [number, number, number];
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
-const out = fileURLToPath(new URL("assets/renders/", import.meta.url));
+const out = fileURLToPath(new URL("../renders/", import.meta.url));
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const cross = (a: Vec3, b: Vec3): Vec3 => [

@@ -29,6 +29,34 @@ Link between pages from the site's root, such as `/start/setup/`. The build fail
 page's text to a page or heading that doesn't exist. It doesn't check links in front matter or in
 `astro.config.ts`.
 
+## Pictures
+
+Pages show pictures with the `Renders` component (`src/components/Renders.astro`), by name, so a page
+that has some is `.mdx`. The pictures are in a repository of their own,
+[orr_media](https://github.com/pavlov-net/orr_media), so that every clone of orr doesn't carry each
+one there ever was. Here, `src/assets/renders/` has a small JSON file for each, with its address and
+SHA-256.
+
+To add or replace one, with git set up to push to orr_media:
+
+```sh
+bun run pictures:add path/to/glass-bar.png
+```
+
+This converts the picture to WebP unless it already is, pushes it to a new branch of orr_media under
+the file's name and a hash of its content, and writes the JSON file for you to commit here. Open the
+pull request in orr_media that it links to, which shows the picture. The JSON file names the
+picture's commit in that pull request, which GitHub keeps, so the two pull requests can merge in
+either order. The picture is **public from the push on**, before any review. `--note "..."` keeps
+something about how it was made that its caption doesn't say. Show only assets whose license allows
+it, and credit them in the caption.
+
+`bun run dev` and `bun run build` download the pictures they don't have yet, and fail on one that is
+missing, isn't WebP or doesn't match its hash. Each version's site is built with its own copies, so
+the published docs don't read orr_media.
+
+`bun run renders` renders the `sky-` pictures into `renders/`, for you to look at and add.
+
 ## The Rust API
 
 `src/rust-api.ts` writes the Rust API reference into `src/content/docs/rust/`, which git

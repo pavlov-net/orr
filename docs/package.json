@@ -4,10 +4,12 @@
   "type": "module",
   "scripts": {
     "api": "bazelisk build //crates:api",
-    "pages": "bun run fonts && bun src/rust-api.ts && bun src/slang-api.ts",
+    "pages": "bun run fonts && bun run pictures && bun src/rust-api.ts && bun src/slang-api.ts",
     "logos": "bun src/logos.ts",
     "renders": "bun src/renders.ts",
     "fonts": "bun src/fonts.ts",
+    "pictures": "bun src/pictures.ts",
+    "pictures:add": "bun src/pictures.ts --add",
     "dev": "bun run api && bun run pages && astro dev",
     "build": "bun run api && bun run site",
     "site": "bun run pages && astro build",
