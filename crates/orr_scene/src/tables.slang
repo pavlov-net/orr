@@ -273,6 +273,8 @@ public struct RunStateGpu
     /// pass chose for the next.
     uint part_level;
     uint behind;             ///< 1 where the pose may have moved instances of the near run since their last write
+    uint _pad0;              ///< padding to a cache line: each ray that hits a run reads its state
+    uint _pad1;              ///< padding
 }
 
 /// The pose of the part that moves a pool instance, as the instance was last written: one the views
