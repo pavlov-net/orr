@@ -200,7 +200,7 @@ impl Drop for Shared {
 #[derive(Clone)]
 pub struct Device {
     pub(crate) shared: Arc<Shared>,
-    clusters: Arc<Clusters>,
+    pub(super) clusters: Arc<Clusters>,
     queues: Arc<[Option<Queue>; MAX_TIMELINES]>,
     /// Built in [`Device::new`]; outside `Shared`, since it holds the shared state itself.
     empty_tlas: Arc<OnceLock<EmptyTlas>>,

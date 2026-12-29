@@ -19,7 +19,7 @@ bitflags::bitflags! {
         const ALLOW_OMM = 1 << 3;
         /// The result is rebuilt within a few frames. A device without cluster acceleration
         /// structures of its own builds a cluster BLAS so marked for a cheap build over a fast
-        /// trace; others ignore it.
+        /// trace, and keeps memory from build to build; others ignore it.
         const TRANSIENT = 1 << 4;
         /// [`CommandList::update_classic`](crate::CommandList::update_classic) can move a classic
         /// structure to new positions; cluster operations ignore it.
