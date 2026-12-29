@@ -1882,6 +1882,63 @@ fn photons_reflect_off_a_producer_set_as_the_producer_table_alone_grows() {
     assert_clean();
 }
 
+/// The world cache's cells hold the caustic light that falls on their own surfaces: those of a
+/// patch of floor hold the sun's light and, where a mirror throws the sun there too, that light
+/// with it, against the same patch with the mirror turned elsewhere. The scene's own pipelines run
+/// the update paths' first vertices in a launch apart, which the general ones do not.
+#[test]
+fn the_world_cache_holds_the_caustics_on_its_surfaces() {
+    let sun = -SUN.direction_to_light.normalize();
+    let center = Vec3::new(-1.0, 1.2, -1.0);
+    let patch = Vec3::new(0.8, 0.0, -0.5);
+    let held = |specialize, mirrored: Vec3| {
+        let down = (mirrored - center).normalize();
+        let spec = Spec {
+            copies: vec![
+                at(WHITE_FLOOR, Vec3::ZERO),
+                mirror(center, (down - sun).normalize(), 1.2),
+            ],
+            lights: vec![Light::Directional(SUN)],
+            environment: None,
+            eye: Vec3::new(0.0, 3.0, 4.0),
+            target: Vec3::new(0.5, 0.0, -0.5),
+            fov_y: 0.9,
+            focus: None,
+        };
+        let seen = pixel_of(&spec, patch);
+        let mut bed = Bed::with(spec);
+        // A material whose paths walk would keep their first vertices in the paths' own launch.
+        bed.keep_materials_of(&[WHITE_FLOOR, MIRROR]);
+        bed.set_pre_exposure(1.0 / 64.0);
+        let [lit, cache] = [LightingDebugView::None, LightingDebugView::WorldCache].map(|view| {
+            let mut paths = paths(ViewLighting {
+                debug_view: view,
+                ..ViewLighting::default()
+            });
+            paths.specialize = specialize;
+            paths
+        });
+        render_paths(&mut bed, &lit, 48, 1);
+        // Other settings empty the cache and leave the photons' grid as it has settled, so its cells
+        // hold what the frames after them add alone. The view shows them before its own paths add.
+        let mut settings = *bed.lighting.settings();
+        settings.world_cache.cell_lifetime = 100;
+        bed.lighting.set_settings(&settings).unwrap();
+        render_paths(&mut bed, &lit, 24, 1);
+        render_paths(&mut bed, &cache, 1, 1).around(seen, 3)[1]
+    };
+    let want = 1.0 + f64::from((patch - center).normalize().y / sun.y);
+    for specialize in [false, true] {
+        let got = held(specialize, patch) / held(specialize, Vec3::new(-2.8, 0.0, -0.5));
+        assert!(
+            (got / want - 1.0).abs() < 0.05,
+            "the mirror's light brings the patch's cells to {got} times the sun's, not {want}, \
+             specialized {specialize}"
+        );
+    }
+    assert_clean();
+}
+
 /// A photon's chain goes on at opaque mirrors: the sun off one mirror, level to a second and
 /// down from it lights the floor where nothing else throws it, so a scene with a mirror among
 /// its copies gives its photons the rounds of a chain of opaque vertices. The mirrors are white
