@@ -86,6 +86,8 @@ const STATED: &[(&str, Follows)] = &[
     ("world cache roots", Fixed),
     ("world cache resolve roots", Fixed),
     ("caustic roots", Fixed),
+    ("light by tile", Fixed),
+    ("photon launches", Fixed),
     ("caustic resolve roots", Fixed),
     ("caster roots", Fixed),
     ("light tile roots", Fixed),
