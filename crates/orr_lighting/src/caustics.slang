@@ -487,7 +487,10 @@ float3 grid_cell(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float3 t, flo
     uint slot;
     if (!slot_find(g.checks, g.capacity_mask, cache_key(s.origin_cell, crossing_point(q, n, axis, size), e, level, bucket), slot))
         return float3(0.0);
-    g.reads[slot] = g.frame + 1;
+    // Many pixels read one cell.
+    uint stamp = g.frame + 1;
+    if (g.reads[slot] != stamp)
+        g.reads[slot] = stamp;
     uint2 r = g.resolved[slot];
     if (caustic_history(r) == 0)
         return float3(0.0);

@@ -18,6 +18,15 @@ use crate::{Error, KernelSet, pipeline};
 const RESOLVE_GROUP: u64 = 256;
 const RESOLVE_ROW: u64 = 4096;
 
+/// The dispatch of `groups` workgroups of cells.
+fn resolve_grid(groups: u64) -> [u32; 3] {
+    [
+        groups.min(RESOLVE_ROW) as u32,
+        groups.div_ceil(RESOLVE_ROW) as u32,
+        1,
+    ]
+}
+
 /// Largest [`WorldCacheSettings::capacity_log2`]: 2.25 GiB of cells.
 pub const MAX_CAPACITY_LOG2: u32 = 26;
 
@@ -62,6 +71,8 @@ pub(crate) struct WorldCache {
     readback: Allocation<WorldCacheStatsGpu>,
     roots: Ring<WorldCacheGpu>,
     resolve_roots: Ring<resolve::Root>,
+    /// The first workgroup of cells the next resolve sweeps.
+    sweep: u64,
     clear: bool,
     /// [`orr_scene::LightTables::brightness_changes`] at the last scene pass.
     brightness_changes: u32,
@@ -217,6 +228,7 @@ impl WorldCache {
             )?,
             roots: Ring::new(device, "world cache roots")?,
             resolve_roots: Ring::new(device, "world cache resolve roots")?,
+            sweep: 0,
             clear: true,
             brightness_changes: 0,
             pace: Pace::default(),
@@ -317,6 +329,8 @@ impl WorldCache {
                 idle: s.cell_lifetime / 2,
             },
         );
+        let groups = capacity.div_ceil(RESOLVE_GROUP);
+        let swept = groups.div_ceil(u64::from(resolve::SWEEP_TURNS));
         let root = self.resolve_roots.write(
             slot,
             resolve::Root {
@@ -330,23 +344,18 @@ impl WorldCache {
                 frame: pass.frame as u32,
                 lights_changed: u32::from(self.since_change == 0),
                 folds: u32::from(pass.features.contains(SceneFeatures::INTERIORS)),
-                _pad0: 0,
+                sweep_first: (self.sweep * RESOLVE_GROUP) as u32,
                 _pad1: 0,
                 _pad2: 0,
             },
         );
-        let groups = capacity.div_ceil(RESOLVE_GROUP);
-        let grid = [
-            groups.min(RESOLVE_ROW) as u32,
-            groups.div_ceil(RESOLVE_ROW) as u32,
-            1,
-        ];
         if self.pace.updated == pass.frame {
             list.dispatch(&pipelines.begin, root, [1, 1, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch(&pipelines.resolve, root, grid);
+            list.dispatch(&pipelines.resolve, root, resolve_grid(groups));
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch(&pipelines.sweep, root, grid);
+            list.dispatch(&pipelines.sweep, root, resolve_grid(swept));
+            self.sweep = (self.sweep + swept) % groups;
         }
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
         turn
