@@ -118,12 +118,18 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
         return;
     uint index = pixel.y * r.gbuffer.extent.x + pixel.x;
     uint64_t w = r.gbuffer.visibility[index];
+    // The record a camera ray left the pixel is read with the word, not after it.
+    VisibleClusterGpu c = VisibleClusterGpu();
+    if (r.gbuffer.traced != 0 && index < r.visible_capacity)
+        c = r.gbuffer.clusters[index];
     if (w == 0)
         return;
-    VisibleClusterGpu c = r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)];
     uint2 bins;
     if (!visibility_bins(w, bins))
+    {
+        c = r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)];
         bins = material_bins(s, r, visible_material(c));
+    }
     if (all(bins != bin))
         return;
 

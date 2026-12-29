@@ -54,7 +54,7 @@ static const uint path_may3 = 0xffffffffu;
 /// a texture's record names one (`TextureStreamGpu.neural`).
 [Host] public static const uint MAY2_NEURAL_TEXTURES = 1 << 10;
 /// A material may be of a linked surface type, which shades its hits.
-[Host] static const uint MAY2_LINKED = 1 << 11;
+[Host] public static const uint MAY2_LINKED = 1 << 11;
 /// A strand may show a hair material (MATERIAL_HAIR).
 [Host] public static const uint MAY2_HAIR = 1 << 12;
 /// A producer entry may be a field of Gaussian splats (`SceneWriter::set_splats`).

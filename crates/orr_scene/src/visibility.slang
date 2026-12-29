@@ -181,7 +181,7 @@ public bool add_visible(RasterGpu* r, VisibleClusterGpu vc, out uint visible)
 /// The bin whose resolve takes linked surface `surface`.
 public uint surface_bin(RasterGpu* r, uint surface)
 {
-    return surface < r.bins ? surface : 0;
+    return may2(MAY2_LINKED) && surface < r.bins ? surface : 0;
 }
 
 /// The bins of the front of material `material` and of its back, which a pixel's hit may turn out to
@@ -691,7 +691,8 @@ public VisibleCluster load_visible(SceneRoot* s, VisibleClusterGpu c)
     vc.flags = c.material & ~VISIBLE_MATERIAL;
     vc.pool = (vc.flags & VISIBLE_POSED) != 0 ? c.instance - s.part_base : NO_POOL;
     uint entry;
-    if (!hit_producer(s, vc.instance, entry))
+    // By the index in the record, which waits for no `part_slots`.
+    if (!hit_producer(s, c.instance, entry))
     {
         ClusterRef r = s.clusters[c.cluster];
         vc.cluster = r.mesh_cluster;
