@@ -52,8 +52,9 @@ fn materials() -> [Material; SWARMS.len()] {
     };
     let spark = Material {
         base_color: [0.1; 3],
-        emission_color: rec2020([1.0, 0.8, 0.35]).to_array(),
-        emission_luminance: 4000.0,
+        emission_color: rec2020([1.0, 0.5, 0.15]).to_array(),
+        // Brighter than the sunlit yard, as it takes to glow by day.
+        emission_luminance: 100_000.0,
         ..Material::default()
     };
     [smoke, spark]
