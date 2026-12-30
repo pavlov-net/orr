@@ -20,7 +20,7 @@ struct Root
     uint cell_lifetime;          // resolves without a sample before eviction
     float max_temporal_samples;
     uint clear;                  // 1: empty every cell and start the light estimate over
-    uint frame;                  // low bits of the frame index, which the rounding draws by
+    uint updates;                // of this cache so far, which the rounding draws by
     uint lights_changed;         // 1: lights changed since the last frame, and every cell forgets
     uint folds;                  // 1: the scene may hold solid glass, toward whose light views walk
     uint sweep_first;            // the first cell of this resolve's sweep
@@ -169,7 +169,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                 // of a channel well below the cell's brightest (one shared exponent), which
                 // rounding to nearest would drop every frame, holding the channel where the last
                 // large sample left it.
-                float u = unit_float(pcg(i ^ pcg(root.frame)));
+                float u = unit_float(pcg(i ^ pcg(root.updates)));
                 c.resolved[i] = uint2(pack_rgb9e5(resolved * CACHE_STORE_SCALE, u), state);
                 // A lookup passes over a cell yet to settle as it does a tombstone.
                 if (premultiplies)

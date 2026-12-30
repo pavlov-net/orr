@@ -1555,11 +1555,19 @@ fn froxels_under_a_rough_surface_take_the_light_their_walks_bend() {
         let shaded = (z + 1.5).rem_euclid(2.0) < 1.0;
         (if shaded { 0.0 } else { e }, below)
     };
-    for (name, light, reach, more) in [
-        ("sun", sun_light, &sun as &dyn Fn(DVec3) -> (f64, f64), None),
-        ("lamp", point(lamp), &near, None),
-        ("grazing lamp", point(grazing), &low, None),
-        ("lamp past slats", point(lamp), &slatted, Some(slats)),
+    // The grazing lamp's light comes in rare bright walks: 64 frames often leave some block more than
+    // 5% off, and over 1024 the worst one is 4% off, among the farthest froxels.
+    for (name, light, frames, reach, more) in [
+        (
+            "sun",
+            sun_light,
+            64,
+            &sun as &dyn Fn(DVec3) -> (f64, f64),
+            None,
+        ),
+        ("lamp", point(lamp), 64, &near, None),
+        ("grazing lamp", point(grazing), 1024, &low, None),
+        ("lamp past slats", point(lamp), 64, &slatted, Some(slats)),
     ] {
         let blockwise = more.is_none();
         let copies = [
@@ -1577,7 +1585,7 @@ fn froxels_under_a_rough_surface_take_the_light_their_walks_bend() {
         let mut paths = fog_paths();
         paths.settings = view;
         bed.accumulate(16, 3, &mut |list, f| paths.record(list, f));
-        let lit = bed.accumulate_on(16, 64, 3, &mut |list, f| paths.record(list, f));
+        let lit = bed.accumulate_on(16, frames, 3, &mut |list, f| paths.record(list, f));
         let stats = bed.view().media_stats(bed.last_frame()).unwrap();
         assert!(stats.froxel_walks > 0, "{name}: no froxel walked");
         let w = EXTENT[0];
