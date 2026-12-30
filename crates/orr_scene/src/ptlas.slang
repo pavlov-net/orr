@@ -398,6 +398,8 @@ struct PtlasGpu
     uint* partition_state; // per cell partition, then the global partition, then the zone and spill partitions
     uint* buckets;         // DISTANCE_BUCKETS costs in rebuilt instances
     uint* counters;        // COUNTER_*
+    uint* instances;       // where the PTLAS keeps its instances, which `store` then writes in place
+                           // and `writes` and `updates` only name; or null
     uint8_t* writes;
     uint8_t* updates;      // the last `update_capacity` records of `writes`' memory, filled from its end:
                            // an instance is written or updated in a frame, never both
@@ -2065,7 +2067,7 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     }
     if (kind == JOB_NULL)
     {
-        store((uint64_t)t.writes, record, null_write(s.part_base + i, job.copy));
+        store((uint64_t)t.writes, record, null_write(s.part_base + i, job.copy), t.instances);
         return;
     }
     uint slot = copy_slot(job.copy);
@@ -2101,7 +2103,7 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     PtlasWrite w = run_write(s, t, st, base, job.copy, r, i, written ? kind : JOB_BOUNDS);
     if (written)
     {
-        store((uint64_t)t.writes, record, w);
+        store((uint64_t)t.writes, record, w, t.instances);
         InterlockedOr(rs.runs[which].flags, RUN_MOVED);
     }
     if (w.blas == 0 || (w.mask & MASK_INTERIOR) == 0)
@@ -2235,7 +2237,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
             u.blas = blas;
             u.instance_index = slot;
             u.hit_group = contribution(pt.run);
-            store((uint64_t)t.updates, t.update_capacity - 1 - index, u);
+            store((uint64_t)t.updates, t.update_capacity - 1 - index, u, t.instances);
             pt.blas = blas;
             st.rt_lod = uint8_t(cut);
         }
@@ -2266,7 +2268,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
             if (fading)
                 w.flags |= INSTANCE_FORCE_NO_OPAQUE;
         }
-        store((uint64_t)t.writes, index, w);
+        store((uint64_t)t.writes, index, w, t.instances);
         if (global != was_global)
             InterlockedAdd(t.counters[COUNTER_GLOBAL], global ? 1 : uint(-1));
         if (zoned != was_zoned)
@@ -2427,7 +2429,7 @@ void producer_emit(uint3 id: SV_DispatchThreadID)
         st.rt_key = key;
         merge_interior(s, t, w, global_partition());
     }
-    store((uint64_t)t.writes, index, w);
+    store((uint64_t)t.writes, index, w, t.instances);
     if (write && !was)
         InterlockedAdd(t.counters[COUNTER_PRODUCERS], 1);
     if (!write && was)
@@ -2509,7 +2511,7 @@ void proxy_write(uint3 id: SV_DispatchThreadID)
         Placement pl;
         if (light_placement(s.lights[light], pl))
             w = instance_write(w.instance_index, global_partition(), pl, float3(-1.0), float3(1.0), root.proxy_blas, CLASS_LIGHT, MASK_LIGHT, RUN_LIGHT);
-        store((uint64_t)t.writes, index, w);
+        store((uint64_t)t.writes, index, w, t.instances);
         return;
     }
     MediumProxyGpu p = s.proxies[e];
@@ -2522,7 +2524,7 @@ void proxy_write(uint3 id: SV_DispatchThreadID)
         pl.scale = max(length(p.axis_x), max(length(p.axis_y), length(p.axis_z)));
         w = instance_write(w.instance_index, global_partition(), pl, float3(-1.0), float3(1.0), root.proxy_blas, CLASS_MEDIUM, MASK_MEDIUM, RUN_MEDIUM);
     }
-    store((uint64_t)t.writes, index, w);
+    store((uint64_t)t.writes, index, w, t.instances);
 }
 
 [shader("compute")]
@@ -2566,21 +2568,21 @@ void commands(uint3 id: SV_DispatchThreadID)
         cmd.args = (uint64_t)t.writes;
         cmd.op = PTLAS_WRITE;
         cmd.count = writes;
-        store((uint64_t)t.commands, n++, cmd);
+        store((uint64_t)t.commands, n++, cmd, t.instances);
     }
     if (updates > 0)
     {
-        cmd.args = (uint64_t)t.updates + uint64_t(t.update_capacity - updates) * PTLAS_UPDATE_STRIDE;
+        cmd.args = (uint64_t)t.updates + uint64_t(t.update_capacity - updates) * ptlas_stride(PTLAS_UPDATE, t.instances);
         cmd.op = PTLAS_UPDATE;
         cmd.count = updates;
-        store((uint64_t)t.commands, n++, cmd);
+        store((uint64_t)t.commands, n++, cmd, t.instances);
     }
     if (translates > 0)
     {
         cmd.args = (uint64_t)t.translates;
         cmd.op = PTLAS_TRANSLATE;
         cmd.count = translates;
-        store((uint64_t)t.commands, n++, cmd);
+        store((uint64_t)t.commands, n++, cmd, t.instances);
     }
     *t.command_count = n;
 }

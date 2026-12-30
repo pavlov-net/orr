@@ -34,28 +34,29 @@ public float3x4 get_transform(uint* r)
     return m;
 }
 
-// Words a PTLAS's stand-in keeps of each instance: the transform of its last PtlasWrite, the custom
-// index and mask in a word, the hit record and flags in one, the partition and the BLAS.
-[Host] public static const uint KEPT_WORDS = 17;
-
-// Keeps PtlasWrite `r` at `kept`.
-public void keep_write(uint* kept, uint* r)
+// The PtlasWrite stored at `r`, without its box.
+public PtlasWrite load_write(uint* r)
 {
-    for (uint w = 0; w < 12; w++)
-        kept[w] = r[w];
-    kept[12] = (r[18] & 0xffffff) | (r[19] << 24);
-    kept[13] = (r[20] & 0xffffff) | (r[21] << 24);
-    kept[14] = r[23];
-    kept[15] = r[24];
-    kept[16] = r[25];
+    PtlasWrite v = {};
+    v.transform = get_transform(r);
+    v.custom_index = r[18];
+    v.mask = r[19];
+    v.hit_group = r[20];
+    v.flags = r[21];
+    v.instance_index = r[22];
+    v.partition = r[23];
+    v.blas = get64(r, 24);
+    return v;
 }
 
-// Keeps PtlasUpdate `r` at `kept`.
-public void keep_update(uint* kept, uint* r)
+// The PtlasUpdate stored at `r`.
+public PtlasUpdate load_update(uint* r)
 {
-    kept[13] = (kept[13] & 0xff000000) | (r[1] & 0xffffff);
-    kept[15] = r[2];
-    kept[16] = r[3];
+    PtlasUpdate v;
+    v.instance_index = r[0];
+    v.hit_group = r[1];
+    v.blas = get64(r, 2);
+    return v;
 }
 
 public uint kept_partition(uint* kept)
@@ -68,7 +69,7 @@ public uint64_t kept_blas(uint* kept)
     return get64(kept, 15);
 }
 
-// The instance kept at `kept`, in a partition with translation `translation`.
+// The instance `keep` kept at `kept`, in a partition with translation `translation`.
 public Instance placed(uint* kept, float3 translation)
 {
     Instance v;

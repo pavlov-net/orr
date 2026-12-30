@@ -285,6 +285,9 @@ struct Storage {
     /// leaves the limits as they are.
     reserved: [u32; 2],
     tlas: Allocation<u8>,
+    /// Whether kernels write the PTLAS's instances where it keeps them
+    /// ([`Device::ptlas_instances`]).
+    in_place: bool,
     record: Allocation<PtlasGpu>,
     _class_table: Allocation<PoolClassGpu>,
     _blocks: Vec<Allocation<u8>>,
@@ -1973,8 +1976,14 @@ impl Ptlas {
         let parts = u64::from(layout.parts);
         let zones = u64::from(layout.zones);
         let stride = |a| u64::from(device.ptlas_args_stride(a));
-        let update = stride(PtlasArgs::Update);
-        let listed = (stride(PtlasArgs::Write) * instances).next_multiple_of(update);
+        let tlas = scene_malloc::<u8>(device, MemoryPriority::High, sizes.result_max, "PTLAS")?;
+        let own = device.ptlas_instances(&desc, tlas.gpu().address());
+        let [write, update] = if own.is_some() {
+            [device.ptlas_named_stride().into(); 2]
+        } else {
+            [PtlasArgs::Write, PtlasArgs::Update].map(stride)
+        };
+        let listed = (write * instances).next_multiple_of(update);
         let writes = block(listed, "PTLAS writes and updates")?;
         let updates = writes.offset(listed - update * u64::from(layout.slots));
         let translates = block(
@@ -2042,6 +2051,7 @@ impl Ptlas {
             partition_state: state,
             buckets,
             counters,
+            instances: own.unwrap_or(GpuPtr::NULL),
             writes,
             updates,
             translates,
@@ -2069,7 +2079,6 @@ impl Ptlas {
         };
         let mut gpu = device.gpu_malloc::<PtlasGpu>(MemoryKind::Upload, 1, "PTLAS tables")?;
         gpu.as_mut_slice().expect("upload is mapped")[0] = record;
-        let tlas = scene_malloc::<u8>(device, MemoryPriority::High, sizes.result_max, "PTLAS")?;
         let bytes = [tlas.size()]
             .into_iter()
             .chain(blocks.iter().map(Allocation::size))
@@ -2081,6 +2090,7 @@ impl Ptlas {
             partitions: record.partitions,
             reserved: [self.producers.reserved, self.proxies.reserved],
             tlas,
+            in_place: own.is_some(),
             bytes,
             record: gpu,
             _class_table: class_table,
@@ -2258,10 +2268,11 @@ impl Ptlas {
             r.recorded.get_or_insert(f.frame);
         }
         let s = self.storage.as_ref().expect("checked above");
-        let (limits, layout, built, ptlas, tlas) = (
+        let (limits, layout, built, in_place, ptlas, tlas) = (
             s.limits,
             s.layout,
             s.built.is_some(),
+            s.in_place,
             s.record.gpu(),
             s.tlas.gpu(),
         );
@@ -2398,6 +2409,10 @@ impl Ptlas {
         .max()
         .unwrap_or_default();
         list.begin_pass("ptlas", false);
+        let tlas = tlas.address();
+        if in_place && !built {
+            list.clear_ptlas(&desc(limits), tlas);
+        }
         list.dispatch(p.get(k.clear), root, groups(cleared));
         list.dispatch(p.get(k.recycle), root, [1, 1, 1]);
         step(list);
@@ -2449,7 +2464,6 @@ impl Ptlas {
             Stages::AS_BUILD | Stages::TRANSFER,
             Hazards::empty(),
         );
-        let tlas = tlas.address();
         list.rtas_execute(
             &desc(limits),
             &RtasIo {
@@ -2459,7 +2473,11 @@ impl Ptlas {
                 dst_addresses: GpuPtr::NULL,
                 dst_sizes: GpuPtr::NULL,
                 scratch,
-                src: if built { tlas } else { GpuAddress(0) },
+                src: if built || in_place {
+                    tlas
+                } else {
+                    GpuAddress(0)
+                },
             },
         );
         let (blocks, written) = self.readback.as_mut().expect("made with the storage");

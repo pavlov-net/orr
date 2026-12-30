@@ -208,8 +208,9 @@ void settle(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         uint* command = record(root.commands, c, PTLAS_COMMAND_STRIDE);
         if (command[0] != root.op || i >= command[1])
             continue;
-        uint n = record(get64(command, 2), i, command[4])[root.op == PTLAS_WRITE ? 22 : 0];
-        uint* kept = root.kept + n * KEPT_WORDS;
+        bool whole = root.op == PTLAS_WRITE && command[4] != PTLAS_NAMED_STRIDE;
+        uint n = record(get64(command, 2), i, command[4])[whole ? 22 : 0];
+        uint* kept = root.kept + n * PTLAS_KEPT_WORDS;
         if (n >= root.instances || !has_blas(kept))
             continue;
         uint had = entry_of()[n];
@@ -247,7 +248,7 @@ void place(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     uint n = used ? numbers()[e] : NONE;
     if (n != NONE)
     {
-        uint* kept = root.kept + n * KEPT_WORDS;
+        uint* kept = root.kept + n * PTLAS_KEPT_WORDS;
         v = placed(kept, translation_of(kept));
         // A cluster BLAS without triangles has no structure.
         if (v.blas != 0 && (v.blas & CLASSIC_TAG) == 0 && get64((uint*)v.blas, 2) == 0)
@@ -256,7 +257,7 @@ void place(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (v.blas != 0)
     {
         InterlockedAdd(root.counters.live, 1u);
-        if (any(abs(place_of(root.kept + n * KEPT_WORDS) - home) > FAR_CELLS * root.cell))
+        if (any(abs(place_of(root.kept + n * PTLAS_KEPT_WORDS) - home) > FAR_CELLS * root.cell))
             InterlockedAdd(root.counters.far, 1u);
     }
     else if (used || root.whole == 0)
@@ -310,7 +311,7 @@ void enter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (thread < ITEMS / 32)
         lives[thread] = 0;
     GroupMemoryBarrierWithGroupSync();
-    uint* kept = root.kept + n * KEPT_WORDS;
+    uint* kept = root.kept + n * PTLAS_KEPT_WORDS;
     bool lives_here = n < root.instances && has_blas(kept);
     if (lives_here)
         InterlockedOr(lives[word], bit);
