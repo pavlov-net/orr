@@ -15,6 +15,7 @@ use orr::gpu::{Device, WindowExtent};
 use orr::output::{Display, DisplayRequest};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
+use winit::error::EventLoopError;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::PhysicalKey;
@@ -178,18 +179,23 @@ fn show_behind(window: &winit::window::Window) {
 impl Window {
     /// Opens a window whose client area is `width` x `height` physical pixels.
     pub fn new(title: &str, width: u32, height: u32) -> Self {
+        Self::try_new(title, width, height).expect("event loop")
+    }
+
+    /// [`Window::new`], or why this machine shows no windows.
+    pub fn try_new(title: &str, width: u32, height: u32) -> Result<Self, EventLoopError> {
         let attributes = WindowAttributes::default()
             .with_title(title)
             .with_inner_size(PhysicalSize::new(width, height))
             .with_visible(false)
             .with_active(false);
         let mut w = Self::closed(title);
-        w.event_loop = Some(EventLoop::new().expect("event loop"));
+        w.event_loop = Some(EventLoop::new()?);
         w.app.attributes = Some(attributes);
         while w.app.window.is_none() {
             assert!(w.pump_events(), "the window closed while opening");
         }
-        w
+        Ok(w)
     }
 
     /// The window of a run with `options`, whose client area is `extent` physical pixels. With

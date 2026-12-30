@@ -1,5 +1,5 @@
 load("@crates//orr_cli:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "orr_binary", "orr_manifest")
+load("//bazel:orr.bzl", "orr_binary", "orr_manifest", "orr_test")
 
 orr_manifest()
 
@@ -15,4 +15,11 @@ orr_binary(
         "//crates/orr_jolt",
         "//examples",
     ],
+)
+
+orr_test(
+    name = "orr_test",
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    program = ":orr",
 )

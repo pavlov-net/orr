@@ -119,7 +119,6 @@ orr_test(
             "producer-field",
             "quality",
             "rigid-parts",
-            "scene-viewer",
             "skinned",
             "sky",
             "sponza",

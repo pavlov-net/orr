@@ -9,9 +9,10 @@ use orr::pack::mesh::{MeshHeader, MeshInfo};
 use orr::pack::skeleton::{SkeletonInfo, Trs};
 use orr::pack::{AffineRows, AssetId, names};
 use orr::scene::{
-    GroomDesc, GroomPose, GroupKind, GroupWriter, InstanceFlags, InstancePageRef, InstancesDesc,
-    Layout, Light, LightId, ModelId, MountId, PageId, PartitionId, PartitionRef, Pose, ProducerId,
-    SkinnedDesc, SkinnedPageRef, TransformGroupDesc, TransformGroupId,
+    DirectionalLight, GroomDesc, GroomPose, GroupKind, GroupWriter, InstanceFlags, InstancePageRef,
+    InstancesDesc, Layout, Light, LightId, ModelId, MountId, PageId, PartitionId, PartitionRef,
+    Pose, ProducerId, SkinnedDesc, SkinnedPageRef, SubdDesc, TransformGroupDesc, TransformGroupId,
+    tessellation,
 };
 use orr::{Renderer, SceneWriter};
 use orr_examples::entry_head;
@@ -19,7 +20,11 @@ use orr_jolt::jolt::World;
 use orr_jolt::{Assembly, PhysicsAsset, ShowDesc, Shown, Simulation, SimulationDesc, SpawnDesc};
 
 use crate::Result;
+use crate::args::Motion;
 use crate::scene::Scene;
+
+/// The clusters that a scene's subdivision cages may take for each 1920 by 960 pixels.
+const CAGE_CLUSTERS: u32 = 16_384;
 
 /// The camera and every other ray see everything.
 fn seen() -> InstanceFlags {
@@ -34,7 +39,17 @@ pub(crate) struct Cast {
     models: Vec<Posed>,
     pages: Vec<PosedPage>,
     grooms: Vec<(ModelId, u32)>,
+    /// The scene's own model if it has a subdivision cage, and the most clusters it may take.
+    cage: Option<(ModelId, u32)>,
     physics: Option<Arc<PhysicsAsset>>,
+    step_seconds: f32,
+}
+
+/// The scene's lights.
+pub(crate) struct Lights {
+    pub(crate) suns: Vec<(LightId, DirectionalLight)>,
+    /// Whether there are none but what glows.
+    pub(crate) dark: bool,
 }
 
 /// A skeleton and what moves it. Every copy of what hangs on it takes the same pose.
@@ -76,18 +91,19 @@ pub(crate) struct Player {
     actors: Vec<Actor>,
     partitions: Vec<PartitionId>,
     physics: Option<Physics>,
-    /// The suns among the scene's lights.
-    pub(crate) suns: Vec<LightId>,
-    /// Whether the scene has no light but what glows.
-    pub(crate) dark: bool,
 }
 
 struct Physics {
+    mount: MountId,
+    asset: Arc<PhysicsAsset>,
+    step_seconds: f32,
     simulation: Simulation,
     assembly: Assembly,
-    _shown: Shown,
+    shown: Shown,
     /// Steps taken so far.
     steps: u64,
+    /// s of the scene that the bodies show.
+    seconds: f64,
 }
 
 impl Cast {
@@ -95,12 +111,15 @@ impl Cast {
         renderer: &Renderer,
         mount: MountId,
         scene: &Scene,
-        with_physics: bool,
+        motion: &Motion,
+        [width, height]: [u32; 2],
     ) -> Result<Self> {
         let mut layout = renderer.layout(mount, AssetId::from_name(&names::layout(&scene.name)))?;
         let id = AssetId::from_name(&names::physics(&scene.name));
         let physics = match scene.archive.find(id) {
-            Some(_) if with_physics => Some(Arc::new(PhysicsAsset::load(&scene.archive, id)?)),
+            Some(_) if !motion.no_physics => {
+                Some(Arc::new(PhysicsAsset::load(&scene.archive, id)?))
+            }
             _ => None,
         };
         if let Some(physics) = &physics {
@@ -139,11 +158,18 @@ impl Cast {
         }
         // The rest of the scene has hair only on its own model.
         let mut grooms = Vec::new();
+        let mut cage = None;
         let whole = AssetId::from_name(&names::ModelName::WHOLE.entry(&scene.name));
         if scene.archive.find(whole).is_some() {
             let model = renderer.model(mount, whole)?;
             if renderer.model_skeleton(model)?.is_none() {
                 grooms.push((model, sections(renderer, scene, model, whole)?));
+            }
+            let id = AssetId::from_name(&names::ModelName::WHOLE.subd(&scene.name));
+            let views = u64::from(width) * u64::from(height);
+            let views = u32::try_from(views.div_ceil(1920 * 960))?;
+            if scene.archive.find(id).is_some() {
+                cage = Some((model, CAGE_CLUSTERS.saturating_mul(views)));
             }
         }
         Ok(Self {
@@ -153,12 +179,18 @@ impl Cast {
             models,
             pages,
             grooms,
+            cage,
             physics,
+            step_seconds: motion.physics_rate.recip(),
         })
     }
 
+    pub(crate) fn has_domes(&self) -> bool {
+        self.layout.partitions.iter().any(|p| !p.domes.is_empty())
+    }
+
     /// Places everything, as it is at the start.
-    pub(crate) fn place(self, w: &mut SceneWriter<'_>) -> Result<Player> {
+    pub(crate) fn place(self, w: &mut SceneWriter<'_>) -> Result<(Player, Lights)> {
         let Self {
             mount,
             layout,
@@ -166,12 +198,16 @@ impl Cast {
             models,
             pages,
             grooms,
+            cage,
             physics,
+            step_seconds,
         } = self;
         let mut player = Player {
             actors: Vec::new(),
             partitions: Vec::new(),
             physics: None,
+        };
+        let mut lit = Lights {
             suns: Vec::new(),
             dark: true,
         };
@@ -186,10 +222,12 @@ impl Cast {
                 splat_nits: 200.0,
             })?;
             player.partitions.push(id);
-            player.dark &= p.lights.is_empty() && p.domes.is_empty();
+            lit.dark &= p.lights.is_empty() && p.domes.is_empty();
             let lights = p.lights.iter().zip(w.partition_lights(id)?);
-            let suns = lights.filter(|(l, _)| matches!(l.light, Light::Directional(_)));
-            player.suns.extend(suns.map(|(_, id)| id));
+            lit.suns.extend(lights.filter_map(|(l, id)| match l.light {
+                Light::Directional(light) => Some((id, light)),
+                _ => None,
+            }));
         }
         for actor in &mut actors {
             let count = actor.copies * actor.skeleton.joint_count() as u32;
@@ -204,6 +242,17 @@ impl Cast {
         for (model, sections) in grooms {
             let at = (at(w, DVec3::ZERO)?, 0);
             hair(w, &mut producers, model, sections, at, GroomPose::Rest)?;
+        }
+        if let Some((model, clusters)) = cage {
+            let cage = SubdDesc {
+                model,
+                transform: (at(w, DVec3::ZERO)?, 0),
+                max_clusters: clusters,
+                max_vertices: clusters.saturating_mul(tessellation::MAX_VERTICES),
+                ..SubdDesc::default()
+            };
+            let producer = producers.next().ok_or("too much hair")?;
+            w.set_subd(producer, Some(&cage))?;
         }
         for model in models {
             let actor = &mut actors[model.actor];
@@ -292,11 +341,11 @@ impl Cast {
             })?;
         }
         if let Some(asset) = physics {
-            player.physics = Some(Physics::new(w, mount, &asset, &actors)?);
+            player.physics = Some(Physics::new(w, mount, asset, step_seconds, &actors)?);
         }
         player.actors = actors;
         player.show(w, 0.0)?;
-        Ok(player)
+        Ok((player, lit))
     }
 }
 
@@ -351,8 +400,8 @@ impl Actor {
 }
 
 impl Player {
-    /// Shows the scene as it is `seconds` after its start. The bodies only go forward: they step from
-    /// where they are.
+    /// Shows the scene as it is `seconds` after its start. Going back starts the bodies over, as they
+    /// only step forward.
     pub(crate) fn play(
         &mut self,
         w: &mut SceneWriter<'_>,
@@ -360,6 +409,9 @@ impl Player {
         clock: Clock,
     ) -> Result<()> {
         if let Some(physics) = &mut self.physics {
+            if seconds < physics.seconds {
+                physics.restart(w, &self.actors)?;
+            }
             physics.advance(&mut self.actors, seconds, clock)?;
             physics.simulation.write(w)?;
         }
@@ -409,15 +461,20 @@ impl Physics {
     fn new(
         w: &mut SceneWriter<'_>,
         mount: MountId,
-        asset: &Arc<PhysicsAsset>,
+        asset: Arc<PhysicsAsset>,
+        step_seconds: f32,
         actors: &[Actor],
     ) -> Result<Self> {
         let mut world = World::new();
         if let Some(first) = asset.info().worlds.first() {
             world.set_gravity(first.gravity)?;
         }
-        let mut simulation = Simulation::new(world, SimulationDesc::default());
-        let assembly = simulation.spawn(asset, &SpawnDesc::default())?;
+        let desc = SimulationDesc {
+            step_seconds,
+            ..SimulationDesc::default()
+        };
+        let mut simulation = Simulation::new(world, desc);
+        let assembly = simulation.spawn(&asset, &SpawnDesc::default())?;
         for actor in actors.iter().filter(|a| a.clip.is_some()) {
             // Its animation moves its bodies.
             assembly.set_ragdoll(simulation.world_mut(), actor.id, false)?;
@@ -432,26 +489,46 @@ impl Physics {
         };
         let shown = simulation.show(w, [&assembly], &show)?;
         Ok(Self {
+            mount,
+            asset,
+            step_seconds,
             simulation,
             assembly,
-            _shown: shown,
+            shown,
             steps: 0,
+            seconds: 0.0,
         })
     }
 
-    /// Steps the bodies until `seconds` after the start.
+    fn restart(&mut self, w: &mut SceneWriter<'_>, actors: &[Actor]) -> Result<()> {
+        let asset = Arc::clone(&self.asset);
+        let mut old = std::mem::replace(
+            self,
+            Self::new(w, self.mount, asset, self.step_seconds, actors)?,
+        );
+        old.simulation.hide(w, old.shown);
+        Ok(())
+    }
+
+    /// Steps the bodies until they are `seconds` after the start.
     fn advance(&mut self, actors: &mut [Actor], seconds: f64, clock: Clock) -> Result<()> {
-        let step_seconds = SimulationDesc::default().step_seconds;
+        let step = f64::from(self.step_seconds);
+        // What shows is on the way between the last two steps, so they are one step ahead.
+        let ahead = if self.steps == 0 { step } else { 0.0 };
+        let mut left = seconds - self.seconds + ahead;
+        self.seconds = seconds;
         let assembly = &self.assembly;
-        // The steps that start before then, so the last one ends there or later.
-        while self.steps as f64 * f64::from(step_seconds) < seconds {
-            self.steps += 1;
-            let ends = clock.at(self.steps as f64 * f64::from(step_seconds));
+        while left > 0.0 {
+            let part = left.min(step);
+            left -= part;
             let mut moved = Ok(());
-            let stepped = self.simulation.advance(step_seconds, |step| {
+            let steps = &mut self.steps;
+            let stepped = self.simulation.advance(part as f32, |jolt| {
+                *steps += 1;
+                let ends = clock.at(*steps as f64 * step);
                 for actor in actors.iter_mut().filter(|a| a.clip.is_some()) {
                     actor.sample(ends);
-                    let animated = assembly.animate(step, actor.id, &actor.pose);
+                    let animated = assembly.animate(jolt, actor.id, &actor.pose);
                     moved = std::mem::replace(&mut moved, Ok(())).and(animated);
                 }
             });

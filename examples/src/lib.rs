@@ -200,8 +200,13 @@ pub fn init_logging() {
 /// NGX offers them, and the validation and diagnostics the environment asks for
 /// ([`DeviceDesc::from_env`]). Starts [`init_logging`].
 pub fn device() -> &'static Device {
-    static DEVICE: OnceLock<Device> = OnceLock::new();
-    DEVICE.get_or_init(|| {
+    try_device().expect("device")
+}
+
+/// [`device`], or why there is none.
+pub fn try_device() -> Result<&'static Device, &'static orr::gpu::Error> {
+    static DEVICE: OnceLock<Result<Device, orr::gpu::Error>> = OnceLock::new();
+    let made = DEVICE.get_or_init(|| {
         init_logging();
         #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
         let hooks = DlssSdk::device_hooks(PROJECT_ID);
@@ -238,10 +243,11 @@ pub fn device() -> &'static Device {
                 .then_some(orr::gpu::CounterDesc {
                     sdk: perf_sdk.as_deref(),
                 }),
-            ..DeviceDesc::from_env().expect("device settings")
+            ..DeviceDesc::from_env()?
         };
-        Device::new(&desc).expect("device")
-    })
+        Device::new(&desc)
+    });
+    made.as_ref()
 }
 
 /// The platform's ray reconstruction, upscaling and frame generation: DLSS, or MetalFX on Apple.
@@ -571,19 +577,8 @@ impl Options {
     /// `--reconstruction`'s value. Without it a window or a film upscales at the size that suits its
     /// extent and a headless run has none.
     pub fn reconstruction(&self) -> Reconstruction {
-        let fixed = |mode| Reconstruction::Upscale(UpscaleQuality::Fixed(mode));
         match self.value("--reconstruction") {
-            Some("off") => Reconstruction::Off,
-            Some("native") => Reconstruction::Dlaa,
-            Some("upscale") => Reconstruction::default(),
-            Some("quality") => fixed(UpscaleMode::Quality),
-            Some("balanced") => fixed(UpscaleMode::Balanced),
-            Some("performance") => fixed(UpscaleMode::Performance),
-            Some("ultra-performance") => fixed(UpscaleMode::UltraPerformance),
-            Some(other) => panic!(
-                "--reconstruction {other}: expected off, native, upscale, quality, balanced, \
-                 performance or ultra-performance"
-            ),
+            Some(mode) => parse_reconstruction(mode).unwrap_or_else(|e| panic!("{e}")),
             None if self.headless => Reconstruction::Off,
             None => Reconstruction::default(),
         }
@@ -602,6 +597,27 @@ impl Options {
                 .with_file_name(format!("{name}.png"))
         })
     }
+}
+
+/// `--reconstruction`'s value.
+pub fn parse_reconstruction(mode: &str) -> Result<Reconstruction, String> {
+    let fixed = |mode| Reconstruction::Upscale(UpscaleQuality::Fixed(mode));
+    Ok(match mode {
+        "off" => Reconstruction::Off,
+        "native" => Reconstruction::Dlaa,
+        "upscale" => Reconstruction::default(),
+        "quality" => fixed(UpscaleMode::Quality),
+        "balanced" => fixed(UpscaleMode::Balanced),
+        "performance" => fixed(UpscaleMode::Performance),
+        "ultra-performance" => fixed(UpscaleMode::UltraPerformance),
+        _ => {
+            return Err(
+                "expected off, native, upscale, quality, balanced, performance or \
+                 ultra-performance"
+                    .into(),
+            );
+        }
+    })
 }
 
 /// The pixels of `WxH`.

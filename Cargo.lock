@@ -3365,12 +3365,21 @@ version = "0.0.3"
 dependencies = [
  "bytemuck",
  "clap",
+ "egui",
+ "env_logger",
+ "exr",
+ "image",
  "log",
+ "nv-flip",
  "orr",
  "orr_atmosphere",
+ "orr_color",
  "orr_cook",
  "orr_examples",
  "orr_jolt",
+ "orr_math",
+ "serde_json",
+ "test_util",
 ]
 
 [[package]]

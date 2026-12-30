@@ -1,372 +1,501 @@
-//! Renders a scene while it plays, into a film, an image or a window.
+//! `orr render`: renders a scene while it plays, into a film or images.
 
+use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage};
-use orr::lighting::{SceneLightingSettings, ViewLighting};
-use orr::math::camera::rh::view as looking;
-use orr::math::{DVec3, Vec3};
-use orr::output::{
-    DisplayRequest, Exposure, Reconstruction, Recording, RecordingDesc, ScreenshotRequest,
-    ViewOutput,
-};
-use orr::pack::instance::InstancePageInfo;
-use orr::pack::layout::CameraFrame;
-use orr::pack::{Aabb, Class};
-use orr::scene::{FrameTime, Lens, Light, Projection, RendererDesc, SceneDesc, TextureFilter};
-use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
-use orr_atmosphere::{Aerosol, Atmosphere, AtmosphereState, MAX_SKY_LIGHTS};
-use orr_examples::fly::Camera;
-use orr_examples::linked::KERNELS;
+use orr::gpu::Texture;
+use orr::output::{Display, Recording, RecordingDesc, ScreenshotRequest};
 use orr_examples::path::CameraPath;
-use orr_examples::scene::{FOV_Y, sun};
-use orr_examples::window::{KeyCode, Window};
-use orr_examples::{
-    Workers, device, enable_reconstruction, entries, fixed_time, mount_at, read_blob,
-};
+use serde_json::json;
 
-use crate::play::{Cast, Clock};
+use crate::args::{Level, Render};
+use crate::look::{Picture, REFERENCE_SETTLE};
 use crate::scene::Scene;
-use crate::{Look, Render, Result, View};
+use crate::session::{Session, Shot};
+use crate::{Result, print_json};
 
-const WIDTH: u32 = 1920;
-const ASPECT: f32 = 16.0 / 9.0;
-/// Seconds of film of a scene that no animation says the length of.
+/// Seconds of film of a scene that nothing says the length of.
 const SECONDS: f64 = 10.0;
-/// The direction from a scene without a camera to the one that frames it.
-const FRAMING_VIEW: Vec3 = Vec3::new(0.5, 0.35, 1.0);
-/// m/s the keys move at.
-const WALK_SPEED: f32 = 2.0;
-/// The frame id the scene is created after, so that renders repeat.
-const FIRST_FRAME: u64 = 8;
+/// Samples in each frame of the reference.
+const SAMPLES: u32 = 1024;
+/// How often the log says how far a render is.
+const REPORT_EVERY: Duration = Duration::from_secs(10);
 
-/// Where the frames go.
-enum Output {
-    Film(Recording),
-    Image {
-        path: PathBuf,
-        seconds: f64,
-        frames: u64,
+/// What `--out` asks for.
+#[derive(Clone, Debug, PartialEq)]
+enum Out {
+    Film,
+    Image,
+    /// What goes before and after each image's number, and the digits that it has at least.
+    Images {
+        before: String,
+        digits: usize,
+        after: String,
     },
-    Window(Box<Window>),
 }
 
-/// Renders a film or an image.
-pub(crate) fn render(args: &Render) -> Result<()> {
-    let extension = args
-        .out
-        .extension()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let name = args.out.file_name().unwrap_or_default().to_string_lossy();
-    let still = (extension == "png" || extension == "exr") && !name.contains('#');
-    if name.contains('#') && extension != "png" {
-        return Err("numbered images are .png files".into());
+impl Out {
+    fn of(path: &Path) -> Result<Self> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let extension = path.extension().unwrap_or_default().to_string_lossy();
+        let image = match extension.to_ascii_lowercase().as_str() {
+            "png" | "exr" => true,
+            "mp4" | "mov" | "mkv" => false,
+            _ => {
+                let path = path.display();
+                return Err(
+                    format!("{path}: orr writes .mp4, .mov, .mkv, .png and .exr files").into(),
+                );
+            }
+        };
+        let Some((before, after)) = name.split_once('#') else {
+            return Ok(if image { Self::Image } else { Self::Film });
+        };
+        let rest = after.trim_start_matches('#');
+        if !image || rest.contains('#') {
+            return Err("only images have numbers, and one each, such as shot.####.png".into());
+        }
+        Ok(Self::Images {
+            before: before.into(),
+            digits: 1 + after.len() - rest.len(),
+            after: rest.into(),
+        })
     }
-    // Before the cook, which can take long.
+
+    /// The file of frame `n`.
+    fn file(&self, path: &Path, n: u64) -> PathBuf {
+        match self {
+            Self::Film | Self::Image => path.to_owned(),
+            Self::Images {
+                before,
+                digits,
+                after,
+            } => path.with_file_name(format!("{before}{n:0digits$}{after}")),
+        }
+    }
+}
+
+/// Part `k` of `n` of `frames`, whose sizes differ by 1 at most.
+fn chunk(frames: &Range<u64>, [k, n]: [u64; 2]) -> Range<u64> {
+    let count = frames.end - frames.start;
+    let edge = |k: u64| frames.start + (u128::from(count) * u128::from(k) / u128::from(n)) as u64;
+    edge(k - 1)..edge(k)
+}
+
+/// The runs of frames in a row that `wanted` holds for.
+fn runs(frames: Range<u64>, wanted: impl Fn(u64) -> bool) -> Vec<Range<u64>> {
+    let mut runs: Vec<Range<u64>> = Vec::new();
+    for n in frames.filter(|&n| wanted(n)) {
+        match runs.last_mut() {
+            Some(run) if run.end == n => run.end = n + 1,
+            _ => runs.push(n..n + 1),
+        }
+    }
+    runs
+}
+
+fn check(args: &Render, out: &Out) -> Result<()> {
+    let only = |given: bool, holds: bool, problem: &str| match given && !holds {
+        true => Err(problem.to_owned()),
+        false => Ok(()),
+    };
+    let film = *out == Out::Film;
+    let numbered = matches!(out, Out::Images { .. });
+    let reference = args.look.quality.quality == Level::Reference;
+    only(args.hdr, film, "--hdr is for films")?;
+    only(
+        film && args.look.size.is_some(),
+        args.look
+            .size
+            .is_none_or(|sides| sides.iter().all(|n| n % 2 == 0)),
+        "a film's width and height are even",
+    )?;
+    only(
+        args.resume,
+        !film,
+        "a film can't go on where it stopped; render numbered images, such as shot.####.png",
+    )?;
+    only(
+        args.chunk.is_some(),
+        numbered,
+        "--chunk is for numbered images, such as shot.####.png",
+    )?;
+    only(
+        args.time > 0.0,
+        *out == Out::Image,
+        "--time is for a single image; --frames picks the frames of a film",
+    )?;
+    only(
+        args.duration.is_some() || args.frames.is_some(),
+        *out != Out::Image,
+        "--duration and --frames are for films and numbered images",
+    )?;
+    only(
+        args.samples.is_some() || args.time_limit.is_some(),
+        reference,
+        "--samples and --time-limit are for --quality reference",
+    )?;
+    let folder = args.out.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(folder) = folder.filter(|f| !f.is_dir()) {
+        return Err(format!("there is no folder {}", folder.display()).into());
+    }
+    Ok(())
+}
+
+pub(crate) fn render(args: &Render) -> Result<()> {
+    // Everything that can be wrong with the options, before the cook, which can take long.
+    let out = Out::of(&args.out)?;
+    check(args, &out)?;
     let film = |frames| {
         Recording::new(RecordingDesc {
-            path: unnumbered(&args.out),
+            path: args.out.clone(),
             rate: args.fps,
             frames,
-            settle: args.settle.into(),
-            hdr: false,
+            // Rendered elsewhere, as are the samples of the reference.
+            settle: 0,
+            hdr: args.hdr,
             times_file: false,
             ffmpeg: args.ffmpeg.clone(),
         })
     };
-    if !still {
+    if out == Out::Film {
         film(1)?;
     }
-    let scene = Scene::open(&args.source)?;
-    let output = if still {
-        Output::Image {
-            path: args.out.clone(),
-            seconds: args.time,
-            frames: u64::from(args.settle) + 1,
+    let path = args.path.as_deref().map(CameraPath::read).transpose()?;
+
+    let motion = &args.look.motion;
+    let scene = Scene::open(&args.source, motion.clip.as_deref())?;
+    let framing = args.orbit || path.is_some();
+    let picture = Picture::new(&scene, &args.look, args.pass, framing)?;
+    let path = path.or_else(|| {
+        let eye = &picture.eye;
+        (args.orbit).then(|| CameraPath::orbit(picture.center, eye.position, eye.fov_y))
+    });
+    let fps = f64::from(args.fps);
+    let speed = f64::from(motion.speed);
+    let frames = match (&out, args.frames) {
+        (Out::Image, _) => 0..1,
+        (_, Some([first, last])) => first..last + 1,
+        _ => {
+            let animation = Some(scene.seconds()? / speed).filter(|s| *s > 0.0);
+            let along = path.as_ref().map(CameraPath::seconds);
+            let seconds = args.duration.or(along).or(animation).unwrap_or(SECONDS);
+            0..(seconds * fps).round().max(1.0) as u64
         }
+    };
+    let frames = match args.chunk {
+        Some(part) => chunk(&frames, part),
+        None => frames,
+    };
+    let missing = |n| !(args.resume && out.file(&args.out, n).exists());
+    let runs = runs(frames, missing);
+    let count: u64 = runs.iter().map(|r| r.end - r.start).sum();
+    let started = Instant::now();
+    if count == 0 {
+        log::info!("every image is there already");
     } else {
-        let length = scene.seconds()?;
-        let seconds = args
-            .duration
-            .unwrap_or(if length > 0.0 { length } else { SECONDS });
-        let frames = (seconds * f64::from(args.fps)).round().max(1.0) as u64;
-        Output::Film(film(frames)?)
-    };
-    run(&scene, &args.look, args.orbit, output)?;
-    log::info!("wrote {}", args.out.display());
-    Ok(())
-}
-
-/// Plays a scene in a window.
-pub(crate) fn view(args: &View) -> Result<()> {
-    let scene = Scene::open(&args.source)?;
-    let [w, h] = args
-        .look
-        .size
-        .unwrap_or([WIDTH, (WIDTH as f32 / ASPECT) as u32]);
-    let window = Window::new("orr", w, h).lock_on_click();
-    run(&scene, &args.look, false, Output::Window(Box::new(window)))
-}
-
-/// `shot.####.png` as the recording numbers it, which adds the number to `shot.png`.
-fn unnumbered(path: &Path) -> PathBuf {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let Some((before, after)) = name.split_once('#') else {
-        return path.to_owned();
-    };
-    let before = before.trim_end_matches(['.', '-', '_']);
-    path.with_file_name(format!("{before}{}", after.trim_start_matches('#')))
-}
-
-fn run(scene: &Scene, look: &Look, orbit: bool, mut output: Output) -> Result<()> {
-    let clock = Clock {
-        length: scene.seconds()?,
-        looping: look.looping || matches!(output, Output::Window(_)),
-    };
-    let (mut eye, near, aspect, center) = camera(scene, look, orbit)?;
-    let path = orbit.then(|| CameraPath::orbit(center, eye.position, eye.fov_y));
-    let height = (WIDTH as f32 / aspect.unwrap_or(ASPECT)).round() as u32;
-    // A video's sides are even.
-    let height = height.next_multiple_of(2);
-    let size = look.size.unwrap_or([WIDTH, height]);
-
-    let gpu = device();
-    let mut desc = RendererDesc {
-        kernels: &KERNELS,
-        ..RendererDesc::default()
-    };
-    if let Some(page) = entries(&scene.archive, Class::InstancePage).next() {
-        let page = InstancePageInfo::parse(&read_blob(&scene.archive, page, 0))?;
-        desc.cell_log2 = page.header.cell_log2;
-    }
-    let mut renderer = Renderer::new(gpu, desc)?;
-    let denoised = enable_reconstruction(&mut renderer);
-    let _workers = Workers::machine(renderer.loading());
-    let (mount, mut frame) = mount_at(&mut renderer, scene.source.clone(), FIRST_FRAME);
-    let cast = Cast::new(&renderer, mount, scene, !look.no_physics)?;
-
-    let mut display = match &mut output {
-        Output::Film(film) => Some(film.open_display(gpu, size, desc.frames_in_flight)?),
-        Output::Window(w) => {
-            Some(w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight))
-        }
-        Output::Image { .. } => None,
-    };
-    let target = match output {
-        Output::Image { .. } => {
-            let usage = TextureUsage::STORAGE | TextureUsage::SAMPLED;
-            let desc = TextureDesc::d2(Format::Rgba8Unorm, size[0], size[1], usage);
-            Some(gpu.create_texture(&desc, TextureMemory::Dedicated, "orr image")?)
-        }
-        _ => None,
-    };
-    let stage = renderer.create_scene(&SceneDesc::default(), &SceneLightingSettings::default())?;
-    let history = renderer.create_view_history()?;
-    if !matches!(output, Output::Window(_)) {
-        log::info!("compiling the path tracing kernels, which takes minutes the first time");
-        renderer.wait_paths()?;
-    }
-    let atmosphere = Atmosphere {
-        aerosol: Aerosol::clean_continental(),
-        ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
-    };
-    let mut sky = AtmosphereState::new(gpu, &atmosphere, 0)?;
-    sky.skip_fades();
-
-    frame += 1;
-    let listed = [stage];
-    let f = renderer.begin_frame(FrameDesc {
-        time: fixed_time(frame),
-        scenes: &listed,
-        display: None,
-    })?;
-    let mut w = f.scene(stage)?;
-    let mut player = cast.place(&mut w)?;
-    if player.dark {
-        log::info!("the scene has no lights, so the sky has a sun");
-        player.suns.push(w.add_light(&Light::Directional(sun()))?);
-    }
-    player.suns.truncate(MAX_SKY_LIGHTS);
-    sky.set_lights(&player.suns);
-    w.set_environment(sky.data());
-    w.set_medium(sky.data());
-    drop(w);
-    f.end()?;
-
-    let opening = fixed_time(frame + 1).absolute;
-    let lighting = ViewLighting::default();
-    let view_output = ViewOutput {
-        exposure: look
-            .ev100
-            .map_or_else(Exposure::default, |ev100| Exposure::Manual { ev100 }),
-        reconstruction: match denoised {
-            true => Reconstruction::default(),
-            false => Reconstruction::Off,
-        },
-        ..ViewOutput::default()
-    };
-    // Of a window: when the last frame began, and s that the scene has played.
-    let (mut before, mut played, mut paused) = (Instant::now(), 0.0, false);
-    let mut last = None;
-    for i in 0.. {
-        // Seconds after the start of the scene, and since the last frame.
-        let (seconds, delta) = match &mut output {
-            Output::Film(film) => {
-                film.update(renderer.completed_stats())?;
-                if film.done() {
-                    break;
-                }
-                (film.film_seconds(i), film.time(i).delta)
-            }
-            Output::Image {
-                seconds, frames, ..
-            } => {
-                if i == *frames {
-                    break;
-                }
-                (*seconds, 1.0 / 60.0)
-            }
-            Output::Window(w) => {
-                if !w.pump_showing_paths(&renderer) {
-                    break;
-                }
-                let delta = before.elapsed().as_secs_f32();
-                before = Instant::now();
-                paused ^= w.take_keys().contains(&KeyCode::Space);
-                eye.fly(w, WALK_SPEED, delta);
-                played += if paused { 0.0 } else { f64::from(delta) };
-                (played, delta)
-            }
+        let job = Job {
+            args,
+            out: &out,
+            picture: &picture,
+            path: path.as_ref(),
+            fps,
+            speed,
+            runs: &runs,
+            count,
         };
-        if let Some(path) = &path {
-            eye = path.at(seconds);
-        }
-        let time = FrameTime {
-            absolute: opening + i as f64 * f64::from(delta),
-            delta,
-        };
-        let mut f = renderer.begin_frame(FrameDesc {
-            time,
-            scenes: &listed,
-            display: display.as_mut(),
-        })?;
-        let id = f.id();
-        let mut w = f.scene(stage)?;
-        player.play(&mut w, seconds, clock)?;
-        drop(w);
-        let shot = match (&target, f.display()) {
-            (Some(t), _) => ViewTarget::Texture(t),
-            (None, Some(_)) => ViewTarget::Display,
-            // A window that shows nothing now.
-            (None, None) => {
-                last = Some((id, f.end()?));
-                continue;
-            }
-        };
-        let screenshot = match &output {
-            Output::Image { frames, path, .. } if i + 1 == *frames => Some(
-                match path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("exr"))
-                {
-                    true => ScreenshotRequest::SceneReferred { rec709: false },
-                    false => ScreenshotRequest::Display { include_ui: false },
-                },
-            ),
+        let recording = match out {
+            Out::Film => Some(film(count)?),
             _ => None,
         };
-        let view = LitView {
-            scene: stage,
-            history,
-            position: eye.position,
-            rotation: eye.rotation(),
-            projection: Projection {
-                fov_y: eye.fov_y,
-                near,
-            },
-            lens: Lens::default(),
-            camera_cut: false,
-            not_rendering_scene: false,
-            screenshot,
-            texture_filter: TextureFilter::Hardware,
-            target: shot,
+        job.run(&scene, recording)?;
+    }
+    let files: Vec<PathBuf> = match out {
+        Out::Film => vec![args.out.clone()],
+        _ => (runs.into_iter().flatten())
+            .map(|n| out.file(&args.out, n))
+            .collect(),
+    };
+    let seconds = started.elapsed().as_secs_f64();
+    if args.json {
+        let files: Vec<_> = files.iter().map(|f| f.to_string_lossy()).collect();
+        return print_json(&json!({"files": files, "frames": count, "seconds": seconds}));
+    }
+    if let [first, rest @ ..] = files.as_slice() {
+        let more = match rest.last() {
+            Some(last) => format!(" to {}", last.display()),
+            None => String::new(),
         };
-        f.prepare_view(&view, &lighting, &view_output)?;
-        let mut recorded = Ok(());
-        f.update_scenes(&mut |c| recorded = sky.record(c, &[]))?;
-        recorded?;
-        f.render_view(&view, &lighting, &view_output, &mut ViewHooks::default())?;
-        last = Some((id, f.end()?));
+        log::info!("wrote {}{more} in {seconds:.0} s", first.display());
     }
-
-    if let Some(display) = &display {
-        display.wait_idle();
-    }
-    if let Some((_, point)) = last {
-        gpu.queue(QueueKind::Render)
-            .ok_or("the device has no render queue")?
-            .wait(point, Duration::from_secs(60))?;
-    }
-    match output {
-        Output::Film(film) => {
-            film.finish()?;
-        }
-        Output::Image { path, .. } => {
-            let id = last.map_or(0, |(id, _)| id);
-            let image = renderer.screenshots(history, id).pop();
-            image.ok_or("the image never arrived")?.save(&path)?;
-        }
-        Output::Window(_) => {}
-    }
-    drop(player);
-    drop(target);
-    drop(sky);
-    drop(display);
-    drop(renderer);
-    gpu.collect_garbage();
     Ok(())
 }
 
-/// The camera to start from, its near plane, the shape of its image, and the middle of the scene.
-fn camera(scene: &Scene, look: &Look, orbit: bool) -> Result<(Camera, f32, Option<f32>, Vec3)> {
-    let bounds = scene.bounds()?;
-    let (lo, hi) = match bounds == Aabb::EMPTY {
-        true => (Vec3::NEG_ONE, Vec3::ONE),
-        false => (Vec3::from(bounds.min), Vec3::from(bounds.max)),
-    };
-    let center = (lo + hi) * 0.5;
-    if let Some(at) = look.view {
-        let mut eye = Camera::placed("view", at.position, orr::math::Quat::IDENTITY, at.fov_y);
-        (eye.yaw, eye.pitch) = (at.yaw, at.pitch);
-        return Ok((eye, 0.05, None, center));
-    }
-    let mut cameras = scene.layout.partitions.iter().flat_map(|p| &p.cameras);
-    let picked = match &look.camera {
-        Some(name) => {
-            let end = format!("/{name}");
-            let named = cameras
-                .clone()
-                .find(|c| c.name == *name || c.name.ends_with(&end));
-            let names = || cameras.map(|c| c.name.as_str()).collect::<Vec<_>>();
-            Some(named.ok_or_else(|| format!("no camera {name} among {:?}", names()))?)
+struct Job<'a> {
+    args: &'a Render,
+    out: &'a Out,
+    picture: &'a Picture,
+    path: Option<&'a CameraPath>,
+    fps: f64,
+    speed: f64,
+    /// The frames to render.
+    runs: &'a [Range<u64>],
+    /// How many those are.
+    count: u64,
+}
+
+impl Job<'_> {
+    fn run(&self, scene: &Scene, recording: Option<Recording>) -> Result<()> {
+        let mut session = Session::new(scene, &self.args.look, self.picture, true)?;
+        if !session.denoises && self.picture.lighting.reference.is_none() {
+            log::info!("the frames aren't denoised");
         }
-        None if orbit => None,
-        None => cameras.next(),
-    };
-    if let Some(c) = picked {
-        log::info!("camera {}", c.name);
-        if matches!(c.frame, CameraFrame::Film { f_stop, .. } if f_stop > 0.0) {
-            log::warn!("the camera's depth of field is left out");
+        let image = session.image(self.picture.size)?;
+        let mut sink = Sink::new(recording, self, &session)?;
+        let reference = self.picture.lighting.reference.is_some();
+        let settle = self.args.settle.unwrap_or(match () {
+            () if reference => REFERENCE_SETTLE,
+            () if self.args.look.quality.quality == Level::Draft => 15,
+            () => 60,
+        });
+        let samples = match reference {
+            true => self.args.samples.unwrap_or(SAMPLES),
+            false => 1,
+        };
+        // Those of a film's frame are spread over the time that the shutter is open. A still holds.
+        let open = match reference && *self.out != Out::Image {
+            true => f64::from(self.args.look.lens.shutter) / f64::from(samples),
+            false => 0.0,
+        };
+        let limit = (self.args.time_limit).map_or(Duration::MAX, Duration::from_secs_f64);
+        let mut progress = Progress::new(self.count);
+        let mut last = None;
+        for (r, run) in self.runs.iter().enumerate() {
+            for n in run.clone() {
+                if n == run.start {
+                    let unseen = |i| Shot {
+                        cut: r > 0 && i == 0,
+                        target: Some(&image),
+                        ..self.shot(n, 0.0, 1.0 / 60.0)
+                    };
+                    session.settle(settle, unseen, |session| sink.update(session))?;
+                }
+                session.mean.restart(0);
+                let began = Instant::now();
+                let delta = (1.0 / (self.fps * f64::from(samples))) as f32;
+                for i in 0..samples {
+                    let ends = i + 1 == samples || began.elapsed() >= limit;
+                    let shot = self.shot(n, open * f64::from(i), delta);
+                    if ends {
+                        sink.take(&mut session, shot, &image, n)?;
+                        last = Some(n);
+                        break;
+                    }
+                    let target = Some(&image);
+                    session.frame(None, Shot { target, ..shot }, |_, _| Ok(()))?;
+                    sink.update(&mut session)?;
+                }
+                progress.done();
+            }
         }
-        let eye = Camera::placed("scene", c.position, c.rotation, c.frame.fov_y());
-        return Ok((eye, c.near, c.frame.aspect(), center));
+        let last = last.ok_or("there was nothing to render")?;
+        sink.finish(session, || self.shot(last, 0.0, 1.0 / 60.0))
     }
-    let radius = ((hi - lo).length() * 0.5).max(0.01);
-    let distance = radius / (FOV_Y * 0.5).sin();
-    let from = center + FRAMING_VIEW.normalize() * distance;
-    let rotation = looking::look_at_quat(from, center, Vec3::Y).inverse();
-    let eye = Camera::placed("framing", from.as_dvec3(), rotation, FOV_Y);
-    Ok((eye, (distance * 1e-3).min(0.05), None, center))
+
+    /// Frame `n`, `share` of the way to the next one.
+    fn shot(&self, n: u64, share: f64, delta: f32) -> Shot<'_> {
+        let seconds = match self.out {
+            Out::Image => self.args.time,
+            _ => (n as f64 + share) / self.fps,
+        };
+        let mut shot = Shot::of(self.picture, seconds * self.speed, delta);
+        if let Some(path) = self.path {
+            shot.eye = path.at(seconds);
+        }
+        shot
+    }
+}
+
+/// Says now and then how far a render is.
+struct Progress {
+    count: u64,
+    finished: u64,
+    started: Instant,
+    reported: Instant,
+}
+
+impl Progress {
+    fn new(count: u64) -> Self {
+        let now = Instant::now();
+        Self {
+            count,
+            finished: 0,
+            started: now,
+            reported: now,
+        }
+    }
+
+    fn done(&mut self) {
+        self.finished += 1;
+        if self.finished == self.count || self.reported.elapsed() < REPORT_EVERY {
+            return;
+        }
+        self.reported = Instant::now();
+        let each = self.started.elapsed().as_secs_f64() / self.finished as f64;
+        let left = each * (self.count - self.finished) as f64;
+        let left = match left {
+            s if s < 90.0 => format!("{s:.0} s"),
+            s if s < 90.0 * 60.0 => format!("{:.0} min", s / 60.0),
+            s => format!("{:.1} h", s / 3600.0),
+        };
+        let (finished, count) = (self.finished, self.count);
+        log::info!("{finished} of {count} frames, about {left} left");
+    }
+}
+
+/// Where the frames go.
+enum Sink {
+    Film(Box<Recording>, Box<Display>),
+    Images {
+        /// The images whose frames haven't completed, by their ids.
+        pending: VecDeque<(u64, PathBuf)>,
+        out: Out,
+        path: PathBuf,
+    },
+}
+
+impl Sink {
+    fn new(recording: Option<Recording>, job: &Job<'_>, session: &Session) -> Result<Self> {
+        Ok(match recording {
+            Some(mut film) => {
+                let size = job.picture.size;
+                let display = film.open_display(session.gpu, size, session.frames_in_flight)?;
+                Self::Film(film.into(), display.into())
+            }
+            None => Self::Images {
+                pending: VecDeque::new(),
+                out: job.out.clone(),
+                path: job.args.out.clone(),
+            },
+        })
+    }
+
+    /// Renders `shot` as frame `n`, with the help of `image`.
+    fn take<'a>(
+        &mut self,
+        session: &mut Session,
+        mut shot: Shot<'a>,
+        image: &'a Texture,
+        n: u64,
+    ) -> Result<()> {
+        match self {
+            Self::Film(_, display) => {
+                session.frame(Some(display), shot, |_, _| Ok(()))?;
+            }
+            Self::Images { pending, out, path } => {
+                let file = out.file(path, n);
+                let extension = file.extension().unwrap_or_default();
+                shot.screenshot = Some(match extension.eq_ignore_ascii_case("exr") {
+                    true => ScreenshotRequest::SceneReferred { rec709: false },
+                    false => ScreenshotRequest::Display { include_ui: false },
+                });
+                let target = Some(image);
+                let id = session.frame(None, Shot { target, ..shot }, |_, _| Ok(()))?;
+                pending.push_back((id, file));
+            }
+        }
+        self.update(session)
+    }
+
+    /// Takes what the GPU has finished. Call it after every frame.
+    fn update(&mut self, session: &mut Session) -> Result<()> {
+        match self {
+            Self::Film(film, _) => Ok(film.update(session.renderer.completed_stats())?),
+            Self::Images { pending, .. } => save(session, pending, session.completed()),
+        }
+    }
+
+    /// Writes what is left. `after` is a frame after the last.
+    fn finish<'a>(self, mut session: Session, after: impl Fn() -> Shot<'a>) -> Result<()> {
+        match self {
+            Self::Film(mut film, mut display) => {
+                while !film.done() {
+                    session.frame(Some(&mut display), after(), |_, _| Ok(()))?;
+                    film.update(session.renderer.completed_stats())?;
+                }
+                display.wait_idle();
+                session.wait()?;
+                drop(display);
+                film.finish()?;
+            }
+            Self::Images { mut pending, .. } => {
+                session.wait()?;
+                save(&mut session, &mut pending, u64::MAX)?;
+                if let Some((_, file)) = pending.front() {
+                    return Err(format!("{} never arrived", file.display()).into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Writes the images of frames at or before `completed`. Each file takes its name when it is whole.
+fn save(
+    session: &mut Session,
+    pending: &mut VecDeque<(u64, PathBuf)>,
+    completed: u64,
+) -> Result<()> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    for image in session.renderer.screenshots(session.history, completed) {
+        let Some((_, file)) = pending.pop_front_if(|(id, _)| *id == image.frame) else {
+            return Err("an image arrived out of order".into());
+        };
+        let failed = |e: std::io::Error| format!("{}: {e}", file.display());
+        let extension = file.extension().unwrap_or_default().to_string_lossy();
+        let partial = file.with_extension(format!("partial.{extension}"));
+        image.save(&partial).map_err(failed)?;
+        std::fs::rename(&partial, &file).map_err(failed)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbered_images_take_the_digits_of_their_name() {
+        let path = Path::new("out/shot.###.exr");
+        let out = Out::of(path).unwrap();
+        assert_eq!(out.file(path, 7), Path::new("out/shot.007.exr"));
+        assert_eq!(out.file(path, 1234), Path::new("out/shot.1234.exr"));
+        assert_eq!(Out::of(Path::new("a.PNG")).unwrap(), Out::Image);
+        assert_eq!(Out::of(Path::new("a.mp4")).unwrap(), Out::Film);
+        for bad in ["a.#.mp4", "a.#.#.png", "a.gif", "a"] {
+            assert!(Out::of(Path::new(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn chunks_cover_every_frame_once() {
+        let frames = 5..28;
+        let parts: Vec<_> = (1..=10).map(|k| chunk(&frames, [k, 10])).collect();
+        assert_eq!(parts.iter().cloned().flatten().collect::<Vec<_>>(), {
+            frames.collect::<Vec<_>>()
+        });
+        assert!(parts.iter().all(|p| (2..=3).contains(&(p.end - p.start))));
+    }
+
+    #[test]
+    fn a_resumed_render_takes_the_gaps() {
+        let there = [2, 3, 6];
+        let gaps = runs(0..8, |n| !there.contains(&n));
+        assert_eq!(gaps, [0..2, 4..6, 7..8]);
+        assert!(runs(2..4, |n| !there.contains(&n)).is_empty());
+    }
 }

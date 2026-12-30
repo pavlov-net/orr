@@ -37,14 +37,19 @@ enum Way {
 type Key = (f64, [f64; 6]);
 
 impl CameraPath {
-    /// The path in `--path`'s file, if there is one. A line of it is `SECONDS X,Y,Z,YAW,PITCH,FOV`, a
-    /// time and the camera then as a `--view` value. Lines are in the order of their times, the first
-    /// at 0. `#` starts a comment.
+    /// The path in `--path`'s file ([`CameraPath::read`]), if there is one.
     pub fn from_options(options: &Options) -> Option<Self> {
         let path = Path::new(options.value("--path")?);
-        let text =
-            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        Some(Self::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+        Some(Self::read(path).unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    /// The path in `file`. A line of it is `SECONDS X,Y,Z,YAW,PITCH,FOV`, a time and the camera then
+    /// as a `--view` value. Lines are in the order of their times, the first at 0. `#` starts a
+    /// comment.
+    pub fn read(file: &Path) -> Result<Self, String> {
+        let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
+        let text = std::fs::read_to_string(file).map_err(|e| failed(&e))?;
+        Self::parse(&text).map_err(|e| failed(&e))
     }
 
     /// The path of a film that starts from `camera`: `--path`'s, or [`CameraPath::ahead`]. `None`

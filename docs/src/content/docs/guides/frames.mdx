@@ -238,10 +238,11 @@ or a stream, open a [`Display::offscreen`](/rust/orr_output/display/), which han
 
 ## Record a film from the examples
 
-The examples' `--record` writes what a window would show straight into a video, in place of opening one:
+To film a scene of your own, use [`orr render`](/start/cli/). The examples' `--record` writes what a
+window would show straight into a video, in place of opening one:
 
 ```sh
-bazelisk run --config=release //examples:scene-viewer -- $PWD/scene.glb --record $PWD/film.mp4
+bazelisk run --config=release //examples:sponza -- --record $PWD/film.mp4
 ```
 
 It runs the same real-time shaders and ray reconstruction as a window, one frame after another, on a
@@ -250,8 +251,7 @@ ray reconstruction come out as they would live at that rate, and no frame is dro
 film doesn't show that the scene runs at that rate**. The log gives the median and 99th percentile of
 the frames' GPU and CPU times, and `--times` writes every frame's to a file.
 
-`scene-viewer`, `viewer`, `sponza`, `terrain`, `ocean`, `physics`, and `nvidia-forest` record. They
-take:
+`viewer`, `sponza`, `terrain`, `ocean`, `physics`, and `nvidia-forest` record. They take:
 
 - `--record FILE`: an `.mp4`, `.mov`, or `.mkv` video, or `NAME.png` for images numbered
   `NAME-00000.png` and on.
@@ -260,11 +260,11 @@ take:
   or 10 seconds where the camera has none.
 - `--settle N`: frames rendered before the first one recorded, two seconds of them by default, while
   textures stream in, exposure adapts, and ray reconstruction gathers its history.
-- `--extent WxH`: the film's size in pixels, except in `scene-viewer`, where `--width` sets it.
+- `--extent WxH`: the film's size in pixels.
 - `--hdr`: record HDR10 (PQ, Rec.2020, 10 bits) instead of SDR.
 - `--times`: also write how long each frame took to `film.times.csv` beside the film.
 - `--ffmpeg FILE`: the `ffmpeg` to use, where it isn't on your `PATH`.
-- `--path FILE`: the camera's path, in `scene-viewer`, `sponza`, `terrain`, and `nvidia-forest`.
+- `--path FILE`: the camera's path, in `sponza`, `terrain`, and `nvidia-forest`.
 
 Videos need [`ffmpeg`](https://ffmpeg.org/) 7.1 or newer, on your `PATH` or named with `--ffmpeg`,
 built with x264 or OpenH264, or with x265 for `--hdr`. Most builds have all three, and Houdini's has
@@ -273,10 +273,9 @@ only OpenH264. Images need no `ffmpeg`. Until a film is whole its name has `part
 
 ### The camera's path
 
-Without `--path`, `scene-viewer` circles the scene once, or holds still at the camera `--camera` names,
-and `sponza`, `terrain`, and `nvidia-forest` walk ahead from their view. A path is a text file with a
-line for each camera on the way: the time in seconds, and a `--view` value, which is the camera's
-position, then its yaw, pitch and vertical field of view in degrees:
+Without `--path`, `sponza`, `terrain`, and `nvidia-forest` walk ahead from their view. A path is a
+text file with a line for each camera on the way: the time in seconds, and a `--view` value, which is
+the camera's position, then its yaw, pitch and vertical field of view in degrees:
 
 ```text
 # seconds  x,y,z,yaw,pitch,fov
@@ -285,7 +284,7 @@ position, then its yaw, pitch and vertical field of view in degrees:
 8          -4,3.5,0.2,88.4,12.1,65
 ```
 
-The examples write these values for you: fly to a place in a window and press `L` in `scene-viewer`
+The examples write these values for you: fly to a place in a window and press `L` in `orr view`
 and `sponza`, `P` in `terrain`, or `C` in `nvidia-forest`. The camera moves smoothly through the
 lines and passes each at its time. In `terrain`, heights are above the ground.
 
