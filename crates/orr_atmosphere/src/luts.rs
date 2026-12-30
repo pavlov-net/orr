@@ -3,7 +3,7 @@
 use orr::Result;
 use orr::gpu::{
     AddressMode, Allocation, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards, ImageSlots,
-    MemoryKind, SamplerDesc, ShaderStage, SpecData, Stages, StorageImageIndex, Texture,
+    MemoryKind, PipelineJobs, SamplerDesc, SpecData, Stages, StorageImageIndex, Texture,
     TextureDesc, TextureIndex, TextureKind, TextureMemory, TextureUsage, ViewDesc,
 };
 use orr::math::DVec3;
@@ -159,11 +159,6 @@ fn volume_tiles(size: [u32; 3]) -> [u32; 3] {
     [size[0].div_ceil(8), size[1].div_ceil(8), size[2]]
 }
 
-fn pipeline(device: &Device, entry: &str) -> Result<ComputePipeline> {
-    let stage = ShaderStage::new(device, &MODULE, entry, SpecData::default())?;
-    Ok(device.create_compute_pipeline(&stage, entry)?)
-}
-
 /// One atmosphere's GPU state: its LUTs, the fold of candidate lights and the
 /// [`AtmosphereGpu`] block that [`AtmosphereState::data`] points at.
 ///
@@ -233,12 +228,15 @@ fn check(desc: &Atmosphere) {
 }
 
 impl AtmosphereState {
-    /// Allocates the LUTs, their heap slots and the block, and creates the pipelines on the
-    /// calling thread. Nothing is allocated after this. `extra_views`, at most
+    /// Allocates the LUTs, their heap slots and the block on the device of `jobs`, which makes
+    /// the pipelines: [`orr::Renderer::pipeline_jobs`]. Nothing is allocated after this.
+    /// `extra_views`, at most
     /// [`MAX_EXTRA_VIEWS`], is how many sky-view LUTs it holds for views other than the focus
     /// view.
-    pub fn new(device: &Device, desc: &Atmosphere, extra_views: u32) -> Result<Self> {
+    pub fn new(jobs: &PipelineJobs, desc: &Atmosphere, extra_views: u32) -> Result<Self> {
         check(desc);
+        let device = jobs.device();
+        let pipeline = |entry| jobs.compute(&MODULE, entry, SpecData::default(), entry);
         assert!(
             extra_views <= MAX_EXTRA_VIEWS,
             "at most {MAX_EXTRA_VIEWS} extra views"
@@ -310,16 +308,16 @@ impl AtmosphereState {
             medium_changed: true,
             discarded: false,
             pipelines: Pipelines {
-                transmittance: pipeline(device, "transmittance")?,
-                ms_kernel: pipeline(device, "ms_kernel")?,
-                ms_single: pipeline(device, "ms_single")?,
-                ms_scatter: pipeline(device, "ms_scatter")?,
-                ms_gather: pipeline(device, "ms_gather")?,
-                ms_fog: pipeline(device, "ms_fog")?,
-                ground_irradiance: pipeline(device, "ground_irradiance")?,
-                fold: pipeline(device, "fold")?,
-                sky_view: pipeline(device, "sky_view")?,
-                sky_view_fog: pipeline(device, "sky_view_fog")?,
+                transmittance: pipeline("transmittance")?,
+                ms_kernel: pipeline("ms_kernel")?,
+                ms_single: pipeline("ms_single")?,
+                ms_scatter: pipeline("ms_scatter")?,
+                ms_gather: pipeline("ms_gather")?,
+                ms_fog: pipeline("ms_fog")?,
+                ground_irradiance: pipeline("ground_irradiance")?,
+                fold: pipeline("fold")?,
+                sky_view: pipeline("sky_view")?,
+                sky_view_fog: pipeline("sky_view_fog")?,
             },
             record,
             block,

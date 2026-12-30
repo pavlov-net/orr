@@ -5,8 +5,9 @@ use std::ptr;
 use std::sync::Arc;
 
 use orr_gpu::{
-    Code, ColorTarget, ComputePipeline, DepthTarget, Device, ExecutionSet, KernelSet, MeshPipeline,
-    MeshPipelineDesc, RasterState, ShaderModule, ShaderStage, SpecData, SpecEntry,
+    Code, ColorTarget, ComputePipeline, DepthTarget, Device, ExecutionSet, JobStage, KernelSet,
+    MeshPipeline, MeshPipelineDesc, PipelineJobs, RasterState, ShaderModule, ShaderStage, SpecData,
+    SpecEntry, Stage,
 };
 
 use crate::features::SURFACE_MAY;
@@ -14,7 +15,7 @@ use crate::shaders::{
     animation, emissive, group_shift, gusts, instance_page, page_motion, sbt, transparency, upload,
     wind, world,
 };
-use crate::{Result, SceneFeatures};
+use crate::{Loading, Result, SceneFeatures, Urgency};
 
 /// A compute pipeline of [`crate::Scenes::compute_pipeline`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -132,12 +133,14 @@ impl Recipe {
     }
 
     /// The pipeline or set, from a reload's `code` in place of the module's when given.
-    pub(crate) fn create(&self, device: &Device, code: Option<&Code>) -> Result<Made> {
-        let stage = |entry: &str, spec| -> Result<ShaderStage<'_>> {
-            Ok(match code {
-                Some(code) => ShaderStage::with_code(self.module, code, entry, spec)?,
-                None => ShaderStage::new(device, self.module, entry, spec)?,
-            })
+    pub(crate) fn create(
+        &self,
+        device: &Device,
+        code: Option<&Code>,
+    ) -> std::result::Result<Made, orr_gpu::Error> {
+        let stage = |entry: &str, spec| match code {
+            Some(code) => ShaderStage::with_code(self.module, code, entry, spec),
+            None => ShaderStage::new(device, self.module, entry, spec),
         };
         let name = self.module.name;
         Ok(match &self.kind {
@@ -186,6 +189,57 @@ impl Recipe {
             }
         })
     }
+
+    /// What [`Self::create`] makes of the module's own code, made by one of `jobs`.
+    fn queue(self: &Arc<Self>, jobs: &PipelineJobs) -> Result<Made> {
+        let recipe = Arc::clone(self);
+        Ok(match &self.kind {
+            Kind::Compute {
+                entry,
+                spec_entries,
+                spec_bytes,
+                set: false,
+            } => {
+                let spec = SpecData {
+                    entries: spec_entries,
+                    bytes: spec_bytes,
+                };
+                Made::Pipeline(jobs.compute(self.module, entry, spec, self.module.name)?)
+            }
+            Kind::Compute {
+                entry, set: true, ..
+            } => {
+                let stages = [(self.module, entry.as_str(), Stage::Compute)];
+                Made::Set(
+                    jobs.set(&stages, move |device| {
+                        match recipe.create(device, None)? {
+                            Made::Set(set) => Ok(set),
+                            _ => unreachable!("the recipe of a set"),
+                        }
+                    })?,
+                )
+            }
+            Kind::Mesh {
+                task, mesh, pixel, ..
+            } => {
+                let stages: Vec<JobStage<'_>> = [
+                    (task.as_ref(), Stage::Task),
+                    (Some(mesh), Stage::Mesh),
+                    (pixel.as_ref(), Stage::Pixel),
+                ]
+                .into_iter()
+                .filter_map(|(entry, stage)| Some((self.module, entry?.as_str(), stage)))
+                .collect();
+                Made::Mesh(jobs.mesh(
+                    &stages,
+                    move |device| match recipe.create(device, None)? {
+                        Made::Mesh(pipeline) => Ok(pipeline),
+                        _ => unreachable!("the recipe of a mesh pipeline"),
+                    },
+                )?)
+            }
+        })
+    }
 }
 
 /// orr_scene's own pipelines.
@@ -222,7 +276,10 @@ pub(crate) struct Own {
     pub(crate) hit_runs: PipelineId,
 }
 
+/// Each is made by a job on the loading side, or by the first use where no worker has come to
+/// it; one created after its module reloaded is made at once.
 pub(crate) struct Pipelines {
+    loading: Arc<Loading>,
     pub(crate) recipes: Vec<Arc<Recipe>>,
     list: Vec<Made>,
     /// The latest reloaded SPIR-V of each module that has reloaded.
@@ -231,8 +288,13 @@ pub(crate) struct Pipelines {
 }
 
 impl Pipelines {
-    pub(crate) fn new(device: &Device, kernels: &KernelSet) -> Result<Self> {
+    pub(crate) fn new(
+        device: &Device,
+        kernels: &KernelSet,
+        loading: &Arc<Loading>,
+    ) -> Result<Self> {
         let mut p = Self {
+            loading: Arc::clone(loading),
             recipes: Vec::new(),
             list: Vec::new(),
             code: Vec::new(),
@@ -316,23 +378,14 @@ impl Pipelines {
         entry: &str,
         spec: SpecData<'_>,
     ) -> Result<PipelineId> {
-        self.add(device, kernels, own, entry, spec, false)
+        let recipe = Recipe::compute(kernels.module(own)?, entry, spec, false);
+        Ok(PipelineId(self.make(device, recipe, Urgency::Useful)?))
     }
 
-    /// As [`Pipelines::create`], an execution set holding the pipeline alone; needs
-    /// `Caps::generated_commands`.
-    pub(crate) fn create_set(
-        &mut self,
-        device: &Device,
-        kernels: &KernelSet,
-        own: &'static ShaderModule,
-        entry: &str,
-        spec: SpecData<'_>,
-    ) -> Result<PipelineId> {
-        self.add(device, kernels, own, entry, spec, true)
-    }
-
-    fn add(
+    /// As [`Pipelines::create`], the kernel that may meet everything and that views run only
+    /// while the one made for what they meet isn't ready: made behind everything else, and with
+    /// `set` an execution set holding the pipeline alone, which needs `Caps::generated_commands`.
+    pub(crate) fn create_general(
         &mut self,
         device: &Device,
         kernels: &KernelSet,
@@ -342,7 +395,7 @@ impl Pipelines {
         set: bool,
     ) -> Result<PipelineId> {
         let recipe = Recipe::compute(kernels.module(own)?, entry, spec, set);
-        Ok(PipelineId(self.make(device, recipe)?))
+        Ok(PipelineId(self.make(device, recipe, Urgency::Idle)?))
     }
 
     /// The mesh pipeline of `own`'s `stages`, from `kernels`' module of the same kernel
@@ -367,13 +420,22 @@ impl Pipelines {
             module: kernels.module(own)?,
             kind,
         };
-        Ok(MeshPipelineId(self.make(device, recipe)?))
+        Ok(MeshPipelineId(self.make(
+            device,
+            recipe,
+            Urgency::Useful,
+        )?))
     }
 
-    /// Makes `recipe` and returns its place in the list.
-    fn make(&mut self, device: &Device, recipe: Recipe) -> Result<u32> {
-        let made = recipe.create(device, self.code_of(recipe.module).as_deref())?;
-        self.recipes.push(Arc::new(recipe));
+    /// Makes `recipe`, in a job of `urgency` unless its module has reloaded, and returns its
+    /// place in the list.
+    fn make(&mut self, device: &Device, recipe: Recipe, urgency: Urgency) -> Result<u32> {
+        let recipe = Arc::new(recipe);
+        let made = match self.code_of(recipe.module) {
+            Some(code) => recipe.create(device, Some(&code))?,
+            None => recipe.queue(&self.loading.pipeline_jobs(device, urgency))?,
+        };
+        self.recipes.push(recipe);
         self.list.push(made);
         Ok(self.list.len() as u32 - 1)
     }

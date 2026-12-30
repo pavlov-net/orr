@@ -72,7 +72,7 @@ impl Renderer {
         list.end_rendering();
         wait(queue.submit(vec![list], &[]).unwrap());
         Self {
-            kernels: OutputKernels::new(gpu).unwrap(),
+            kernels: OutputKernels::new(&tests::gpu::at_first_use(gpu)).unwrap(),
             roots: (0..FRAMES_IN_FLIGHT)
                 .map(|_| ComposeRoot::new(gpu).unwrap())
                 .collect(),

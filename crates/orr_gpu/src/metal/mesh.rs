@@ -20,6 +20,7 @@ use super::command::{CommandList, RenderEncoder, size};
 use super::device::{Device, metal_error};
 use super::heap::compare;
 use super::texture::pixel_format;
+use crate::later::Later;
 use crate::raster::RasterTargets;
 use crate::{
     BlendFactor, BlendOp, ClearColor, ColorLoad, ColorMask, ColorTarget, Cull, DepthLoad, Error,
@@ -31,6 +32,10 @@ use crate::{
 /// [`CommandList::begin_rendering`]. Command lists keep the pipelines they draw with until
 /// their submit completes.
 pub struct MeshPipeline {
+    pub(crate) made: Later<MadeMesh>,
+}
+
+pub(crate) struct MadeMesh {
     state: DrawState,
     task_workgroup: [u32; 3],
     mesh_workgroup: [u32; 3],
@@ -85,9 +90,11 @@ impl Device {
         let state =
             self.finish_graphics_pipeline(Retained::into_super(desc), key, targets, name)?;
         Ok(MeshPipeline {
-            state,
-            task_workgroup: d.task.map_or([1, 1, 1], |t| t.entry.workgroup),
-            mesh_workgroup: d.mesh.entry.workgroup,
+            made: Later::Made(MadeMesh {
+                state,
+                task_workgroup: d.task.map_or([1, 1, 1], |t| t.entry.workgroup),
+                mesh_workgroup: d.mesh.entry.workgroup,
+            }),
         })
     }
 
@@ -417,6 +424,9 @@ impl CommandList<'_> {
     }
 
     fn draw_mesh(&mut self, p: &MeshPipeline, root: u64, groups: Groups) {
+        let Some(p) = self.usable(|| p.made.get()) else {
+            return;
+        };
         self.record_draw(
             &p.state,
             root,

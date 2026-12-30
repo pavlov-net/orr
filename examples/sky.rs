@@ -37,7 +37,7 @@ use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::scene::direction;
 use orr_examples::window::Window;
-use orr_examples::{Options, Workers, assert_clean, device, fixed_time, mount_at};
+use orr_examples::{Options, Workers, assert_clean, device, fixed_time, mount_at, spawn_cook};
 
 const NEAR: &str = "near";
 const FAR: &str = "far";
@@ -122,6 +122,10 @@ fn moon_texture(gpu: &Device) -> (Texture, TextureIndex) {
 }
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
         options.save("sky", |path| c.save(path));
@@ -131,6 +135,7 @@ fn main() {
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Screenshot> {
+    let pack = spawn_cook(cook);
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr sky", 1920, 1080));
     let desc = RendererDesc {
@@ -142,7 +147,12 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::machine(renderer.loading());
-    let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook()), FIRST_FRAME);
+    let history = renderer.create_view_history().expect("view history");
+    let (mount, mut frame) = mount_at(
+        &mut renderer,
+        PackSource::Memory(pack.join().expect("cook")),
+        FIRST_FRAME,
+    );
 
     let atmosphere = Atmosphere {
         height_fog: options.has("--fog").then_some(HeightFog {
@@ -154,7 +164,8 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         }),
         ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
     };
-    let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+    let mut sky =
+        AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
     let (_moon_texture, moon_albedo) = moon_texture(gpu);
 
     let scene = renderer
@@ -166,7 +177,6 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             &SceneLightingSettings::default(),
         )
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let near = renderer
         .model(mount, AssetId::from_name(NEAR))

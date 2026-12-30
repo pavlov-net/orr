@@ -144,7 +144,7 @@ impl Blur {
         }
         wait(queue.submit(vec![list], &[]).unwrap());
         Self {
-            kernels: OutputKernels::new(gpu).unwrap(),
+            kernels: OutputKernels::new(&tests::gpu::at_first_use(gpu)).unwrap(),
             output: OutputView::new(gpu, 2).unwrap(),
             scene: pipeline("frame", "blur scene"),
             reference: pipeline("reference", "blur reference"),
@@ -624,7 +624,7 @@ mod depth_of_field {
             }
             wait(queue.submit(vec![list], &[]).unwrap());
             Self {
-                kernels: OutputKernels::new(gpu).unwrap(),
+                kernels: OutputKernels::new(&tests::gpu::at_first_use(gpu)).unwrap(),
                 output: OutputView::new(gpu, 2).unwrap(),
                 scene: pipeline("frame", "dof scene"),
                 reference: pipeline("reference", "dof reference"),
@@ -2256,7 +2256,7 @@ mod lens_distortion {
             list.discard(&target);
             wait(queue.submit(vec![list], &[]).unwrap());
             Self {
-                kernels: OutputKernels::new(gpu).unwrap(),
+                kernels: OutputKernels::new(&tests::gpu::at_first_use(gpu)).unwrap(),
                 output: OutputView::new(gpu, 2).unwrap(),
                 display: ResolvedDisplay {
                     encoding: OutputFormat::ScRgb,

@@ -9,12 +9,11 @@ use orr::pack::material::{Material, TextureBinding, slot};
 use orr::pack::{AssetId, Target};
 use orr::scene::InstanceFlags;
 use orr_cook::{
-    ArchiveSpec, AssetSpec, CookOptions, GltfSettings, Manifest, MeshSettings, Source,
-    TextureSettings, Usage,
+    ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, Source, TextureSettings, Usage,
 };
 use orr_examples::fetch::{download_all, download_as};
 use orr_examples::mesh::MeshBuilder;
-use orr_examples::rec2020;
+use orr_examples::{cached_cook, rec2020};
 use serde_json::Value;
 
 use super::places::Glow;
@@ -258,13 +257,7 @@ pub(super) fn cook(
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(Target::Memory, assets)],
     };
-    let options = CookOptions {
-        // Keeps what a run cooks of the downloads for the next ones.
-        cache: textures.map(|_| std::env::temp_dir().join("orr-night-scenes-cooked")),
-        cache_cap: Some(1 << 30),
-        ..CookOptions::default()
-    };
-    let pack = orr_cook::cook(&manifest, &options)
+    let pack = orr_cook::cook(&manifest, &cached_cook())
         .expect("cook")
         .memory
         .remove(0);

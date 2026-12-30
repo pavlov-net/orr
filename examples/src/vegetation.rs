@@ -1155,6 +1155,7 @@ impl DenseVegetation {
     /// Cooks and mounts the content, then creates the scene and sets its entries in one
     /// frame.
     fn load(renderer: &mut Renderer, gpu: &Device, settings: &Settings) -> Self {
+        let history = renderer.create_view_history().expect("view history");
         let extras = cook(settings);
         let (extras_mount, mut frame) = mount(renderer, PackSource::Memory(Arc::clone(&extras)), 0);
         let archive = Archive::from_memory(Arc::clone(&extras)).expect("extras pack");
@@ -1322,7 +1323,6 @@ impl DenseVegetation {
                 },
             )
             .expect("scene");
-        let history = renderer.create_view_history().expect("view history");
         let kernels = Kernels {
             terrain: compute(renderer, &terrain::MODULE),
             water: compute(renderer, &slab::MODULE),
@@ -1385,7 +1385,8 @@ impl DenseVegetation {
             ground_albedo: crate::rec2020(SOIL),
             ..Atmosphere::earth(DVec3::new(0.0, AIR_FLOOR, 0.0), Vec3::Y)
         };
-        let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+        let mut sky =
+            AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
         sky.skip_fades();
         let moon = renderer
             .texture(extras_mount, AssetId::from_name(MOON))

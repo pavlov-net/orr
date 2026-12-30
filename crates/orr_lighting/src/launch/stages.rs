@@ -1122,6 +1122,15 @@ pub struct StageSize {
     pub own: Option<i64>,
 }
 
+/// Compiles the kernel every path pipeline has stages of, where no kernel store holds its code,
+/// before a view asks for a pipeline. A pipeline that takes the code then waits for this, and
+/// reports the error it met.
+pub(crate) fn ready_common_code(kernels: &KernelSet, variant: Variant) {
+    if let Ok(module) = kernels.module(Kernel::Plain.own()) {
+        let _ = module.code(variant);
+    }
+}
+
 /// The pipeline's stages, with SPIR-V folded when the backend or diagnostics need it.
 struct Folded {
     table: Table,
@@ -1359,7 +1368,7 @@ impl PathPipeline {
             may,
             device.caps().kernels,
             threads,
-            log::log_enabled!(log::Level::Info),
+            log::log_enabled!(log::Level::Debug),
         )?;
         let sizes = PathStageSizes::new(sizes);
         let folded = started.elapsed().as_secs_f64();
@@ -1367,12 +1376,12 @@ impl PathPipeline {
         for s in &sizes.stages {
             let stage = format!("{name}: {}{}", s.entry, s.geometry);
             match (s.own, s.linked) {
-                (Some(own), _) => log::info!(
+                (Some(own), _) => log::debug!(
                     "{stage} for surface {}: {} instructions, {own:+} its surface's own",
                     s.surface_type.unwrap_or("of any id"),
                     s.instructions
                 ),
-                (None, Some(linked)) => log::info!(
+                (None, Some(linked)) => log::debug!(
                     "{stage}: {} instructions, {linked:+} of the linked types",
                     s.instructions
                 ),

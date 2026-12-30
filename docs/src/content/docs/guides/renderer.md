@@ -170,6 +170,32 @@ If you don't spawn at least one thread calling `loading.run_worker()`, pack moun
 pipeline compiles will never make progress.
 :::
 
+### Start as much as possible side by side
+
+`Renderer::new` returns before its pipelines are made: they are jobs for the threads you lend. A
+frame that needs a pipeline no job has made yet makes it itself, so spawn the workers right after
+`Renderer::new`, before you mount anything. The path-tracing pipelines start with the first view
+history, so create it next:
+
+```rust
+let mut renderer = Renderer::new(&gpu, desc).expect("create renderer");
+let _workers = LoadingWorkers::spawn(renderer.loading());
+let history = renderer.create_view_history().expect("view history");
+// Now mount packs, build the sky and create scenes, while the workers make pipelines.
+```
+
+Two more things take long enough to run on threads of their own beside the device and the
+renderer:
+
+- Cooking, if your application cooks when it starts. It needs no device. Give
+  [`CookOptions::cache`](/rust/orr_cook/cookoptions/) a directory, so that later launches only read
+  what the first one cooked.
+- Creating the DLSS or MetalFX backend. It needs only the device. Hand it to
+  `Renderer::set_reconstruction` when it is there.
+
+Give the compute pipelines of your own passes to the same threads with
+[`Renderer::pipeline_jobs`](/rust/orr/renderer/).
+
 ## 4. Shut down cleanly
 
 Because the GPU runs frames asynchronously ahead of the CPU, wait for presentation and your last
@@ -192,7 +218,14 @@ if let Some(last_point) = last_submitted_point {
 drop(display);
 drop(renderer);
 drop(window);
+
+// A worker may still be compiling a pipeline.
+orr::gpu::exit(0);
 ```
+
+End the process with [`orr::gpu::exit`](/rust/orr_gpu/) rather than by returning from `main`.
+Nothing can interrupt a compile, which can take minutes the first time, and a return from `main`
+takes the driver and the Slang compiler apart while a worker is still in one, which crashes.
 
 ## Next step
 

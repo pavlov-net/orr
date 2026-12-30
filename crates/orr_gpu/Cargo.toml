@@ -42,7 +42,7 @@ libloading.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-link.workspace = true
 
-[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 # The Metal 4 backend.

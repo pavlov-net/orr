@@ -22,8 +22,8 @@ use orr_gpu::{
 use orr_lighting::path_may::{MAY_BACKGROUND, MAY_PHOTON, MAY_UPDATE, MAY_VIEW};
 use orr_lighting::{
     BsdfTables, CausticSettings, DofBackgroundPass, ExtraGuides, LightingKernels, LightingView,
-    ParticleDraw, PathNeeds, ReferenceSettings, SceneLighting, SceneLightingSettings, ScenePass,
-    ViewLighting, ViewPass,
+    ParticleDraw, PathNeeds, ReferenceSettings, SceneKernels, SceneLighting, SceneLightingSettings,
+    ScenePass, ViewLighting, ViewPass,
 };
 use orr_math::{Affine3, DAffine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::AffineRows;
@@ -50,8 +50,8 @@ use super::shaders::{
     accumulate, exposure, flat_color, guide_read, particle_quads, slab_producer, strands,
 };
 use super::{
-    ScenePermit, TestTexture, Workers, device, linear_clamp, patience, pipeline, read, render,
-    texture, upload,
+    ScenePermit, TestTexture, Workers, at_first_use, device, linear_clamp, patience, pipeline,
+    read, render, texture, upload,
 };
 
 /// Render extent of every bed view.
@@ -2834,7 +2834,9 @@ impl Bed {
         let point = f.end(&[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
 
-        let lighting = SceneLighting::new(d, kernels, &SceneLightingSettings::default()).unwrap();
+        let scene_kernels = Arc::new(SceneKernels::new(&at_first_use(d), kernels).unwrap());
+        let lighting =
+            SceneLighting::new(d, &scene_kernels, &SceneLightingSettings::default()).unwrap();
         let buffer = |kind, name| d.gpu_malloc::<[f32; 4]>(kind, PIXELS, name).unwrap();
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();

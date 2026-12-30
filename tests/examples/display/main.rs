@@ -82,7 +82,7 @@ fn main() {
     )
     .unwrap();
     let feed = display.feed().cloned().expect("display watch");
-    let kernels = OutputKernels::new(gpu).unwrap();
+    let kernels = OutputKernels::new(&tests::gpu::at_first_use(gpu)).unwrap();
     let mut roots: Vec<ComposeRoot> = (0..FRAMES_IN_FLIGHT)
         .map(|_| ComposeRoot::new(gpu).unwrap())
         .collect();

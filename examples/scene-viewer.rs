@@ -90,8 +90,8 @@ use orr_examples::perf::Perf;
 use orr_examples::scene::{FOV_Y, angles, direction, sun};
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Options, assert_clean, device, enable_reconstruction, entries, entry_head, fixed_time,
-    mount_at, read_blob, save,
+    Options, StartingReconstruction, assert_clean, device, entries, entry_head, fixed_time,
+    init_logging, mount_at, read_blob, save,
 };
 
 const HEADLESS_FRAMES: u64 = 240;
@@ -127,6 +127,10 @@ const FOG: HeightFog = HeightFog {
 };
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args_or_record();
     let scene_path = scene_path(&options);
     let width: u32 = options
@@ -148,14 +152,26 @@ fn main() {
         s.parse().expect("--speed takes a number of m/s")
     });
 
-    let gpu = device();
+    init_logging();
+    // A windowed run can switch to real time and ray reconstruction later.
+    let asked = options.value("--reconstruction");
+    let wants_reconstruction = !reference && asked != Some("off");
+    // The cook runs beside the device's start.
+    let ((gpu, starting), pack) = std::thread::scope(|s| {
+        let gpu = s.spawn(|| {
+            let starts = wants_reconstruction || !options.headless;
+            (device(), starts.then(StartingReconstruction::new))
+        });
+        let pack = Pack::of(&scene_path, &options);
+        (gpu.join().expect("device"), pack)
+    });
     let Pack {
         source,
         archive,
         asset,
         cage,
         groom,
-    } = Pack::of(&scene_path, &options);
+    } = pack;
     let mut desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
@@ -165,23 +181,20 @@ fn main() {
         desc.cell_log2 = page.expect("an instance page").header.cell_log2;
     }
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    // A windowed run can switch to real time and ray reconstruction later.
-    let asked = options.value("--reconstruction");
-    let wants_reconstruction = !reference && asked != Some("off");
     // What the panel turns on, too.
     let reconstruct = match asked {
         None | Some("off") => Reconstruction::Dlaa,
         Some(_) => options.reconstruction(),
     };
-    let reconstruction_available =
-        (wants_reconstruction || !options.headless) && enable_reconstruction(&mut renderer);
+    let _workers = orr_examples::Workers::machine(renderer.loading());
+    let history = renderer.create_view_history().expect("view history");
+    let (mount, mut frame) = mount_at(&mut renderer, source, FIRST_FRAME);
+    let reconstruction_available = starting.is_some_and(|r| r.enable(&mut renderer));
     let reconstruction = reconstruction_available && wants_reconstruction;
     log::info!(
         "ray reconstruction {}",
         if reconstruction { "on" } else { "off" }
     );
-    let _workers = orr_examples::Workers::machine(renderer.loading());
-    let (mount, mut frame) = mount_at(&mut renderer, source, FIRST_FRAME);
     let layout = renderer
         .layout(mount, AssetId::from_name(&names::layout(&asset)))
         .expect("the scene's layout");
@@ -286,7 +299,6 @@ fn main() {
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let atmosphere = Atmosphere {
         // Clean air, so the sky away from the sun stays blue at dusk.
@@ -294,7 +306,8 @@ fn main() {
         height_fog: fog,
         ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
     };
-    let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+    let mut sky =
+        AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
     // The suns are in the sky from the first frame that records it.
     sky.skip_fades();
 

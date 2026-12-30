@@ -11,6 +11,7 @@ use super::debug::name_object;
 use super::device::{Device, Shared};
 use super::garbage::Item;
 use super::pipeline::ShaderStage;
+use crate::later::Later;
 use crate::{Error, Generated, MemoryKind, MeshPipelineDesc, Sequence, SetKind};
 
 /// Byte offsets of the tokens in a [`Sequence`], matching the `sequence` Slang module.
@@ -22,6 +23,10 @@ const STRIDE: u32 = size_of::<Sequence>() as u32;
 /// and its pipelines once the GPU is done with the work submitted before the drop and with
 /// the command lists open at it.
 pub struct ExecutionSet {
+    pub(crate) made: Later<MadeSet>,
+}
+
+pub(crate) struct MadeSet {
     raw: vk::IndirectExecutionSetEXT,
     /// The commands layout for explicit preprocessing; null for mesh sets.
     explicit: vk::IndirectCommandsLayoutEXT,
@@ -34,31 +39,32 @@ pub struct ExecutionSet {
 }
 
 impl ExecutionSet {
-    /// Pipelines in the set.
-    pub fn len(&self) -> u32 {
-        self.pipelines.len() as u32
-    }
-
-    /// Whether the set holds no pipeline.
-    pub fn is_empty(&self) -> bool {
-        self.pipelines.is_empty()
+    /// Whether using the set makes nothing first: false for one a [`crate::PipelineJobs`] job
+    /// has still to make.
+    pub fn is_made(&self) -> bool {
+        self.made.is_made()
     }
 
     /// Preprocess memory for up to `max` sequences of this set, explicit or not: allocate it
     /// from [`crate::DeviceArenas`], the only memory with the preprocess usage.
-    pub fn preprocess_layout(&self, max: u32) -> Layout {
-        let (size, align) = [self.explicit, self.implicit]
+    pub fn preprocess_layout(&self, max: u32) -> Result<Layout, Error> {
+        let made = self.made.get()?;
+        let (size, align) = [made.explicit, made.implicit]
             .into_iter()
             .filter(|l| *l != vk::IndirectCommandsLayoutEXT::null())
             .map(|l| {
-                let r = self.requirements(l, max);
+                let r = made.requirements(l, max);
                 (r.size, r.alignment)
             })
             .fold((0, 1), |(s, a), (rs, ra)| (s.max(rs), a.max(ra)));
-        Layout::from_size_align(size.max(16) as usize, align.max(16) as usize)
-            .expect("preprocess size and alignment")
+        Ok(
+            Layout::from_size_align(size.max(16) as usize, align.max(16) as usize)
+                .expect("preprocess size and alignment"),
+        )
     }
+}
 
+impl MadeSet {
     fn requirements(
         &self,
         layout: vk::IndirectCommandsLayoutEXT,
@@ -81,7 +87,7 @@ impl ExecutionSet {
     }
 }
 
-impl Drop for ExecutionSet {
+impl Drop for MadeSet {
     fn drop(&mut self) {
         self.shared.defer_after_submitted(Item::ExecutionSet {
             set: self.raw,
@@ -149,7 +155,7 @@ impl Shared {
             .generated_fn
             .as_ref()
             .expect("Caps::generated_commands");
-        let mut set = ExecutionSet {
+        let mut set = MadeSet {
             raw: vk::IndirectExecutionSetEXT::null(),
             explicit: vk::IndirectCommandsLayoutEXT::null(),
             implicit: vk::IndirectCommandsLayoutEXT::null(),
@@ -160,7 +166,7 @@ impl Shared {
         };
         let info = vk::IndirectExecutionSetPipelineInfoEXT::default()
             .initial_pipeline(set.pipelines[0])
-            .max_pipeline_count(set.len());
+            .max_pipeline_count(set.pipelines.len() as u32);
         let create = vk::IndirectExecutionSetCreateInfoEXT::default()
             .ty(vk::IndirectExecutionSetInfoTypeEXT::PIPELINES)
             .info(vk::IndirectExecutionSetInfoEXT {
@@ -199,7 +205,9 @@ impl Shared {
                 ),
             });
         }
-        Ok(set)
+        Ok(ExecutionSet {
+            made: Later::Made(set),
+        })
     }
 
     /// The sequence layout: execution-set index, 8-byte push data at offset 0, then the
@@ -331,13 +339,13 @@ impl CommandList<'_> {
     fn generated_info(
         &self,
         g: &Generated<'_>,
+        set: &MadeSet,
         explicit: bool,
     ) -> vk::GeneratedCommandsInfoEXT<'static> {
         assert!(
             self.queue().shaders,
             "generated commands run on a graphics or compute queue"
         );
-        let set = g.set;
         let shared = &self.queue().shared;
         assert!(
             Arc::ptr_eq(&set.shared, shared),
@@ -378,7 +386,7 @@ impl CommandList<'_> {
     }
 
     /// Binds the set's first pipeline, the state preprocessing and execution read.
-    fn bind_initial(&mut self, set: &ExecutionSet) {
+    fn bind_initial(&mut self, set: &MadeSet) {
         let point = match set.kind {
             SetKind::Compute => vk::PipelineBindPoint::COMPUTE,
             SetKind::Mesh => vk::PipelineBindPoint::GRAPHICS,
@@ -393,16 +401,19 @@ impl CommandList<'_> {
     /// and order this before the execute with a barrier from [`crate::Stages::PREPROCESS`]
     /// carrying [`crate::Hazards::DRAW_ARGUMENTS`].
     pub fn preprocess_generated(&mut self, g: &Generated<'_>) {
+        let Some(set) = self.usable(|| g.set.made.get()) else {
+            return;
+        };
         assert!(
-            g.set.kind == SetKind::Compute,
+            set.kind == SetKind::Compute,
             "only compute sets preprocess ahead of their execute"
         );
         assert!(
             !self.in_rendering(),
             "preprocess_generated inside rendering"
         );
-        let info = self.generated_info(g, true);
-        self.bind_initial(g.set);
+        let info = self.generated_info(g, set, true);
+        self.bind_initial(set);
         let f = self.queue().shared.generated_fn.as_ref().unwrap();
         let cmd = self.cmd();
         // SAFETY: recording with the set's first pipeline, the heaps and push data bound in
@@ -419,17 +430,20 @@ impl CommandList<'_> {
     /// count with a barrier carrying [`crate::Hazards::DRAW_ARGUMENTS`]. Bound state is
     /// rebound by the next command.
     pub fn execute_generated(&mut self, g: &Generated<'_>, preprocessed: bool) {
+        let Some(set) = self.usable(|| g.set.made.get()) else {
+            return;
+        };
         assert!(
-            !(preprocessed && g.set.kind == SetKind::Mesh),
+            !(preprocessed && set.kind == SetKind::Mesh),
             "mesh sets preprocess as they execute"
         );
         assert_eq!(
             self.in_rendering(),
-            g.set.kind == SetKind::Mesh,
+            set.kind == SetKind::Mesh,
             "mesh sets execute inside rendering, compute sets outside"
         );
-        let info = self.generated_info(g, preprocessed);
-        self.bind_initial(g.set);
+        let info = self.generated_info(g, set, preprocessed);
+        self.bind_initial(set);
         let f = self.queue().shared.generated_fn.as_ref().unwrap();
         // SAFETY: recording with the set's first pipeline, the heaps and push data bound as
         // at preprocessing.

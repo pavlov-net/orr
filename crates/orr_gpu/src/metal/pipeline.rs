@@ -15,6 +15,7 @@ use objc2_metal::{
 use super::cache::Compiler;
 use super::device::{Device, Shared, metal_error};
 use super::{Obj, lock};
+use crate::later::Later;
 use crate::{Code, EntryPoint, Error, ShaderModule, SpecData};
 
 /// One shader stage of a pipeline: the module's code, the entry point and specialization data.
@@ -334,13 +335,37 @@ const SIMD_WIDTH: u32 = 32;
 /// A compute pipeline. Command lists keep the pipelines they bind until their submit
 /// completes, so dropping it is safe at any time.
 pub struct ComputePipeline {
-    pub(super) raw: Obj<ProtocolObject<dyn MTLComputePipelineState>>,
+    pub(crate) made: Later<ComputeState>,
     /// The size of the root the kernel holds inline; 0 for a root in GPU memory.
     pub(super) inline_root_bytes: u32,
     workgroup: [u32; 3],
 }
 
+pub(crate) type ComputeState = Obj<ProtocolObject<dyn MTLComputePipelineState>>;
+
 impl ComputePipeline {
+    pub(crate) fn later(
+        made: Later<ComputeState>,
+        inline_root_bytes: u32,
+        workgroup: [u32; 3],
+    ) -> Self {
+        Self {
+            made,
+            inline_root_bytes,
+            workgroup,
+        }
+    }
+
+    pub(super) fn raw(&self) -> Result<&ComputeState, Error> {
+        self.made.get()
+    }
+
+    /// Whether using the pipeline makes nothing first: false for one a [`crate::PipelineJobs`]
+    /// job has still to make.
+    pub fn is_made(&self) -> bool {
+        self.made.is_made()
+    }
+
     /// The kernel's workgroup size.
     pub fn workgroup(&self) -> [u32; 3] {
         self.workgroup
@@ -402,7 +427,7 @@ impl Shared {
         }
         let raw = self.cached_compute(key.finalize(), cached_only, &desc, name)?;
         Ok(ComputePipeline {
-            raw,
+            made: Later::Made(raw),
             inline_root_bytes: s.inline_root_bytes,
             workgroup: s.entry.workgroup,
         })
