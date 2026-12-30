@@ -26,11 +26,10 @@ where orr_gpu has no Vulkan backend the crate is empty.
 
 ## Use
 
-Create the orr_gpu device with `DeviceDesc::hooks` set to `AnrSdk::device_hooks()`, then
-`AnrSdk::new` on it. A pair of hooks is hooks too, so `(DlssSdk::device_hooks(id),
-AnrSdk::device_hooks())` makes a device for both. `RayReconstruction::record`,
-`SuperResolution::record` and `FrameGeneration::record` record into an orr command list. Frame
-generation is usually driven by orr_output's `Display`, which presents the generated images.
+Create the orr_gpu device with `AnrSdk::device_hooks()` in `DeviceDesc::hooks`, then `AnrSdk::new`
+on it. `RayReconstruction::record`, `SuperResolution::record` and `FrameGeneration::record` record
+into an orr command list. Frame generation is usually driven by orr_output's `Display`, which
+presents the generated images.
 
 ## Runtime files
 

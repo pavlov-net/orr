@@ -34,7 +34,6 @@ area_test(
         "//crates/orr_math",
         "//crates/orr_output",
         "//crates/orr_scene",
-        "@crates//bytemuck",
         "@crates//half",
         "@crates//log",
     ],

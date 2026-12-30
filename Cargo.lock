@@ -3367,12 +3367,11 @@ name = "orr_anr"
 version = "0.0.3"
 dependencies = [
  "bindgen",
- "half",
  "libloading 0.9.1",
  "log",
  "lye",
  "orr_gpu",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]

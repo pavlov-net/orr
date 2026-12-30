@@ -1,7 +1,5 @@
 //! ANR as the backend of ray reconstruction, temporal upscaling and frame generation.
 
-use std::sync::Arc;
-
 use orr_anr::{
     AnrSdk, FgCamera, FgInputs, FrameGeneration, RayReconstruction, RrInputs, SrInputs,
     SuperResolution,
@@ -11,10 +9,12 @@ use orr_gpu::{
     Texture, ViewDesc,
 };
 use orr_math::jitter::{jitter, jitter_phases, mip_bias};
-use orr_math::{DMat4, DVec3, Vec3};
+use orr_math::{DMat4, Vec3};
 
+use crate::anchor::HistoryAnchor;
 use crate::frame_generation::{FAR_M, previous_clip_from_clip};
 use crate::modes::{nearest_mode, quality_render};
+use crate::passes::groups;
 use crate::shaders::overlay;
 use crate::{
     Error, FrameGenerationBackend, FrameGenerationFeature, FrameGenerationInputs,
@@ -29,19 +29,15 @@ use crate::{
 pub struct Anr {
     sdk: AnrSdk,
     device: Device,
-    overlay: Arc<ComputePipeline>,
 }
 
 impl Anr {
     /// Initializes ANR on `device`, which runs its fastest kernels when made with
     /// [`AnrSdk::device_hooks`].
     pub fn new(device: &Device) -> Result<Self> {
-        let sdk = AnrSdk::new(device)?;
-        let stage = ShaderStage::new(device, &overlay::MODULE, "main", SpecData::default())?;
         Ok(Self {
-            sdk,
+            sdk: AnrSdk::new(device)?,
             device: device.clone(),
-            overlay: Arc::new(device.create_compute_pipeline(&stage, "overlay")?),
         })
     }
 
@@ -51,13 +47,15 @@ impl Anr {
         output: [u32; 2],
         mode: ReconstructionMode,
     ) -> Result<Box<dyn ReconstructionFeature>> {
+        let device = &self.device;
+        let stage = ShaderStage::new(device, &overlay::MODULE, "main", SpecData::default())?;
         Ok(Box::new(Denoiser {
             feature: RayReconstruction::new(&self.sdk, render, output)?,
             mode,
             phases: jitter_phases(render, output),
-            anchor: None,
-            device: self.device.clone(),
-            overlay: Arc::clone(&self.overlay),
+            anchor: HistoryAnchor::default(),
+            device: device.clone(),
+            overlay: device.create_compute_pipeline(&stage, "overlay")?,
         }))
     }
 
@@ -121,10 +119,9 @@ struct Denoiser {
     feature: RayReconstruction,
     mode: ReconstructionMode,
     phases: u32,
-    /// The camera position the matrices' world is relative to, from the last history reset.
-    anchor: Option<DVec3>,
+    anchor: HistoryAnchor,
     device: Device,
-    overlay: Arc<ComputePipeline>,
+    overlay: ComputePipeline,
 }
 
 impl Denoiser {
@@ -153,8 +150,7 @@ impl Denoiser {
             jitter_y,
         };
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-        let [x, y, _] = self.overlay.workgroup();
-        let groups = [output_width.div_ceil(x), output_height.div_ceil(y), 1];
+        let groups = groups([output_width, output_height], 8);
         list.dispatch_inline(&self.overlay, &root, groups);
         Ok(())
     }
@@ -187,12 +183,7 @@ impl ReconstructionFeature for Denoiser {
         inputs: &ReconstructionInputs<'_>,
     ) -> Result<()> {
         let view = inputs.view;
-        let anchor = match self.anchor {
-            Some(a) if !inputs.reset => a,
-            _ => *self.anchor.insert(view.position),
-        };
-        let world_from_view =
-            DMat4::from_rotation_translation(view.rotation.as_dquat(), view.position - anchor);
+        let view_from_world = self.anchor.view_from_world(view, inputs.reset);
         let clip_from_view = view.projection.clip_from_view(view.output_extent);
         let jitter = view.jitter.to_array();
         self.feature.record(
@@ -206,7 +197,7 @@ impl ReconstructionFeature for Denoiser {
                 normal_roughness: inputs.normal_roughness,
                 specular_motion: inputs.specular_motion,
                 output: inputs.output,
-                view_from_world: world_from_view.inverse().as_mat4().to_cols_array_2d(),
+                view_from_world: view_from_world.as_mat4().to_cols_array_2d(),
                 clip_from_view: clip_from_view.to_cols_array_2d(),
                 near: view.projection.near,
                 jitter,

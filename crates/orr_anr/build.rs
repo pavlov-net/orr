@@ -30,6 +30,7 @@ fn main() {
         .allowlist_type("Anr.*|PFN_anrGetInterface")
         .allowlist_var("ANR_.*")
         .layout_tests(false)
+        .derive_default(true)
         .generate()
         .expect("ANR bindings (needs clang)")
         .write_to_file(out.join("anr.rs"))

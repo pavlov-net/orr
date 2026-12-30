@@ -23,8 +23,5 @@ thiserror.workspace = true
 [build-dependencies]
 bindgen.workspace = true
 
-[target.'cfg(not(target_vendor = "apple"))'.dev-dependencies]
-half.workspace = true
-
 [lints]
 workspace = true

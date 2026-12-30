@@ -9,7 +9,7 @@ use lye::vk::{self, Handle as _};
 use orr_gpu::Texture;
 use orr_gpu::interop::{self, RawDevice};
 
-use crate::sdk::Kind;
+use crate::sdk::{Kind, lock};
 use crate::sys::*;
 use crate::{AnrError, FgInputs, RrInputs, SrInputs, Support};
 
@@ -51,9 +51,10 @@ fn load() -> Result<AnrInterface, String> {
     let get = unsafe { library.get::<PFN_anrGetInterface>(b"anrGetInterface\0") }
         .map_err(|e| format!("{}: {e}", path.display()))?
         .ok_or("anrGetInterface is null")?;
-    // SAFETY: a plain C struct of integers and nullable function pointers.
-    let mut table: AnrInterface = unsafe { std::mem::zeroed() };
-    table.struct_size = size_of::<AnrInterface>() as u32;
+    let mut table = AnrInterface {
+        struct_size: size_of::<AnrInterface>() as u32,
+        ..AnrInterface::default()
+    };
     // SAFETY: `table` is live and names its size.
     let result = unsafe { get(API_VERSION, &raw mut table) };
     std::mem::forget(library);
@@ -72,6 +73,14 @@ macro_rules! call {
     ($table:expr, $name:ident ( $($arg:expr),* $(,)? )) => {
         ($table.$name.expect(concat!("ANR's table has ", stringify!($name))))($($arg),*)
     };
+}
+
+/// [`call!`], with the failure it returns as an error; `$context` may be null.
+macro_rules! checked {
+    ($table:expr, $context:expr, $name:ident ( $($arg:expr),* $(,)? )) => {{
+        let result = call!($table, $name($($arg),*));
+        check($table, $context, stringify!($name), result)
+    }};
 }
 
 /// The error of a failed `call`; `context` may be null.
@@ -126,24 +135,23 @@ unsafe extern "C" fn log_callback(level: AnrLogLevel, message: *const c_char, _u
 /// The device extensions ANR has a use for.
 pub(crate) fn extensions() -> Result<Vec<CString>, AnrError> {
     let table = interface()?;
-    // SAFETY: plain C structs, whose null handles ask for every GPU's list.
-    let (mut query, mut list): (AnrVulkanExtensionQuery, AnrVulkanExtensionList) =
-        unsafe { std::mem::zeroed() };
-    query.struct_size = size_of::<AnrVulkanExtensionQuery>() as u32;
-    list.struct_size = size_of::<AnrVulkanExtensionList>() as u32;
-    // SAFETY: both structs are live and name their size.
-    let result = unsafe {
-        call!(
-            table,
-            getRequiredVulkanExtensions(&raw const query, &raw mut list)
-        )
+    // Its null handles ask for every GPU's list.
+    let query = AnrVulkanExtensionQuery {
+        struct_size: size_of::<AnrVulkanExtensionQuery>() as u32,
+        ..AnrVulkanExtensionQuery::default()
     };
-    check(
-        table,
-        ptr::null_mut(),
-        "anrGetRequiredVulkanExtensions",
-        result,
-    )?;
+    let mut list = AnrVulkanExtensionList {
+        struct_size: size_of::<AnrVulkanExtensionList>() as u32,
+        ..AnrVulkanExtensionList::default()
+    };
+    // SAFETY: both structs are live and name their size.
+    unsafe {
+        checked!(
+            table,
+            ptr::null_mut(),
+            getRequiredVulkanExtensions(&raw const query, &raw mut list)
+        )?;
+    }
     let names = [
         (
             list.required_device_extensions,
@@ -187,42 +195,49 @@ impl Context {
             .filter(|e| wanted.contains(e))
             .map(|e| e.as_ptr())
             .collect();
-        // SAFETY: a plain C struct; every field ANR needs is set below.
-        let mut desc: AnrInitDesc = unsafe { std::mem::zeroed() };
-        desc.struct_size = size_of::<AnrInitDesc>() as u32;
-        desc.api_version = API_VERSION;
-        desc.backend = AnrBackend_ANR_BACKEND_VULKAN;
-        desc.log_level = AnrLogLevel_ANR_LOG_INFO;
-        desc.log_callback = Some(log_callback);
-        desc.vk_instance = pointer(device.instance.handle());
-        desc.vk_physical_device = pointer(device.physical_device);
-        desc.vk_device = pointer(device.device.handle());
-        desc.vk_get_instance_proc_addr =
-            device.entry.static_fn().get_instance_proc_addr as *mut c_void;
-        desc.vk_get_device_proc_addr =
-            device.instance.fp_v1_0().get_device_proc_addr as *mut c_void;
-        desc.vk_device_extensions = extensions.as_ptr();
-        desc.vk_device_extension_count = extensions.len() as u32;
+        let desc = AnrInitDesc {
+            struct_size: size_of::<AnrInitDesc>() as u32,
+            api_version: API_VERSION,
+            backend: AnrBackend_ANR_BACKEND_VULKAN,
+            log_level: AnrLogLevel_ANR_LOG_INFO,
+            log_callback: Some(log_callback),
+            vk_instance: pointer(device.instance.handle()),
+            vk_physical_device: pointer(device.physical_device),
+            vk_device: pointer(device.device.handle()),
+            vk_get_instance_proc_addr: device.entry.static_fn().get_instance_proc_addr
+                as *mut c_void,
+            vk_get_device_proc_addr: device.instance.fp_v1_0().get_device_proc_addr as *mut c_void,
+            vk_device_extensions: extensions.as_ptr(),
+            vk_device_extension_count: extensions.len() as u32,
+            ..AnrInitDesc::default()
+        };
         let mut handle = ptr::null_mut();
         // SAFETY: live handles; the strings outlive the call, and the device the context (caller).
-        let result = unsafe { call!(table, init(&raw const desc, &raw mut handle)) };
-        check(table, ptr::null_mut(), "anrInit", result)?;
+        unsafe {
+            checked!(
+                table,
+                ptr::null_mut(),
+                init(&raw const desc, &raw mut handle)
+            )?;
+        }
         Ok(Self { table, handle })
     }
 
     pub(crate) fn support(&self) -> Support {
         let caps = |feature| {
-            // SAFETY: a plain C struct, which ANR fills.
-            let mut caps: AnrFeatureCaps = unsafe { std::mem::zeroed() };
-            caps.struct_size = size_of::<AnrFeatureCaps>() as u32;
+            let mut caps = AnrFeatureCaps {
+                struct_size: size_of::<AnrFeatureCaps>() as u32,
+                ..AnrFeatureCaps::default()
+            };
             // SAFETY: the context is live.
-            let result = unsafe {
-                call!(
+            let queried = unsafe {
+                checked!(
                     self.table,
+                    self.handle,
                     queryCapabilities(self.handle, feature, &raw mut caps)
                 )
             };
-            if let Err(e) = check(self.table, self.handle, "anrQueryCapabilities", result) {
+            if let Err(e) = queried {
                 log::warn!("{e}");
                 return None;
             }
@@ -250,9 +265,10 @@ impl Context {
 
 impl Drop for Context {
     fn drop(&mut self) {
+        let _calls = lock();
         // SAFETY: its features hold it, so none is left.
-        let result = unsafe { call!(self.table, shutdown(self.handle)) };
-        if let Err(e) = check(self.table, ptr::null_mut(), "anrShutdown", result) {
+        let done = unsafe { checked!(self.table, ptr::null_mut(), shutdown(self.handle)) };
+        if let Err(e) = done {
             log::warn!("{e}");
         }
     }
@@ -262,7 +278,6 @@ impl Drop for Context {
 pub(crate) struct Feature {
     context: Arc<Context>,
     handle: AnrFeatureHandle,
-    render: [u32; 2],
     kind: Kind,
 }
 
@@ -283,12 +298,13 @@ impl Feature {
         render: [u32; 2],
         output: [u32; 2],
     ) -> Result<Self, AnrError> {
-        // SAFETY: a plain C struct; every field ANR needs is set below.
-        let mut desc: AnrCreateFeatureDesc = unsafe { std::mem::zeroed() };
-        desc.struct_size = size_of::<AnrCreateFeatureDesc>() as u32;
-        desc.command_list = pointer(cmd);
-        desc.render_size = extent(render);
-        desc.output_size = extent(output);
+        let mut desc = AnrCreateFeatureDesc {
+            struct_size: size_of::<AnrCreateFeatureDesc>() as u32,
+            command_list: pointer(cmd),
+            render_size: extent(render),
+            output_size: extent(output),
+            ..AnrCreateFeatureDesc::default()
+        };
         let mut flags = AnrFeatureFlags_ANR_FLAG_MV_LOW_RES
             | AnrFeatureFlags_ANR_FLAG_DEPTH_INVERTED
             | AnrFeatureFlags_ANR_FLAG_DEPTH_INFINITE;
@@ -320,17 +336,16 @@ impl Feature {
         }
         let mut handle = ptr::null_mut();
         // SAFETY: the context is live and `cmd` records on its device (caller).
-        let result = unsafe {
-            call!(
+        unsafe {
+            checked!(
                 context.table,
+                context.handle,
                 createFeature(context.handle, &raw const desc, &raw mut handle)
-            )
-        };
-        check(context.table, context.handle, "anrCreateFeature", result)?;
+            )?;
+        }
         Ok(Self {
             context: Arc::clone(context),
             handle,
-            render,
             kind,
         })
     }
@@ -344,45 +359,38 @@ impl Feature {
         cmd: vk::CommandBuffer,
         inputs: &RrInputs<'_>,
     ) -> Result<(), AnrError> {
-        // SAFETY: a plain C struct; every field ANR needs is set below.
-        let mut desc: AnrRrEvalDesc = unsafe { std::mem::zeroed() };
-        desc.struct_size = size_of::<AnrRrEvalDesc>() as u32;
-        desc.base = self.base();
-        desc.base.color = image(inputs.color)?;
-        desc.base.depth = image(inputs.depth)?;
-        desc.base.motion_vectors = image(inputs.motion)?;
-        desc.base.output = image(inputs.output)?;
-        desc.base.jitter_offset = float2(inputs.jitter);
-        desc.base.pre_exposure = 1.0;
-        desc.base.camera_near = inputs.near;
-        desc.base.reset = inputs.reset.into();
-        desc.diffuse_albedo = image(inputs.diffuse_albedo)?;
-        desc.specular_albedo = image(inputs.specular_albedo)?;
-        desc.normals = image(inputs.normal_roughness)?;
-        desc.roughness_mode = AnrRoughnessMode_ANR_ROUGHNESS_PACKED;
-        desc.specular_motion_vectors = image(inputs.specular_motion)?;
-        desc.has_world_to_view = 1;
-        desc.world_to_view = matrix(inputs.view_from_world);
-        desc.has_view_to_clip = 1;
-        desc.view_to_clip = matrix(inputs.clip_from_view);
-        // SAFETY: live handles; the rest is the caller's.
-        let result = unsafe {
-            call!(
-                self.context.table,
-                evaluateRr(
-                    self.context.handle,
-                    self.handle,
-                    pointer(cmd),
-                    &raw const desc
-                )
-            )
+        let desc = AnrRrEvalDesc {
+            struct_size: size_of::<AnrRrEvalDesc>() as u32,
+            base: AnrSrEvalDesc {
+                color: image(inputs.color)?,
+                depth: image(inputs.depth)?,
+                output: image(inputs.output)?,
+                jitter_offset: float2(inputs.jitter),
+                pre_exposure: 1.0,
+                camera_near: inputs.near,
+                reset: inputs.reset.into(),
+                ..base(inputs.motion)?
+            },
+            diffuse_albedo: image(inputs.diffuse_albedo)?,
+            specular_albedo: image(inputs.specular_albedo)?,
+            normals: image(inputs.normal_roughness)?,
+            roughness_mode: AnrRoughnessMode_ANR_ROUGHNESS_PACKED,
+            specular_motion_vectors: image(inputs.specular_motion)?,
+            has_world_to_view: 1,
+            world_to_view: matrix(inputs.view_from_world),
+            has_view_to_clip: 1,
+            view_to_clip: matrix(inputs.clip_from_view),
+            ..AnrRrEvalDesc::default()
         };
-        check(
-            self.context.table,
-            self.context.handle,
-            "anrEvaluateRr",
-            result,
-        )
+        let context = &self.context;
+        // SAFETY: live handles; the rest is the caller's.
+        unsafe {
+            checked!(
+                context.table,
+                context.handle,
+                evaluateRr(context.handle, self.handle, pointer(cmd), &raw const desc)
+            )
+        }
     }
 
     /// # Safety
@@ -393,35 +401,25 @@ impl Feature {
         cmd: vk::CommandBuffer,
         inputs: &SrInputs<'_>,
     ) -> Result<(), AnrError> {
-        let mut desc = self.base();
-        desc.color = image(inputs.color)?;
-        desc.depth = image(inputs.depth)?;
-        desc.motion_vectors = image(inputs.motion)?;
-        desc.output = image(inputs.output)?;
-        if let Some(exposure) = inputs.exposure {
-            desc.exposure = image(exposure)?;
-        }
-        desc.jitter_offset = float2(inputs.jitter);
-        desc.pre_exposure = inputs.pre_exposure;
-        desc.reset = inputs.reset.into();
-        // SAFETY: live handles; the rest is the caller's.
-        let result = unsafe {
-            call!(
-                self.context.table,
-                evaluateSr(
-                    self.context.handle,
-                    self.handle,
-                    pointer(cmd),
-                    &raw const desc
-                )
-            )
+        let desc = AnrSrEvalDesc {
+            color: image(inputs.color)?,
+            depth: image(inputs.depth)?,
+            output: image(inputs.output)?,
+            exposure: inputs.exposure.map(image).transpose()?.unwrap_or_default(),
+            jitter_offset: float2(inputs.jitter),
+            pre_exposure: inputs.pre_exposure,
+            reset: inputs.reset.into(),
+            ..base(inputs.motion)?
         };
-        check(
-            self.context.table,
-            self.context.handle,
-            "anrEvaluateSr",
-            result,
-        )
+        let context = &self.context;
+        // SAFETY: live handles; the rest is the caller's.
+        unsafe {
+            checked!(
+                context.table,
+                context.handle,
+                evaluateSr(context.handle, self.handle, pointer(cmd), &raw const desc)
+            )
+        }
     }
 
     /// Generates image `index` of `count`, counted from 1.
@@ -439,80 +437,88 @@ impl Feature {
         let Kind::Fg { format, hdr } = self.kind else {
             unreachable!("only frame generation evaluates it");
         };
-        // SAFETY: a plain C struct; every field ANR needs is set below.
-        let mut desc: AnrFgEvalDesc = unsafe { std::mem::zeroed() };
-        desc.struct_size = size_of::<AnrFgEvalDesc>() as u32;
-        desc.backbuffer = image(inputs.backbuffer)?;
-        desc.depth = image(inputs.depth)?;
-        desc.motion_vectors = image(inputs.motion)?;
-        desc.output_interpolated = image(inputs.interpolated)?;
-        if let Some(flag) = inputs.disable_interpolation {
-            let buffer = interop::buffer_handle(flag);
-            desc.output_disable_interpolation.kind = AnrResourceKind_ANR_RESOURCE_VULKAN_BUFFER;
-            desc.output_disable_interpolation.native_handle_u64 = buffer.as_raw();
-            desc.output_disable_interpolation.buffer_size = flag.size();
-        }
-        desc.multi_frame_count = count;
-        desc.multi_frame_index = index;
-        desc.frame_id = inputs.frame_id;
-        let [width, height, _] = inputs.motion.desc().extent;
-        desc.motion_scale = float2([width as f32, height as f32]);
-        desc.jitter_offset = float2(inputs.jitter);
+        let backbuffer = image(inputs.backbuffer)?;
+        assert_eq!(
+            backbuffer.native_format,
+            format.as_raw() as u32,
+            "backbuffers keep the format frame generation was made for"
+        );
+        let flag = inputs.disable_interpolation.map(|flag| AnrResource {
+            kind: AnrResourceKind_ANR_RESOURCE_VULKAN_BUFFER,
+            native_handle_u64: interop::buffer_handle(flag).as_raw(),
+            buffer_size: flag.size(),
+            ..AnrResource::default()
+        });
+        let transfer = transfer(format, hdr);
         let camera = &inputs.camera;
-        desc.camera_near = camera.near;
-        desc.camera_far = camera.far;
-        desc.transfer = transfer(format, hdr);
-        desc.is_hdr = (desc.transfer != AnrTransfer_ANR_TRANSFER_SRGB).into();
-        desc.depth_inverted = 1;
-        desc.depth_infinite = 1;
-        desc.reset = inputs.reset.into();
-        desc.has_clip_matrices = 1;
-        desc.clip_to_prev_clip = matrix(camera.previous_clip_from_clip);
-        desc.prev_clip_to_clip = matrix(camera.clip_from_previous_clip);
-        desc.has_camera_basis = 1;
-        desc.camera_right = float3(camera.right);
-        desc.camera_up = float3(camera.up);
-        desc.camera_forward = float3(camera.forward);
-        // SAFETY: live handles; the rest is the caller's.
-        let result = unsafe {
-            call!(
-                self.context.table,
-                evaluateFg(
-                    self.context.handle,
-                    self.handle,
-                    pointer(cmd),
-                    &raw const desc
-                )
-            )
+        let desc = AnrFgEvalDesc {
+            struct_size: size_of::<AnrFgEvalDesc>() as u32,
+            backbuffer,
+            depth: image(inputs.depth)?,
+            motion_vectors: image(inputs.motion)?,
+            output_interpolated: image(inputs.interpolated)?,
+            output_disable_interpolation: flag.unwrap_or_default(),
+            multi_frame_count: count,
+            multi_frame_index: index,
+            frame_id: inputs.frame_id,
+            motion_scale: size(inputs.motion),
+            jitter_offset: float2(inputs.jitter),
+            camera_near: camera.near,
+            camera_far: camera.far,
+            transfer,
+            is_hdr: (transfer != AnrTransfer_ANR_TRANSFER_SRGB).into(),
+            depth_inverted: 1,
+            depth_infinite: 1,
+            reset: inputs.reset.into(),
+            has_clip_matrices: 1,
+            clip_to_prev_clip: matrix(camera.previous_clip_from_clip),
+            prev_clip_to_clip: matrix(camera.clip_from_previous_clip),
+            has_camera_basis: 1,
+            camera_right: float3(camera.right),
+            camera_up: float3(camera.up),
+            camera_forward: float3(camera.forward),
+            ..AnrFgEvalDesc::default()
         };
-        check(
-            self.context.table,
-            self.context.handle,
-            "anrEvaluateFg",
-            result,
-        )
-    }
-
-    /// What the inputs of ray reconstruction and super resolution share.
-    fn base(&self) -> AnrSrEvalDesc {
-        // SAFETY: a plain C struct, in which null resources are absent ones.
-        let mut desc: AnrSrEvalDesc = unsafe { std::mem::zeroed() };
-        desc.struct_size = size_of::<AnrSrEvalDesc>() as u32;
-        desc.motion_scale = float2(self.render.map(|e| e as f32));
-        desc.exposure_scale = 1.0;
-        desc
+        let context = &self.context;
+        // SAFETY: live handles; the rest is the caller's.
+        unsafe {
+            checked!(
+                context.table,
+                context.handle,
+                evaluateFg(context.handle, self.handle, pointer(cmd), &raw const desc)
+            )
+        }
     }
 }
 
 impl Drop for Feature {
     fn drop(&mut self) {
+        let _calls = lock();
         let context = &self.context;
         // SAFETY: the GPU is done with the feature (`Feature::new`).
-        let result = unsafe { call!(context.table, destroyFeature(context.handle, self.handle)) };
-        if let Err(e) = check(context.table, context.handle, "anrDestroyFeature", result) {
+        let done = unsafe {
+            checked!(
+                context.table,
+                context.handle,
+                destroyFeature(context.handle, self.handle)
+            )
+        };
+        if let Err(e) = done {
             log::warn!("{e}");
         }
     }
+}
+
+/// What the inputs of ray reconstruction and super resolution share, with `motion` at render
+/// resolution.
+fn base(motion: &Texture) -> Result<AnrSrEvalDesc, AnrError> {
+    Ok(AnrSrEvalDesc {
+        struct_size: size_of::<AnrSrEvalDesc>() as u32,
+        motion_vectors: image(motion)?,
+        motion_scale: size(motion),
+        exposure_scale: 1.0,
+        ..AnrSrEvalDesc::default()
+    })
 }
 
 /// How backbuffers of `format` encode light; `hdr` when they hold PQ.
@@ -545,6 +551,12 @@ fn image(texture: &Texture) -> Result<AnrResource, AnrError> {
         aspect_mask: handles.range.aspect_mask.as_raw(),
         buffer_size: 0,
     })
+}
+
+/// The pixels across and down `texture`, which its motion in UV is multiplied by.
+fn size(texture: &Texture) -> AnrFloat2 {
+    let [width, height, _] = texture.desc().extent;
+    float2([width as f32, height as f32])
 }
 
 fn extent([width, height]: [u32; 2]) -> AnrExtent2D {

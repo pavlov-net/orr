@@ -399,28 +399,19 @@ pub(crate) const PROJECT_ID: orr_output::dlss::Uuid =
 /// or says why it has none.
 pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
     let rr = Arc::new(Rr::default());
-    let none = || "this device runs no ray reconstruction".to_owned();
     #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
     if denoiser::asked() == Denoiser::Oidn {
         let weights = denoiser::oidn_weights().ok_or("the weights' variable is not set")?;
         let inner = orr::output::Oidn::new(renderer.device(), &weights)
             .map_err(|e| format!("Open Image Denoise: {e}"))?;
-        let on = renderer.set_reconstruction(controlled::Controlled {
-            inner,
-            rr: Arc::clone(&rr),
-        });
-        return on.then_some(rr).ok_or_else(none);
+        return controlled::give(renderer, inner, rr);
     }
     if denoiser::asked() == Denoiser::Anr {
         return cfg_select! {
             all(feature = "anr", not(target_vendor = "apple")) => {{
                 let inner = orr::output::Anr::new(renderer.device())
                     .map_err(|e| format!("ANR: {e}"))?;
-                let on = renderer.set_reconstruction(controlled::Controlled {
-                    inner,
-                    rr: Arc::clone(&rr),
-                });
-                on.then_some(rr).ok_or_else(none)
+                controlled::give(renderer, inner, rr)
             }}
             _ => Err("orr is built without ANR".into()),
         };
@@ -430,16 +421,14 @@ pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
             let sdk = orr::output::dlss::DlssSdk::new(renderer.device(), PROJECT_ID)
                 .map_err(|e| format!("no DLSS: {e}"))?;
             let inner = dlss::Recording { sdk, rr: Arc::clone(&rr) };
-            let on = renderer.set_reconstruction(controlled::Controlled { inner, rr: Arc::clone(&rr) });
-            on.then_some(rr).ok_or_else(none)
+            controlled::give(renderer, inner, rr)
         }}
         all(feature = "metalfx", target_vendor = "apple") => {{
             let inner = orr::output::MetalFx::new(renderer.device());
-            let on = renderer.set_reconstruction(controlled::Controlled { inner, rr: Arc::clone(&rr) });
-            on.then_some(rr).ok_or_else(none)
+            controlled::give(renderer, inner, rr)
         }}
         _ => {{
-            let _ = (renderer, rr, none);
+            let _ = (renderer, rr);
             Err("orr is built without ray reconstruction".into())
         }}
     }
@@ -457,6 +446,7 @@ mod controlled {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
+    use orr::Renderer;
     use orr::output::{
         Error as OutputError, GuideReads, ReconstructionBackend, ReconstructionFeature,
         ReconstructionInputs, ReconstructionMode, ReconstructionSupport, UpscaleQuality,
@@ -465,9 +455,23 @@ mod controlled {
 
     use super::Rr;
 
-    pub(super) struct Controlled<B> {
-        pub(super) inner: B,
-        pub(super) rr: Arc<Rr>,
+    struct Controlled<B> {
+        inner: B,
+        rr: Arc<Rr>,
+    }
+
+    /// Gives `renderer` ray reconstruction by `inner`, under the control of the state it returns.
+    pub(super) fn give(
+        renderer: &mut Renderer,
+        inner: impl ReconstructionBackend + 'static,
+        rr: Arc<Rr>,
+    ) -> Result<Arc<Rr>, String> {
+        let on = renderer.set_reconstruction(Controlled {
+            inner,
+            rr: Arc::clone(&rr),
+        });
+        on.then_some(rr)
+            .ok_or_else(|| "this device runs no ray reconstruction".to_owned())
     }
 
     impl<B: ReconstructionBackend> Controlled<B> {

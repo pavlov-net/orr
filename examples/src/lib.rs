@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Allocation, Device, DeviceDesc, QueueRequest};
+use orr::gpu::{Allocation, Device, DeviceDesc, DeviceHooks, QueueRequest};
 use orr::math::Vec2;
 #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
 use orr::output::anr::AnrSdk;
@@ -207,8 +207,8 @@ pub fn init_logging() {
         .try_init();
 }
 
-/// The process's device, created on first use with every queue, NGX's and ANR's extensions where
-/// they offer them, and the validation and diagnostics the environment asks for
+/// The process's device, created on first use with every queue, NGX's extensions where NGX offers
+/// them, ANR's where `ORR_DENOISER` asks for ANR, and the validation and diagnostics the environment asks for
 /// ([`DeviceDesc::from_env`]). Starts [`init_logging`].
 pub fn device() -> &'static Device {
     try_device().expect("device")
@@ -219,11 +219,15 @@ pub fn try_device() -> Result<&'static Device, &'static orr::gpu::Error> {
     static DEVICE: OnceLock<Result<Device, orr::gpu::Error>> = OnceLock::new();
     let made = DEVICE.get_or_init(|| {
         init_logging();
-        let hooks = ();
-        #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
-        let hooks = (hooks, DlssSdk::device_hooks(PROJECT_ID));
         #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
-        let hooks = (hooks, AnrSdk::device_hooks());
+        let anr = AnrSdk::device_hooks();
+        let asked: &[Option<&dyn DeviceHooks>] = &[
+            #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
+            Some(&DlssSdk::device_hooks(PROJECT_ID)),
+            #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
+            (denoiser::asked() == Denoiser::Anr).then_some(&anr),
+        ];
+        let hooks: Vec<_> = asked.iter().copied().flatten().collect();
         let kernels = shared_store("ORR_KERNEL_STORE", "kernels", |dir, age, bytes| {
             orr::gpu::trim_kernel_store(dir, age, bytes).map_err(|e| e.to_string())
         });
@@ -243,7 +247,7 @@ pub fn try_device() -> Result<&'static Device, &'static orr::gpu::Error> {
             name: "orr-examples",
             pipeline_store: Some(&store),
             compile_records: records.as_deref(),
-            hooks: Some(&hooks),
+            hooks: &hooks,
             queues: QueueRequest {
                 render_compute: true,
                 async_compute: true,
@@ -327,8 +331,7 @@ impl StartingReconstruction {
         if denoiser::asked() == Denoiser::Anr {
             cfg_select! {
                 all(feature = "anr", not(target_vendor = "apple")) => {
-                    let anr = orr::output::Anr::new(device()).expect("ANR");
-                    return renderer.set_reconstruction(anr);
+                    return renderer.set_reconstruction(anr().clone());
                 }
                 _ => panic!("ORR_DENOISER anr: orr is built without ANR"),
             }
@@ -349,8 +352,15 @@ pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
     StartingReconstruction::new().enable(renderer)
 }
 
-/// Frame generation on a window's display, the platform's or ANR's where `ORR_DENOISER` asks for it, one generated image between rendered
-/// frames: `--frame-generation` turns it on from the start, the `F` key switches it while it runs.
+/// ANR on the examples' device.
+#[cfg(all(feature = "anr", not(target_vendor = "apple")))]
+fn anr() -> &'static orr::output::Anr {
+    static ANR: OnceLock<orr::output::Anr> = OnceLock::new();
+    ANR.get_or_init(|| orr::output::Anr::new(device()).expect("ANR"))
+}
+
+/// Frame generation on a window's display, the platform's or ANR's where `ORR_DENOISER` asks for
+/// it, one generated image between rendered frames: `--frame-generation` turns it on from the start, the `F` key switches it while it runs.
 /// It keeps to one image because the recommended Dynamic mode generates none while a frame takes the
 /// GPU longer than its base interval.
 #[derive(Default)]
@@ -360,8 +370,6 @@ pub struct FrameGenerationSwitch {
         all(feature = "metalfx", target_vendor = "apple")
     ))]
     backend: Option<PlatformBackend>,
-    #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
-    anr: Option<orr::output::Anr>,
 }
 
 impl FrameGenerationSwitch {
@@ -389,10 +397,7 @@ impl FrameGenerationSwitch {
     fn set(&mut self, display: &mut Display, mode: FrameGenerationMode) {
         #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
         if denoiser::asked() == Denoiser::Anr {
-            let anr = (self.anr)
-                .get_or_insert_with(|| orr::output::Anr::new(device()).expect("ANR"))
-                .clone();
-            log_frame_generation(mode, display.set_frame_generation(anr, mode));
+            log_frame_generation(mode, display.set_frame_generation(anr().clone(), mode));
             return;
         }
         cfg_select! {

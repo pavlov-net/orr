@@ -65,6 +65,11 @@
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
 
 mod accumulate;
+#[cfg(any(
+    all(feature = "metalfx", target_vendor = "apple"),
+    all(feature = "anr", not(target_vendor = "apple"))
+))]
+mod anchor;
 #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
 mod anr_backend;
 mod display;

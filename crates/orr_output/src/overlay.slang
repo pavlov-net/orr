@@ -1,6 +1,7 @@
 // Lays a frame's transparency over its radiance, after a denoiser that takes none has brought that
 // to output resolution.
 #include "orr_root.h"
+import orr_color.alpha;
 import orr_shaders.abi;
 import orr_shaders.packing;
 
@@ -29,19 +30,11 @@ void main(uint2 p: SV_DispatchThreadID)
         return;
     Texture2D<float4> overlay = root.overlay.get<Texture2D<float4>>();
     float2 scale = float2(render) / float2(output);
-    float2 at = (float2(p) + 0.5) * scale + float2(root.jitter_x, root.jitter_y) - 0.5;
-    float2 corner = floor(at);
-    float2 w = at - corner;
-    float4 over = 0.0;
-    [ForceUnroll]
-    for (uint i = 0; i < 4; ++i)
-    {
-        int2 o = int2(i & 1, i >> 1);
-        float2 share = lerp(1.0 - w, w, float2(o));
-        int2 texel = clamp(int2(corner) + o, 0, int2(render) - 1);
-        over += overlay.Load(int3(texel, 0)) * (share.x * share.y);
-    }
+    float2 at = (float2(p) + 0.5) * scale + float2(root.jitter_x, root.jitter_y);
+    float4 over = overlay_at(overlay, render, at);
+    if (all(over == 0.0))
+        return;
     RWTexture2D<float4> radiance = root.radiance.get();
-    float3 color = over.rgb + radiance[p].rgb * (1.0 - over.a);
+    float3 color = over_premultiplied(over, radiance[p]).rgb;
     radiance[p] = float4(quantize_half(color, 0.5), 1.0);
 }

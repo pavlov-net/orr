@@ -49,8 +49,8 @@ alias(
     actual = "@crates//openpbr_vendor",
 )
 
-# `--anr` downloads the SDK of Apex Neural Rendering, which has no license to share a program with
-# it, and runs with it, on Windows.
+# `--anr` downloads the SDK of Apex Neural Rendering and runs with it, on Windows. The SDK comes
+# without a license, so a program built with it is not one to share.
 bool_flag(
     name = "anr",
     build_setting_default = False,

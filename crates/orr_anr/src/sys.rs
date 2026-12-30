@@ -7,6 +7,11 @@
     dead_code,
     unreachable_pub
 )]
-#![allow(clippy::all, clippy::pedantic, unused_qualifications)]
+#![allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::undocumented_unsafe_blocks,
+    unused_qualifications
+)]
 
 include!(concat!(env!("OUT_DIR"), "/anr.rs"));

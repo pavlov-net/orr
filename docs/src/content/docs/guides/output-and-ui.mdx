@@ -49,7 +49,7 @@ let dlss_hooks = DlssSdk::device_hooks(PROJECT_ID);
 
 let gpu = Device::new(&DeviceDesc {
     name: "my-orr-app",
-    hooks: Some(&dlss_hooks),
+    hooks: &[&dlss_hooks],
     queues: QueueRequest { present: true, render_compute: true, ..QueueRequest::default() },
     ..DeviceDesc::default()
 })
@@ -120,7 +120,7 @@ use orr::output::anr::AnrSdk;
 
 let hooks = AnrSdk::device_hooks();
 let gpu = Device::new(&DeviceDesc {
-    hooks: Some(&hooks),
+    hooks: &[&hooks],
     ..DeviceDesc::default()
 })?;
 // ...
@@ -129,8 +129,7 @@ if let Ok(anr) = Anr::new(&gpu) {
 }
 ```
 
-For a device that also runs DLSS, pass both hooks as a pair:
-`(DlssSdk::device_hooks(PROJECT_ID), AnrSdk::device_hooks())`.
+For a device that also runs DLSS, list both libraries' hooks.
 
 orr's examples use ANR with `ORR_DENOISER=anr` where they are built with it: with Bazel, `--anr`
 downloads the SDK.

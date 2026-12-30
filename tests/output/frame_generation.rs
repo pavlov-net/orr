@@ -125,7 +125,7 @@ fn frame_generation_presents_generated_images_before_each_frame() {
     let records = test_util::dirs::compile_records();
     let gpu = Device::new(&DeviceDesc {
         name: "tests frame generation",
-        hooks: Some(&hooks),
+        hooks: &[&hooks],
         compile_records: records.as_deref(),
         queues: QueueRequest {
             render_compute: true,
@@ -764,7 +764,7 @@ mod lens_distortion {
         let hooks = DlssSdk::device_hooks(PROJECT_ID);
         let gpu = Device::new(&DeviceDesc {
             name: "tests lens frame generation",
-            hooks: Some(&hooks),
+            hooks: &[&hooks],
             ..DeviceDesc::from_env().expect("device settings")
         })
         .unwrap();

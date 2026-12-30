@@ -3,7 +3,6 @@
 
 use std::cell::Cell;
 use std::ffi::{CStr, CString};
-use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -17,7 +16,8 @@ use crate::{AnrError, Support};
 /// Serializes the calls into ANR, which doesn't say that it is thread-safe.
 static CALLS: Mutex<()> = Mutex::new(());
 
-fn lock() -> MutexGuard<'static, ()> {
+/// Held for each call into ANR. Dropping a [`Context`] or an [`api::Feature`] takes it.
+pub(crate) fn lock() -> MutexGuard<'static, ()> {
     CALLS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -52,6 +52,9 @@ impl DeviceHooks for AnrDeviceHooks {
             log::warn!("ANR's device extensions: {e}");
             Vec::new()
         });
+        if wanted.is_empty() {
+            return Vec::new();
+        }
         // SAFETY: orr passes a physical device of `instance`.
         let offered = unsafe { instance.enumerate_device_extension_properties(adapter, None) }
             .unwrap_or_default();
@@ -87,36 +90,12 @@ fn launches_cuda(instance: &lye::Instance, adapter: vk::PhysicalDevice) -> bool 
     cuda.cuda_kernel_launch_features != vk::FALSE
 }
 
-/// A [`Context`] shared by an SDK and its features, shut down with the last of them.
-struct Shared(ManuallyDrop<Arc<Context>>);
-
-impl Shared {
-    fn share(&self) -> Self {
-        Self(ManuallyDrop::new(Arc::clone(&self.0)))
-    }
-}
-
-impl Drop for Shared {
-    fn drop(&mut self) {
-        let _calls = lock();
-        // SAFETY: dropped once, here.
-        unsafe { ManuallyDrop::drop(&mut self.0) };
-    }
-}
-
 /// ANR initialized on an orr_gpu device. Its calls are serialized across threads.
+#[derive(Clone)]
 pub struct AnrSdk {
-    context: Shared,
+    context: Arc<Context>,
+    support: Support,
     gpu: Device,
-}
-
-impl Clone for AnrSdk {
-    fn clone(&self) -> Self {
-        Self {
-            context: self.context.share(),
-            gpu: self.gpu.clone(),
-        }
-    }
 }
 
 impl AnrSdk {
@@ -133,15 +112,15 @@ impl AnrSdk {
         // the device's garbage list, which runs before the device is destroyed.
         let context = unsafe { Context::new(&interop::raw_device(gpu))? };
         Ok(Self {
-            context: Shared(ManuallyDrop::new(Arc::new(context))),
+            support: context.support(),
+            context: Arc::new(context),
             gpu: gpu.clone(),
         })
     }
 
     /// What ANR runs on the device.
     pub fn support(&self) -> Support {
-        let _calls = lock();
-        self.context.0.support()
+        self.support
     }
 }
 
@@ -157,9 +136,7 @@ pub(crate) enum Kind {
 /// An ANR feature on the SDK's device. Dropping it releases the feature once everything submitted
 /// before the drop has completed.
 struct Feature {
-    /// Released before `context`.
     inner: Option<api::Feature>,
-    context: Shared,
     gpu: Device,
     render: [u32; 2],
     output: [u32; 2],
@@ -178,11 +155,10 @@ impl Feature {
             let _calls = lock();
             // SAFETY: `cmd` records on the context's device and is submitted below, and `Drop`
             // releases the feature once the GPU is done with it.
-            unsafe { api::Feature::new(&sdk.context.0, cmd.buffer, kind, render, output)? }
+            unsafe { api::Feature::new(&sdk.context, cmd.buffer, kind, render, output)? }
         };
         let feature = Self {
             inner: Some(inner),
-            context: sdk.context.share(),
             gpu: sdk.gpu.clone(),
             render,
             output,
@@ -215,15 +191,8 @@ impl Feature {
 impl Drop for Feature {
     fn drop(&mut self) {
         let inner = self.inner.take();
-        let context = self.context.share();
         interop::defer_after_submitted(&self.gpu, move || {
-            {
-                let _calls = lock();
-                // Locals drop in reverse order: the feature goes before the lock.
-                let _feature = inner;
-            }
-            // The last share takes the lock itself.
-            drop(context);
+            let _released = inner;
         });
     }
 }
@@ -399,10 +368,7 @@ pub struct FgInputs<'a> {
 /// Frame generation for one backbuffer size and format.
 ///
 /// Dropping it releases ANR's feature once everything submitted before the drop has completed.
-pub struct FrameGeneration {
-    feature: Feature,
-    format: vk::Format,
-}
+pub struct FrameGeneration(Feature);
 
 impl FrameGeneration {
     /// Creates the feature for backbuffers like `backbuffer`, as [`RayReconstruction::new`] does;
@@ -411,8 +377,7 @@ impl FrameGeneration {
         let handles = interop::image_handles(backbuffer)?;
         let format = handles.format;
         let output = [handles.extent.width, handles.extent.height];
-        let feature = Feature::new(sdk, Kind::Fg { format, hdr }, [0, 0], output)?;
-        Ok(Self { feature, format })
+        Feature::new(sdk, Kind::Fg { format, hdr }, [0, 0], output).map(Self)
     }
 
     /// Records generated image `index` of `count` (1-based) into `cmd`, a list on a compute-capable
@@ -424,13 +389,8 @@ impl FrameGeneration {
         index: u32,
         count: u32,
     ) -> Result<(), AnrError> {
-        let format = interop::image_handles(inputs.backbuffer)?.format;
-        assert_eq!(
-            format, self.format,
-            "backbuffers keep the format frame generation was made for"
-        );
         // SAFETY: as in `RayReconstruction::record`; the flag's buffer is destroyed as textures are.
-        (self.feature).record(cmd, |feature, cmd| unsafe {
+        (self.0).record(cmd, |feature, cmd| unsafe {
             feature.fg(cmd, inputs, index, count)
         })
     }

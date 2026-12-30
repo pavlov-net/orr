@@ -27,9 +27,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orr::Renderer;
-use orr::gpu::{Device, DeviceDesc, QueueRequest};
+use orr::gpu::{Device, DeviceDesc, DeviceHooks, QueueRequest};
 use orr::scene::RendererDesc;
 use serde_json::json;
+#[cfg(all(feature = "anr", not(target_vendor = "apple")))]
+use test_util::denoiser::{self, Denoiser};
 use tests::libtest::Args;
 use tests::render::compare::{COMPARE_VAR, Earlier, RunInfo, records, requested};
 use tests::render::gates::{
@@ -737,19 +739,20 @@ fn not_run(watch: &Watchdog, scenes: &[&Scene], why: &str, scene_reports: &mut V
 fn device() -> Result<&'static Device, String> {
     let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(PathBuf::from);
     let records = test_util::dirs::compile_records();
-    let hooks = ();
-    #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
-    let hooks = (
-        hooks,
-        orr::output::dlss::DlssSdk::device_hooks(shot::PROJECT_ID),
-    );
     #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
-    let hooks = (hooks, orr::output::anr::AnrSdk::device_hooks());
+    let anr = orr::output::anr::AnrSdk::device_hooks();
+    let asked: &[Option<&dyn DeviceHooks>] = &[
+        #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
+        Some(&orr::output::dlss::DlssSdk::device_hooks(shot::PROJECT_ID)),
+        #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
+        (denoiser::asked() == Denoiser::Anr).then_some(&anr),
+    ];
+    let hooks: Vec<_> = asked.iter().copied().flatten().collect();
     let desc = DeviceDesc {
         name: "orr-render-test",
         pipeline_store: store.as_deref(),
         compile_records: records.as_deref(),
-        hooks: Some(&hooks),
+        hooks: &hooks,
         queues: QueueRequest {
             render_compute: true,
             async_compute: true,

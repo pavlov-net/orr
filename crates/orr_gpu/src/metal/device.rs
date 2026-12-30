@@ -31,8 +31,6 @@ use crate::{
 /// Additions to device creation. Metal devices take none, so the trait has no methods here.
 pub trait DeviceHooks {}
 
-impl DeviceHooks for () {}
-
 impl std::fmt::Debug for dyn DeviceHooks + '_ {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("DeviceHooks")
