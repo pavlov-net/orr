@@ -225,13 +225,18 @@ impl Workspace {
     }
 
     fn give_back(&mut self, after: Progress, stays: Duration) {
-        let until = Instant::now() + stays;
+        let now = Instant::now();
         let steps = self.steps;
-        let blocks = self.blocks.drain(..).map(|(memory, _)| Unused {
-            memory,
-            after,
-            steps,
-            until,
+        let blocks = self.blocks.drain(..).map(|(memory, _)| {
+            // A smaller block, made where memory was short, would go to the smallest work for as long
+            // as that comes back, beside the block that all other work needs.
+            let usual = memory.size() == block_bytes(memory.size());
+            Unused {
+                memory,
+                after,
+                steps,
+                until: if usual { now + stays } else { now },
+            }
         });
         self.kept.unused().extend(blocks);
     }

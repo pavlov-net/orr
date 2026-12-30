@@ -189,6 +189,29 @@ fn arenas_that_run_out_of_memory_leave_nothing() {
     assert_nothing_left(&before);
 }
 
+/// A block that a workspace makes smaller than usual where memory is short goes with the work that
+/// asked for it.
+#[test]
+fn a_small_block_of_work_memory_does_not_outlast_the_shortage() {
+    let _serial = serial();
+    let Some(layer) = shortage() else {
+        return;
+    };
+    // The device tries again once it has freed the blocks that earlier tests gave back, so those have
+    // to be gone: it keeps them for less than this.
+    std::thread::sleep(Duration::from_millis(500));
+    let before = taken();
+    let (made, short) = with_takes(layer, 0, false, false, || {
+        let mut work = device().workspace();
+        let bytes = (64 << 20) + 8;
+        work.allocate::<u8>(MemoryKind::Readback, bytes).map(drop)
+    });
+    made.unwrap();
+    assert!(short, "no allocation failed");
+    let after = taken();
+    assert!(!after.more_than(&before), "{after:?}, {before:?} before");
+}
+
 /// Whichever allocation of a view's first render fails, the next frame renders the view, with a copy
 /// where the frame that failed moved it, and in the end as if none had failed, in no more memory.
 #[test]
