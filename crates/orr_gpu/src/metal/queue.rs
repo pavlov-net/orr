@@ -617,7 +617,7 @@ impl Device {
     /// Releases what dropped objects held once the GPU is done with them. Call once a frame.
     pub fn collect_garbage(&self) {
         let _zone = crate::zone!("collect garbage");
-        self.clusters.age();
+        self.clusters.blocks.age();
         self.shared.collect();
     }
 }

@@ -1,5 +1,5 @@
 //! A film of a view: frames rendered one after another on a clock that steps by the film's frame
-//! time, however long each takes, written to a file with the time each took beside it.
+//! time, however long each takes, written to a file, and the time each took.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -33,6 +33,8 @@ pub struct RecordingDesc {
     pub settle: u64,
     /// HDR10: PQ in Rec.2020 at 10 bits, in place of SDR.
     pub hdr: bool,
+    /// Whether [`Recorded::times`] are also written beside the film, to `NAME.times.csv`.
+    pub times_file: bool,
     /// The `ffmpeg` that encodes a video: `ffmpeg` for the one on PATH, or its file.
     pub ffmpeg: PathBuf,
 }
@@ -193,8 +195,9 @@ impl Recording {
         self.frames.len() > count && self.newest >= self.frames[count - 1].0
     }
 
-    /// Waits until the film is written, and writes its frames' times beside it, to `NAME.times.csv`.
-    /// Fails if it isn't [`Self::done`], or if [`Self::update`] missed a frame's figures.
+    /// Waits until the film is written, and writes its frames' times beside it if
+    /// [`RecordingDesc::times_file`] asks for them. Fails if it isn't [`Self::done`], or if
+    /// [`Self::update`] missed a frame's figures.
     pub fn finish(mut self) -> Result<Recorded> {
         if !self.done() {
             return Err(self.failed("its frames haven't all been rendered".into()));
@@ -210,9 +213,15 @@ impl Recording {
             times.recording_ms = (at[1].1 - at[0].1).as_secs_f64() * 1e3;
         }
         let times = self.times.split_off(self.desc.settle as usize);
-        let times_path = self.desc.path.with_extension("times.csv");
-        std::fs::write(&times_path, csv(&times, self.desc.rate))
-            .map_err(|e| self.failed(format!("writing {}: {e}", times_path.display())))?;
+        let times_path = (self.desc.times_file).then(|| self.desc.path.with_extension("times.csv"));
+        if let Some(to) = &times_path {
+            std::fs::write(to, csv(&times, self.desc.rate)).map_err(|e| {
+                let to = to.display();
+                self.failed(format!(
+                    "the film is written, but not its times to {to}: {e}"
+                ))
+            })?;
+        }
         Ok(Recorded {
             path: self.desc.path,
             times_path,
@@ -242,8 +251,8 @@ impl Recording {
 pub struct Recorded {
     /// The file, or what its images' numbers were added to.
     pub path: PathBuf,
-    /// The CSV of [`Self::times`].
-    pub times_path: PathBuf,
+    /// The CSV of [`Self::times`], if [`RecordingDesc::times_file`] asked for it.
+    pub times_path: Option<PathBuf>,
     /// Its frames per second.
     pub rate: u32,
     /// What each frame took.

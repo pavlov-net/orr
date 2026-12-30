@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use orr_gpu::{
     Allocation, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, MemoryPriority, QueueKind,
     SamplerIndex, SparseBinds, Stages, Texture, TextureDesc, TextureIndex, TextureKind,
-    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
+    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc, Workspace,
 };
 use orr_io::{AlignedBuf, Read, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
@@ -325,6 +325,46 @@ pub(crate) struct PagePrototype {
     pub(crate) flags: u32,
 }
 
+/// Bytes of a block that small [`Staged`] pieces share, at most.
+const STAGING_BLOCK: u64 = 4 << 20;
+
+/// Every [`Staged`] piece starts at a multiple of this many bytes.
+const PIECE_ALIGN: u64 = 256;
+
+/// Bytes that a batch of copies reads or works in, in memory that others can share.
+pub(crate) struct Staged {
+    block: Block,
+    memory: Arc<Workspace>,
+}
+
+impl Staged {
+    /// `bytes` bytes of `kind` memory that no other piece shares a block with.
+    pub(crate) fn new(device: &Device, kind: MemoryKind, bytes: u64) -> Result<Self> {
+        let mut memory = device.workspace();
+        let block = Block::of(memory.block(kind, bytes)?).sub(0, bytes);
+        let memory = Arc::new(memory);
+        Ok(Self { block, memory })
+    }
+
+    /// Writes `bytes` from its byte `at` on, in upload memory.
+    pub(crate) fn write(&self, at: u64, bytes: &[u8]) {
+        assert!(self.block.write_mapped(at, bytes), "upload is mapped");
+    }
+
+    /// Gives its memory back once `after` has completed, if no other piece shares it still: to
+    /// another piece until the next garbage collection.
+    fn free_soon(self, after: TimelinePoint) {
+        if let Some(memory) = Arc::into_inner(self.memory) {
+            memory.free_soon(after);
+        }
+    }
+
+    fn gpu(&self) -> GpuPtr<u8> {
+        // SAFETY: `block` lies in `memory`.
+        unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(self.block.gpu())) }
+    }
+}
+
 pub(crate) enum StagedCopy {
     /// A texture's first use, ahead of its copies: the mip tails of its stream bound, then its
     /// contents discarded.
@@ -333,11 +373,11 @@ pub(crate) enum StagedCopy {
         stream: Option<Arc<TexStream>>,
     },
     Buffer {
-        src: Allocation<u8>,
+        src: Staged,
         dst: u64,
     },
     Texture {
-        src: Allocation<u8>,
+        src: Staged,
         texture: Arc<Texture>,
         region: TextureRegion,
     },
@@ -345,8 +385,8 @@ pub(crate) enum StagedCopy {
     /// upload memory, what decompresses them, and the scratch the decompression, the undo of
     /// its filter or [`StagedCopy::Decompressed`] copies read.
     Decompress {
-        stored: Allocation<u8>,
-        scratch: Vec<Allocation<u8>>,
+        stored: Staged,
+        scratch: Vec<Staged>,
         work: Decompressions,
     },
     /// Texels that a [`StagedCopy::Decompress`] of the same batch writes at `src`, whose rows
@@ -360,14 +400,29 @@ pub(crate) enum StagedCopy {
 }
 
 impl StagedCopy {
+    /// Gives its memory back once `after`, its batch, has completed.
+    fn free_soon(self, after: TimelinePoint) {
+        match self {
+            Self::Discard { .. } | Self::Decompressed { .. } => {}
+            Self::Buffer { src, .. } | Self::Texture { src, .. } => src.free_soon(after),
+            Self::Decompress {
+                stored, scratch, ..
+            } => {
+                for s in scratch.into_iter().chain([stored]) {
+                    s.free_soon(after);
+                }
+            }
+        }
+    }
+
     /// Its staging bytes, and the scratch a decompression holds.
     fn bytes(&self) -> u64 {
         match self {
             Self::Discard { .. } | Self::Decompressed { .. } => 0,
-            Self::Buffer { src, .. } | Self::Texture { src, .. } => src.size(),
+            Self::Buffer { src, .. } | Self::Texture { src, .. } => src.block.size(),
             Self::Decompress {
                 stored, scratch, ..
-            } => stored.size() + scratch.iter().map(Allocation::size).sum::<u64>(),
+            } => stored.block.size() + scratch.iter().map(|s| s.block.size()).sum::<u64>(),
         }
     }
 }
@@ -376,6 +431,8 @@ impl StagedCopy {
 /// the points of the batches the loading thread has submitted.
 struct Staging {
     copies: Vec<StagedCopy>,
+    /// The upload and the scratch block that the next small pieces go to, and what is used of each.
+    blocks: [Option<(Staged, u64)>; 2],
     ticket: Ticket,
     /// The latest batch, whose completion follows the earlier ones on its queue.
     last: Option<TimelinePoint>,
@@ -508,6 +565,7 @@ impl MountTask {
             placed: Mutex::new(Placed::default()),
             staging: Mutex::new(Staging {
                 copies: Vec::new(),
+                blocks: [None, None],
                 ticket: Ticket::empty(Arc::downgrade(loading)),
                 last: None,
                 points: Vec::new(),
@@ -602,15 +660,48 @@ impl MountTask {
     }
 
     fn write(&self, block: Block, at: u64, bytes: &[u8]) -> Result<()> {
-        if let Some(copy) = write(&self.device, block, at, bytes)? {
-            self.stage(copy);
+        if !bytes.is_empty() && !block.write_mapped(at, bytes) {
+            self.stage(StagedCopy::Buffer {
+                src: self.staged(bytes)?,
+                dst: block.gpu() + at,
+            });
         }
         Ok(())
     }
 
+    /// Room for `bytes` bytes at a multiple of `align`, for a batch of copies to read from upload
+    /// memory or to work in.
+    fn piece(&self, kind: MemoryKind, bytes: u64, align: u64) -> Result<Staged> {
+        // A block holds no more than a batch, so that the in-flight limit bounds the blocks too.
+        let shared = STAGING_BLOCK.min(self.batch);
+        if bytes > shared / 4 {
+            return Staged::new(&self.device, kind, bytes);
+        }
+        let mut s = self.staging.lock().unwrap();
+        let open = &mut s.blocks[usize::from(kind == MemoryKind::DeviceLocal)];
+        let at = |used: &u64| used.next_multiple_of(align);
+        if !(open.as_ref()).is_some_and(|(b, used)| at(used) + bytes <= b.block.size()) {
+            *open = Some((Staged::new(&self.device, kind, shared)?, 0));
+        }
+        let (from, used) = open.as_mut().expect("an open block");
+        let at = at(used);
+        *used = at + bytes;
+        Ok(Staged {
+            block: from.block.sub(at, bytes),
+            memory: Arc::clone(&from.memory),
+        })
+    }
+
+    /// A copy of `bytes` to stage.
+    fn staged(&self, bytes: &[u8]) -> Result<Staged> {
+        let to = self.piece(MemoryKind::Upload, bytes.len() as u64, PIECE_ALIGN)?;
+        to.write(0, bytes);
+        Ok(to)
+    }
+
     fn stage_texture(&self, t: &Arc<Texture>, region: &TextureRegion, texels: &[u8]) -> Result<()> {
         self.stage(StagedCopy::Texture {
-            src: staging(&self.device, texels)?,
+            src: self.staged(texels)?,
             texture: Arc::clone(t),
             region: *region,
         });
@@ -646,27 +737,6 @@ impl MountTask {
         let bytes = self.staging.lock().unwrap().ticket.bytes();
         bytes > 0 && (any || bytes >= self.batch)
     }
-}
-
-/// `bytes` into `block` at `at`: one sequential write into mapped memory, or into staging
-/// and the copy that moves it.
-fn write(device: &Device, block: Block, at: u64, bytes: &[u8]) -> Result<Option<StagedCopy>> {
-    if bytes.is_empty() || block.write_mapped(at, bytes) {
-        return Ok(None);
-    }
-    Ok(Some(StagedCopy::Buffer {
-        src: staging(device, bytes)?,
-        dst: block.gpu() + at,
-    }))
-}
-
-fn staging(device: &Device, bytes: &[u8]) -> Result<Allocation<u8>> {
-    let mut src =
-        device.gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, "loading staging")?;
-    src.as_mut_slice()
-        .expect("upload is mapped")
-        .copy_from_slice(bytes);
-    Ok(src)
 }
 
 thread_local! {
@@ -769,29 +839,29 @@ fn fetch_gpu(
     let source = task.source();
     let room = stored_room(&source, &b, None);
     let scratches = usize::from(dst.is_none()) + usize::from(b.filter() != Filter::None);
+    let raw = u64::from(b.raw_len);
     let t = Arc::clone(task);
     let read = move |ticket: Option<Ticket>| {
-        let device = &t.device;
-        let memory = device
-            .gpu_malloc::<u8>(MemoryKind::Upload, room, "loading stored")
+        // At a sector, so that the read can go straight into it.
+        let memory = t
+            .piece(MemoryKind::Upload, room, SECTOR as u64)
             .and_then(|stored| {
-                let scratch = (0..scratches)
-                    .map(|_| {
-                        let len = u64::from(b.raw_len);
-                        device.gpu_malloc(MemoryKind::DeviceLocal, len, "loading scratch")
-                    })
-                    .collect::<std::result::Result<Vec<_>, orr_gpu::Error>>()?;
-                Ok((stored, scratch))
+                let scratch =
+                    (0..scratches).map(|_| t.piece(MemoryKind::DeviceLocal, raw, PIECE_ALIGN));
+                Ok((stored, scratch.collect::<Result<Vec<_>>>()?))
             });
         let (stored, scratch) = match memory {
             Ok(m) => m,
             Err(e) => {
-                t.fail(Error::from(e));
+                t.fail(e);
                 t.end();
                 return;
             }
         };
-        let block = Block::of(&stored);
+        let first = scratch.first().map(|s| s.gpu().address().0);
+        let to = dst.or(first).expect("scratch without a destination");
+        let decompressed = scratch.last().map_or(to, |s| s.gpu().address().0);
+        let block = stored.block;
         let t2 = Arc::clone(&t);
         read_stored_into(
             &source,
@@ -803,9 +873,6 @@ fn fetch_gpu(
                 let t = t2;
                 t.step(|| {
                     let (at, _) = read?;
-                    let address = |a: &Allocation<u8>| a.gpu().address().0;
-                    let to = dst.unwrap_or_else(|| address(&scratch[0]));
-                    let decompressed = scratch.get(usize::from(dst.is_none())).map_or(to, address);
                     let mut work = Decompressions::default();
                     work.add(t.archive(), &b, None, block.gpu() + at, decompressed, to);
                     let copies = then(&t, to)?;
@@ -825,8 +892,7 @@ fn fetch_gpu(
         task: Arc::clone(task),
         read: Box::new(read),
     };
-    let scratch_bytes = scratches as u64 * u64::from(b.raw_len);
-    loading.send(Msg::MountRead(room + scratch_bytes, read));
+    loading.send(Msg::MountRead(room + scratches as u64 * raw, read));
 }
 
 /// The copies of texture blob `blob`, which a decompression put at `src`, into `texture`:
@@ -2843,7 +2909,7 @@ pub(crate) fn submit_copies(
             StagedCopy::Buffer { src, dst } => {
                 // SAFETY: `dst` lies inside one of the mount's blocks.
                 let dst = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(*dst)) };
-                list.copy(dst, src.gpu(), src.size());
+                list.copy(dst, src.gpu(), src.block.size());
             }
             StagedCopy::Texture {
                 src,
@@ -2869,6 +2935,8 @@ pub(crate) fn submit_staged<'a>(
         if s.copies.is_empty() {
             return None;
         }
+        // The blocks go with their copies, when those have completed.
+        s.blocks = Default::default();
         (std::mem::take(&mut s.copies), s.ticket.take(), s.bound)
     };
     if !task.live() {
@@ -2908,7 +2976,15 @@ pub(crate) fn submit_staged<'a>(
         if let Err(e) = completion(device, point).await {
             task.fail(e);
         }
-        drop((copies, ticket, decompressed));
+        // The next batch can have the memory at once, so that loading doesn't allocate anew for
+        // each batch while a frame, which collects what is freed, takes long.
+        if let Some((tables, _)) = decompressed {
+            tables.free_soon(point);
+        }
+        for c in copies {
+            c.free_soon(point);
+        }
+        drop(ticket);
     }))
 }
 
@@ -2919,7 +2995,7 @@ fn decompress(
     device: &Device,
     unfilter: &ComputePipeline,
     copies: &mut [StagedCopy],
-) -> Result<Option<(Allocation<u8>, TimelinePoint)>> {
+) -> Result<Option<(Workspace, TimelinePoint)>> {
     let mut all = Decompressions::default();
     for c in copies {
         if let StagedCopy::Decompress { work, .. } = c {
@@ -2929,15 +3005,16 @@ fn decompress(
     if all.is_empty() {
         return Ok(None);
     }
-    let tables = device.gpu_malloc(MemoryKind::Upload, all.bytes(device), "loading tables")?;
+    let mut memory = device.workspace();
+    let tables = Block::of(memory.block(MemoryKind::Upload, all.bytes(device))?);
     let queue = [QueueKind::Loading, QueueKind::Render]
         .into_iter()
         .find_map(|k| device.queue(k))
         .expect("render queue");
     let mut list = queue.command_list()?;
-    all.record(device, &mut list, unfilter, &Block::of(&tables));
+    all.record(device, &mut list, unfilter, &tables);
     let point = queue.submit(vec![list], &[])?;
-    Ok(Some((tables, point)))
+    Ok(Some((memory, point)))
 }
 
 /// Binds the mip tails of the streamed textures `copies` discards; none when they have none.
@@ -3480,8 +3557,6 @@ pub(crate) struct Mounts {
     /// Section-mask BLAS and tables no copy names any more, by the frame that let them go,
     /// freed once it has completed.
     retired_masks: Vec<(u64, RetiredMasks)>,
-    /// Scratch of mask builds, freed once their frame has completed.
-    transient: Vec<(u64, Vec<Allocation<u8>>)>,
     edits: Vec<Option<EditEntry>>,
     /// Edits destroyed, freed once that frame has completed.
     retired_edits: Vec<(u64, Box<EditLive>)>,
@@ -4053,7 +4128,6 @@ impl Mounts {
             masks_epoch: 0,
             mask_work: MaskWork::default(),
             retired_masks: Vec::new(),
-            transient: Vec::new(),
             edits: Vec::new(),
             retired_edits: Vec::new(),
             edit_room: 0,
@@ -5347,7 +5421,6 @@ impl Mounts {
         for (_, r) in done {
             self.release(r, materials);
         }
-        self.transient.retain(|(f, _)| *f > completed);
         self.retired_masks.retain(|(f, _)| *f > completed);
         let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired_edits)
             .into_iter()
@@ -5861,13 +5934,12 @@ impl Mounts {
     /// masks that copies name, when those or what is resident have changed: records on `list`
     /// the BLAS of the masks no frame has built, and the records of the tables. Records too the
     /// BLAS of the finer cuts published since the last call under every mask their meshes' tables
-    /// hold. What no copy names any more is freed once `frame`, submitted, has completed.
+    /// hold. What no copy names any more is freed once the frame, submitted, has completed.
     pub(crate) fn build_masks(
         &mut self,
         device: &Device,
         window: &UploadWindow,
         list: &mut orr_gpu::CommandList<'_>,
-        frame: u64,
         seq: &AtomicU64,
         records: &mut Vec<Record>,
     ) -> Result<()> {
@@ -5883,10 +5955,98 @@ impl Mounts {
         }
         self.streaming
             .publish(std::mem::take(&mut self.mask_work.published));
-        let mut keep = Vec::new();
-        let built = self.follow_masks(device, window, list, seq, records, &mut keep);
-        self.transient.push((frame, keep));
-        built
+        let mut todo: Vec<(u32, u16)> = Vec::new();
+        let mut places: Vec<(MountId, u32)> = Vec::new();
+        if self.masks_stale() {
+            let (wanted, edits) = self.wanted_masks();
+            self.follow_edit_masks(device, &edits)?;
+            for (&id, m) in &mut self.masks {
+                let held = wanted.get(&id).map(|w| &w.2);
+                let kept = held.filter(|_| !self.masks_lost);
+                let keep = |mask| kept.is_some_and(|h| h.contains(&mask));
+                if m.release(keep, &mut self.streaming, &mut self.mask_work.retired) {
+                    self.mask_work.tables.insert(id);
+                }
+            }
+            for (&id, (mount, mesh, masks)) in &wanted {
+                let built = self.masks.get(&id).map_or_default(|m| &m.built[..]);
+                for &mask in masks {
+                    if !built.iter().any(|b| b.0 == mask) {
+                        todo.push((id, mask));
+                        places.push((*mount, *mesh));
+                    }
+                }
+            }
+            self.mask_work.epoch = Some(self.rows_epoch);
+        }
+        let published = self.streaming.take_published();
+        let mut jobs: Vec<(&MeshRt, u16)> = Vec::new();
+        // Each a finer cut and a mask to build it under.
+        let mut finer: Vec<((MountId, u32, usize), u16)> = Vec::new();
+        for (&(_, mask), &(mount, mesh)) in todo.iter().zip(&places) {
+            jobs.push((&self.resident(mount)?.rt[mesh as usize], mask));
+            let cuts = self.streaming.open_cuts(mount, mesh).into_iter();
+            finer.extend(cuts.map(|k| ((mount, mesh, k), mask)));
+        }
+        for &cut in &published {
+            let id = self.resident(cut.0)?.meshes[cut.1 as usize];
+            let built = self.masks.get(&id).map_or_default(|m| &m.built[..]);
+            finer.extend(built.iter().map(|b| (cut, b.0)));
+        }
+        let built = if jobs.is_empty() {
+            Vec::new()
+        } else {
+            accel::build_masks(device, &self.accel.kernels, window, list, &jobs)?
+        };
+        drop(jobs);
+        self.mask_work.published = published;
+        for (((id, mask), (mount, mesh)), blas) in todo.into_iter().zip(places).zip(built) {
+            let m = self.masks.entry(id).or_insert_with(|| MeshMasks {
+                mount,
+                mesh,
+                table: MaskTable::default(),
+                built: Vec::new(),
+            });
+            let at = m.built.partition_point(|b| b.0 < mask);
+            m.built.insert(at, (mask, blas));
+            self.mask_work.built.push((id, mask));
+            self.mask_work.tables.insert(id);
+        }
+        self.write_mask_tables(device, window, seq, records)?;
+        let next = |seq: &AtomicU64| seq.fetch_add(1, Ordering::Relaxed);
+        let open = |s: &Streaming, (mount, mesh, k): (MountId, u32, usize)| {
+            s.open_cut(mount, mesh, k).map(|c| c.clusters.len() as u32)
+        };
+        let clusters: Vec<u32> = (finer.iter())
+            .map(|f| open(&self.streaming, f.0).expect("an open cut"))
+            .collect();
+        for run in accel::batches(&clusters, accel::BATCH_CLUSTERS as u32) {
+            // A batch before this one may have withdrawn the cut.
+            let batch: Vec<_> = (finer[run].iter().copied())
+                .filter(|f| open(&self.streaming, f.0).is_some())
+                .collect();
+            match self.build_fine_masks(device, window, list, &batch) {
+                Ok(block) => {
+                    for ((cut, mask), block) in batch.into_iter().zip(block.iter().cycle()) {
+                        self.streaming.hold_mask(cut, mask, block);
+                    }
+                }
+                // Copies trace coarser cuts meanwhile, and ask for these again.
+                Err(e) if e.is_out_of_memory() => {
+                    self.streaming.out_of_memory(&e);
+                    let mut cuts: Vec<_> = batch.into_iter().map(|f| f.0).collect();
+                    cuts.sort_unstable();
+                    cuts.dedup();
+                    for cut in cuts {
+                        let (at, empty) = self.streaming.withdraw(cut);
+                        let empty = window.put(device, &empty)?;
+                        records.push(Record::values(next(seq), at, empty, 1));
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// Takes `frame`'s work as submitted.
@@ -5930,110 +6090,6 @@ impl Mounts {
                 e.dirty = true;
             }
         }
-    }
-
-    /// [`Self::build_masks`], leaving to `keep` the builds' scratch.
-    fn follow_masks(
-        &mut self,
-        device: &Device,
-        window: &UploadWindow,
-        list: &mut orr_gpu::CommandList<'_>,
-        seq: &AtomicU64,
-        records: &mut Vec<Record>,
-        keep: &mut Vec<Allocation<u8>>,
-    ) -> Result<()> {
-        let mut todo: Vec<(u32, u16)> = Vec::new();
-        let mut places: Vec<(MountId, u32)> = Vec::new();
-        if self.masks_stale() {
-            let (wanted, edits) = self.wanted_masks();
-            self.follow_edit_masks(device, &edits)?;
-            for (&id, m) in &mut self.masks {
-                let held = wanted.get(&id).map(|w| &w.2);
-                let kept = held.filter(|_| !self.masks_lost);
-                let keep = |mask| kept.is_some_and(|h| h.contains(&mask));
-                if m.release(keep, &mut self.streaming, &mut self.mask_work.retired) {
-                    self.mask_work.tables.insert(id);
-                }
-            }
-            for (&id, (mount, mesh, masks)) in &wanted {
-                let built = self.masks.get(&id).map_or_default(|m| &m.built[..]);
-                for &mask in masks {
-                    if !built.iter().any(|b| b.0 == mask) {
-                        todo.push((id, mask));
-                        places.push((*mount, *mesh));
-                    }
-                }
-            }
-            self.mask_work.epoch = Some(self.rows_epoch);
-        }
-        let published = self.streaming.take_published();
-        let mut jobs: Vec<(&MeshRt, u16)> = Vec::new();
-        // Each a finer cut and a mask to build it under.
-        let mut finer: Vec<((MountId, u32, usize), u16)> = Vec::new();
-        for (&(_, mask), &(mount, mesh)) in todo.iter().zip(&places) {
-            jobs.push((&self.resident(mount)?.rt[mesh as usize], mask));
-            let cuts = self.streaming.open_cuts(mount, mesh).into_iter();
-            finer.extend(cuts.map(|k| ((mount, mesh, k), mask)));
-        }
-        for &cut in &published {
-            let id = self.resident(cut.0)?.meshes[cut.1 as usize];
-            let built = self.masks.get(&id).map_or_default(|m| &m.built[..]);
-            finer.extend(built.iter().map(|b| (cut, b.0)));
-        }
-        let built = if jobs.is_empty() {
-            Vec::new()
-        } else {
-            accel::build_masks(device, &self.accel.kernels, window, list, &jobs, keep)?
-        };
-        drop(jobs);
-        self.mask_work.published = published;
-        for (((id, mask), (mount, mesh)), blas) in todo.into_iter().zip(places).zip(built) {
-            let m = self.masks.entry(id).or_insert_with(|| MeshMasks {
-                mount,
-                mesh,
-                table: MaskTable::default(),
-                built: Vec::new(),
-            });
-            let at = m.built.partition_point(|b| b.0 < mask);
-            m.built.insert(at, (mask, blas));
-            self.mask_work.built.push((id, mask));
-            self.mask_work.tables.insert(id);
-        }
-        self.write_mask_tables(device, window, seq, records)?;
-        let next = |seq: &AtomicU64| seq.fetch_add(1, Ordering::Relaxed);
-        let open = |s: &Streaming, (mount, mesh, k): (MountId, u32, usize)| {
-            s.open_cut(mount, mesh, k).map(|c| c.clusters.len() as u32)
-        };
-        let clusters: Vec<u32> = (finer.iter())
-            .map(|f| open(&self.streaming, f.0).expect("an open cut"))
-            .collect();
-        for run in accel::batches(&clusters, accel::BATCH_CLUSTERS as u32) {
-            // A batch before this one may have withdrawn the cut.
-            let batch: Vec<_> = (finer[run].iter().copied())
-                .filter(|f| open(&self.streaming, f.0).is_some())
-                .collect();
-            match self.build_fine_masks(device, window, list, &batch, keep) {
-                Ok(block) => {
-                    for ((cut, mask), block) in batch.into_iter().zip(block.iter().cycle()) {
-                        self.streaming.hold_mask(cut, mask, block);
-                    }
-                }
-                // Copies trace coarser cuts meanwhile, and ask for these again.
-                Err(e) if e.is_out_of_memory() => {
-                    self.streaming.out_of_memory(&e);
-                    let mut cuts: Vec<_> = batch.into_iter().map(|f| f.0).collect();
-                    cuts.sort_unstable();
-                    cuts.dedup();
-                    for cut in cuts {
-                        let (at, empty) = self.streaming.withdraw(cut);
-                        let empty = window.put(device, &empty)?;
-                        records.push(Record::values(next(seq), at, empty, 1));
-                    }
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
     }
 
     /// Records the mask tables no submitted frame has written since they changed, as the built
@@ -6109,7 +6165,6 @@ impl Mounts {
         window: &UploadWindow,
         list: &mut orr_gpu::CommandList<'_>,
         finer: &[((MountId, u32, usize), u16)],
-        keep: &mut Vec<Allocation<u8>>,
     ) -> Result<Option<Arc<Allocation<u8>>>> {
         let mut masks = Vec::with_capacity(finer.len());
         for &((mount, mesh, k), mask) in finer {
@@ -6124,7 +6179,7 @@ impl Mounts {
                 slots: [k, cuts + k].map(|s| blas.table.gpu().offset(s as u64)),
             });
         }
-        accel::build_fine_masks(device, &self.accel.kernels, window, list, &masks, keep)
+        accel::build_fine_masks(device, &self.accel.kernels, window, list, &masks)
     }
 
     /// Frees every mount at once; the device is idle.
@@ -6137,7 +6192,6 @@ impl Mounts {
         for (_, r) in std::mem::take(&mut self.retired) {
             self.release(r, materials);
         }
-        self.transient.clear();
         self.mask_work = MaskWork::default();
         self.retired_masks.clear();
         self.edits.clear();

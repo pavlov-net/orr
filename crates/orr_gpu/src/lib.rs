@@ -97,6 +97,7 @@ mod specialize;
 mod steps;
 mod sync;
 mod texture;
+mod workspace;
 
 #[cfg(all(feature = "nsight-perf", target_vendor = "apple"))]
 compile_error!("the nsight-perf feature needs the Vulkan backend; Apple targets have none");
@@ -201,6 +202,7 @@ pub use texture::{
 };
 #[cfg(all(feature = "nsight-perf", not(target_vendor = "apple")))]
 pub use vulkan::CounterSession;
+pub use workspace::Workspace;
 
 pub use backend::{
     Allocation, ClassicAs, CommandList, ComputePipeline, Device, DeviceArenas, DeviceHooks,

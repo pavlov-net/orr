@@ -106,7 +106,7 @@ float3 fit_channels(float3 c, float limit)
 public struct FrostRoot
 {
     // The layer memory (`layer_tile_bits`) of a view dispatch with DIELECTRIC_FROST at
-    // `width` x `height`, which keeps every pixel's `background`.
+    // `width` x `height`, which keeps every pixel's background (`layer_backgrounds`).
     LayerGuide* layers;
     RWImage2D<float> guide;      // R16F
     uint width;
@@ -152,10 +152,15 @@ public void mark_blurred(LayerGuide* layers, uint2 extent, uint2 pixel, uint fro
 
 public void frost_body(FrostRoot r, uint2 pixel)
 {
-    LayerGuide own = layer_guide(r.layers, uint2(r.width, r.height), pixel);
-    float radius = frost_radius(own.frost);
+    uint2 extent = uint2(r.width, r.height);
+    uint index = pixel.y * r.width + pixel.x;
+    if ((pixel_tile_bits(r.layers, extent, pixel) & TILE_TRACED) == 0)
+        return;
+    uint frost = r.layers[index].frost;
+    float radius = frost_radius(frost);
     if (radius == 0.0)
         return;
+    float* backgrounds = layer_backgrounds(r.layers, extent);
     // A Vogel disc, the same on every pixel and frame, so the term holds still.
     float sum = 0.0;
     for (uint k = 0; k < FROST_TAPS; k++)
@@ -163,9 +168,9 @@ public void frost_body(FrostRoot r, uint2 pixel)
         float d = radius * sqrt((float(k) + 0.5) / float(FROST_TAPS));
         float a = float(k) * GOLDEN_ANGLE;
         int2 q = clamp(int2(pixel) + int2(round(d * float2(cos(a), sin(a)))), int2(0), int2(r.width, r.height) - 1);
-        sum += r.layers[q.y * r.width + q.x].background;
+        sum += backgrounds[q.y * r.width + q.x];
     }
-    r.guide.get()[pixel] += unpack_half(own.frost >> 16) * (sum / float(FROST_TAPS) - own.background);
+    r.guide.get()[pixel] += unpack_half(frost >> 16) * (sum / float(FROST_TAPS) - backgrounds[index]);
 }
 
 public struct Guides

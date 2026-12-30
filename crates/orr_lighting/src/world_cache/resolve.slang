@@ -1,8 +1,10 @@
 // The world cache's resolve, in the scene pass of each frame that updates it: `begin` settles
 // the global light rescale, `resolve` blends every cell's samples into its resolved value and
-// evicts stale cells, leaving tombstones, and `sweep` empties the tombstones no key lies past.
+// evicts stale cells, leaving tombstones, and `sweep` empties the tombstones no key lies past in
+// a part of the cells, all of them in SWEEP_TURNS resolves.
 // `finish` writes the frame's statistics, in every frame.
 #include "orr_root.h"
+import orr_shaders.abi;
 import orr_shaders.packing;
 import orr_shaders.random;
 import orr_scene.tables;
@@ -21,7 +23,7 @@ struct Root
     uint frame;                  // low bits of the frame index, which the rounding draws by
     uint lights_changed;         // 1: lights changed since the last frame, and every cell forgets
     uint folds;                  // 1: the scene may hold solid glass, toward whose light views walk
-    uint _pad0;
+    uint sweep_first;            // the first cell of this resolve's sweep
     uint _pad1;
     uint _pad2;
 }
@@ -55,6 +57,22 @@ void begin()
 
 static const uint RESOLVE_GROUP = 256;
 static const uint RESOLVE_ROW = 4096;   // workgroups per row of the dispatch
+// Resolves in which the sweep visits every cell. A tombstone left meanwhile only lengthens probes:
+// a new key takes its slot as it takes an empty one.
+[Host] static const uint SWEEP_TURNS = 16;
+
+// Whether the resolve also clears the sums of cells without samples, which hold 0: that is faster
+// on NVIDIA's GPUs, and slower on Apple's.
+bool clears_empty_sums()
+{
+    __target_switch
+    {
+    case metal:
+        return false;
+    default:
+        return true;
+    }
+}
 
 [shader("compute")]
 [numthreads(RESOLVE_GROUP, 1, 1)]
@@ -158,21 +176,24 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
                     c.premultiplied[i] = uint2(cache_settled(c, history) ? c.checks[i] : CACHE_TOMBSTONE, pack_rgb9e5(scattered * CACHE_STORE_SCALE, u));
                 occupied = true;
             }
-            c.accumulated[i] = uint4(0);
-            if (premultiplies)
-                c.premultiplied_accumulated[i] = uint4(0);
+            if (a.w != 0 || clears_empty_sums())
+            {
+                c.accumulated[i] = uint4(0);
+                if (premultiplies)
+                    c.premultiplied_accumulated[i] = uint4(0);
+            }
         }
     }
     count_add(c.counters + COUNT_OCCUPIED, occupied);
     count_add(c.counters + COUNT_EVICTED, evicted);
 }
 
-// One thread per slot, after the resolve.
+// One thread per slot it visits, after the resolve.
 [shader("compute")]
 [numthreads(RESOLVE_GROUP, 1, 1)]
 void sweep(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
 {
-    uint i = (group.y * RESOLVE_ROW + group.x) * RESOLVE_GROUP + lane;
+    uint i = root.sweep_first + (group.y * RESOLVE_ROW + group.x) * RESOLVE_GROUP + lane;
     WorldCacheGpu* c = root.cache;
     if (i < root.capacity && c.checks[i] == CACHE_TOMBSTONE && sweeps(c.checks, c.capacity_mask, i))
     {

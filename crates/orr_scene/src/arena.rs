@@ -352,6 +352,11 @@ impl ViewArena {
         }
     }
 
+    /// Whether targets whose spans do not overlap share memory.
+    pub fn aliasing(&self) -> bool {
+        self.aliasing
+    }
+
     /// Changes on every new layout; targets taken before it are stale.
     pub fn generation(&self) -> u64 {
         self.generation

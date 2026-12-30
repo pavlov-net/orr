@@ -275,8 +275,11 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             changed = changed && read;
             unsettled = read && history < min(SETTLED_SAMPLES, rare);
         }
-        g.accumulated[2 * i] = uint4(0);
-        g.accumulated[2 * i + 1] = uint4(0);
+        if (deposits > 0)
+        {
+            g.accumulated[2 * i] = uint4(0);
+            g.accumulated[2 * i + 1] = uint4(0);
+        }
     }
     count_add(g.counters + CAUSTIC_OCCUPIED, occupied);
     count_add(g.counters + CAUSTIC_READ, read);

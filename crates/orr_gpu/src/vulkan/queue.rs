@@ -16,6 +16,7 @@ use super::swapchain::SwapchainFrame;
 use crate::clusters::Clusters;
 use crate::steps::{Backlog, Issued};
 use crate::sync::latest;
+use crate::workspace::Progress;
 use crate::{Error, PassResult, PipelineStats, QueueKind, TimelinePoint};
 
 /// The queries of one query pool; a list that needs more takes another pool.
@@ -997,13 +998,7 @@ impl Shared {
     }
 
     pub(super) fn after_point(&self, p: TimelinePoint) -> After {
-        assert!(
-            (p.timeline as usize) < MAX_TIMELINES,
-            "frees wait for a queue's points, not a host timeline's"
-        );
-        let mut after = [0; MAX_TIMELINES];
-        after[p.timeline as usize] = p.value;
-        after
+        Progress::at(p).queues
     }
 
     /// Whether the signal of `point` is with the driver, or a host timeline's, the CPU's to give.
@@ -1206,7 +1201,7 @@ impl Device {
     /// results. Call once a frame.
     pub fn collect_garbage(&self) {
         let _zone = crate::zone!("collect garbage");
-        self.clusters.age();
+        self.clusters.blocks.age();
         self.shared.collect();
         for queue in QueueKind::ALL.iter().filter_map(|&k| self.queue(k)) {
             drop(queue.retire(queue.completed()));

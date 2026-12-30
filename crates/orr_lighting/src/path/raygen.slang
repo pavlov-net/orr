@@ -1280,9 +1280,8 @@ void take_chain(PathRoot r, uint slot, bool froxel, float u, bool seeded)
 
 // A froxel job's walk tracks no ray: the track's first word holds the reciprocal of the chance its
 // seeded walks run at (`FroxelRays.seeding`), 0 where they do not run, and that of the chance its
-// froxel walks at (`FroxelRays.walking`), and its second the start
-// direction of the first chain that took light (`ShadowFull.chain`) and whether a chain the seeds
-// found took light.
+// froxel walks at (`FroxelRays.walk_weight`), and its second the start direction of the first chain
+// that took light (`ShadowFull.chain`) and whether a chain the seeds found took light.
 static const uint FROXEL_SEED_WORD = MANIFOLD_TRACK_WORD;
 static const uint FROXEL_CHAIN_WORD = MANIFOLD_TRACK_WORD + 1;
 
@@ -2724,7 +2723,7 @@ void add_replay(PathRoot r, uint2 pixel, float3 light, bool second, bool blurred
     if (!second)
         add_radiance(r, pixel, light);
     if (frost_pass(r) && blurred)
-        r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].background += guide_luminance(light);
+        *layer_background(r, pixel) += guide_luminance(light);
 }
 
 // A pixel and its companions enter the same inlined path loop. Only the pixel starts at the
@@ -2860,7 +2859,7 @@ public void view_paths<M : IMedium>(PathRoot r)
         {
             if (two)
             {
-                r.layers[index].background = guide_luminance(pre_exposure * radiance);
+                *layer_background(r, pixel) = guide_luminance(pre_exposure * radiance);
                 kept.background = guide_luminance(walked);
             }
             break;
@@ -2910,7 +2909,7 @@ public void view_paths<M : IMedium>(PathRoot r)
         if ((r.light_flags & LIGHT_FEEDBACK_COUNT) != 0 && lights.feedback != NO_LIGHT)
             count_feedback(r.set, lights.feedback);
         if (frost_pass(r) && !two)
-            r.layers[index].background = guide_luminance(pre_exposure * radiance);
+            *layer_background(r, pixel) = guide_luminance(pre_exposure * radiance);
     }
     if (full && walks_for_block(r))
         store_block_light(r, pixel, kept);
@@ -3075,7 +3074,7 @@ public void path_froxel_walks(PathRoot r)
 // Whether froxel job `job` traces toward a point drawn on its light rather than a direction.
 bool froxel_job_point(RayJob job)
 {
-    return may(MAY_LOCAL_LIGHTS) && (job.flags & JOB_RECALL) == 0 && job.extra != 0;
+    return may(MAY_LOCAL_LIGHTS) && !job.has(JOB_RECALL) && job.extra != 0;
 }
 
 // Walks froxel job `i` in `slot` (`path_froxel_walks`) where `live`. Every thread of the group
@@ -3091,10 +3090,12 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
     if (live)
     {
         RayJob job = f.trace.jobs[i];
-        Interior around = may(MAY_INTERIORS) ? Interior(f.around[job.user]) : Interior();
+        float3 dir = job.direction();
+        FroxelRays rays = f.rays[job.user()];
+        Interior around = froxel_around(f.around, job.user());
         bool point = froxel_job_point(job);
         // A winner's ray stops short of the point drawn on its light by a part in 10^4.
-        float3 target = point ? job.origin + job.direction * (job.t_max / (1.0 - 1e-4)) : job.direction;
+        float3 target = point ? job.origin + dir * (job.t_max / (1.0 - 1e-4)) : dir;
         PathWords at = path_hot(r, slot);
         store_coherent(at, uint4(0));
         store_coherent(at + 2, uint4(0));
@@ -3113,29 +3114,31 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
         // glass on.
         float3 straight = float3(0.0);
         ShadowResult traced = f.trace.results[i];
-        bool recalls = (job.flags & JOB_RECALL) != 0 && traced.status != SHADOW_WALKS;
-        bool seeds_only = ((job.flags & JOB_SEEDS) != 0 || recalls) && traced.status != SHADOW_WALKS;
+        bool own = traced.status() == SHADOW_WALKS;
+        bool recalls = job.has(JOB_RECALL) && !own;
+        bool seeds_only = (job.has(JOB_SEEDS) || recalls) && !own;
         if (seeds_only)
         {
             float3 depth;
-            float3 t = thin_outcome(r.scene, job.t_max, SHADOW_UNBENT, traced, around, depth);
-            if (traced.status == SHADOW_FULL)
+            float3 t = thin_outcome(r.scene, job.t_max, traced, around, depth);
+            if (traced.full())
             {
-                t = traced.transmittance;
-                depth = f.trace.full[i].depth;
+                ShadowFull full = f.trace.full[i];
+                t = full.transmittance;
+                depth = full.depth;
             }
             if (any(t > 0.0))
-                straight = t * exp(-depth) * (point ? f.rays[job.user].radiance : float3(1.0));
+                straight = t * exp(-depth) * (point ? rays.radiance() : float3(1.0));
         }
-        float chance = f.rays[job.user].seeding;
-        store_coherent(words + FROXEL_SEED_WORD, uint4(asuint(chance > 0.0 ? 1.0 / chance : 0.0), asuint(1.0 / f.rays[job.user].walking), 0, 0));
+        float chance = rays.seeding();
+        store_coherent(words + FROXEL_SEED_WORD, uint4(asuint(chance > 0.0 ? 1.0 / chance : 0.0), asuint(float(rays.walk_weight())), 0, 0));
         store_coherent(words + MANIFOLD_BENT_WORD, asuint(float4(straight, 0.0)));
-        store_coherent(words + MANIFOLD_BENT_WORD + 1, asuint(float4(job.direction, luminance_rec2020(straight))));
+        store_coherent(words + MANIFOLD_BENT_WORD + 1, asuint(float4(dir, luminance_rec2020(straight))));
         store_coherent(words + FROXEL_CHAIN_WORD, uint4(NO_CHAIN, 0, 0, 0));
         if (recalls)
             store_coherent(words + MANIFOLD_THROUGH_WORD, uint4(asuint(oct_decode_snorm16(job.extra)), 0));
-        e.words = uint4(WALK_CALL_ESTIMATE, shadow_cover(SHADOW_PATH, SHADOW_MASK, job.depth, false).word, (point ? ESTIMATE_POINT : 0) | (seeds_only ? ESTIMATE_SEEDS : 0) | (recalls ? ESTIMATE_RECALL : 0) | (recalls && (job.flags & JOB_RECALL_SEEDED) != 0 ? ESTIMATE_RECALL_SEEDED : 0), 0);
-        h = traced_miss(MISS_WALK, path_ray(job.origin, job.direction, 0.0));
+        e.words = uint4(WALK_CALL_ESTIMATE, shadow_cover(SHADOW_PATH, SHADOW_MASK, SHADOW_JOB_DEPTH, false).word, (point ? ESTIMATE_POINT : 0) | (seeds_only ? ESTIMATE_SEEDS : 0) | (recalls ? ESTIMATE_RECALL : 0) | (recalls && job.has(JOB_RECALL_SEEDED) ? ESTIMATE_RECALL_SEEDED : 0), 0);
+        h = traced_miss(MISS_WALK, path_ray(job.origin, dir, 0.0));
     }
     reorder_invoke(h, e);
     if (!live)
@@ -3143,23 +3146,24 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
     words = path_manifold(r, slot);
     float4 bent = asfloat(load_coherent(words + MANIFOLD_BENT_WORD));
     float4 start = asfloat(load_coherent(words + MANIFOLD_BENT_WORD + 1));
-    ShadowResult result = { bent.xyz, SHADOW_FULL };
     uint4 chain = load_coherent(words + FROXEL_CHAIN_WORD);
-    ShadowFull full = { float3(0.0), WALKED | (chain.y != 0 ? WALKED_SEEDS_LIT : 0), start.xyz, chain.x };
+    ShadowFull full = { bent.xyz, 0, float3(0.0), chain.x };
+    float3 arrival = start.xyz;
     if (e.words.x != 0)
     {
         float4 through = asfloat(load_coherent(words + MANIFOLD_THROUGH_WORD));
-        result.transmittance = through.xyz * through.w;
+        full.transmittance = through.xyz * through.w;
         RayJob job = f.trace.jobs[i];
         if (!froxel_job_point(job))
         {
-            uint inner = may(MAY_INTERIORS) ? f.around[job.user].innermost() : MATERIAL_NONE;
+            uint inner = froxel_around(f.around, job.user()).innermost();
             float3 sigma = interior_medium(r.scene, inner).sigma_t;
             full.depth = select(sigma > 0.0, sigma * asfloat(load_coherent(words + WALK_POINT).w), float3(0.0));
         }
-        full.arrival = asfloat(load_coherent(words + MANIFOLD_BEND_WORD).xyz);
+        arrival = asfloat(load_coherent(words + MANIFOLD_BEND_WORD).xyz);
     }
-    f.trace.results[i] = result;
+    full.arrival = oct_encode_snorm16(arrival);
+    f.trace.results[i] = ShadowResult(float3(0.0), chain.y != 0 ? SHADOW_WALKED_SEEDS_LIT : SHADOW_WALKED);
     f.trace.full[i] = full;
 }
 

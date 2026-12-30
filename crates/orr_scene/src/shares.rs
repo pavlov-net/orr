@@ -95,14 +95,17 @@ pub(crate) fn scene_malloc<T>(
 ) -> Result<Allocation<T>, orr_gpu::Error> {
     let kind = MemoryKind::DeviceLocal;
     let bytes = count.saturating_mul(size_of::<T>() as u64);
-    let report = device.memory_report();
-    let heap = report.kind_heaps[kind as usize];
-    let live = (MemoryKind::ALL.into_iter())
-        .filter(|&k| report.kind_heaps[k as usize] == heap)
-        .map(|k| report.kind(k).bytes)
-        .sum();
-    let fits = |spare| bytes <= room(&report.heaps[heap], live, spare);
-    if !fits(0) && !fits(spare(device, heap)) {
+    let fits = || {
+        let report = device.memory_report();
+        let heap = report.kind_heaps[kind as usize];
+        let live = (MemoryKind::ALL.into_iter())
+            .filter(|&k| report.kind_heaps[k as usize] == heap)
+            .map(|k| report.kind(k).bytes)
+            .sum();
+        let fits = |spare| bytes <= room(&report.heaps[heap], live, spare);
+        fits(0) || fits(spare(device, heap))
+    };
+    if !fits() && !(device.reclaim_workspaces() && fits()) {
         return Err(orr_gpu::Error::no_memory(
             "memory budget",
             name,
