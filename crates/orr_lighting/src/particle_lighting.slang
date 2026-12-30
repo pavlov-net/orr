@@ -45,10 +45,10 @@ public struct ParticleLighting
 }
 
 /// The light at render-space `x` that does not depend on a direction, as mean radiance over the
-/// sphere: inside the froxels their incident light, with `vis` the visibility of their shadowed
-/// lights and `arrives` the directions they arrive along where it `reads` them, and `inside` true;
-/// else the world cache's on two opposed faces along unit `to_eye`. Where it reads none, `vis` is
-/// 1 and `arrives` the lights' directions. Draws two sampler dimensions.
+/// sphere: among froxels that hold any their incident light, with `vis` the visibility of their
+/// shadowed lights and `arrives` the directions they arrive along where it `reads` them, and
+/// `inside` true; else the world cache's on two opposed faces along unit `to_eye`. Where it reads
+/// none, `vis` is 1 and `arrives` the lights' directions. Draws two sampler dimensions.
 public float3 particle_ambient(ParticleLighting* l, float3 x, float3 to_eye, inout Sampler rng, out bool inside, out float3 vis[MAX_FROXEL_SHADOWED_LIGHTS], out float3 arrives[MAX_FROXEL_SHADOWED_LIGHTS], bool reads = true)
 {
     SceneRoot* s = l.scene;
@@ -62,18 +62,24 @@ public float3 particle_ambient(ParticleLighting* l, float3 x, float3 to_eye, ino
         vis[j] = float3(1.0);
         arrives[j] = j < lights.count ? s.lights[lights.ids[j]].direction : float3(0.0);
     }
+    SamplerState ss = l.sampler.get();
+    float4 visibility = float4(0.0);
+    if (inside)
+    {
+        visibility = volume.visibility.get<Texture3D<float4>>().SampleLevel(ss, coord, 0.0);
+        inside = visibility.x >= FROXEL_LEAST_HELD;
+    }
     if (!inside)
         return particle_irradiance(l.cache, s, x, to_eye, rng) * (0.5 * INV_PI);
-    SamplerState ss = l.sampler.get();
-    float4 incident = volume.incident.get<Texture3D<float4>>().SampleLevel(ss, coord, 0.0);
+    float per = 1.0 / visibility.x;
+    float4 incident = volume.incident.get<Texture3D<float4>>().SampleLevel(ss, coord, 0.0) * per;
     rng.next2();
     if (!reads)
         return incident.rgb;
-    float4 more = lights.count > 1 ? volume.visibility.get<Texture3D<float4>>().SampleLevel(ss, coord, 0.0) : float4(1.0);
     vis[0] = float3(incident.a);
-    vis[1] = float3(more.x);
-    vis[2] = float3(more.y);
-    vis[3] = float3(more.z);
+    vis[1] = float3(visibility.y * per);
+    vis[2] = float3(visibility.z * per);
+    vis[3] = float3(visibility.w * per);
     if (volume.arrival.index != IMAGE_NONE && lights.eye != 0)
     {
         uint2 column = min(uint2(coord.xy * float2(grid.xy)), grid.xy - 1u);
@@ -85,7 +91,7 @@ public float3 particle_ambient(ParticleLighting* l, float3 x, float3 to_eye, ino
             {
                 if (j >= lights.count)
                     continue;
-                float4 a = volume.arrival.get<Texture3D<float4>>().SampleLevel(ss, arrival_coord(coord, j, grid.z, l.shadowed), 0.0);
+                float4 a = volume.arrival.get<Texture3D<float4>>().SampleLevel(ss, arrival_coord(coord, j, grid.z, l.shadowed), 0.0) * per;
                 if (vis[j].x > 0.0)
                     vis[j] *= beer(sigma_t, a.w / vis[j].x);
                 if (any(a.xyz != 0.0))
