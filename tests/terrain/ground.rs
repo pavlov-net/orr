@@ -84,7 +84,7 @@ struct Site {
     /// Where the land's points lie in the world.
     chart: Chart,
     zero: DVec3,
-    /// How much the land rises per m along x; 0 for the hills.
+    /// How much the land rises per m along x; 0 for the hills, under 0 for ridges along x.
     slope: f32,
     /// How much of the ground the second layer has all over; 0 for a side of its own.
     mixed: f32,
@@ -509,6 +509,30 @@ fn the_ground_lies_on_the_land_in_the_raster_and_in_rays() {
         site.zero = zero;
         lies_on_the_land(&mut site, eye, target, fov_y, frames);
     }
+    site.close();
+}
+
+/// A long segment reads the land smoothed, which cuts off a ridge that its ends would lie on. So the
+/// ground is diced for what its segments read: its points lie on the land there too.
+#[test]
+fn the_ground_reaches_the_ridges_that_long_segments_smooth_out() {
+    const FOV_Y: f32 = 0.6;
+    let mut site = Site::new(|l| l);
+    site.slope = -1.0;
+    let (eye, ahead) = (DVec3::new(0.5, 1.8, 0.7), DVec3::new(0.0, -0.8, 8.0));
+    let (_, triangles) = site.look(eye, eye + ahead, FOV_Y, 2);
+    let (mut most, mut points) = (0.0_f64, 0);
+    for p in triangles.into_iter().flatten().map(Vec3::as_dvec3) {
+        if p.angle_between(ahead) > 0.5 * f64::from(FOV_Y) || p.length() > 60.0 {
+            continue;
+        }
+        let at = p + eye;
+        let land = 0.3 - 0.15 * (at.z - 8.0 * (at.z / 8.0).round()).abs();
+        points += 1;
+        most = most.max((at.y - land).abs() / tolerance(FOV_Y, p.length()));
+    }
+    assert!(points > 1000, "{points} points in view");
+    assert!(most < 1.0, "a point lies {most:.2} tolerances off the land");
     site.close();
 }
 

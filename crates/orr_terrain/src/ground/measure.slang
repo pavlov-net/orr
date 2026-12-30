@@ -52,7 +52,10 @@ float2 drawn_height(float4 h, float2 t)
     return float2(first, second);
 }
 
-groupshared float g_height[ALONG * ALONG];
+// The heights of the samples, then of the corners of each sampled level's squares, read as coarsely as
+// the displacement reads them: that lies off the crests and dips a coarse reading smooths out.
+static const uint HEIGHTS = ALONG * ALONG + 4 + 9 + 25 + 81 + 289;
+groupshared float g_height[HEIGHTS];
 groupshared uint g_strays[BLOCKS * BLOCKS * SAMPLED]; // f32 bits
 groupshared uint g_lost[BLOCKS * BLOCKS * LEVELS];    // f32 bits
 
@@ -70,21 +73,34 @@ void strays(uint3 group: SV_GroupID, uint thread: SV_GroupIndex)
     if (thread < BLOCKS * BLOCKS * SAMPLED)
         g_strays[thread] = 0;
     g_lost[thread] = 0;
-    for (uint k = thread; k < ALONG * ALONG; k += 128)
-        g_height[k] = Land.height(g.land, corner + apart * float2(k % ALONG, k / ALONG), apart).height;
+    for (uint k = thread; k < HEIGHTS; k += 128)
+    {
+        uint at = k;
+        uint side = ALONG;
+        for (uint level = 0; at >= side * side; level++)
+        {
+            at -= side * side;
+            side = (1u << level) + 1;
+        }
+        float step = r.wide / float(side - 1);
+        g_height[k] = Land.height(g.land, corner + step * float2(at % side, at / side), step).height;
+    }
     GroupMemoryBarrierWithGroupSync();
 
     for (uint k = thread; k < ALONG * ALONG; k += 128)
     {
         uint2 at = uint2(k % ALONG, k / ALONG);
         uint2 block = min(at / BLOCK_SAMPLES, uint2(BLOCKS - 1));
+        uint before = ALONG * ALONG;
         for (uint level = 0; level < SAMPLED; level++)
         {
             uint wide = SAMPLES >> level;
-            uint2 first = min(at / wide, uint2((1u << level) - 1)) * wide;
-            float2 t = float2(at - first) / float(wide);
-            uint from = first.y * ALONG + first.x;
-            float4 corners = float4(g_height[from], g_height[from + wide], g_height[from + wide * ALONG], g_height[from + wide * ALONG + wide]);
+            uint side = (1u << level) + 1;
+            uint2 first = min(at / wide, uint2(side - 2));
+            float2 t = float2(at - first * wide) / float(wide);
+            uint from = before + first.y * side + first.x;
+            before += side * side;
+            float4 corners = float4(g_height[from], g_height[from + 1], g_height[from + side], g_height[from + side + 1]);
             float2 off = abs(g_height[k] - drawn_height(corners, t));
             InterlockedMax(g_strays[(block.y * BLOCKS + block.x) * SAMPLED + level], asuint(max(off.x, off.y)));
         }
