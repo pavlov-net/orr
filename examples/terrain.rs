@@ -46,7 +46,7 @@ use orr_examples::fly::{Camera, note_view};
 use orr_examples::ground::{MAPS, MEADOW, Photographs, cook, material, poly_haven};
 use orr_examples::linked_terrain as linked;
 use orr_examples::path::CameraPath;
-use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
+use orr_examples::perf::print_timings;
 use orr_examples::scene::direction;
 use orr_examples::shaders::altitude;
 use orr_examples::shaders::types::Mountains;
@@ -551,13 +551,7 @@ fn run(options: &Options) -> Option<Screenshot> {
     log::info!("{:?}", stats.producers);
     log::info!("{:?}", stats.tessellation);
     if options.has("--timings") {
-        // The first frames fill caches and bring the GPU up to speed.
-        let settled = &timed[timed.len() / 2..];
-        let apart = frame_to_frame_ms(settled.iter());
-        println!("{:32} {:.3} ms", "frame to frame", percentile(&apart, 0.5));
-        for (name, ms) in pass_times(settled.iter()) {
-            println!("{name:32} {:.3} ms", percentile(&ms, 0.5));
-        }
+        print_timings(&timed);
     }
     let captured = last
         .filter(|_| capture)

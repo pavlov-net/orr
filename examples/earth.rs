@@ -27,6 +27,9 @@
 //! pass through the mountains and the sun through to them, `--finest LEVEL` sets the finest
 //! level of terrain, and `--photons N` how many photons a frame starts for caustics.
 //!
+//! `--timings` prints the time from one frame to the next and the GPU time of each pass, the medians
+//! over the second half of the run.
+//!
 //! `--watch` with `--headless` and `--region` runs until it is stopped, and writes the picture again
 //! whenever the region's file or the grade's changes: the views, the flight, of which it shows the
 //! moment `--film FROM,TO,STEP` starts at, the clouds and the grade.
@@ -67,6 +70,7 @@ use orr_examples::linked_planet::{KERNELS, displacement, surface};
 use orr_examples::lod::Lods;
 use orr_examples::movers::Movers;
 use orr_examples::new_zealand::NewZealand;
+use orr_examples::perf::print_timings;
 use orr_examples::planet::{self, Geodetic, PlanetCamera, Pose};
 use orr_examples::region::{self, Lake, Region};
 use orr_examples::remote;
@@ -75,8 +79,8 @@ use orr_examples::sea::{self, LakeWaves, Sea};
 use orr_examples::terrain::{Detail, Heights, Terrain};
 use orr_examples::window::Window;
 use orr_examples::{
-    LensSwitches, Options, Workers, air_store, assert_clean, device,
-    enable_reconstruction, fixed_time, gebco, linz, mount_all_at, read_blob, weather,
+    LensSwitches, Options, Workers, air_store, assert_clean, device, enable_reconstruction,
+    fixed_time, gebco, linz, mount_all_at, read_blob, weather,
 };
 use orr_terrain::ground::HeightMap;
 use orr_terrain::ocean::{self, Ocean, OceanQueries, OceanQuery, Shore, Spectrum};
@@ -798,6 +802,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let mut last: Option<(u64, TimelinePoint)> = None;
     // Pictures wait for the detail they show, which takes seconds from a server.
     let mut streaming = Streaming::default();
+    let mut timed = Vec::new();
     let mut next = 0;
     loop {
         let i = next;
@@ -1081,6 +1086,9 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         f.render_view(&view, &lighting, &output, &mut hooks)
             .expect("render view");
         last = Some((id, f.end().expect("end frame")));
+        if options.has("--timings") {
+            timed.push(renderer.stats().clone());
+        }
         if let Some(film) = &film {
             for shot in renderer.screenshots(history, completed) {
                 save(film, shot);
@@ -1097,17 +1105,21 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             .wait(point, Duration::from_secs(30))
             .expect("wait");
     }
-    let captured = last
-        .filter(|_| capture)
-        .and_then(|(id, _)| {
-            let mut shots = renderer.screenshots(history, id);
-            if let Some(film) = &film {
-                for shot in shots.drain(..) {
-                    save(film, shot);
-                }
+    if options.has("--timings") {
+        let stats = renderer.stats();
+        log::info!("{:?}", stats.producers);
+        log::info!("{:?}", stats.tessellation);
+        print_timings(&timed);
+    }
+    let captured = last.filter(|_| capture).and_then(|(id, _)| {
+        let mut shots = renderer.screenshots(history, id);
+        if let Some(film) = &film {
+            for shot in shots.drain(..) {
+                save(film, shot);
             }
-            shots.pop()
-        });
+        }
+        shots.pop()
+    });
     for w in writers {
         w.join().expect("a frame's PNG");
     }

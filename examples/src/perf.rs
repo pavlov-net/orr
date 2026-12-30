@@ -135,6 +135,18 @@ pub fn frame_gpu_ms<'a>(frames: impl Iterator<Item = &'a FrameStats>) -> Vec<f64
     frames.map(|f| busy.add(&f.gpu)).collect()
 }
 
+/// Prints the medians of the time from one frame to the next and of each pass's GPU time over the second
+/// half of `frames`: the first fill caches and bring the GPU up to speed.
+#[expect(clippy::print_stdout, reason = "the timings are the run's output")]
+pub fn print_timings(frames: &[FrameStats]) {
+    let settled = &frames[frames.len() / 2..];
+    let apart = frame_to_frame_ms(settled.iter());
+    println!("{:32} {:.3} ms", "frame to frame", percentile(&apart, 0.5));
+    for (name, ms) in pass_times(settled.iter()) {
+        println!("{name:32} {:.3} ms", percentile(&ms, 0.5));
+    }
+}
+
 /// GPU ms per pass, one value per frame (0 where a frame ran none).
 pub fn pass_times<'a>(
     frames: impl Iterator<Item = &'a FrameStats>,
