@@ -106,8 +106,6 @@ pub struct CommandList<'q> {
     seq: Option<u64>,
     /// Why what was recorded is not whole.
     failed: Option<Error>,
-    /// A pipeline could not be made, so nothing more is.
-    unmade: bool,
     /// Set when the list ends without a submit that runs it.
     lost: Vec<Arc<AtomicBool>>,
 }
@@ -131,23 +129,14 @@ impl<'q> CommandList<'q> {
             discards: Vec::new(),
             seq: Some(seq),
             failed: None,
-            unmade: false,
             lost: Vec::new(),
         }
     }
 
-    /// What `make` returns, or none where it could not be made, which fails the list's submit. The
-    /// list then makes nothing more, as each try may be a whole compile.
-    pub(super) fn usable<T>(&mut self, make: impl FnOnce() -> Result<T, Error>) -> Option<T> {
-        if self.unmade {
-            return None;
-        }
-        make()
-            .map_err(|e| {
-                self.unmade = true;
-                self.fail(e);
-            })
-            .ok()
+    /// What a pipeline is made of, or none where it could not be made, which fails the list's
+    /// submit.
+    pub(super) fn usable<T>(&mut self, made: Result<T, Error>) -> Option<T> {
+        made.map_err(|e| self.fail(e)).ok()
     }
 
     pub(super) fn queue(&self) -> &'q Queue {
@@ -506,7 +495,7 @@ impl<'q> CommandList<'q> {
             p.inline_root_bytes, 0,
             "an ORR_ROOT_INLINE kernel runs with dispatch_inline or dispatch_indirect_inline"
         );
-        let Some(raw) = self.usable(|| p.raw()) else {
+        let Some(raw) = self.usable(p.raw()) else {
             return false;
         };
         self.bind(vk::PipelineBindPoint::COMPUTE, raw, root.address().0);
@@ -515,7 +504,7 @@ impl<'q> CommandList<'q> {
 
     /// [`Self::bind_compute`] for a kernel that holds its root in the push data.
     fn bind_compute_inline<R: Pod>(&mut self, p: &ComputePipeline, root: &R) -> bool {
-        let Some(raw) = self.usable(|| p.raw()) else {
+        let Some(raw) = self.usable(p.raw()) else {
             return false;
         };
         let point = vk::PipelineBindPoint::COMPUTE;
@@ -804,7 +793,7 @@ impl<'q> CommandList<'q> {
             self.rendering.is_some(),
             "draw_mesh_tasks outside rendering"
         );
-        let Some(raw) = self.usable(|| p.raw()) else {
+        let Some(raw) = self.usable(p.raw()) else {
             return;
         };
         self.bind(vk::PipelineBindPoint::GRAPHICS, raw, root.address().0);
@@ -833,7 +822,7 @@ impl<'q> CommandList<'q> {
             self.rendering.is_some(),
             "draw_mesh_tasks_indirect_count outside rendering"
         );
-        let Some(raw) = self.usable(|| p.raw()) else {
+        let Some(raw) = self.usable(p.raw()) else {
             return;
         };
         self.bind(vk::PipelineBindPoint::GRAPHICS, raw, root.address().0);

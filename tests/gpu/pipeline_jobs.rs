@@ -1,6 +1,5 @@
 //! Pipelines handed out before they are made ([`PipelineJobs`]).
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use orr_gpu::{
@@ -58,24 +57,12 @@ fn a_job_or_the_first_use_makes_a_pipeline() {
     assert_clean();
 }
 
-/// The submit of each list that ran a pipeline that cannot be made says why, that pipeline is
-/// tried again only where memory ran out, and the queue goes on.
+/// The submit of each list that ran a pipeline that cannot be made says why, and the queue goes on.
 #[test]
 fn a_pipeline_that_cannot_be_made_fails_the_submit() {
     let d = device();
-    let tries = Arc::new(AtomicU32::new(0));
-    let tried = Arc::clone(&tries);
     let broken = at_first_use(d)
-        .mesh(&[], move |_| {
-            Err(match tried.fetch_add(1, Ordering::Relaxed) {
-                0 => Error::OutOfMemory {
-                    call: "test",
-                    device: true,
-                    refused: None,
-                },
-                _ => Error::Shader("broken".into()),
-            })
-        })
+        .mesh(&[], |_| Err(Error::Shader("broken".into())))
         .unwrap();
     let desc = TextureDesc::d2(Format::Rgba8Unorm, 8, 8, TextureUsage::COLOR);
     let target = d
@@ -101,11 +88,6 @@ fn a_pipeline_that_cannot_be_made_fails_the_submit() {
         list
     };
     let queue = d.queue(QueueKind::Render).unwrap();
-    let failed = queue.submit(vec![list(true)], &[]);
-    assert!(
-        matches!(&failed, Err(Error::OutOfMemory { .. })),
-        "{failed:?}"
-    );
     for _ in 0..2 {
         let failed = queue.submit(vec![list(true)], &[]);
         assert!(
@@ -113,7 +95,6 @@ fn a_pipeline_that_cannot_be_made_fails_the_submit() {
             "{failed:?}"
         );
     }
-    assert_eq!(tries.load(Ordering::Relaxed), 2);
     run(list(false));
     assert_clean();
 }

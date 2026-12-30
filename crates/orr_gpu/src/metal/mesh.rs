@@ -424,7 +424,7 @@ impl CommandList<'_> {
     }
 
     fn draw_mesh(&mut self, p: &MeshPipeline, root: u64, groups: Groups) {
-        let Some(p) = self.usable(|| p.made.get()) else {
+        let Some(p) = self.usable(p.made.get()) else {
             return;
         };
         self.record_draw(

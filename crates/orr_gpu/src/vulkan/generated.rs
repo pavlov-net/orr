@@ -39,8 +39,8 @@ pub(crate) struct MadeSet {
 }
 
 impl ExecutionSet {
-    /// Whether using the set makes nothing first: false for one a [`crate::PipelineJobs`] job
-    /// has still to make.
+    /// Whether the set is ready to run: false for one a [`crate::PipelineJobs`] job has still to
+    /// make, or could not.
     pub fn is_made(&self) -> bool {
         self.made.is_made()
     }
@@ -401,7 +401,7 @@ impl CommandList<'_> {
     /// and order this before the execute with a barrier from [`crate::Stages::PREPROCESS`]
     /// carrying [`crate::Hazards::DRAW_ARGUMENTS`].
     pub fn preprocess_generated(&mut self, g: &Generated<'_>) {
-        let Some(set) = self.usable(|| g.set.made.get()) else {
+        let Some(set) = self.usable(g.set.made.get()) else {
             return;
         };
         assert!(
@@ -430,7 +430,7 @@ impl CommandList<'_> {
     /// count with a barrier carrying [`crate::Hazards::DRAW_ARGUMENTS`]. Bound state is
     /// rebound by the next command.
     pub fn execute_generated(&mut self, g: &Generated<'_>, preprocessed: bool) {
-        let Some(set) = self.usable(|| g.set.made.get()) else {
+        let Some(set) = self.usable(g.set.made.get()) else {
             return;
         };
         assert!(

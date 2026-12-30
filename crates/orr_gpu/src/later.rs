@@ -1,6 +1,6 @@
 //! Pipelines handed out before they are made.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock};
 
 use crate::{
     ComputePipeline, Device, EntryPoint, Error, ExecutionSet, MeshPipeline, ShaderModule,
@@ -10,63 +10,35 @@ use crate::{
 /// A pipeline a [`PipelineJobs`] job makes.
 pub type PipelineJob = Box<dyn FnOnce() + Send>;
 
-/// What a pipeline holds: the driver's object, or that a job or the first use makes it.
+/// What a pipeline holds: the driver's object, or that a job or the first use makes it. Whichever
+/// thread first needs it makes it, and the others wait.
 pub(crate) enum Later<T> {
     Made(T),
-    Job(Arc<Slot<T>>),
+    Job(Arc<Lazy<T>>),
 }
 
+/// A driver's object that is made once, or why it could not be.
+type Lazy<T> = LazyLock<Result<Later<T>, Error>, Make<T>>;
+type Make<T> = Box<dyn FnOnce() -> Result<Later<T>, Error> + Send>;
+
 impl<T> Later<T> {
-    /// The driver's object, made here where nothing has made it yet, or why it could not be. Only
-    /// one that ran out of memory is tried again.
+    /// The driver's object, made here where nothing has made it yet, or why it could not be.
     pub(crate) fn get(&self) -> Result<&T, Error> {
         match self {
             Self::Made(made) => Ok(made),
-            Self::Job(slot) => slot.get(),
+            Self::Job(lazy) => match &***lazy {
+                Ok(made) => made.get(),
+                Err(e) => Err(e.clone()),
+            },
         }
     }
 
+    /// Whether the driver's object is there: false too where it could not be made.
     pub(crate) fn is_made(&self) -> bool {
         match self {
             Self::Made(_) => true,
-            Self::Job(slot) => slot.made.get().is_some(),
+            Self::Job(lazy) => matches!(LazyLock::get(lazy), Some(Ok(made)) if made.is_made()),
         }
-    }
-}
-
-type Make<T> = Box<dyn Fn() -> Result<Later<T>, Error> + Send>;
-
-/// A driver's object and how it is made. Whichever thread first needs it makes it, and the others
-/// wait.
-pub(crate) struct Slot<T> {
-    made: OnceLock<Result<Later<T>, Error>>,
-    /// `None` once `made` is set.
-    make: Mutex<Option<Make<T>>>,
-}
-
-impl<T> Slot<T> {
-    fn get(&self) -> Result<&T, Error> {
-        let made = match self.made.get() {
-            Some(made) => made,
-            None => self.make()?,
-        };
-        match made {
-            Ok(made) => made.get(),
-            Err(e) => Err(e.clone()),
-        }
-    }
-
-    fn make(&self) -> Result<&Result<Later<T>, Error>, Error> {
-        let mut make = self.make.lock().expect("an earlier try panicked");
-        if let Some(f) = &*make {
-            let made = f();
-            if let Err(e @ Error::OutOfMemory { .. }) = made {
-                return Err(e);
-            }
-            let _ = self.made.set(made);
-            *make = None;
-        }
-        Ok(self.made.get().expect("made above or by another thread"))
     }
 }
 
@@ -89,8 +61,8 @@ fn find((module, entry, stage): JobStage<'_>) -> Result<&'static EntryPoint, Err
 /// Makes pipelines on other threads. Each is handed back at once and made by a job, or by the
 /// first use where no job has come to it: a command list that runs one not made yet makes it, or
 /// waits for the thread that is. A pipeline that cannot be made fails the submit of each list that
-/// runs it; one that ran out of memory is tried again at its next use. Dropping a pipeline cancels
-/// its job unless that has started.
+/// runs it, for as long as it is kept: nothing tries again. Dropping a pipeline cancels its job
+/// unless that has started.
 #[derive(Clone)]
 pub struct PipelineJobs {
     device: Device,
@@ -144,7 +116,7 @@ impl PipelineJobs {
     pub fn mesh(
         &self,
         stages: &[JobStage<'_>],
-        make: impl Fn(&Device) -> Result<MeshPipeline, Error> + Send + 'static,
+        make: impl FnOnce(&Device) -> Result<MeshPipeline, Error> + Send + 'static,
     ) -> Result<MeshPipeline, Error> {
         stages.iter().try_for_each(|&s| find(s).map(drop))?;
         let device = self.device.clone();
@@ -157,7 +129,7 @@ impl PipelineJobs {
     pub fn set(
         &self,
         stages: &[JobStage<'_>],
-        make: impl Fn(&Device) -> Result<ExecutionSet, Error> + Send + 'static,
+        make: impl FnOnce(&Device) -> Result<ExecutionSet, Error> + Send + 'static,
     ) -> Result<ExecutionSet, Error> {
         stages.iter().try_for_each(|&s| find(s).map(drop))?;
         let device = self.device.clone();
@@ -167,20 +139,18 @@ impl PipelineJobs {
 
     fn later<T: Send + Sync + 'static>(
         &self,
-        make: impl Fn() -> Result<Later<T>, Error> + Send + 'static,
+        make: impl FnOnce() -> Result<Later<T>, Error> + Send + 'static,
     ) -> Later<T> {
-        let slot = Arc::new(Slot {
-            made: OnceLock::new(),
-            make: Mutex::new(Some(Box::new(make))),
-        });
-        let queued = Arc::downgrade(&slot);
+        let make: Make<T> = Box::new(make);
+        let lazy = Arc::new(LazyLock::new(make));
+        let queued = Arc::downgrade(&lazy);
         (self.spawn)(Box::new(move || {
-            if let Some(slot) = queued.upgrade()
-                && let Err(e) = slot.get()
+            if let Some(lazy) = queued.upgrade()
+                && let Err(e) = &**lazy
             {
                 log::warn!("a pipeline was not made ahead of its use: {e}");
             }
         }));
-        Later::Job(slot)
+        Later::Job(lazy)
     }
 }

@@ -287,8 +287,6 @@ pub struct CommandList<'q> {
     seq: Option<u64>,
     /// Why what was recorded is not whole.
     failed: Option<Error>,
-    /// A pipeline could not be made, so nothing more is.
-    unmade: bool,
     /// Set when the list ends without a submit.
     lost: Vec<Arc<AtomicBool>>,
 }
@@ -337,23 +335,14 @@ impl<'q> CommandList<'q> {
             segment_pass: None,
             seq: Some(seq),
             failed: None,
-            unmade: false,
             lost: Vec::new(),
         })
     }
 
-    /// What `make` returns, or none where it could not be made, which fails the list's submit. The
-    /// list then makes nothing more, as each try may be a whole compile.
-    pub(super) fn usable<T>(&mut self, make: impl FnOnce() -> Result<T, Error>) -> Option<T> {
-        if self.unmade {
-            return None;
-        }
-        make()
-            .map_err(|e| {
-                self.unmade = true;
-                self.fail(e);
-            })
-            .ok()
+    /// What a pipeline is made of, or none where it could not be made, which fails the list's
+    /// submit.
+    pub(super) fn usable<T>(&mut self, made: Result<T, Error>) -> Option<T> {
+        made.map_err(|e| self.fail(e)).ok()
     }
 
     /// Ends recording; the queue encodes and commits the segments and keeps the rest until
@@ -572,7 +561,7 @@ impl<'q> CommandList<'q> {
         p: &ComputePipeline,
         root: u64,
     ) -> Option<impl FnOnce(&ComputeEncoder, &ProtocolObject<dyn MTL4ArgumentTable>) + use<>> {
-        let state = self.usable(|| p.raw())?.clone();
+        let state = self.usable(p.raw())?.clone();
         self.keep.push(Box::new(state.clone()));
         Some(
             move |e: &ComputeEncoder, table: &ProtocolObject<dyn MTL4ArgumentTable>| {

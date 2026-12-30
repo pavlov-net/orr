@@ -365,8 +365,8 @@ impl ComputePipeline {
         self.made.get()
     }
 
-    /// Whether using the pipeline makes nothing first: false for one a [`crate::PipelineJobs`]
-    /// job has still to make.
+    /// Whether the pipeline is ready to run: false for one a [`crate::PipelineJobs`] job has
+    /// still to make, or could not.
     pub fn is_made(&self) -> bool {
         self.made.is_made()
     }

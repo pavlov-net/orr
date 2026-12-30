@@ -90,7 +90,7 @@ pub struct ExecutionSet {
 }
 
 impl ExecutionSet {
-    /// Whether using the set makes nothing first.
+    /// Whether the set is ready to run.
     pub fn is_made(&self) -> bool {
         self.made.is_made()
     }
@@ -130,7 +130,7 @@ impl CommandList<'_> {
     /// Turns `g`'s sequences into commands ahead of [`Self::execute_generated`]; no execution
     /// set exists on Metal.
     pub fn preprocess_generated(&mut self, g: &Generated<'_>) {
-        if let Some(set) = self.usable(|| g.set.made.get()) {
+        if let Some(set) = self.usable(g.set.made.get()) {
             match *set {}
         }
     }
@@ -138,7 +138,7 @@ impl CommandList<'_> {
     /// Runs `g`'s sequences; no execution set exists on Metal.
     pub fn execute_generated(&mut self, g: &Generated<'_>, preprocessed: bool) {
         let _ = preprocessed;
-        if let Some(set) = self.usable(|| g.set.made.get()) {
+        if let Some(set) = self.usable(g.set.made.get()) {
             match *set {}
         }
     }
