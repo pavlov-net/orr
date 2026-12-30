@@ -175,14 +175,15 @@ pub fn run(example: impl FnOnce()) {
 
 /// [`run`] for a program that returns the status to end with.
 pub fn run_for_status(program: impl FnOnce() -> i32) -> ! {
-    exit(std::panic::catch_unwind(AssertUnwindSafe(program)).unwrap_or(101))
-}
-
-/// Ends the process with `status` at once. A return from `main` would take the driver and the Slang
-/// compiler apart under workers that still compile, which nothing can interrupt, and crash.
-pub fn exit(status: i32) -> ! {
+    let status = std::panic::catch_unwind(AssertUnwindSafe(program)).unwrap_or(101);
     // A reader that closed the pipe has all it wanted.
     let _ = io::stdout().flush();
+    exit(status)
+}
+
+/// Ends the process with `status` at once, without what is left to print. A return from `main` would take the driver and the Slang
+/// compiler apart under workers that still compile, which nothing can interrupt, and crash.
+pub fn exit(status: i32) -> ! {
     #[cfg(unix)]
     // SAFETY: `_exit` takes any status and does not return.
     unsafe {

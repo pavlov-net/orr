@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Device, Format, Texture, TextureDesc, TextureMemory, TextureUsage};
+use orr::gpu::{
+    Device, Format, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
+};
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Vec3};
 use orr::output::{
@@ -56,6 +58,8 @@ pub(crate) struct Session {
     pub(crate) gpu: &'static Device,
     /// What frames without a display render into.
     image: Option<Texture>,
+    /// The last frame.
+    last: Option<TimelinePoint>,
     pub(crate) stage: SceneId,
     pub(crate) history: ViewHistoryId,
     pub(crate) clock: Clock,
@@ -262,6 +266,7 @@ impl Session {
         };
         Ok(Self {
             image,
+            last: None,
             moves: length > 0.0 || player.moves(),
             player,
             skies,
@@ -323,7 +328,7 @@ impl Session {
             }
             // A window that shows nothing now.
             _ => {
-                f.end()?;
+                self.last = Some(f.end()?);
                 return Ok(id);
             }
         };
@@ -370,7 +375,7 @@ impl Session {
             ..ViewHooks::default()
         };
         f.render_view(&view, shot.lighting, &output, &mut hooks)?;
-        f.end()?;
+        self.last = Some(f.end()?);
         Ok(id)
     }
 
@@ -400,9 +405,14 @@ impl Session {
         self.renderer.stats().frame
     }
 
-    /// Waits for every frame.
+    /// Waits for the last frame. Fails if it did not run whole.
     pub(crate) fn wait(&self) -> Result<()> {
-        Ok(self.gpu.wait_submitted(PATIENCE)?)
+        if let Some(point) = self.last {
+            let queue = self.gpu.queue(QueueKind::Render);
+            let queue = queue.ok_or("the device has no render queue")?;
+            queue.wait(point, PATIENCE)?;
+        }
+        Ok(())
     }
 }
 

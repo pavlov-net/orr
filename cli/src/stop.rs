@@ -1,4 +1,4 @@
-//! Ctrl+C. The frames that the GPU has begun end before the program does: what ends a program sooner
+//! Ctrl+C, and what else asks a program to end. The frames that the GPU has begun end before the program does: what ends a program sooner
 //! can fault the GPU.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,7 +21,7 @@ pub(crate) fn listen() -> Result<()> {
         log::warn!("stopping after the frames under way; press Ctrl+C again to end at once");
     });
     match listening {
-        // A shell has its background jobs ignore Ctrl+C.
+        // Some of them are ignored, as nohup asks, and stay so. The others do what they always do.
         Err(ctrlc::Error::MultipleHandlers) => Ok(()),
         other => Ok(other?),
     }

@@ -16,7 +16,7 @@ doc = false
 [dependencies]
 bytemuck.workspace = true
 clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
-ctrlc = { version = "3.5.4", default-features = false }
+ctrlc = { version = "3.5.4", default-features = false, features = ["termination"] }
 egui.workspace = true
 env_logger.workspace = true
 exr.workspace = true
