@@ -38,7 +38,7 @@ use crate::shaders::clusters::{
     args, convert, copies, entries, gather, instance, moves, pack, ptlas as ptlas_kernels, runs,
 };
 use crate::shaders::orr_shaders::metal_triangle::METAL_MAX_GEOMETRY_INDEX;
-use crate::shaders::rtas::{PTLAS_TRANSLATE, PTLAS_UPDATE, PTLAS_WRITE, PTLAS_WRITE_STRIDE};
+use crate::shaders::rtas::{PTLAS_KEPT_WORDS, PTLAS_TRANSLATE, PTLAS_UPDATE, PTLAS_WRITE};
 use crate::shaders::types::Batch;
 use crate::workspace::Blocks;
 use crate::{
@@ -479,7 +479,7 @@ struct Ptlas {
     limits: PtlasLimits,
     grids: u64,
     translations: u64,
-    writes: u64,
+    kept: u64,
     instances: u64,
     table: u64,
     bytes: u64,
@@ -496,14 +496,14 @@ impl Ptlas {
         let grids = u64::from(HEADER_BYTES);
         let translations = u64::from(WIDE_ALIGN);
         const { assert!(HEADER_BYTES + 12 * ptlas_kernels::OPS <= WIDE_ALIGN) };
-        let writes = translations + TRANSLATION_BYTES * (u64::from(limits.partitions) + 1);
-        let instances = (writes + u64::from(PTLAS_WRITE_STRIDE) * n).next_multiple_of(16);
+        let kept = translations + TRANSLATION_BYTES * (u64::from(limits.partitions) + 1);
+        let instances = (kept + 4 * u64::from(PTLAS_KEPT_WORDS) * n).next_multiple_of(16);
         let table = instances + LAYOUT.instance * built;
         Self {
             limits,
             grids,
             translations,
-            writes,
+            kept,
             instances,
             table,
             bytes: table + LAYOUT.entry * built,
@@ -758,13 +758,35 @@ pub(crate) fn execute(list: &mut CommandList<'_>, ops: &[(RtasOpDesc, RtasIo)]) 
 pub(crate) fn check(list: &mut CommandList<'_>, limits: PtlasLimits, io: &RtasIo) {
     let mut r = Recorder::new(list);
     r.compute_after(Stages::ALL);
-    let root = r.ptlas_root(&Ptlas::new(&r.shared, limits), io);
+    let root = r.ptlas_root(&Ptlas::new(&r.shared, limits), io.dst_implicit, Some(io));
     match root {
         Ok(root) => r.dispatch(Kernel::Check, &root, [1, 1, 1]),
         Err(e) => r.list.fail(e),
     }
     drop(r);
     list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+}
+
+/// Where the PTLAS of `limits` at `ptlas` keeps its instances.
+pub(crate) fn ptlas_instances(
+    shared: &Shared,
+    limits: PtlasLimits,
+    ptlas: GpuAddress,
+) -> GpuPtr<u32> {
+    pointer(ptlas.0 + Ptlas::new(shared, limits).kept)
+}
+
+/// Empties the PTLAS of `limits` at `ptlas`.
+pub(crate) fn clear_ptlas(list: &mut CommandList<'_>, limits: PtlasLimits, ptlas: GpuAddress) {
+    let mut r = Recorder::new(list);
+    r.compute_after(Stages::ALL);
+    let root = r.ptlas_root(&Ptlas::new(&r.shared, limits), ptlas, None);
+    match root {
+        Ok(root) => r.clear(&root),
+        Err(e) => r.list.fail(e),
+    }
+    drop(r);
+    list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
 }
 
 /// Workgroups for one thread per item (`batch.slang`'s `item_of`).
@@ -1570,14 +1592,20 @@ impl<'a, 'q> Recorder<'a, 'q> {
         blocks
     }
 
-    fn ptlas_root(&self, p: &Ptlas, io: &RtasIo) -> Result<ptlas_kernels::Root, Error> {
-        let state = io.dst_implicit.0;
+    /// The root of kernels over the PTLAS `p` at `state` and the commands of `io`.
+    fn ptlas_root(
+        &self,
+        p: &Ptlas,
+        state: GpuAddress,
+        io: Option<&RtasIo>,
+    ) -> Result<ptlas_kernels::Root, Error> {
+        let state = state.0;
         Ok(ptlas_kernels::Root {
-            commands: io.args.0,
-            count: io.count,
+            commands: io.map_or(0, |io| io.args.0),
+            count: io.map_or(GpuPtr::NULL, |io| io.count),
             failures: self.clusters.failures(&self.shared)?,
             translations: pointer(state + p.translations),
-            writes: pointer(state + p.writes),
+            kept: pointer(state + p.kept),
             instance_records: state + p.instances,
             table: pointer(state + p.table),
             instances: p.limits.instances,
@@ -1588,6 +1616,12 @@ impl<'a, 'q> Recorder<'a, 'q> {
             structure: 0,
             grids: pointer(state + p.grids),
         })
+    }
+
+    /// Forgets every instance and translation of the PTLAS of `root`.
+    fn clear(&mut self, root: &ptlas_kernels::Root) {
+        let all = threads(root.instances.max(root.partitions + 1));
+        self.dispatch(Kernel::Clear, root, all);
     }
 
     /// Applies the commands to the PTLAS's memory and brings its TLAS up to date with it.
@@ -1606,7 +1640,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             .get(&state)
             .filter(|o| o.ptlas == capacities)
             .map(|o| (o.structure.clone(), o.updated.clone()));
-        let mut root = self.ptlas_root(&p, io)?;
+        let mut root = self.ptlas_root(&p, io.dst_implicit, Some(io))?;
         let (structure, updated) = match kept {
             Some(kept) => kept,
             None => {
@@ -1636,8 +1670,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             self.compute_after(Stages::COMPUTE);
         }
         if io.src.0 == 0 {
-            let all = threads(limits.instances.max(limits.partitions + 1));
-            self.dispatch(Kernel::Clear, &root, all);
+            self.clear(&root);
         } else if io.src.0 != state {
             self.list
                 .barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());

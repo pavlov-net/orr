@@ -34,21 +34,53 @@ public float3x4 get_transform(uint* r)
     return m;
 }
 
-// Words of a PtlasWrite.
-public static const uint WRITE_WORDS = PTLAS_WRITE_STRIDE / 4;
+// The PtlasWrite stored at `r`, without its box.
+public PtlasWrite load_write(uint* r)
+{
+    PtlasWrite v = {};
+    v.transform = get_transform(r);
+    v.custom_index = r[18];
+    v.mask = r[19];
+    v.hit_group = r[20];
+    v.flags = r[21];
+    v.instance_index = r[22];
+    v.partition = r[23];
+    v.blas = get64(r, 24);
+    return v;
+}
 
-// The instance that write `r` makes in a partition with translation `translation`.
-public Instance placed(uint* r, float3 translation)
+// The PtlasUpdate stored at `r`.
+public PtlasUpdate load_update(uint* r)
+{
+    PtlasUpdate v;
+    v.instance_index = r[0];
+    v.hit_group = r[1];
+    v.blas = get64(r, 2);
+    return v;
+}
+
+public uint kept_partition(uint* kept)
+{
+    return kept[14];
+}
+
+public uint64_t kept_blas(uint* kept)
+{
+    return get64(kept, 15);
+}
+
+// The instance `keep` kept at `kept`, in a partition with translation `translation`.
+public Instance placed(uint* kept, float3 translation)
 {
     Instance v;
-    v.transform = get_transform(r);
+    v.transform = get_transform(kept);
     for (uint row = 0; row < 3; row++)
         v.transform[row][3] += translation[row];
-    v.custom = r[18] & 0xffffff;
-    v.mask = r[19] & 0xff;
-    v.record = r[20] & 0xffffff;
-    v.flags = r[21] & 0xf;
-    v.blas = get64(r, 24);
+    v.custom = kept[12] & 0xffffff;
+    v.mask = kept[12] >> 24;
+    v.record = kept[13] & 0xffffff;
+    v.flags = (kept[13] >> 24) & 0xf;
+    v.blas = kept_blas(kept);
     return v;
 }
 

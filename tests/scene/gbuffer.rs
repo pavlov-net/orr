@@ -1677,11 +1677,17 @@ impl World {
 
     /// A world that mounts `bytes` in place of [`pack`].
     fn with_pack(desc: &RendererDesc, bytes: &Arc<[u8]>) -> Self {
+        Self::loaded_by(2, desc, bytes)
+    }
+
+    /// As [`Self::with_pack`], with `workers` threads that load. With one, meshes take their entries
+    /// of the tables in the same order each time.
+    fn loaded_by(workers: usize, desc: &RendererDesc, bytes: &Arc<[u8]>) -> Self {
         let mut scenes = Scenes::new(device(), desc).unwrap();
         // Tests compare frames bit for bit, so every frame runs the resolve made for its scene
         // rather than the one made for everything until that has compiled.
         scenes.wait_resolves();
-        let workers = Workers::start(&scenes, 2);
+        let workers = Workers::start(&scenes, workers);
         let mount = mounted(&mut scenes, bytes);
         Self {
             scenes,
