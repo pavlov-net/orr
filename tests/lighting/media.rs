@@ -1,7 +1,8 @@
 //! The froxel volume: the slice mapping, the froxel lookup of points, froxel in-scatter
 //! against the reference camera march in open haze and under a canopy, silhouettes against
-//! fogged sky and distant surfaces, camera segments ending at dielectric layers, and
-//! directional lights past the shadowed ones. Aerial perspective: its slice mapping,
+//! fogged sky and distant surfaces, fog an object uncovers and fog in front of a surface the
+//! camera nears, camera segments ending at dielectric layers, and directional lights past the
+//! shadowed ones. Aerial perspective: its slice mapping,
 //! surfaces at 1, 5 and 30 km against the reference march, no seam where it meets the
 //! froxels, the shadows of distant geometry in it, and long path segments' march against a fine
 //! one. Blended particles: in shade against in sun inside and beyond the froxel volume, fogged by
@@ -19,7 +20,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use orr_color::luminance;
-use orr_gpu::{Allocation, Hazards, KernelSet, Stages};
+use orr_gpu::{Allocation, CommandList, Hazards, KernelSet, Stages};
 use orr_lighting::path_may::{
     MAY_FROXELS, MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES, MAY_REFERENCE, MAY_SCATTERING,
     MAY_VIEW,
@@ -32,16 +33,16 @@ use orr_pack::material::{Material, slot};
 use orr_pack::volume::GridSampler;
 use orr_scene::testing::renderer_desc;
 use orr_scene::{
-    BoundTexture, MaterialGpu, MaterialId, MediumData, MediumProxy, MediumProxyId, Opacity,
-    ProxyDensity, RendererDesc,
+    BoundTexture, InstanceFlags, MaterialGpu, MaterialId, MediumData, MediumProxy, MediumProxyId,
+    Opacity, ProxyDensity, RendererDesc,
 };
 use orr_scene::{DirectionalLight, DiscProfile, Light};
 use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use tests::lighting::bed::{
-    Accumulated, BLACK_SPHERE, Bed, CANOPY, CLEAR_PRISM, COATED_EMITTER, CROWD, EMITTER, EXTENT,
-    FLOOR, GLASS_PANE, GLASS_SLAB, GLASS_SPHERE, GLAZED_CEILING, Gate, Item, LEAF, MILK_SPHERE,
-    MIRROR, NEAR, PLUME, POOL_IOR, PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths,
+    Accumulated, BLACK_SPHERE, Bed, BedFrame, CANOPY, CLEAR_PRISM, COATED_EMITTER, CROWD, EMITTER,
+    EXTENT, FLOOR, GLASS_PANE, GLASS_SLAB, GLASS_SPHERE, GLAZED_CEILING, Gate, Item, LEAF,
+    MILK_SPHERE, MIRROR, NEAR, PLUME, POOL_IOR, PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths,
     ROUGH_TURBID_WATER, RT_RANGE, SKY, SUN, Spec, TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER,
     WATER_BOX, WHITE_SPHERE, assert_gate, fresnel, look, pixel_of, plume_volume, prism_corners,
     rec2020, reference, water_transmission,
@@ -566,6 +567,74 @@ fn silhouettes_against_fog_have_no_halos() {
             "{background:?}: beside a silhouette the in-scatter is {worst:.3} off its own without it"
         );
     }
+    assert_clean();
+}
+
+/// A ball that covers fog from the view's first frame on goes away. The fog lies under a roof,
+/// which keeps the sun off it and lets the sky's light in from the sides: it has its own light in
+/// the first frame that shows it.
+#[test]
+fn uncovered_fog_has_its_light_at_once() {
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let target = Vec3::new(0.0, 2.0, -10.0);
+    let roof = Item {
+        linear: Mat3::from_diagonal(Vec3::new(200.0, 0.5, 200.0)),
+        ..at(BLACK_SPHERE, Vec3::new(0.0, 10.0, 0.0))
+    };
+    let sun = vec![directional(30.0, 0.0, 3e6)];
+    let copies = vec![distant(100.0), roof];
+    let (mut bed, _fog) = foggy(&DENSE, copies, sun, Some(SKY), eye, target);
+    let ball = Item {
+        linear: Mat3::from_diagonal(Vec3::splat(1.3)),
+        ..at(BLACK_SPHERE, Vec3::new(0.0, 2.0, -4.0))
+    };
+    let away = Item {
+        at: Vec3::new(0.0, -500.0, -4.0),
+        ..ball
+    };
+    let group = bed.add_flagged(away, InstanceFlags::RASTER | InstanceFlags::RAY);
+    let mut paths = fog_paths();
+    paths.settings = settings(false, MediaSettings::default());
+    let covered = pixel_of(&bed.spec, ball.at);
+    let light = |a: &Accumulated| luminance(a.around(covered, 24));
+    let record = &mut |l: &mut CommandList<'_>, f: &mut BedFrame<'_>| paths.record(l, f);
+    bed.accumulate(64, 3, record);
+    let settled = light(&bed.accumulate_on(64, 32, 3, record));
+    bed.place(group, ball);
+    bed.accumulate(24, 3, record);
+    bed.place(group, away);
+    let first = light(&bed.accumulate_on(24, 1, 3, record));
+    assert!(
+        (first / settled - 1.0).abs() < 0.2,
+        "fog a ball uncovers has {first} in its first frame, {settled} settled"
+    );
+    assert_clean();
+}
+
+/// A camera moves toward a surface that keeps the sun off the fog in front of it: the froxels it
+/// brings into view from behind the surface, which no frame lit, bring no light with them.
+#[test]
+fn fog_in_front_of_a_surface_takes_no_light_from_behind_it() {
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let ahead = Vec3::new(0.0, 0.0, -10.0);
+    let sun = vec![directional(25.0, 0.0, 1_000.0)];
+    let wall = Item {
+        linear: Mat3::from_diagonal(Vec3::splat(60.0)),
+        ..at(BLACK_SPHERE, Vec3::new(0.0, 2.0, -100.0))
+    };
+    let (mut bed, _fog) = foggy(&DENSE, vec![wall], sun, None, eye, eye + ahead);
+    let mut paths = fog_paths();
+    paths.settings = settings(false, MediaSettings::default());
+    let center = Vec2::new(EXTENT[0] as f32, EXTENT[1] as f32) * 0.5;
+    let record = &mut |l: &mut CommandList<'_>, f: &mut BedFrame<'_>| paths.record(l, f);
+    bed.accumulate(16, 3, record);
+    let mut worst = 0.0f64;
+    for n in 1..=32 {
+        let at = eye - Vec3::new(0.0, 0.0, 8.0 / 60.0 * n as f32);
+        let moving = bed.follow(at, at + ahead, 15 + n, record);
+        worst = worst.max(luminance(moving.around(center, 12)));
+    }
+    assert!(worst < 1e-4, "the shaded fog holds {worst}");
     assert_clean();
 }
 
