@@ -5,7 +5,7 @@ use orr_gpu::{CommandList, Hazards, HitTable, Stages};
 use super::memory::{ListedLaunches, SourceMemory};
 use super::stages::PathPipeline;
 use crate::shaders::path::PATH_BOUNCE_LAUNCHES;
-use crate::shaders::path::common::{COMPANIONS_NONE, PATH_SOURCE_VIEW};
+use crate::shaders::path::common::{COMPANIONS_NONE, PATH_SOURCE_VIEW, PATHS_LEFT, PATHS_RESUMED};
 use crate::shaders::types::PathRoot;
 
 impl PathPipeline {
@@ -26,11 +26,12 @@ impl PathPipeline {
         let raygen =
             self.raygens[root.source as usize].expect("the pipeline runs the root's source");
         let first = self.firsts[root.source as usize];
-        // Only a view's paths keep their bounces, whose slots its background layer's take.
-        let bounce = self
-            .bounce
-            .filter(|_| root.source == PATH_SOURCE_VIEW)
-            .zip(memory.bounce_launches());
+        // Only a view's paths are listed for later launches: its background layer's take their slots.
+        let lists = memory
+            .bounce_launches()
+            .filter(|_| root.source == PATH_SOURCE_VIEW);
+        let bounce = self.bounce.zip(lists);
+        let packed = lists.filter(|_| self.bounce.is_none());
         let mut base = 0;
         while base < items {
             if base > 0 {
@@ -68,7 +69,16 @@ impl PathPipeline {
                 }
                 root.launched = COMPANIONS_NONE;
             }
+            if packed.is_some() {
+                root.launched = PATHS_LEFT;
+            }
             list.trace_rays(&self.pipeline, raygen, hits, &root, extent);
+            if let Some(lists) = packed {
+                root.launched = PATHS_RESUMED;
+                list.barrier(Stages::RAY, Stages::RAY, Hazards::DRAW_ARGUMENTS);
+                list.trace_rays_indirect(&self.pipeline, raygen, hits, &root, lists.cast());
+                root.launched = COMPANIONS_NONE;
+            }
             base += root.slice_count;
         }
     }
