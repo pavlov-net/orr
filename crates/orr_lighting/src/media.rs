@@ -16,7 +16,7 @@ use crate::launch::{ListedLaunches, PathPipeline};
 use crate::scene::{FRAME_SLOTS, Ring};
 use crate::scratch::{Range, Scratch, Tenant};
 use crate::shaders::froxels::FROXEL_BATCHES;
-use crate::shaders::media::{aerial, froxel};
+use crate::shaders::media::{FAR_SHELLS, MAX_FAR_LIGHTS, aerial, froxel};
 use crate::shaders::rays::JOB_USER_BITS;
 use crate::shaders::types::{
     EyeColumn, EyeInterior, FroxelBatch, FroxelLights, FroxelQueue, FroxelRays, FroxelRoot,
@@ -73,6 +73,14 @@ pub struct MediaSettings {
     /// from the LUT up to it and from a march past it. At most
     /// `near_range` turns the LUT off.
     pub ap_range: f32,
+    /// How far from the eye, in m, the scene's geometry shades the linked medium past the scene's
+    /// [`near_range`](crate::SceneLightingSettings::near_range), both the directional light that
+    /// reaches it and what it scatters again of it: on surfaces' camera segments and in the sky of
+    /// an environment that holds the medium (`IEnvironment::medium_end`), there up to 32 km. Each
+    /// froxel column traces shadow rays along it toward the first 2 of the
+    /// [`froxel_shadowed_lights`](Self::froxel_shadowed_lights). At most `near_range` turns them
+    /// off, which lights the medium past it as if nothing blocked the light.
+    pub shadow_range: f32,
     /// Steps of the in-scatter march on path segments of 500 m or more and on any past glass or a
     /// scatter or seen in a mirror, on camera segments past [`ap_range`](Self::ap_range), and of the
     /// reference's camera segment. Also the most steps a camera ray takes over a stretch through
@@ -96,6 +104,7 @@ impl Default for MediaSettings {
         Self {
             slices: 64,
             ap_range: 128_000.0,
+            shadow_range: 128_000.0,
             segment_steps: 16,
             chromatic_transmittance: false,
             froxel_shadowed_lights: 1,
@@ -157,6 +166,8 @@ struct Shape {
     /// The light pass walks the jobs whose light comes through the surfaces of solid glass, which
     /// takes the seeded walks' yield.
     walks: bool,
+    /// Lights of the far shadows; 0 for none.
+    far: u32,
 }
 
 /// A view's froxel targets: `froxel_material`, `froxel_incident` and `froxel_visibility`
@@ -183,6 +194,16 @@ struct Volumes {
     seed_yield: Option<[Volume; 2]>,
     /// `FroxelRoot.chain`: each shadowed light's slices after the one's before.
     chain: Option<[Volume; 2]>,
+    /// The far shadows, where the view has any.
+    far: Option<FarShadows>,
+}
+
+/// A view's far shadows: `FroxelRoot.far_light`, `FroxelRoot.far_visibility` with its history, and
+/// `FroxelVolume.blocked`.
+struct FarShadows {
+    light: Volume,
+    visibility: [Volume; 2],
+    blocked: Volume,
 }
 
 /// What a frame's froxel light pass needs of [`LightRecords`] beyond what every one does.
@@ -384,6 +405,21 @@ impl Volumes {
         } else {
             None
         };
+        let far = if shape.far > 0 {
+            let [columns, rows, _] = shape.grid;
+            let extent = [columns, rows, FAR_SHELLS];
+            let light = [AERIAL_SIZE, AERIAL_SIZE, FAR_SHELLS * (shape.far + 1)];
+            Some(FarShadows {
+                light: sized(light, Format::Rgba16Float, "far light")?,
+                visibility: [
+                    sized(extent, Format::Rgba8Unorm, "far visibility")?,
+                    sized(extent, Format::Rgba8Unorm, "far visibility")?,
+                ],
+                blocked: sized(extent, Format::Rgba16Float, "far blocked light")?,
+            })
+        } else {
+            None
+        };
         let arrival = if shape.eye {
             let [columns, rows, slices] = shape.grid;
             let extent = [columns, rows, slices * (shape.extra + 1)];
@@ -467,6 +503,7 @@ impl Volumes {
                 u64::from(shape.grid[0] * shape.grid[1]),
                 "froxel eye columns",
             )?,
+            far,
             shape,
             _slots: slots,
         })
@@ -516,7 +553,10 @@ pub(crate) struct MediaView {
     current: usize,
     /// Frames the froxel history holds.
     history: u32,
+    /// The far shadows' history holds the last frame's.
+    far_held: bool,
     near_range: f32,
+    shadow_range: f32,
     camera_medium: Option<MaterialId>,
     /// A column of this view has lain in a dielectric's interior.
     eye: bool,
@@ -560,7 +600,9 @@ impl MediaView {
             light: None,
             current: 0,
             history: 0,
+            far_held: false,
             near_range: 0.0,
+            shadow_range: 0.0,
             camera_medium: None,
             eye: false,
             lights: device.gpu_malloc(MemoryKind::DeviceLocal, 1, "froxel shadowed lights")?,
@@ -736,6 +778,8 @@ pub(crate) struct MediaKernels {
     list: ComputePipeline,
     integrate: ComputePipeline,
     aerial: ComputePipeline,
+    far_light: ComputePipeline,
+    far_integrate: ComputePipeline,
     walk_append: ComputePipeline,
     walk_slices: ComputePipeline,
     sampler: SamplerIndex,
@@ -745,7 +789,7 @@ pub(crate) struct MediaKernels {
 
 impl MediaKernels {
     /// Its pipelines, in the order [`Self::new`] takes them.
-    pub(crate) const PIPELINES: [CompilePipeline; 9] = [
+    pub(crate) const PIPELINES: [CompilePipeline; 11] = [
         |d, k| pipeline(d, k, &froxel::MODULE, "order"),
         |d, k| pipeline(d, k, &froxel::MODULE, "eye_column"),
         |d, k| pipeline(d, k, &froxel::MODULE, "eye_reach"),
@@ -753,6 +797,8 @@ impl MediaKernels {
         |d, k| pipeline(d, k, &froxel::MODULE, "list"),
         |d, k| pipeline(d, k, &froxel::MODULE, "integrate"),
         |d, k| pipeline(d, k, &aerial::MODULE, "main"),
+        |d, k| pipeline(d, k, &aerial::MODULE, "far_light_main"),
+        |d, k| pipeline(d, k, &aerial::MODULE, "far_integrate_main"),
         |d, k| pipeline(d, k, &froxel::MODULE, "walk_append"),
         |d, k| pipeline(d, k, &froxel::MODULE, "walk_slices"),
     ];
@@ -773,6 +819,8 @@ impl MediaKernels {
             list: next(),
             integrate: next(),
             aerial: next(),
+            far_light: next(),
+            far_integrate: next(),
             walk_append: next(),
             walk_slices: next(),
             sampler: device.sampler(&SamplerDesc {
@@ -824,6 +872,8 @@ impl MediaKernels {
         let (arrival, arrival_history) = history(v.and_then(|v| v.arrival.as_ref()));
         let (seed_yield, seed_yield_history) = history(v.and_then(|v| v.seed_yield.as_ref()));
         let (chain, chain_history) = history(v.and_then(|v| v.chain.as_ref()));
+        let far = v.and_then(|v| v.far.as_ref());
+        let (far_visibility, far_visibility_history) = history(far.map(|f| &f.visibility));
         FroxelRoot {
             scene: pass.scene,
             view: pass.view,
@@ -853,12 +903,18 @@ impl MediaKernels {
             aerial_rgb: store(v.and_then(|v| v.aerial_rgb.as_ref())),
             ap_range: settings.ap_range,
             camera_medium: lighting.camera_medium.map_or(NO_MATERIAL, |m| m.0),
-            _pad0: 0,
             cache: if lighting.max_bounces > 0 {
                 scene.world_cache(pass.frame)
             } else {
                 GpuPtr::NULL
             },
+            far_held: u32::from(media.far_held),
+            far_light: store(far.map(|f| &f.light)),
+            far_light_read: far.map_or(TextureIndex::NONE, |f| f.light.sampled),
+            far_visibility,
+            far_visibility_read: far.map_or(TextureIndex::NONE, |f| f.visibility[cur].sampled),
+            far_visibility_history,
+            blocked: store(far.map(|f| &f.blocked)),
             arrival,
             arrival_history,
             seed_yield,
@@ -878,8 +934,6 @@ impl MediaKernels {
                 .and_then(|l| l.walks.as_ref())
                 .map_or(GpuPtr::NULL, |w| w.list.gpu().offset(b as u64)),
             crossings: light.map_or(GpuPtr::NULL, |l| l.at.crossings),
-            _pad1: 0,
-            _pad2: 0,
         }
     }
 
@@ -900,6 +954,8 @@ impl MediaKernels {
             integrated_rgb: sampled(v.and_then(|v| v.integrated_rgb.as_ref())),
             aerial: sampled(v.map(|v| &v.aerial)),
             aerial_rgb: sampled(v.and_then(|v| v.aerial_rgb.as_ref())),
+            blocked: sampled(v.and_then(|v| v.far.as_ref()).map(|f| &f.blocked)),
+            shadow_range: media.shadow_range,
             grid: v.map_or_default(|v| v.shape.grid),
         }
     }
@@ -1005,6 +1061,11 @@ impl MediaKernels {
             || (media.recorded[slot].is_some()
                 && media.stats.as_slice().unwrap()[slot].counts.eye_columns > 0);
         let near_range = scene.settings().near_range;
+        let far = if masked.runs.far_shadow && settings.shadow_range > near_range {
+            shadowed.min(MAX_FAR_LIGHTS)
+        } else {
+            0
+        };
         let mut grid = [0; 3];
         let may = |bits| masked.may & bits != 0;
         let needs = LightNeeds {
@@ -1026,6 +1087,7 @@ impl MediaKernels {
                 smoke: pass.smoke_args.is_some(),
                 eye: media.eye,
                 walks: walks.is_some(),
+                far,
             };
             let mut fresh = false;
             if media.volumes.as_ref().is_none_or(|v| v.shape != shape) {
@@ -1046,6 +1108,10 @@ impl MediaKernels {
                 || media.camera_medium != lighting.camera_medium
             {
                 media.history = 0;
+                media.far_held = false;
+            }
+            if media.shadow_range != settings.shadow_range {
+                media.far_held = false;
             }
             media.current = 1 - media.current;
             grid = shape.grid;
@@ -1057,6 +1123,7 @@ impl MediaKernels {
             scratch.place(scene.device(), Tenant::FroxelLight, &[])?;
         }
         media.near_range = near_range;
+        media.shadow_range = settings.shadow_range;
         media.camera_medium = lighting.camera_medium;
         media.recorded[slot] = Some(Recorded {
             frame: pass.frame,
@@ -1219,6 +1286,27 @@ impl MediaKernels {
             let groups = AERIAL_SIZE.div_ceil(8);
             list.dispatch(&self.aerial, root, [groups, groups, 1]);
         }
+        if far > 0 && media.volumes.is_some() {
+            let set = masked.take(Masked::FarShadow)?;
+            let trace = set.get(Masked::FarShadow).expect("taken above");
+            let groups = AERIAL_SIZE.div_ceil(8);
+            stage(list, "far light");
+            list.dispatch(&self.far_light, root, [groups, groups, 1]);
+            stage(list, "far shadow trace");
+            list.dispatch(
+                trace,
+                root,
+                [columns.div_ceil(8), rows.div_ceil(4), FAR_SHELLS],
+            );
+            step(list);
+            stage(list, "far integrate");
+            list.dispatch(
+                &self.far_integrate,
+                root,
+                [columns.div_ceil(8), rows.div_ceil(8), 1],
+            );
+        }
+        media.far_held = far > 0 && media.volumes.is_some();
         list.barrier(
             Stages::COMPUTE | Stages::TRANSFER,
             Stages::COMPUTE | Stages::RAY | Stages::HOST,

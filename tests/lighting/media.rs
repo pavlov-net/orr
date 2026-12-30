@@ -3,18 +3,19 @@
 //! fogged sky and distant surfaces, camera segments ending at dielectric layers, and
 //! directional lights past the shadowed ones. Aerial perspective: its slice mapping,
 //! surfaces at 1, 5 and 30 km against the reference march, no seam where it meets the
-//! froxels, and long path segments' march against a fine one. Blended particles: in shade
-//! against in sun inside and beyond the froxel volume, fogged by the single scattering in
-//! front of them and through the aerial-perspective LUT past the froxels, and steady at a
-//! still camera. Path rays: the in-scatter in front of a particle on a long way past it, and the
-//! in-scatter behind a glass slab, each against a CPU integral. Medium proxies on the camera ray: a
-//! plume against the reference march and, per pixel, against a fine march of its grid;
-//! overlapping boxes, surfaces inside boxes and eyes inside boxes against Beer's law, inside and
-//! past the froxels; sky pixels past the froxels; and proxies off screen. Smoke: its opacity on the camera ray, a column across a shaft against
-//! the reference march, and sheets past the froxels. The eye under water: a turbid view per channel
-//! against the reference's distance samples, also past the froxels and with shafts, a waterline at
-//! the near plane from either side, a body in the water, a light in the water, flicker, and
-//! particles under water. A dense interior's ways out take the sun through the fog.
+//! froxels, the shadows of distant geometry in it, and long path segments' march against a fine
+//! one. Blended particles: in shade against in sun inside and beyond the froxel volume, fogged by
+//! the single scattering in front of them and through the aerial-perspective LUT past the froxels,
+//! and steady at a still camera. Path rays: the in-scatter in front of a particle on a long way
+//! past it, and the in-scatter behind a glass slab, each against a CPU integral. Medium proxies on
+//! the camera ray: a plume against the reference march and, per pixel, against a fine march of its
+//! grid; overlapping boxes, surfaces inside boxes and eyes inside boxes against Beer's law, inside
+//! and past the froxels; sky pixels past the froxels; and proxies off screen. Smoke: its opacity on
+//! the camera ray, a column across a shaft against the reference march, and sheets past the
+//! froxels. The eye under water: a turbid view per channel against the reference's distance
+//! samples, also past the froxels and with shafts, a waterline at the near plane from either side,
+//! a body in the water, a light in the water, flicker, and particles under water. A dense
+//! interior's ways out take the sun through the fog.
 
 use bytemuck::{Pod, Zeroable};
 use orr_color::luminance;
@@ -759,6 +760,53 @@ fn aerial_perspective_meets_the_froxels_without_a_seam() {
         assert!(
             (b - a).abs() < 0.01 * a,
             "in-scatter {a:.3} just inside near_range, {b:.3} just past it"
+        );
+    }
+    assert_clean();
+}
+
+/// A sphere 300 m in radius 1.5 km ahead, between the eye and two low suns to either side of it,
+/// whose shadows cross the haze in front of it past the froxels: that haze within 5% of the
+/// reference camera march per 8 x 8 block at the middle of the view, and well darker than without
+/// the far shadows.
+#[test]
+fn distant_geometry_shades_the_haze_past_the_froxels() {
+    let haze = Fog {
+        density: 3e-4,
+        base_height: 0.0,
+        falloff_height: 1000.0,
+    };
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let target = Vec3::new(0.0, 2.0, -10.0);
+    let suns = vec![
+        directional(8.0, 12.0, 1_000.0),
+        directional(12.0, -15.0, 600.0),
+    ];
+    let ridge = Item {
+        model: WHITE_SPHERE,
+        linear: Mat3::from_diagonal(Vec3::splat(300.0)),
+        at: Vec3::new(0.0, 2.0, -1_800.0),
+    };
+    let (mut bed, _fog) = foggy(&haze, vec![ridge], suns, None, eye, target);
+    let media = MediaSettings {
+        froxel_shadowed_lights: 2,
+        ..MediaSettings::default()
+    };
+    let shaded = middle_blocks(&inscatter(&mut bed, false, media, 64));
+    let unshaded = MediaSettings {
+        shadow_range: 0.0,
+        ..media
+    };
+    let open = middle_blocks(&inscatter(&mut bed, false, unshaded, 64));
+    let reference = middle_blocks(&inscatter(&mut bed, true, media, 256));
+    for ((s, o), r) in shaded.iter().zip(&open).zip(&reference) {
+        assert!(
+            (s - r).abs() < 0.05 * r,
+            "a block's in-scatter is {s:.3}, the reference's {r:.3}"
+        );
+        assert!(
+            *s < 0.8 * o,
+            "a block's in-scatter is {s:.3}, without the far shadows {o:.3}"
         );
     }
     assert_clean();
@@ -2419,7 +2467,12 @@ fn sky_pixels_past_the_froxels_keep_the_medium_in_front_of_a_box() {
     let middle = |bed: &mut Bed, proxy: Option<MediumProxy>| {
         bed.set_near_range(near_range);
         bed.set_medium_proxy(MediumProxyId(0), proxy);
-        let s = middle_blocks(&inscatter(bed, false, MediaSettings::default(), 16));
+        // A box and a surface of another shape shade the haze in front of them unlike.
+        let media = MediaSettings {
+            shadow_range: 0.0,
+            ..MediaSettings::default()
+        };
+        let s = middle_blocks(&inscatter(bed, false, media, 16));
         let t = middle_transmittance(&camera_transmittance(bed, 4));
         (s[0], t)
     };

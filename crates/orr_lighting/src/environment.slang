@@ -29,6 +29,28 @@ public interface IEnvironment
     /// within the scene's `near_range` in front of it, which the camera's view takes from the
     /// froxels instead.
     static float3 baked_radiance(uint64_t data, float3 dir, float3 focus);
+    /// How far along unit `dir` from `origin`, in render space, the light of the linked medium that
+    /// `radiance` holds comes from, which may be +inf: lighting takes out of it what the scene's
+    /// geometry blocks of it. 0 for an environment that holds none of it. `ground` is the unit
+    /// normal of the ground it ends at, whose light `radiance` holds too, and 0 where it ends at
+    /// none.
+    static float medium_end(uint64_t data, float3 origin, float3 dir, out float3 ground);
+    /// The share, in [0, 1], of what the linked medium scatters of directional light `light` (a
+    /// LightId) that `radiance` holds: what geometry blocks of a light it holds none of is no light
+    /// to take out of it.
+    static float light_share(uint64_t data, uint light);
+}
+
+/// How far from where a ray starts the scene's geometry shades the medium that the environment
+/// holds along it, m: over this distance a flat scene's altitudes stay those of a planet's.
+static const float SHADED_SKY_RANGE = 32000.0;
+
+/// How far along unit `dir` from `origin` shadows take light out of the medium that the environment
+/// `E` of `data` holds, for shadows that reach `range` m.
+public float shaded_sky_end<E : IEnvironment>(uint64_t data, float3 origin, float3 dir, float range)
+{
+    float3 ground;
+    return min(E.medium_end(data, origin, dir, ground), min(range, SHADED_SKY_RANGE));
 }
 
 float copy_sign(float magnitude, float sign)
@@ -143,6 +165,19 @@ public struct EnvironmentMap : IEnvironment
     static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
     {
         return radiance(data, dir, focus);
+    }
+
+    /// 0: a dome's light holds no medium that the scene knows of.
+    static float medium_end(uint64_t data, float3 origin, float3 dir, out float3 ground)
+    {
+        ground = float3(0.0);
+        return 0.0;
+    }
+
+    /// 0, as `medium_end`.
+    static float light_share(uint64_t data, uint light)
+    {
+        return 0.0;
     }
 }
 

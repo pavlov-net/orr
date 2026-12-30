@@ -400,7 +400,10 @@ pub enum GuideKind {
 /// scatter in it as often as it scatters them, to each ray's hit or, where a ray escapes, to the
 /// scene's [`near_range`](crate::SceneLightingSettings::near_range), and take the environment by
 /// their rays alone, at its exact radiance (`IEnvironment::reference_radiance`), which an
-/// atmosphere draws by path tracing its own medium. Each frame the view traces caustic photons of
+/// atmosphere draws by path tracing its own medium. Of an environment that holds the medium an
+/// escaping ray takes out the share that the scene's geometry blocks within 32 km, by shadow rays
+/// that follow its light back through its scatterings; light the geometry reflects into the medium
+/// there is left out. Each frame the view traces caustic photons of
 /// its own into a map that holds that frame's alone, gathered within a radius that shrinks every
 /// frame as progressive photon mapping's.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1912,6 +1915,10 @@ fn support_runs(
             || reference && features.contains(SceneFeatures::INTERIORS),
         froxel_smoke: readers.fogged && features.contains(SceneFeatures::SMOKE),
         froxel_light: readers.lit,
+        far_shadow: masked.linked_medium()
+            && !reference
+            && lighting.media.froxel_shadowed_lights > 0
+            && lighting.media.shadow_range > 0.0,
         media_apply: shows && !reference,
         media_reference: shows && reference,
         companions: disperses(features, lighting) && !reference,
@@ -2499,11 +2506,12 @@ impl LightingKernels {
     /// linked medium into the froxels, the light reaching those in front of the view's surfaces
     /// (blended with their reprojected history) and each column's in-scatter and transmittance,
     /// then the aerial-perspective LUT from
-    /// [`near_range`](crate::SceneLightingSettings::near_range) to [`MediaSettings::ap_range`]. The
-    /// outputs are visible to later compute and ray stages. Makes the view's froxel targets at its
-    /// first call and when the extent or the media settings that shape them change; a history
-    /// reset, a new `near_range` and new targets
-    /// restart the froxel history.
+    /// [`near_range`](crate::SceneLightingSettings::near_range) to [`MediaSettings::ap_range`],
+    /// and, where the kernels link a medium, what the scene's geometry blocks of the light past it
+    /// to [`MediaSettings::shadow_range`]. The outputs are visible to later compute and ray stages.
+    /// Makes the view's froxel targets at its first call and when the extent or the media settings
+    /// that shape them change; a history reset, a new `near_range` and new targets restart the
+    /// froxel history.
     ///
     /// A pass runs only where something reads what it writes. A camera segment can hold a medium,
     /// which the froxels' medium, their integration, the aerial-perspective LUT and media apply
@@ -2593,8 +2601,9 @@ impl LightingKernels {
     /// wrote the radiance: each pixel's radiance $\times$ the transmittance over its camera segment
     /// to its surface, plus the in-scatter over it, from the froxels to the scene's
     /// [`near_range`](crate::SceneLightingSettings::near_range), the aerial-perspective LUT to
-    /// [`MediaSettings::ap_range`] and a march past it. Sky pixels take the froxels' whole range;
-    /// the environment carries the medium beyond. Medium proxies the camera ray crosses, at most
+    /// [`MediaSettings::ap_range`] and a march past it, less what the far shadows block. Sky pixels
+    /// take the froxels' whole range; the environment carries the medium beyond, and loses what the
+    /// far shadows block of it. Medium proxies the camera ray crosses, at most
     /// the nearest 4 per pixel, are marched per pixel at their voxel spacing, lit by the froxels'
     /// isotropic light and [`MediaSettings::proxy_shadow_rays`] shadow rays. Smoke producers come
     /// through the froxels inside `near_range` and as one lit layer per pixel past it. The

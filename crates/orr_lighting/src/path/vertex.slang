@@ -4962,6 +4962,13 @@ public static const uint MARCH_NONE = 0;
 public static const uint MARCH_PLAIN = 1;
 public static const uint MARCH_FROXELS = 2;
 public static const uint MARCH_TRANSMIT = 3;
+// The ray met nothing: what geometry blocks of the medium's light comes out of the environment,
+// which holds that light as if nothing did (`sky_blocked`).
+public static const uint MARCH_SKY = 4;
+
+// How often the light MARCH_SKY takes out may have scattered on its way (`sky_blocked`).
+static const uint SKY_SCATTERS = 2;
+static const uint REFERENCE_SKY_SCATTERS = 32;
 
 // The callable that takes what `slot`'s path ray meets on its way to its hit `t` m along it: under
 // instance mask `mask`, 0 for none, particles, each a layer of its emission at its opacity, and the
@@ -4973,7 +4980,7 @@ public static const uint MARCH_TRANSMIT = 3;
 // it scatters, if that falls before its hit. Whether the path still carries light. A ray tracked
 // past an ideal surface takes the sphere and rect lights the walks' stage decided (`lights_only`
 // for a round of them before the last, which adds their light alone and leaves the path as it is).
-public bool path_front<S : ISurfaces, M : IMedium>(PathRoot r, uint slot, float t, uint mask, bool view, uint march, bool lights_only)
+public bool path_front<S : ISurfaces, M : IMedium, E : IEnvironment>(PathRoot r, uint slot, float t, uint mask, bool view, uint march, bool lights_only)
 {
     PathWords at = path_hot(r, slot);
     uint4 w0 = load_coherent(at);
@@ -5057,6 +5064,21 @@ public bool path_front<S : ISurfaces, M : IMedium>(PathRoot r, uint slot, float 
     }
     if (may2(MAY2_SPARSE_PATHS) && march == MARCH_TRANSMIT)
         throughput *= medium_transmittance<M>(r.scene.medium, origin, dir, t);
+    else if (may(MAY_MEDIUM) && march == MARCH_SKY)
+    {
+        // Where the miss adds the environment (`path_miss`).
+        if ((flags & HOT_COUNTED) != 0 && (mode_counts(r).count_bsdf || (flags & HOT_CAMERA) != 0))
+        {
+            Sampler rng = path_sampler(r, slot_pixel(r, slot));
+            rng.dimension = flags >> HOT_DIMENSION_SHIFT;
+            // Past the draw the sky's own takes (`path_sky_after_miss`).
+            rng.next_bits();
+            bool reference = path_reference(r);
+            float range = reference ? positive_infinity() : r.froxels.shadow_range;
+            uint scatters = reference ? REFERENCE_SKY_SCATTERS : SKY_SCATTERS;
+            w3.xyz -= throughput * (1.0 - layers.a) * sky_blocked<S, M, E>(r.view, r.set, origin, dir, range, r.segment_steps, scatters, rng);
+        }
+    }
     else if (may(MAY_MEDIUM) && march != MARCH_NONE)
     {
         // The march's jitter is the first draw of the hit's vertex, which takes none of the medium.

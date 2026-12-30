@@ -46,7 +46,8 @@
 //! [`LightingView::begin`] settles the frame's history reset. After the view's raster half:
 //!
 //! 1. [`LightingKernels::record_media`] fills the view's froxel volume and aerial-perspective
-//!    LUT with the media and the light reaching them ([`MediaSettings`]).
+//!    LUT with the media and the light reaching them, and traces the shadows of distant geometry
+//!    in them ([`MediaSettings`]).
 //! 2. [`LightingKernels::record_paths`] traces one path per pixel into the view's radiance, or
 //!    on a random share of the surfaces with no layer in front
 //!    ([`ViewLighting::pixel_fraction`]), with the caustic photons and the world cache's update
