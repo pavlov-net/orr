@@ -9,9 +9,9 @@
 //! ]}]
 //! ```
 //!
-//! The first mesh supplies the placements, with uniform scale. Each level starts at
-//! its minimum projected sphere diameter in output pixels. Below the last, nothing
-//! is placed. A level with several meshes is a ring of flat pictures of the object. They
+//! The first mesh supplies the placements. Each level starts at its minimum projected
+//! sphere diameter in output pixels, by a placement's largest scale. Below the last,
+//! nothing is placed. A level with several meshes is a ring of flat pictures of the object. They
 //! hold neither its depth nor its own shadows, so the level before stands in for it, down to
 //! the size the ring would have shown: rays need that mesh in the scene all the same.
 
@@ -59,8 +59,10 @@ impl Chain {
     /// The mesh that shows `placement` to `eye`.
     fn select(&self, placement: Affine3, eye: Vec3, focal: f32) -> Option<u32> {
         let center = placement.transform_point3(self.center.into());
-        let up = placement.matrix3.z_axis;
-        let diameter = 2.0 * self.radius * up.length() * focal;
+        let m = placement.matrix3;
+        let scale = [m.x_axis, m.y_axis, m.z_axis].map(|a| a.length_squared());
+        let scale = scale.into_iter().fold(0.0, f32::max).sqrt();
+        let diameter = 2.0 * self.radius * scale * focal;
         let distance = center.distance(eye);
         let mut levels = self.levels.iter();
         let level = levels.find(|l| diameter >= distance * l.pixels)?;
@@ -382,15 +384,15 @@ mod tests {
                 .into(),
         }
         .without_pictures();
-        // Its scale doubles the switching distances and its pivot lies four meters below its center.
+        // Its width doubles the switching distances and its pivot lies two meters below its center.
         let t = Affine3::from_cols(
             2. * Vec3::Y,
             -2. * Vec3::X,
-            2. * Vec3::Z,
+            Vec3::Z,
             Vec3::new(3., 1., 5.),
         );
         let shown = |distance| {
-            let eye = Vec3::new(3., 1., 9.) + distance * Vec3::X;
+            let eye = Vec3::new(3., 1., 7.) + distance * Vec3::X;
             tree.select(t, eye, 500.)
         };
         assert_eq!(
