@@ -1,0 +1,10 @@
+{
+  "about": "A river's wooded delta at the head of a lake, in morning light.",
+  "region": "valley",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [529600, 5572350, 495.3], "target": [527600, 5571900, 205], "fov": 54, "sun": [22, 100], "ev100": 13.0, "clock": 9000.0}
+    ]
+  }
+}

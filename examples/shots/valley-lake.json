@@ -1,0 +1,10 @@
+{
+  "about": "Sunlit cliffs down a long lake, from the forest above it.",
+  "region": "valley",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [529350, 5572200, 355.1], "target": [530400, 5569800, 232], "fov": 52, "sun": [24, 108], "ev100": 13.2, "clock": 9000.0}
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "about": "A highway winding down a wooded valley toward a peak, in morning light.",
+  "region": "pass",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [536000, 5580050, 1416.2], "target": [534300, 5579300, 1235], "fov": 50, "sun": [22, 100], "ev100": 12.9, "clock": 9000.0}
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "about": "Roads joining at a bridge over a river, among houses and dry slopes.",
+  "region": "river",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [575431.5, 5614836.6, 272.1], "target": [575499.3, 5615105.1, 209], "fov": 50, "sun": [30, 140], "ev100": 12.9, "clock": 9000.0}
+    ]
+  }
+}

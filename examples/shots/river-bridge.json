@@ -1,0 +1,10 @@
+{
+  "about": "A long bridge over a wide river below a town, in morning light.",
+  "region": "river",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [575750, 5614950, 300], "target": [575850, 5616900, 225], "fov": 50, "sun": [22, 100], "ev100": 12.9, "clock": 9000.0}
+    ]
+  }
+}

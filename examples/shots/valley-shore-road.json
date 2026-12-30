@@ -1,0 +1,10 @@
+{
+  "about": "A highway cut into rock along a lake, in evening light.",
+  "region": "valley",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [528458.7, 5572571.3, 201.8], "target": [528677, 5572450.9, 212], "fov": 46, "sun": [18, 255], "ev100": 12.7, "clock": 9000.0}
+    ]
+  }
+}

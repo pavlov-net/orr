@@ -1,0 +1,10 @@
+{
+  "about": "Late sun on bare mountains above a river valley.",
+  "region": "river",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [575350, 5614300, 316.7], "target": [576100, 5615700, 205], "fov": 52, "sun": [16, 262], "ev100": 12.6, "clock": 9000.0}
+    ]
+  }
+}
