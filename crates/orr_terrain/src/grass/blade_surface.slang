@@ -27,10 +27,17 @@ public struct BladeGeometry : IDrawn
         uint first = (i.word & WORD_RECORD_MASK) * RECORD_BLADES;
         uint index = item_slice(item) * SLICE + first + i.primitive / per;
         uint tile = item_tile(item);
-        Blade b = field_blade(f, tile, index);
+        Blade b = blade_place(f, tile, index);
+        uint page = f.pages[i.word >> WORD_ITEM_SHIFT];
+        Rooted at;
+        if (page != NO_PAGE)
+            at = f.rooted[page * SLICE + index % SLICE];
+        else
+            at = blade_rooted(f, b);
+        b.root.y = at.height;
         // As `blade_drawn` has it: from before what it is rooted on raises it.
         float away = distance(field_eye(f), b.root);
-        blade_cover(f, b);
+        blade_cover(b, uint2(at.cover, at.more));
         blade_grow(f, tile, b);
         float widen = blade_lod(f, item, b, away);
         BladeShape s = blade_shape(b.yaw);

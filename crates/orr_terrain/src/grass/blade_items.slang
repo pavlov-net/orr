@@ -37,6 +37,69 @@ void list(uint* items, uint* counter, uint capacity, uint tile, uint count, uint
         items[first + j] = tile | ((first_slice + j * step) << ITEM_SLICE_SHIFT) | flags;
 }
 
+// `list` for the draw items `kind` of a tile, blades' or tufts' of one of its halves: each keeps the page
+// that it had in the last frame, whose items `before` are.
+void list_draws(Field* f, inout TileItems now, TileItems before, uint kind, uint tile, uint count, uint flags)
+{
+    uint first;
+    InterlockedAdd(f.counts[FIELD_ITEMS], count, first);
+    count = min(count, f.item_capacity - min(first, f.item_capacity));
+    now.first[kind] = first;
+    now.count[kind] = count;
+    for (uint j = 0; j < count; j++)
+    {
+        f.items[first + j] = tile | (((kind & 1) + 2 * j) << ITEM_SLICE_SHIFT) | flags;
+        uint page = j < before.count[kind] ? f.pages_before[before.first[kind] + j] : NO_PAGE;
+        f.pages[first + j] = page;
+        if (page != NO_PAGE)
+            f.page_turns[page] = f.turn;
+    }
+}
+
+// The draw items that the last frame listed for `tile`.
+TileItems items_before(Field* f, uint tile)
+{
+    int2 at = int2(tile % f.tiles, tile / f.tiles) + int2(f.tile_x, f.tile_z) - int2(f.before_x, f.before_z);
+    if (f.keeps != 0 && all(at >= 0) && all(at < int(f.tiles)))
+    {
+        TileItems t = f.tile_items_before[uint(at.y) * f.tiles + uint(at.x)];
+        if (t.turn == f.turn - 1)
+            return t;
+    }
+    return TileItems();
+}
+
+// Lists the pages that no item kept.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void unused(uint3 id: SV_DispatchThreadID)
+{
+    Field* f = root.field;
+    if (id.x >= f.page_count || (f.keeps != 0 && f.page_turns[id.x] == f.turn))
+        return;
+    uint n;
+    InterlockedAdd(f.counts[FIELD_FREE], 1, n);
+    f.free_pages[n] = id.x;
+}
+
+// Gives them, empty, to the items that have none, as far as they go.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void take(uint3 id: SV_DispatchThreadID)
+{
+    Field* f = root.field;
+    if (id.x >= min(f.counts[FIELD_ITEMS], f.item_capacity) || f.pages[id.x] != NO_PAGE)
+        return;
+    uint n;
+    InterlockedAdd(f.counts[FIELD_TAKEN], 1, n);
+    if (n >= f.counts[FIELD_FREE])
+        return;
+    uint page = f.free_pages[n];
+    f.pages[id.x] = page;
+    f.page_turns[page] = f.turn;
+    f.page_known[page] = 0;
+}
+
 // Every rank of a tile has the same squares and the same vertical bound.
 uint2 frustum_windows(Field* f, uint tile, float2 heights)
 {
@@ -165,15 +228,18 @@ void tiles(uint3 id: SV_DispatchThreadID)
     if (!inside)
         draw.windows = frustum_windows(f, tile, draw.heights);
     f.draw_tiles[tile] = draw;
-    uint* counter = f.counts + FIELD_ITEMS;
+    TileItems before = items_before(f, tile);
+    TileItems now = TileItems();
+    now.turn = f.turn;
     uint coarse = tile_coarse(f, tile) ? ITEM_COARSE : 0;
     for (uint side = 0; side < 2; side++)
     {
         if (blades[side] != 0)
-            list(f.items, counter, f.item_capacity, tile, blades[side], side, 2, coarse);
+            list_draws(f, now, before, side, tile, blades[side], coarse);
         if (tufts[side] != 0)
-            list(f.items, counter, f.item_capacity, tile, tufts[side], side, 2, ITEM_TUFTS);
+            list_draws(f, now, before, 2 + side, tile, tufts[side], ITEM_TUFTS);
     }
+    f.tile_items[tile] = now;
 }
 
 [shader("compute")]

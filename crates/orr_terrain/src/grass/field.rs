@@ -20,8 +20,8 @@ use super::clearing::{
 };
 use super::palette::{PALETTE_CAPACITY, Palette};
 use super::settings::{Capacity, GrassSettings, Look, TILE, Traced, capacity};
-use crate::gpu::{BladeSway, DrawTile, Field, PaletteEntry};
-use crate::shaders::grass::blades::{CASTER_SLICE_CHORD, CASTER_SLICE_EXACT, FULL_STEPS};
+use crate::gpu::{BladeSway, DrawTile, Field, PaletteEntry, Rooted, TileItems};
+use crate::shaders::grass::blades::{CASTER_SLICE_CHORD, CASTER_SLICE_EXACT, FULL_STEPS, SLICE};
 use crate::shaders::grass::{blade_casters, blade_draw, blade_items, blades};
 use crate::shaders::orr_scene::visibility::GRID_X;
 use crate::space::{Space, origin};
@@ -40,6 +40,8 @@ pub struct Pipelines {
     clear: PipelineId,
     list: PipelineId,
     size: PipelineId,
+    unused: PipelineId,
+    take: PipelineId,
     casters: PipelineId,
     draw: MeshPipelineId,
     /// The site they are linked with.
@@ -65,6 +67,8 @@ impl Pipelines {
             clear: compute(&blade_items::MODULE, "clear")?,
             list: compute(&blade_items::MODULE, "tiles")?,
             size: compute(&blade_items::MODULE, "args")?,
+            unused: compute(&blade_items::MODULE, "unused")?,
+            take: compute(&blade_items::MODULE, "take")?,
             casters: compute(&blade_casters::MODULE, "main")?,
             draw,
             site: renderer.kernels().site,
@@ -162,6 +166,15 @@ struct Placed {
     materials: [MaterialId; 2],
 }
 
+/// The frame whose kernels last ran, and what the site's answers they kept hold for.
+#[derive(Clone, Copy, PartialEq)]
+struct Kept {
+    turn: u32,
+    first: IVec2,
+    origin: DVec3,
+    palettes: usize,
+}
+
 /// A field of grass around the eye in one scene.
 ///
 /// Each frame the scene is updated, call [`write`](Self::write) in the frame's write phase,
@@ -184,6 +197,16 @@ pub struct Grass {
     counts: Allocation<u32>,
     args: Allocation<u32>,
     tile_ranks: Allocation<u32>,
+    /// By turn, two of each.
+    tile_items: Allocation<TileItems>,
+    pages: Allocation<u32>,
+    rooted: Allocation<Rooted>,
+    page_known: Allocation<u32>,
+    page_turns: Allocation<u32>,
+    free_pages: Allocation<u32>,
+    page_count: u32,
+    writing: Option<Kept>,
+    kept: Option<Kept>,
     /// One per frame in flight and one more, and as many palette tables.
     fields: Allocation<Field>,
     tables: Allocation<[PaletteEntry; PALETTE_CAPACITY]>,
@@ -249,6 +272,9 @@ impl Grass {
             gpu.gpu_malloc::<u32>(MemoryKind::DeviceLocal, u64::from(n.max(1)), name)
         };
         let slots = u64::from(desc.frames_in_flight) + 1;
+        let page_count: u32 = std::env::var("ORR_GRASS_PAGES")
+            .map_or(16384, |v| v.parse().expect("ORR_GRASS_PAGES is a number"));
+        eprintln!("grass: {capacity:?}, {page_count} pages");
         let full = (1..=CASTER_SLICE_EXACT).map(|n| ribbons(n, FULL_STEPS));
         let chords = (1..=CASTER_SLICE_CHORD).map(|n| ribbons(n, 1));
         let clearings = Clearings::new(tiles, desc.profile_capacity);
@@ -279,6 +305,23 @@ impl Grass {
             counts: buffer(FIELD_COUNTS as u32, "grass counts")?,
             args: buffer(8, "grass args")?,
             tile_ranks: buffer(tiles * tiles, "grass tile ranks")?,
+            tile_items: gpu.gpu_malloc(
+                MemoryKind::DeviceLocal,
+                2 * u64::from(tiles * tiles),
+                "grass tile items",
+            )?,
+            pages: buffer(2 * capacity.items, "grass item pages")?,
+            rooted: gpu.gpu_malloc(
+                MemoryKind::DeviceLocal,
+                u64::from(page_count.max(1)) * u64::from(SLICE),
+                "grass roots",
+            )?,
+            page_known: buffer(page_count, "grass known windows")?,
+            page_turns: buffer(page_count, "grass page turns")?,
+            free_pages: buffer(page_count, "grass free pages")?,
+            page_count,
+            writing: None,
+            kept: None,
             fields: gpu.gpu_malloc(MemoryKind::Upload, slots, "grass fields")?,
             tables: gpu.gpu_malloc(MemoryKind::Upload, slots, "grass palettes")?,
             readback,
@@ -546,6 +589,18 @@ impl Grass {
         };
         let sway_before = self.sway.replace((now, sway)).map_or(sway, |(_, was)| was);
         let (profile_rows, profile_stride, profile_table) = self.clearings.begin_frame();
+        let last = self.kept;
+        let now = Kept {
+            turn: last.map_or(1, |k| k.turn.wrapping_add(1)),
+            first: window.first,
+            origin,
+            palettes: self.palettes.len(),
+        };
+        let keeps = last.filter(|k| k.origin == now.origin && k.palettes == now.palettes);
+        self.writing = Some(now);
+        let half = u64::from(now.turn & 1);
+        let side_tiles = u64::from(window.side * window.side);
+        let items = u64::from(self.capacity.items.max(1));
         let sun = input.sun.direction.normalize_or_zero();
         self.fields.as_mut_slice().expect("upload memory is mapped")[slot as usize] = Field {
             site: input.site.address().0,
@@ -556,6 +611,14 @@ impl Grass {
             counts: self.counts.gpu(),
             draw_args: self.args.gpu(),
             tile_ranks: self.tile_ranks.gpu(),
+            tile_items: self.tile_items.gpu().offset(half * side_tiles),
+            tile_items_before: self.tile_items.gpu().offset((1 - half) * side_tiles),
+            pages: self.pages.gpu().offset(half * items),
+            pages_before: self.pages.gpu().offset((1 - half) * items),
+            rooted: self.rooted.gpu(),
+            page_known: self.page_known.gpu(),
+            page_turns: self.page_turns.gpu(),
+            free_pages: self.free_pages.gpu(),
             palettes: self.tables.gpu().offset(slot).cast(),
             clearings: self.clearing_tables.tiles.gpu(),
             profiles: self.clearing_tables.profiles.gpu(),
@@ -622,7 +685,12 @@ impl Grass {
             height_mean: s.mean_height(),
             depth_per_height: s.depth_per_height(),
             soil: look.soil.map(|c| c.max(0.0)),
-            _pad0: [0; 2],
+            page_count: self.page_count,
+            turn: now.turn,
+            keeps: u32::from(keeps.is_some()),
+            before_x: keeps.map_or(0, |k| k.first.x),
+            before_z: keeps.map_or(0, |k| k.first.y),
+            _pad0: 0,
         };
         self.written = Some(field);
         Ok(field)
@@ -670,6 +738,17 @@ impl Grass {
         cx.cmd.dispatch(cx.pipeline(p.list), root, [groups, 1, 1]);
         compute(cx.cmd, Hazards::empty());
         cx.cmd.dispatch(cx.pipeline(p.size), root, [1, 1, 1]);
+        if self.page_count > 0 {
+            cx.cmd.dispatch(
+                cx.pipeline(p.unused),
+                root,
+                [self.page_count.div_ceil(64), 1, 1],
+            );
+            compute(cx.cmd, Hazards::empty());
+            let groups = self.capacity.items.div_ceil(64);
+            cx.cmd.dispatch(cx.pipeline(p.take), root, [groups, 1, 1]);
+        }
+        self.kept = self.writing.take();
         cx.cmd.end_pass();
         compute(cx.cmd, Hazards::DRAW_ARGUMENTS);
         if self.capacity.caster_items > 0 {
