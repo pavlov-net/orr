@@ -11,17 +11,14 @@
 //!
 //! The first mesh supplies the placements, with uniform scale. Each level starts at
 //! its minimum projected sphere diameter in output pixels. Below the last, nothing
-//! is placed. A level with several meshes is a ring of upright impostors, centered
-//! at the local origin, with depth along +X. Views start at +X and go toward
-//! +Y about local +Z. An impostor stands at the angle its view was taken from, so it
-//! only changes when the eye moves to another view. The preceding mesh stays in the
-//! original placement for shadow rays.
+//! is placed. A level with several meshes is a ring of flat pictures of the object. They
+//! hold neither its depth nor its own shadows, so the level before stands in for it, down to
+//! the size the ring would have shown: rays need that mesh in the scene all the same.
 
 use std::collections::{BTreeMap, HashMap};
-use std::f32::consts::TAU;
 
 use orr::Renderer;
-use orr::math::{Affine3, DVec3, IVec3, Mat3, Vec3};
+use orr::math::{Affine3, DVec3, IVec3, Vec3};
 use orr::pack::instance::{self, InstancePageInfo};
 use orr::pack::layout::LayoutInfo;
 use orr::pack::{AffineRows, Archive, AssetId, Class, Entry, names};
@@ -47,59 +44,34 @@ struct Level {
     meshes: Vec<u32>,
 }
 
-/// A mesh as copies of it are placed: its index and its [`InstanceFlags`].
-type Look = (u32, u8);
-
-/// What shows a placement: a mesh or impostor, and the mesh that casts an impostor's shadow.
-type Parts = [Option<(Look, Affine3)>; 2];
-
 impl Chain {
-    fn select(&self, placement: Affine3, eye: Vec3, focal: f32) -> Parts {
-        let visible = InstanceFlags::RASTER | InstanceFlags::RAY;
-        let center = placement.transform_point3(self.center.into());
-        let delta = eye - center;
-        let [x, y, up, _] = placement.to_cols_array_2d().map(Vec3::from);
-        let diameter = 2.0 * self.radius * up.length() * focal;
-        let distance = delta.length();
-        let Some(index) = self
-            .levels
-            .iter()
-            .position(|l| diameter >= distance * l.pixels)
-        else {
-            return [None; 2];
-        };
-        let level = &self.levels[index];
-        let n = level.meshes.len();
-        if n == 1 {
-            return [Some(((level.meshes[0], visible.0), placement)), None];
+    /// Leaves each level one mesh.
+    fn without_pictures(mut self) -> Self {
+        for i in (1..self.levels.len()).rev() {
+            if self.levels[i].meshes.len() > 1 {
+                self.levels[i - 1].pixels = self.levels[i].pixels;
+                self.levels.remove(i);
+            }
         }
-        let caster = self.levels[..index]
-            .iter()
-            .rev()
-            .find(|l| l.meshes.len() == 1)
-            .expect("the placement mesh")
-            .meshes[0];
-        let step = TAU / n as f32;
-        let azimuth = delta.dot(y).atan2(delta.dot(x));
-        let view = ((azimuth / step).round() as i32).rem_euclid(n as i32);
-        let turn = Mat3::from_rotation_z(view as f32 * step);
-        let card = Affine3 {
-            matrix3: placement.matrix3 * turn,
-            translation: center,
-        };
-        let shown = visible | InstanceFlags::NO_SHADOW;
-        let casts = InstanceFlags::RAY | InstanceFlags::NO_CAMERA | InstanceFlags::NO_SCATTER;
-        [
-            Some(((level.meshes[view as usize], shown.0), card)),
-            Some(((caster, casts.0), placement)),
-        ]
+        self
+    }
+
+    /// The mesh that shows `placement` to `eye`.
+    fn select(&self, placement: Affine3, eye: Vec3, focal: f32) -> Option<u32> {
+        let center = placement.transform_point3(self.center.into());
+        let up = placement.matrix3.z_axis;
+        let diameter = 2.0 * self.radius * up.length() * focal;
+        let distance = center.distance(eye);
+        let mut levels = self.levels.iter();
+        let level = levels.find(|l| diameter >= distance * l.pixels)?;
+        Some(level.meshes[0])
     }
 }
 
-/// A copy in the scene: its look, its transform group and entry there, and its instance slot.
+/// A copy in the scene: its mesh, its transform group and entry there, and its instance slot.
 #[derive(Clone, Copy)]
 struct Placed {
-    look: Look,
+    mesh: u32,
     group: TransformGroupId,
     entry: u32,
     slot: u32,
@@ -135,10 +107,10 @@ fn reserve(w: &mut SceneWriter<'_>, blocks: &mut Vec<Block>, anchor: DVec3, copi
     }
 }
 
-/// Places copies of `look` with `transforms` in free entries of `blocks`, which have room for them.
+/// Places copies of `mesh` with `transforms` in free entries of `blocks`, which have room for them.
 fn place(
     w: &mut SceneWriter<'_>,
-    (look, model): (Look, ModelId),
+    (mesh, model): (u32, ModelId),
     blocks: &mut [Block],
     transforms: &[AffineRows],
     mut placed: impl FnMut(usize, Placed),
@@ -168,7 +140,7 @@ fn place(
                     first,
                     pose: None,
                     material_set: None,
-                    flags: InstanceFlags(look.1),
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
                     rt_range: f32::INFINITY,
                     animation_range: 0.0,
                     user_tag: 0,
@@ -178,7 +150,7 @@ fn place(
                 placed(
                     at + k as usize,
                     Placed {
-                        look,
+                        mesh,
                         group: block.group,
                         entry: first + k,
                         slot: range.first + k,
@@ -194,14 +166,13 @@ fn place(
 struct Copy {
     chain: usize,
     transform: Affine3,
-    placed: [Option<Placed>; 2],
+    placed: Option<Placed>,
 }
 
-/// A part of a copy that has to look otherwise, or go.
+/// A copy that has to show another mesh, or go.
 struct Change {
     copy: usize,
-    part: usize,
-    to: Option<(Look, Affine3)>,
+    to: Option<u32>,
 }
 
 struct Copies {
@@ -211,17 +182,14 @@ struct Copies {
 }
 
 impl Copies {
-    /// The parts of copies whose look or transform differs from what is placed. An impostor's
-    /// transform follows from its view, which is a mesh of its own, so looks tell them apart.
+    /// The copies whose mesh differs from what is placed.
     fn changes(&self, chains: &[Chain], eye: DVec3, focal: f32) -> Vec<Change> {
         let local = (eye - self.anchor).as_vec3();
         let mut changes = Vec::new();
-        for (i, copy) in self.copies.iter().enumerate() {
-            let parts = chains[copy.chain].select(copy.transform, local, focal);
-            for (part, (now, to)) in copy.placed.iter().zip(parts).enumerate() {
-                if now.map(|p| p.look) != to.map(|(look, _)| look) {
-                    changes.push(Change { copy: i, part, to });
-                }
+        for (copy, c) in self.copies.iter().enumerate() {
+            let to = chains[c.chain].select(c.transform, local, focal);
+            if c.placed.map(|p| p.mesh) != to {
+                changes.push(Change { copy, to });
             }
         }
         changes
@@ -234,7 +202,7 @@ impl Copies {
         changes: &[Change],
     ) {
         for c in changes {
-            let Some(p) = self.copies[c.copy].placed[c.part].take() else {
+            let Some(p) = self.copies[c.copy].placed.take() else {
                 continue;
             };
             w.remove(InstanceRange {
@@ -244,23 +212,23 @@ impl Copies {
             let block = self.blocks.iter_mut().find(|b| b.group == p.group);
             block.expect("its block").free.push(p.entry);
         }
-        let mut arrivals: BTreeMap<Look, (Vec<AffineRows>, Vec<&Change>)> = BTreeMap::new();
+        let mut arrivals: BTreeMap<u32, (Vec<AffineRows>, Vec<usize>)> = BTreeMap::new();
         for c in changes {
-            if let Some((look, transform)) = c.to {
-                let (transforms, whose) = arrivals.entry(look).or_default();
-                transforms.push(transform.into());
-                whose.push(c);
+            if let Some(mesh) = c.to {
+                let (transforms, whose) = arrivals.entry(mesh).or_default();
+                transforms.push(self.copies[c.copy].transform.into());
+                whose.push(c.copy);
             }
         }
         let copies = arrivals.values().map(|(t, _)| t.len()).sum();
         reserve(w, &mut self.blocks, self.anchor, copies);
-        for (look, (transforms, whose)) in arrivals {
+        for (mesh, (transforms, whose)) in arrivals {
             place(
                 w,
-                (look, models[&look.0]),
+                (mesh, models[&mesh]),
                 &mut self.blocks,
                 &transforms,
-                |k, p| self.copies[whose[k].copy].placed[whose[k].part] = Some(p),
+                |k, p| self.copies[whose[k]].placed = Some(p),
             );
         }
         self.blocks.retain(|b| {
@@ -302,6 +270,7 @@ impl Lods {
         assert_eq!((table.class, table.schema), (Class::USER_FIRST, 1));
         let chains: Vec<Chain> =
             serde_json::from_slice(&read_blob(archive, table, 0)).expect("LOD table");
+        let chains: Vec<_> = chains.into_iter().map(Chain::without_pictures).collect();
         let source = format!("{asset}/levels");
         let head =
             entry_head(archive, AssetId::from_name(&names::layout(&source))).expect("LOD layout");
@@ -313,14 +282,12 @@ impl Lods {
         let mut roots = HashMap::new();
         for (k, chain) in chains.iter().enumerate() {
             assert!(chain.radius > 0.0 && chain.center.iter().all(|v| v.is_finite()));
-            assert_eq!(chain.levels[0].meshes.len(), 1, "one placement mesh");
             let mut last = f32::INFINITY;
             for level in &chain.levels {
-                assert!(level.pixels >= 0.0 && level.pixels < last && !level.meshes.is_empty());
+                assert!(level.pixels >= 0.0 && level.pixels < last && level.meshes.len() == 1);
                 last = level.pixels;
-                for &index in &level.meshes {
-                    models.insert(index, renderer.model(mount, id(index)).expect("LOD mesh"));
-                }
+                let index = level.meshes[0];
+                models.insert(index, renderer.model(mount, id(index)).expect("LOD mesh"));
             }
             assert!(roots.insert(id(chain.levels[0].meshes[0]), k).is_none());
         }
@@ -340,7 +307,7 @@ impl Lods {
                     Some(Copy {
                         chain: *roots.get(&model)?,
                         transform: t,
-                        placed: [None; 2],
+                        placed: None,
                     })
                 })
                 .collect();
@@ -363,7 +330,7 @@ impl Lods {
         })
     }
 
-    /// Places what shows each copy to `eye`, changing only the copies whose level or view it
+    /// Places what shows each copy to `eye`, changing only the copies whose level it
     /// moved to another: a scene rebuilds little of its acceleration structure in a frame, so
     /// rewriting copies that stay as they are would leave rays an old forest.
     pub fn update(&mut self, w: &mut SceneWriter<'_>, eye: DVec3, height: u32, fov_y: f32) {
@@ -384,11 +351,9 @@ impl Lods {
         if self.last.is_none() {
             let copies = || self.cells.iter().flat_map(|c| &c.copies);
             let total = copies().count();
-            let shown = copies().filter(|c| c.placed[0].is_some()).count();
-            let cards = copies().filter(|c| c.placed[1].is_some()).count();
+            let shown = copies().filter(|c| c.placed.is_some()).count();
             log::info!(
-                "LOD placements: {total} total, {} meshes, {cards} impostors, {} culled",
-                shown - cards,
+                "LOD placements: {total} total, {shown} shown, {} culled",
                 total - shown
             );
             let blocks = || self.cells.iter().flat_map(|c| &c.blocks);
@@ -408,41 +373,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scaled_lod_and_impostor_azimuth() {
+    fn the_last_mesh_stands_in_for_a_ring_of_pictures() {
         let tree = Chain {
             center: [0., 0., 2.],
             radius: 2.,
             levels: [(400., vec![0]), (200., vec![1]), (25., vec![2, 3, 4, 5])]
                 .map(|(pixels, meshes)| Level { pixels, meshes })
                 .into(),
-        };
-        // The model's +X points north after a quarter turn, its scale doubles the
-        // switching distances and its pivot lies four meters below its center.
+        }
+        .without_pictures();
+        // Its scale doubles the switching distances and its pivot lies four meters below its center.
         let t = Affine3::from_cols(
             2. * Vec3::Y,
             -2. * Vec3::X,
             2. * Vec3::Z,
             Vec3::new(3., 1., 5.),
         );
-        let center = Vec3::new(3., 1., 9.);
-        let along = |v| tree.select(t, center + v, 500.);
-        let mesh = |v| along(v).map(|p| p.map(|((mesh, _), at)| (mesh, at)));
-        assert_eq!(mesh(10. * Vec3::X), [Some((0, t)), None]);
-        assert_eq!(mesh(20. * Vec3::X), [Some((1, t)), None]);
-        // East of the tree is its -Y, the last of four views, a little off which the card stays.
-        for off in [0., 60.] {
-            let [Some((view, card)), caster] = mesh(Vec3::new(140., off, 9.)) else {
-                panic!("an impostor");
-            };
-            assert_eq!((view, caster), (5, Some((1, t))));
-            assert_eq!(card.transform_point3(Vec3::ZERO), center);
-            assert!(
-                card.transform_vector3(Vec3::X)
-                    .abs_diff_eq(2. * Vec3::X, 1e-5)
-            );
-            assert_eq!(card.transform_vector3(Vec3::Z), 2. * Vec3::Z);
-        }
-        assert_eq!(mesh(100. * Vec3::Y)[0].unwrap().0, 2);
-        assert_eq!(mesh(161. * Vec3::X), [None; 2]);
+        let shown = |distance| {
+            let eye = Vec3::new(3., 1., 9.) + distance * Vec3::X;
+            tree.select(t, eye, 500.)
+        };
+        assert_eq!(
+            [9.9, 10.1, 100., 159., 161.].map(shown),
+            [Some(0), Some(1), Some(1), Some(1), None]
+        );
     }
 }

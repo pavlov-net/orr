@@ -62,7 +62,7 @@
 //! pages and posed models, such as skinned meshes and rigs, are left out, with a warning, and the
 //! sky takes at most [`MAX_SKY_LIGHTS`] suns.
 //!
-//! A pack can supply authored mesh levels and directional impostors in a companion layout.
+//! A pack can supply authored mesh levels in a companion layout.
 //! See [`orr_examples::lod`] for the placement and screen-size rules.
 
 use std::collections::HashSet;
