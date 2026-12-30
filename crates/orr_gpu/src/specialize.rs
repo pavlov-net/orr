@@ -531,6 +531,38 @@ pub fn handed_instructions(code: &[u32]) -> u32 {
     count
 }
 
+/// The callable records that SPIR-V `code` calls: each call's constant index, or those it picks
+/// among.
+pub fn called_records(code: &[u32]) -> Vec<u32> {
+    let mut constants = HashMap::new();
+    let mut picks: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut open = Vec::new();
+    for (_, inst) in instructions(code, HEADER_WORDS).map_while(|i| i) {
+        match op(inst) {
+            OP_CONSTANT => {
+                constants.insert(inst[2], inst[3]);
+            }
+            OP_SELECT => {
+                picks.insert(inst[2], inst[4..].to_vec());
+            }
+            OP_PHI => {
+                picks.insert(inst[2], inst[3..].iter().copied().step_by(2).collect());
+            }
+            OP_EXECUTE_CALLABLE => open.push(inst[1]),
+            _ => {}
+        }
+    }
+    let mut called = Vec::new();
+    while let Some(id) = open.pop() {
+        if let Some(&index) = constants.get(&id) {
+            called.push(index);
+        } else {
+            open.extend(picks.remove(&id).unwrap_or_default());
+        }
+    }
+    called
+}
+
 /// `code` with the constants `entries` name set to their values in `bytes`, the blocks of its
 /// functions those values leave unreachable removed, and only entry point `entry` left.
 /// `None` where there is nothing to fold or prune, or the module is not laid out as the pass
