@@ -97,6 +97,7 @@ pub mod openpbr;
 mod particles;
 mod probe;
 mod scene;
+mod scratch;
 mod specialize;
 mod subsurface;
 mod subsurface_albedo_table;

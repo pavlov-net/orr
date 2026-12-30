@@ -47,7 +47,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         float depth = r.gbuffer.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
         own = !frosted_twice(r, pixel, depth > 0.0);
         if (own)
-            r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].background = guide_luminance(texel);
+            *layer_background(r, pixel) = guide_luminance(texel);
     }
     // A full path's companions take the light of manifold walks for the pixels it did.
     if (walks_for_block(r))

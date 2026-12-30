@@ -17,7 +17,7 @@ use orr_shaders::bytemuck::Zeroable;
 
 use super::{
     BlasBuild, Geometry, Kept, Kernel, LAYOUT, MAX_INSTANCES, Recorder, Structure, TABLES,
-    TlasBuild, Triangles, WIDE_ALIGN, allocate, entries, pointer, ptlas_kernels,
+    TlasBuild, Triangles, WIDE_ALIGN, allocate, entries, pointer, ptlas_kernels, work_memory,
 };
 use crate::backend::Allocation;
 use crate::shaders::clusters::entries::Counters;
@@ -339,8 +339,8 @@ impl Recorder<'_, '_> {
 
     /// A BLAS of one triangle.
     fn nothing(&mut self) -> Arc<Structure> {
-        let corners = self.upload(&[[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], "corners");
-        let data = self.upload(&[0_u32; LAYOUT.triangle_words as usize], "triangle data");
+        let corners = self.upload(&[[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        let data = self.upload(&[0_u32; LAYOUT.triangle_words as usize]);
         let geometries = [Geometry {
             index: 0,
             opaque: true,
@@ -353,9 +353,14 @@ impl Recorder<'_, '_> {
         let name = "empty BLAS";
         let memory = Arc::new(allocate(&self.shared, kind, sizes.result_max, name));
         let size = sizes.result_max;
-        let s = self.structure(ClassicKind::Blas, size, (memory, 0), name, Kept::Stays);
-        let align = u64::from(WIDE_ALIGN);
-        let scratch = allocate::<u8>(&self.shared, kind, sizes.scratch + align, "BLAS scratch");
+        let s = self.structure(
+            ClassicKind::Blas,
+            size,
+            (memory, 0..size),
+            name,
+            Kept::Stays,
+        );
+        let scratch = work_memory(&mut self.memory, sizes.scratch);
         let build = BlasBuild {
             flags: RtasFlags::empty(),
             dst: &s.accel,
@@ -364,7 +369,7 @@ impl Recorder<'_, '_> {
                 corners: corners.address().0,
                 data: data.address().0,
             },
-            scratch: GpuAddress(scratch.gpu().address().0.next_multiple_of(align)),
+            scratch: GpuAddress(scratch),
         };
         self.list.build_blas(&[build]);
         self.list

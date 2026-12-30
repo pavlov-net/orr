@@ -31,7 +31,7 @@ use crate::accel::{
 };
 use crate::loading::{BlobSource, Loading, Msg, Queue, decoded, landed, read_stored};
 use crate::memory::{Block, UploadWindow};
-use crate::mount::{StagedCopy, page_infos, submit_copies};
+use crate::mount::{Staged, StagedCopy, page_infos, submit_copies};
 use crate::producer::scratch_align;
 use crate::scene::ModelId;
 use crate::shaders::accel::{AccelRoot, AddressJob};
@@ -475,7 +475,7 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<EditTask>) {
 
 /// The edit's block, twice the bytes of `pages` laid out 256-aligned so that their state
 /// before a frame's kernels follows them, the staging holding them, and each page's address.
-fn stage(device: &Device, pages: &[Vec<u8>]) -> Result<(Allocation<u8>, Allocation<u8>, Vec<u64>)> {
+fn stage(device: &Device, pages: &[Vec<u8>]) -> Result<(Allocation<u8>, Staged, Vec<u64>)> {
     let mut at = 0u64;
     let places: Vec<u64> = pages
         .iter()
@@ -487,11 +487,9 @@ fn stage(device: &Device, pages: &[Vec<u8>]) -> Result<(Allocation<u8>, Allocati
         .collect();
     let bytes = at.max(16);
     let block = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, 2 * bytes, "mesh edit pages")?;
-    let staging = device.gpu_malloc::<u8>(MemoryKind::Upload, bytes, "mesh edit staging")?;
-    let mapped = Block::of(&staging);
+    let staging = Staged::new(device, MemoryKind::Upload, bytes)?;
     for (p, &o) in pages.iter().zip(&places) {
-        let wrote = mapped.write_mapped(o, p);
-        assert!(wrote, "staging is mapped");
+        staging.write(o, p);
     }
     let base = block.gpu().address().0;
     Ok((block, staging, places.iter().map(|o| base + o).collect()))

@@ -25,6 +25,8 @@ use tests::lighting::{TestScene, assert_clean, finish, pipeline, readback, rende
 const PROBE: usize = 8;
 /// `world_cache`'s `CACHE_TOMBSTONE`.
 const TOMBSTONE: u32 = !0;
+/// `world_cache/resolve`'s `SWEEP_TURNS`.
+const SWEEP_TURNS: u32 = 16;
 const STORE_SCALE: f32 = 1.0 / 256.0;
 
 fn rgb9e5(p: u32) -> [f32; 3] {
@@ -485,6 +487,25 @@ fn probing_and_eviction_match_a_cpu_model() {
         overflowed > 0 && evicted > 0,
         "{overflowed} overflows, {evicted} evictions"
     );
+    assert_clean();
+}
+
+#[test]
+fn tombstones_go_within_the_sweeps_turns() {
+    let lifetime = 2;
+    let mut cache = Cache::new(settings(13, lifetime));
+    let samples: Vec<_> = spread_keys(&cache, 2000)
+        .iter()
+        .map(|k| (key64(k), [1.0; 3]))
+        .collect();
+    cache.frame(|_| {}, &samples);
+    let mut left = Vec::new();
+    for _ in 0..=lifetime + SWEEP_TURNS {
+        let cells = cache.frame(|_| {}, &[]);
+        left.push(cells.iter().filter(|c| c.check == TOMBSTONE).count());
+    }
+    assert!(left[lifetime as usize + 1] > 1000, "{left:?}");
+    assert_eq!(left.last(), Some(&0), "{left:?}");
     assert_clean();
 }
 

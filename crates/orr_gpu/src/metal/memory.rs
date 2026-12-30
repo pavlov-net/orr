@@ -3,8 +3,8 @@ use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 
 use bytemuck::Pod;
 use objc2::runtime::ProtocolObject;
@@ -20,6 +20,7 @@ use super::device::{Device, Shared};
 use super::sparse::SPARSE_PAGE;
 use super::{Buffer, Obj, Release, lock};
 use crate::memory::Charge;
+use crate::workspace::Progress;
 use crate::{
     Error, GpuAddress, GpuPtr, HeapReport, MemoryBreakdown, MemoryKind, MemoryPriority,
     MemoryReport, PoolUsage, TimelinePoint,
@@ -134,6 +135,25 @@ impl<T> Allocation<T> {
         self.size
     }
 
+    pub(crate) fn kind(&self) -> MemoryKind {
+        self.raw.kind
+    }
+
+    /// Frees it once the GPU has come to `after`.
+    pub(crate) fn free_at(self, after: Progress) {
+        let mut a = ManuallyDrop::new(self);
+        // SAFETY: `a` is never used or dropped again; the buffer is taken once and the Arc
+        // dropped once, here.
+        let (raw, shared) = unsafe {
+            (
+                ManuallyDrop::take(&mut a.raw),
+                std::ptr::read(&raw const a.shared),
+            )
+        };
+        let start = a.gpu.address().0;
+        shared.defer_at(after, release(&shared, start, raw));
+    }
+
     /// The mapped first value, for host-visible kinds. See the Vulkan backend's documentation
     /// for the rules of access.
     pub fn mapped_ptr(&self) -> Option<NonNull<T>> {
@@ -246,19 +266,14 @@ impl Device {
         malloc(&self.shared, kind, count, name, true)
     }
 
+    /// Memory for work that needs it only while the GPU runs it.
+    pub fn workspace(&self) -> crate::Workspace {
+        crate::Workspace::new(&self.shared, &self.clusters.blocks, None)
+    }
+
     /// Frees `a` once `after` has completed.
     pub fn gpu_free<T>(&self, a: Allocation<T>, after: TimelinePoint) {
-        let mut a = ManuallyDrop::new(a);
-        // SAFETY: `a` is never used or dropped again; the buffer is taken once and the Arc
-        // dropped once, here.
-        let (raw, shared) = unsafe {
-            (
-                ManuallyDrop::take(&mut a.raw),
-                std::ptr::read(&raw const a.shared),
-            )
-        };
-        let start = a.gpu.address().0;
-        shared.defer_until(after.timeline, after.value, release(&shared, start, raw));
+        a.free_at(Progress::at(after));
     }
 
     /// Memory use: live `gpu_malloc` memory per kind, and memory as one heap, unified, with
@@ -369,7 +384,15 @@ pub(super) fn malloc<T>(
                 size_of::<T>()
             ))
         })?;
-    let raw = shared.create_buffer(kind, size, name, name, own)?;
+    let create = || shared.create_buffer(kind, size, name, name, own);
+    let created = create().or_else(|e| {
+        if shared.reclaims(&e) {
+            create()
+        } else {
+            Err(e)
+        }
+    });
+    let raw = created?;
     let cpu = (kind != MemoryKind::DeviceLocal).then(|| raw.buffer.contents().cast::<T>());
     if let Some(p) = cpu {
         assert!(
@@ -401,6 +424,12 @@ impl Shared {
             );
         };
         found
+    }
+
+    /// Whether, `e` being for want of memory, freeing what workspaces have given back made some.
+    fn reclaims(&self, e: &Error) -> bool {
+        matches!(e, Error::OutOfMemory { .. })
+            && (self.clusters.get().and_then(Weak::upgrade)).is_some_and(|c| c.blocks.reclaim(self))
     }
 
     /// [`Device::gpu_malloc`].
