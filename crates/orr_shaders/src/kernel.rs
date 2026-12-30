@@ -371,20 +371,54 @@ impl ShaderModule {
     /// The module's code of `variant`, from a store or a compile. Blocking; a compile takes
     /// seconds to minutes.
     pub fn code(&'static self, variant: Variant) -> Result<&'static Code, KernelError> {
-        let key = match self.key {
-            Some(key) => variant.key(key),
-            None => source_key(self, variant)?,
-        };
-        let slot = Arc::clone(
-            CODE.lock()
-                .expect("code")
-                .get_or_insert_default()
-                .entry(key)
-                .or_default(),
-        );
-        slot.get_or_init(|| find(self, variant, &key).map(|code| &*Box::leak(Box::new(code))))
+        self.code_of(variant, &self.variant_key(variant)?)
+    }
+
+    /// [`Self::code`] where it takes no compile: this process has it, or a store does.
+    pub fn stored_code(
+        &'static self,
+        variant: Variant,
+    ) -> Result<Option<&'static Code>, KernelError> {
+        let key = self.variant_key(variant)?;
+        let slot = slot(&key);
+        if slot.get().is_none() {
+            let code = match in_stores(&key)? {
+                None => edited_in_store(self, variant)?,
+                code => code,
+            };
+            let Some(code) = code else {
+                return Ok(None);
+            };
+            slot.get_or_init(|| Ok(Box::leak(Box::new(code))));
+        }
+        slot.get().expect("set above").clone().map(Some)
+    }
+
+    /// The key that names the module's code of `variant`, from its sources as they are now where
+    /// the build left it out.
+    pub(crate) fn variant_key(&'static self, variant: Variant) -> Result<Key, KernelError> {
+        match self.key {
+            Some(key) => Ok(variant.key(key)),
+            None => source_key(self, variant),
+        }
+    }
+
+    /// [`Self::code`], whose [`Self::variant_key`] is `key`.
+    pub(crate) fn code_of(
+        &'static self,
+        variant: Variant,
+        key: &Key,
+    ) -> Result<&'static Code, KernelError> {
+        slot(key)
+            .get_or_init(|| find(self, variant, key).map(|code| &*Box::leak(Box::new(code))))
             .clone()
     }
+}
+
+/// This process's place for the code of `key`.
+fn slot(key: &Key) -> Slot {
+    let mut code = CODE.lock().expect("code");
+    Arc::clone(code.get_or_insert_default().entry(*key).or_default())
 }
 
 /// The variant key of a module whose build left its key out.
@@ -400,22 +434,22 @@ fn source_key(module: &'static ShaderModule, variant: Variant) -> Result<Key, Ke
     })
 }
 
-fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Code, KernelError> {
+/// The code of `key` that a store holds.
+fn in_stores(key: &Key) -> Result<Option<Code>, KernelError> {
     for dir in STORES.read().expect("stores").iter() {
         let path = store::entry_path(dir, key);
         match store::read_entry(&path, key)? {
-            Entry::Code(code) => return Ok(code),
+            Entry::Code(code) => return Ok(Some(code)),
             Entry::None => {}
             Entry::Damaged(message) => return Err(KernelError::Io { path, message }),
         }
     }
-    let dir = kernel_store();
-    if let Some(dir) = &dir {
-        let path = store::entry_path(dir, key);
+    if let Some(dir) = kernel_store() {
+        let path = store::entry_path(&dir, key);
         match store::read_entry(&path, key)? {
             Entry::Code(code) => {
                 mark_used(&path);
-                return Ok(code);
+                return Ok(Some(code));
             }
             // With the build, a damaged entry is compiled again and replaced.
             #[cfg(not(feature = "build"))]
@@ -423,8 +457,31 @@ fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Co
             _ => {}
         }
     }
+    Ok(None)
+}
+
+/// The code that the kernel store holds of `module`'s sources as they are now, which a compile
+/// takes where they changed since the build.
+fn edited_in_store(
+    module: &'static ShaderModule,
+    variant: Variant,
+) -> Result<Option<Code>, KernelError> {
+    #[cfg(feature = "build")]
+    return in_stores(&crate::build::source_key_now(module, variant)?);
+    #[cfg(not(feature = "build"))]
+    {
+        let _ = (module, variant);
+        Ok(None)
+    }
+}
+
+fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Code, KernelError> {
+    if let Some(code) = in_stores(key)? {
+        return Ok(code);
+    }
     #[cfg(feature = "build")]
     {
+        let dir = kernel_store();
         if dir.is_none() {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {

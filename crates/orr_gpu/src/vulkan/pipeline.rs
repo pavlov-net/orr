@@ -100,14 +100,19 @@ impl<'a> ShaderStage<'a> {
 
     /// The entry point `entry` of `module`, in the code of the device's variant
     /// ([`crate::Caps::kernels`]). Blocking while the code compiles, if no kernel store has
-    /// it.
+    /// it; from [`Device::cached_pipelines_only`], that fails with [`Error::CompileRequired`].
     pub fn new(
         device: &Device,
         module: &'static ShaderModule,
         entry: &str,
         spec: SpecData<'a>,
     ) -> Result<Self, Error> {
-        let code = module.code(device.caps().kernels)?;
+        let variant = device.caps().kernels;
+        let code = if device.compiles_nothing() {
+            module.stored_code(variant)?.ok_or(Error::CompileRequired)?
+        } else {
+            module.code(variant)?
+        };
         Self::with_code(module, code, entry, spec)
     }
 
