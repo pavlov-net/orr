@@ -494,15 +494,21 @@ groupshared uint orr_votes[2 * GROUP];
 // The active ranks are independent of the assignment of threadgroup lanes to SIMD groups.
 public bool group_any(bool live)
 {
+    return group_count(live) != 0;
+}
+
+// How many of the group's 64 threads `live` holds on.
+public uint group_count(bool live)
+{
     uint base = orr_any_round;
     orr_any_round = GROUP - base;
     orr_votes[base + orr_lane] = live ? 1 : 0;
     GroupMemoryBarrierWithGroupSync();
     uint stride = WaveActiveSum(1u);
-    uint any_live = 0;
+    uint count = 0;
     for (uint i = WavePrefixSum(1u); i < GROUP; i += stride)
-        any_live |= orr_votes[base + i];
-    return WaveActiveMax(any_live) != 0;
+        count += orr_votes[base + i];
+    return WaveActiveSum(count);
 }
 
 // `reorder_invoke`'s exchange: each thread's sort key and work by its lane, and the lane whose

@@ -42,11 +42,11 @@ use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
-    BLOCK_ASLEEP, BLOCK_FIRST, BLOCK_PLACE_SHIFT, BLOCK_STATE, COPY_FAR, CUT_FELL_BACK,
-    ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT, RT_WRITTEN,
-    RUN_CUT_SHIFT, SLOT_BLOCK, VisibleCluster, assert_clean, device, load_meshes, mount_pending,
-    read_buffer, read_texture, renderer_desc, table_entries, visibility_cluster,
-    visibility_triangle, visible_clusters, wait,
+    BLOCK_ASLEEP, BLOCK_FIRST, BLOCK_LISTED, BLOCK_LONE, BLOCK_PLACE_SHIFT, BLOCK_STATE,
+    BLOCK_WORDS, COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT,
+    RT_STEP_SHIFT, RT_WRITTEN, RUN_CUT_SHIFT, SLOT_BLOCK, VisibleCluster, assert_clean, device,
+    load_meshes, mount_pending, read_buffer, read_texture, renderer_desc, table_entries,
+    visibility_cluster, visibility_triangle, visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
@@ -1677,11 +1677,17 @@ impl World {
 
     /// A world that mounts `bytes` in place of [`pack`].
     fn with_pack(desc: &RendererDesc, bytes: &Arc<[u8]>) -> Self {
+        Self::loaded_by(2, desc, bytes)
+    }
+
+    /// As [`Self::with_pack`], with `workers` threads that load. With one, meshes take their entries
+    /// of the tables in the same order each time.
+    fn loaded_by(workers: usize, desc: &RendererDesc, bytes: &Arc<[u8]>) -> Self {
         let mut scenes = Scenes::new(device(), desc).unwrap();
         // Tests compare frames bit for bit, so every frame runs the resolve made for its scene
         // rather than the one made for everything until that has compiled.
         scenes.wait_resolves();
-        let workers = Workers::start(&scenes, 2);
+        let workers = Workers::start(&scenes, workers);
         let mount = mounted(&mut scenes, bytes);
         Self {
             scenes,
@@ -8702,6 +8708,42 @@ fn assert_whole(m: &CpuMesh, clusters: &[CutCluster], drawn: &BTreeSet<u32>, wha
     }
 }
 
+/// `SceneRoot.blocks` after a frame.
+struct Blocks(Vec<u32>);
+
+impl Blocks {
+    fn read(root: &SceneRoot, slots: u32) -> Self {
+        let words = BLOCK_FIRST + BLOCK_WORDS * slots.div_ceil(SLOT_BLOCK);
+        Self(read_buffer(root.blocks, u64::from(words)))
+    }
+
+    /// Word `word` of entry `i`.
+    fn entry(&self, i: u32, word: u32) -> u32 {
+        self.0[(BLOCK_FIRST + BLOCK_WORDS * i + word) as usize]
+    }
+
+    /// The slot at `place` of the tables of the awake blocks.
+    fn slot(&self, place: u32) -> u32 {
+        let blocks = self.0[BLOCK_LISTED as usize] * SLOT_BLOCK;
+        match place.checked_sub(blocks) {
+            Some(lone) => self.entry(lone, 3),
+            None => self.entry(place / SLOT_BLOCK, 1) * SLOT_BLOCK + place % SLOT_BLOCK,
+        }
+    }
+
+    /// The place of `slot` in those tables, where the frame walked it.
+    fn place(&self, slot: u32) -> Option<u32> {
+        let state = self.entry(slot / SLOT_BLOCK, 0);
+        let at = state >> BLOCK_PLACE_SHIFT;
+        match state & BLOCK_STATE {
+            BLOCK_ASLEEP => None,
+            BLOCK_LONE => Some(self.0[BLOCK_LISTED as usize] * SLOT_BLOCK + at)
+                .filter(|&place| self.slot(place) == slot),
+            _ => Some(at * SLOT_BLOCK + slot % SLOT_BLOCK),
+        }
+    }
+}
+
 /// The scene's cut tables after a frame.
 struct CutRead {
     counters: Vec<u32>,
@@ -8720,21 +8762,16 @@ fn read_cut(view: &RasterView, slots: u32) -> CutRead {
     let raster: RasterGpu = read_buffer(view.raster, 1)[0];
     let n = counters[2].min(raster.candidate_capacity);
     let e = counters[5];
-    // The table holds the slots of the awake blocks, in the order the frame listed the blocks.
+    // The table holds the slots of the awake blocks, in the order the frame listed the blocks, then
+    // the lone slots.
     let table: Vec<SlotCutGpu> = read_buffer(cut.slots, u64::from(counters[33] * SLOT_BLOCK));
-    let blocks = slots.div_ceil(SLOT_BLOCK);
-    let words: Vec<u32> = read_buffer(root.blocks, u64::from(BLOCK_FIRST + 2 * blocks));
-    let of_slot = |slot: u32| {
-        let state = words[(BLOCK_FIRST + 2 * (slot / SLOT_BLOCK)) as usize];
-        let place = (state >> BLOCK_PLACE_SHIFT) * SLOT_BLOCK + slot % SLOT_BLOCK;
-        match state & BLOCK_STATE {
-            BLOCK_ASLEEP => bytemuck::Zeroable::zeroed(),
-            _ => {
-                let mut cut = table[place as usize];
-                let listed = words[(BLOCK_FIRST + 2 * (cut.owner / SLOT_BLOCK) + 1) as usize];
-                cut.owner = listed * SLOT_BLOCK + cut.owner % SLOT_BLOCK;
-                cut
-            }
+    let blocks = Blocks::read(&root, slots);
+    let of_slot = |slot: u32| match blocks.place(slot) {
+        None => bytemuck::Zeroable::zeroed(),
+        Some(place) => {
+            let mut cut = table[place as usize];
+            cut.owner = blocks.slot(cut.owner);
+            cut
         }
     };
     CutRead {
@@ -11274,6 +11311,36 @@ fn global_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
         );
     }
     assert!(hits > old.len() / 4, "the view traces the copies");
+    assert_clean();
+}
+
+/// The first copy of a scene is walked alone. When a second wakes their block, which is all the scene
+/// has, the tables of the awake blocks hold the block and the place the first copy had.
+#[test]
+fn a_copy_walked_alone_keeps_its_place_in_the_frame_that_wakes_its_block() {
+    let _serial = serial();
+    let mut w = World::new(&KernelSet::NONE);
+    let ball = |x: f32| Item {
+        model: "ball",
+        linear: Mat3::IDENTITY,
+        at: Vec3::new(x, 0.0, 0.0),
+    };
+    let model = w.model("ball");
+    let placed = place(&mut w, &[ball(-1.0)]);
+    let shot = |frame| Shot::at(DVec3::new(0.3, 1.0, 4.0), DVec3::ZERO, frame);
+    let taken = |g: &Frame| cut_tables(&g.view).1[33];
+    for frame in 1..4 {
+        assert_eq!(taken(&shoot(&mut w, &placed, &shot(frame))), 1);
+    }
+    let g = shoot_with(&mut w, &placed, &shot(4), |s| {
+        place_copies(s, &[ball(1.0)], &[model], DVec3::ZERO, 100.0, None, None);
+    });
+    assert_eq!(taken(&g), 2, "the block, and the place of the lone copy");
+    for id in [1, 2] {
+        assert!(g.ids.contains(&id), "copy {id} is not drawn");
+    }
+    let g = shoot(&mut w, &placed, &shot(5));
+    assert_eq!(taken(&g), 1, "the block alone");
     assert_clean();
 }
 

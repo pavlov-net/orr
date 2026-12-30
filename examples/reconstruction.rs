@@ -175,7 +175,7 @@ fn run(options: &Options) {
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     enable_reconstruction(&mut renderer);
     let _workers = Workers::machine(renderer.loading());
-    let mut showcase = Showcase::load(&mut renderer, gpu);
+    let mut showcase = Showcase::load(&mut renderer);
     let scene = showcase.scene;
     let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
@@ -427,7 +427,7 @@ pub(crate) fn run_sr(options: &Options) -> Option<SrRun> {
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::new(renderer.loading(), 2);
-    let showcase = Showcase::load(&mut renderer, gpu);
+    let showcase = Showcase::load(&mut renderer);
     let scene = showcase.scene;
     let history = renderer.create_raster_view_history().expect("view history");
     let listed = [scene];

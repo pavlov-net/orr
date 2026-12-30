@@ -28,6 +28,7 @@ orr_test(
         "//:mise.toml",
         "//:rust-toolchain.toml",
         "//bazel:orr.bzl",
+        "//cli:manifest",
         "//crates/orr:manifest",
         "//crates/orr_animation:manifest",
         "//crates/orr_atmosphere:manifest",

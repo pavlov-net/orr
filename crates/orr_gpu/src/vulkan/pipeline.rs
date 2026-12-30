@@ -14,6 +14,7 @@ use super::device::{Device, Shared};
 use super::driver_cpu::DriverCpu;
 use super::garbage::Item;
 use super::spirv;
+use crate::later::Later;
 use crate::specialize;
 use crate::{
     Code, CodeStatistics, CompileCost, EntryPoint, Error, PipelineKind, RayShader, ShaderModule,
@@ -99,14 +100,19 @@ impl<'a> ShaderStage<'a> {
 
     /// The entry point `entry` of `module`, in the code of the device's variant
     /// ([`crate::Caps::kernels`]). Blocking while the code compiles, if no kernel store has
-    /// it.
+    /// it; from [`Device::cached_pipelines_only`], that fails with [`Error::CompileRequired`].
     pub fn new(
         device: &Device,
         module: &'static ShaderModule,
         entry: &str,
         spec: SpecData<'a>,
     ) -> Result<Self, Error> {
-        let code = module.code(device.caps().kernels)?;
+        let variant = device.caps().kernels;
+        let code = if device.compiles_nothing() {
+            module.stored_code(variant)?.ok_or(Error::CompileRequired)?
+        } else {
+            module.code(variant)?
+        };
         Self::with_code(module, code, entry, spec)
     }
 
@@ -151,15 +157,41 @@ fn root_mapping() -> vk::DescriptorSetAndBindingMappingEXT<'static> {
 /// A compute pipeline. Dropping it destroys it once the GPU is done with the work submitted
 /// before the drop and with the command lists open at it.
 pub struct ComputePipeline {
-    pub(super) raw: vk::Pipeline,
+    pub(crate) made: Later<MadeCompute>,
     /// The size of the root the kernel holds in the push data; 0 for a root in GPU memory.
     pub(super) inline_root_bytes: u32,
     workgroup: [u32; 3],
+}
+
+pub(crate) struct MadeCompute {
+    raw: vk::Pipeline,
     compiled: Option<CompileCost>,
     shared: Arc<Shared>,
 }
 
 impl ComputePipeline {
+    pub(crate) fn later(
+        made: Later<MadeCompute>,
+        inline_root_bytes: u32,
+        workgroup: [u32; 3],
+    ) -> Self {
+        Self {
+            made,
+            inline_root_bytes,
+            workgroup,
+        }
+    }
+
+    pub(super) fn raw(&self) -> Result<vk::Pipeline, Error> {
+        Ok(self.made.get()?.raw)
+    }
+
+    /// Whether the pipeline is ready to run: false for one a [`crate::PipelineJobs`] job has
+    /// still to make, or could not.
+    pub fn is_made(&self) -> bool {
+        self.made.is_made()
+    }
+
     /// The entry point's workgroup size.
     pub fn workgroup(&self) -> [u32; 3] {
         self.workgroup
@@ -168,18 +200,19 @@ impl ComputePipeline {
     /// What compiling the pipeline cost the driver; `None` where it came from the
     /// driver's cache.
     pub fn compile_cost(&self) -> Option<&CompileCost> {
-        self.compiled.as_ref()
+        self.made.get().ok()?.compiled.as_ref()
     }
 
     /// What the driver reports of the pipeline's code; `None` where it reports nothing (without
     /// [`Caps::pipeline_executable_info`](crate::Caps::pipeline_executable_info)) or not these
     /// figures.
     pub fn statistics(&self) -> Option<CodeStatistics> {
-        self.shared.code_statistics(self.raw)
+        let made = self.made.get().ok()?;
+        made.shared.code_statistics(made.raw)
     }
 }
 
-impl Drop for ComputePipeline {
+impl Drop for MadeCompute {
     fn drop(&mut self) {
         self.shared.defer_after_submitted(Item::Pipeline(self.raw));
     }
@@ -535,11 +568,13 @@ impl Shared {
         let _zone = crate::zone!("create pipeline", name);
         let (raw, compiled) = self.create_compute(s, extra, name)?;
         Ok(ComputePipeline {
-            raw,
+            made: Later::Made(MadeCompute {
+                raw,
+                compiled,
+                shared: Arc::clone(self),
+            }),
             inline_root_bytes: s.inline_root_bytes,
             workgroup: s.entry.workgroup,
-            compiled,
-            shared: Arc::clone(self),
         })
     }
 

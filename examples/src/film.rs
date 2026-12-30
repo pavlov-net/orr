@@ -49,7 +49,6 @@ impl Record {
         for (flag, why) in [
             ("--headless", "it writes a film in place of a still"),
             ("--out", "it writes a film in place of a still"),
-            ("--shots", "it writes a film in place of stills"),
             (
                 "--reference",
                 "a film shows real time; --reference --out renders stills",

@@ -99,13 +99,14 @@ pub use orr_pack as pack;
 pub use orr_scene as scene;
 
 use orr_gpu::{
-    CommandList, Device, Format, GpuPtr, Hazards, KernelSet, OutputFormat, ShaderModule, Stages,
-    StorageImageIndex, TextureDesc, TextureIndex, TextureUsage, TimelinePoint,
+    CommandList, Device, Format, GpuPtr, Hazards, KernelSet, OutputFormat, PipelineJobs,
+    ShaderModule, Stages, StorageImageIndex, TextureDesc, TextureIndex, TextureUsage,
+    TimelinePoint,
 };
 use orr_lighting::{
     BsdfTables, CompilingKernels, ExtraGuides, LightingDebugView, LightingKernels, LightingStats,
-    LightingView, MediaStats, OriginProbes, ParticleLighting, PathNeeds, PathsRan, SceneLighting,
-    SceneLightingSettings, ScenePass, TracedViews, ViewLighting, ViewPass,
+    LightingView, MediaStats, OriginProbes, ParticleLighting, PathNeeds, PathsRan, SceneKernels,
+    SceneLighting, SceneLightingSettings, ScenePass, TracedViews, ViewLighting, ViewPass,
 };
 use orr_math::{DVec3, Quat, UVec2, Vec2};
 use orr_output::{
@@ -126,7 +127,7 @@ use orr_scene::{
     Loading, MaterialId, MaterialWriter, MeshPipelineId, MeshStages, ModelId, MountId, OpaqueHook,
     PackSource, PageId, PipelineId, ProducerId, Projection, RasterView, ReloadReport, RendererDesc,
     ResidencyClass, ResidencyStats, SceneCompute, SceneDesc, SceneId, SceneMemory, Scenes,
-    SkeletonRef, Span, TextureFilter, TextureStreamEntry, TransparencyPass, ViewDesc,
+    SkeletonRef, Span, TextureFilter, TextureStreamEntry, TransparencyPass, Urgency, ViewDesc,
     ViewHistoryId, ViewStep,
 };
 
@@ -456,6 +457,7 @@ struct Lighting {
     undeclared: u64,
     /// When the kernels started, until a view first renders lit.
     started: Option<Instant>,
+    scene_kernels: Arc<SceneKernels>,
     scenes: HashMap<SceneId, SceneLighting>,
     tables: BsdfTables,
 }
@@ -684,11 +686,12 @@ fn image_at<'i>(
 }
 
 impl Output {
-    fn new(gpu: &Device, frames_in_flight: u32) -> Result<Self> {
+    fn new(jobs: &PipelineJobs, frames_in_flight: u32) -> Result<Self> {
+        let gpu = jobs.device();
         Ok(Self {
             device: gpu.clone(),
             frames_in_flight,
-            kernels: OutputKernels::new(gpu)?,
+            kernels: OutputKernels::new(jobs)?,
             roots: OutputView::new(gpu, frames_in_flight)?,
             compose: compose_roots(gpu, frames_in_flight)?,
             linear: None,
@@ -843,17 +846,20 @@ fn builtin_modules() -> Vec<&'static ShaderModule> {
 }
 
 impl Renderer {
-    /// Checks `desc.kernels` against orr's compiled-in kernels, then compiles the renderer's
-    /// pipelines and uploads the BSDF tables on the calling thread, which must own the
-    /// Render queue. The path tracing pipelines start with the first view history
-    /// ([`Renderer::create_view_history`]).
+    /// Checks `desc.kernels` against orr's compiled-in kernels, queues the renderer's pipelines
+    /// as jobs on [`Renderer::loading`] and uploads the BSDF tables on the calling thread, which
+    /// must own the Render queue. Lend the jobs threads soon after ([`Loading::run_worker`]): a
+    /// frame that needs a pipeline none has made yet makes it itself. The path tracing pipelines
+    /// start with the first view history ([`Renderer::create_view_history`]).
     pub fn new(gpu: &Device, desc: RendererDesc) -> Result<Self> {
         desc.kernels
             .check(&builtin_modules())
             .map_err(orr_scene::Error::from)?;
         let tables = BsdfTables::new(gpu)?;
+        let scenes = Scenes::new(gpu, &desc)?;
+        let jobs = scenes.loading().pipeline_jobs(gpu, Urgency::Useful);
         Ok(Self {
-            scenes: Scenes::new(gpu, &desc)?,
+            scenes,
             lighting: Lighting {
                 kernels: desc.kernels,
                 try_cached_paths: desc.try_cached_paths,
@@ -862,10 +868,11 @@ impl Renderer {
                 content: None,
                 undeclared: 0,
                 started: None,
+                scene_kernels: Arc::new(SceneKernels::new(&jobs, desc.kernels)?),
                 scenes: HashMap::new(),
                 tables,
             },
-            output: Output::new(gpu, desc.frames_in_flight)?,
+            output: Output::new(&jobs, desc.frames_in_flight)?,
         })
     }
 
@@ -899,8 +906,8 @@ impl Renderer {
         desc: &SceneDesc,
         lighting: &SceneLightingSettings,
     ) -> Result<SceneId> {
-        let gpu = self.scenes.device().clone();
-        let state = SceneLighting::new(&gpu, self.lighting.kernels, lighting)?;
+        let kernels = &self.lighting.scene_kernels;
+        let state = SceneLighting::new(self.scenes.device(), kernels, lighting)?;
         let id = self.scenes.create_scene(desc)?;
         self.scenes.set_near_range(id, lighting.near_range)?;
         self.lighting.scenes.insert(id, state);
@@ -1093,6 +1100,12 @@ impl Renderer {
     /// The loading side's job queue, for the threads the consumer lends to it.
     pub fn loading(&self) -> Arc<Loading> {
         self.scenes.loading()
+    }
+
+    /// Makes an application's own pipelines on the threads lent to [`Self::loading`], beside the
+    /// renderer's.
+    pub fn pipeline_jobs(&self) -> PipelineJobs {
+        self.loading().pipeline_jobs(self.device(), Urgency::Useful)
     }
 
     /// Mounts a pack; returns at once and loads on the loading side.
@@ -1334,7 +1347,8 @@ impl Renderer {
         self.lighting.kernels
     }
 
-    /// A compute pipeline of `module`'s `entry`, created on the calling thread. With the
+    /// A compute pipeline of `module`'s `entry`. A job on [`Renderer::loading`] makes it, or its
+    /// first use; one that cannot be made fails the submit of each frame that runs it. With the
     /// `hot-reload` feature, editing the kernel's sources replaces it at a later step 1
     /// ([`Frame::reloads`]); look it up each frame with [`Frame::pipeline`] or
     /// [`SceneCompute::pipeline`].
@@ -1347,8 +1361,8 @@ impl Renderer {
         Ok(self.scenes.compute_pipeline(module, entry, spec)?)
     }
 
-    /// A mesh pipeline of `module`'s `stages`, created on the calling thread. Hot reload
-    /// replaces it with the module's other pipelines, as it does a compute one; look it up
+    /// A mesh pipeline of `module`'s `stages`, made as [`Self::compute_pipeline`] makes a compute
+    /// one. Hot reload replaces it with the module's other pipelines, as it does a compute one; look it up
     /// each frame with [`Frame::mesh_pipeline`].
     pub fn mesh_pipeline(
         &mut self,

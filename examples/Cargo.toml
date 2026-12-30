@@ -58,6 +58,9 @@ egui-winit = { version = "0.38.0", default-features = false }
 orr_egui.workspace = true
 egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 orr_animation.workspace = true
 
@@ -159,10 +162,6 @@ path = "zorah.rs"
 [[example]]
 name = "nvidia-forest"
 path = "nvidia-forest.rs"
-
-[[example]]
-name = "scene-viewer"
-path = "scene-viewer.rs"
 
 [[example]]
 name = "gpui-overlay"

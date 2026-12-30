@@ -4,7 +4,7 @@
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Format, GpuPtr, Hazards,
-    MemoryKind, ShaderStage, SpecData, Stages, Texture,
+    MemoryKind, PipelineJobs, SpecData, Stages, Texture,
 };
 use orr_scene::Glare;
 
@@ -98,11 +98,10 @@ pub(crate) struct FftGlareKernels {
 }
 
 impl FftGlareKernels {
-    pub(crate) fn new(gpu: &Device) -> Result<Self> {
-        let pipeline = |entry, name| -> Result<ComputePipeline> {
-            let stage = ShaderStage::new(gpu, &fft_glare::MODULE, entry, SpecData::default())?;
-            Ok(gpu.create_compute_pipeline(&stage, name)?)
-        };
+    pub(crate) fn new(jobs: &PipelineJobs) -> Result<Self> {
+        let gpu = jobs.device();
+        let pipeline =
+            |entry, name| jobs.compute(&fft_glare::MODULE, entry, SpecData::default(), name);
         let mut table = gpu.gpu_malloc::<[f32; 4]>(
             MemoryKind::Upload,
             TABLE_BYTES.len() as u64 / 16,

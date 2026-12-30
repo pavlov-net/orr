@@ -13,9 +13,9 @@ use orr_gpu::{
     Allocation, Code, ColorTarget, CommandList, CompareOp, ComputePipeline, DepthAttachment,
     DepthLoad, DepthTarget, Device, DispatchArgs, ExecutionSet, Format, Generated, GpuPtr, Hazards,
     ImageSlots, KernelSet, MemoryKind, MemoryPriority, MeshArgs, MeshPipeline, MeshPipelineDesc,
-    ROOT_ALIGN, RasterState, Rendering, Sequence, ShaderModule, ShaderStage, SpecData, Stages,
-    StorageImageIndex, StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
-    ViewDesc,
+    PipelineJobs, ROOT_ALIGN, RasterState, Rendering, Sequence, ShaderModule, ShaderStage,
+    SpecData, Stage, Stages, StorageImageIndex, StoreOp, Texture, TextureDesc, TextureIndex,
+    TextureMemory, TextureUsage, ViewDesc,
 };
 
 use crate::arena::{ArenaBuffer, ArenaRequest, ArenaTexture, Span, ViewArena, ViewStep};
@@ -92,11 +92,11 @@ pub(crate) enum ResolveRun<'a> {
 impl ResolveRun<'_> {
     /// Preprocess memory one view's resolve over `bins` bins takes from
     /// [`orr_gpu::DeviceArenas`], when it runs as device-generated commands.
-    pub(crate) fn preprocess_layout(self, bins: u32) -> Option<Layout> {
-        match self {
+    pub(crate) fn preprocess_layout(self, bins: u32) -> Result<Option<Layout>> {
+        Ok(match self {
             Self::Recorded(_) => None,
-            Self::Generated { set, .. } => Some(set.preprocess_layout(bins)),
-        }
+            Self::Generated { set, .. } => Some(set.preprocess_layout(bins)?),
+        })
     }
 }
 
@@ -144,7 +144,7 @@ impl Masked {
 }
 
 /// The pipelines of one kernel made per [`SceneFeatures::surface_may`], beside the one made for everything.
-pub(crate) struct PerMask {
+struct PerMask {
     /// The kernel's module, which they compile from.
     module: &'static ShaderModule,
     entry: &'static str,
@@ -165,16 +165,19 @@ impl PerMask {
 
     /// Asks for the one made for exactly `may`: starts its compile, unless that is everything,
     /// where none has started or its module has reloaded since, as a job behind everything else
-    /// on `loading`; with `wait`, waits for it, running queued jobs on this thread meanwhile. Lets
-    /// go of those no view has asked for or run for a while.
-    pub(crate) fn ask(
+    /// on `loading`. Returns whether the view is to wait for it ([`Self::wait`]), as it is with
+    /// `wait` and where neither the one made for everything, with `general`, nor another that holds
+    /// `may` is ready; its job then goes ahead. Lets go of those no view has asked for or run for a
+    /// while.
+    fn ask(
         &mut self,
         device: &Device,
         pipelines: &Pipelines,
         loading: &Loading,
         may: u64,
+        general: bool,
         wait: bool,
-    ) {
+    ) -> bool {
         let now = Instant::now();
         let code = pipelines.code_of(self.module);
         let current = |c: &Option<Arc<Code>>| match (c, &code) {
@@ -193,8 +196,13 @@ impl PerMask {
             current(&m.code) && (m.may == may || running || now.duration_since(m.seen) <= keep)
         });
         if may == u64::MAX {
-            return;
+            return false;
         }
+        let nearest = self.nearest(may);
+        if let Some(i) = nearest {
+            self.made[i].seen = now;
+        }
+        let needed = wait || !general && nearest.is_none();
         let exact = match self.made.iter().position(|m| m.may == may) {
             Some(i) => i,
             None => {
@@ -207,7 +215,7 @@ impl PerMask {
                 let from = code.clone();
                 let device = device.clone();
                 let job = loading.spawn_result_at(Urgency::Idle, move || {
-                    recipe.create(&device, from.as_deref())
+                    Ok(recipe.create(&device, from.as_deref())?)
                 });
                 self.made.push(Masked {
                     may,
@@ -221,13 +229,19 @@ impl PerMask {
         };
         let m = &mut self.made[exact];
         m.seen = now;
-        if wait && let Some(job) = &m.job {
+        if needed && let Some(job) = &m.job {
             job.raise(loading, Urgency::Needed);
-            job.wait_at(loading, Urgency::Needed);
-            m.settle();
         }
-        if let Some(i) = self.nearest(may) {
-            self.made[i].seen = now;
+        needed
+    }
+
+    /// Makes the one asked for `may` here, or waits for the thread that is making it.
+    fn wait(&mut self, may: u64) {
+        if let Some(m) = self.made.iter_mut().find(|m| m.may == may)
+            && let Some(job) = &m.job
+        {
+            job.run();
+            m.settle();
         }
     }
 
@@ -269,10 +283,10 @@ pub(crate) struct RasterPipelines {
     classify: PipelineId,
     /// The resolve that may meet everything, which runs any view.
     resolve: Resolve,
-    pub(crate) resolves: PerMask,
+    resolves: PerMask,
     /// The camera rays that may meet everything, which any view may trace.
     camera: PipelineId,
-    pub(crate) cameras: PerMask,
+    cameras: PerMask,
     layer_rays: PipelineId,
     seed: PipelineId,
     reduce: PipelineId,
@@ -282,29 +296,37 @@ pub(crate) struct RasterPipelines {
 }
 
 impl RasterPipelines {
-    /// With `generated` the resolve runs as device-generated commands; the device must have
-    /// `Caps::generated_commands`.
+    /// `jobs` makes the mesh pipelines. With `generated` the resolve runs as device-generated
+    /// commands; the device must have `Caps::generated_commands`.
     pub(crate) fn new(
         device: &Device,
         kernels: &KernelSet,
         pipelines: &mut Pipelines,
+        jobs: &PipelineJobs,
         generated: bool,
     ) -> Result<Self> {
         let module = kernels.module(&raster::MODULE)?;
         let mesh = |mesh: &'static str,
                     pixel: &'static str,
-                    spec: SpecData<'_>,
+                    may: Option<[u8; 8]>,
                     depth: Option<DepthTarget>| {
-            let desc = MeshPipelineDesc {
-                task: None,
-                mesh: ShaderStage::new(device, module, mesh, spec)?,
-                pixel: Some(ShaderStage::new(device, module, pixel, spec)?),
-                colors: &[] as &[ColorTarget],
-                depth,
-                raster: RasterState::default(),
-                samples: 1,
-            };
-            Ok::<_, crate::Error>(device.create_mesh_pipeline(&desc, mesh)?)
+            let stages = [(module, mesh, Stage::Mesh), (module, pixel, Stage::Pixel)];
+            jobs.mesh(&stages, move |device| {
+                let spec = may.as_ref().map_or_else(SpecData::default, |may| SpecData {
+                    entries: &SURFACE_MAY,
+                    bytes: may,
+                });
+                let desc = MeshPipelineDesc {
+                    task: None,
+                    mesh: ShaderStage::new(device, module, mesh, spec)?,
+                    pixel: Some(ShaderStage::new(device, module, pixel, spec)?),
+                    colors: &[] as &[ColorTarget],
+                    depth,
+                    raster: RasterState::default(),
+                    samples: 1,
+                };
+                device.create_mesh_pipeline(&desc, mesh)
+            })
         };
         let none = SpecData::default;
         let all = u64::MAX.to_le_bytes();
@@ -321,34 +343,43 @@ impl RasterPipelines {
                     "sequences",
                     none(),
                 )?,
-                set: pipelines.create_set(
+                set: pipelines.create_general(
                     device,
                     kernels,
                     &resolve::MODULE,
                     "resolve",
                     everything,
+                    true,
                 )?,
             }
         } else {
-            Resolve::Recorded(pipelines.create(
+            Resolve::Recorded(pipelines.create_general(
                 device,
                 kernels,
                 &resolve::MODULE,
                 "resolve",
                 everything,
+                false,
             )?)
         };
-        let camera =
-            pipelines.create(device, kernels, &camera::MODULE, "camera_rays", everything)?;
+        let camera = pipelines.create_general(
+            device,
+            kernels,
+            &camera::MODULE,
+            "camera_rays",
+            everything,
+            false,
+        )?;
         let mut drawn = |without: SceneFeatures| -> Result<ClusterPipelines> {
+            let may = without.ruled_out();
             let spec = SpecData {
                 entries: &SURFACE_MAY,
-                bytes: &without.ruled_out(),
+                bytes: &may,
             };
             Ok(ClusterPipelines {
-                opaque: mesh("cluster_mesh", "opaque_pixel", spec, None)?,
-                alpha: mesh("cluster_mesh", "alpha_pixel", spec, None)?,
-                coverage: mesh("coverage_mesh", "coverage_pixel", spec, None)?,
+                opaque: mesh("cluster_mesh", "opaque_pixel", Some(may), None)?,
+                alpha: mesh("cluster_mesh", "alpha_pixel", Some(may), None)?,
+                coverage: mesh("coverage_mesh", "coverage_pixel", Some(may), None)?,
                 software: pipelines.create(device, kernels, &raster::MODULE, "software", spec)?,
             })
         };
@@ -373,7 +404,7 @@ impl RasterPipelines {
             depth: mesh(
                 "fullscreen",
                 "depth",
-                none(),
+                None,
                 Some(DepthTarget {
                     format: Format::D32Float,
                     compare: CompareOp::Always,
@@ -382,6 +413,35 @@ impl RasterPipelines {
             )?,
             bins: kernels.surfaces + 1,
         })
+    }
+
+    /// Asks for the resolve, and with `traced` the camera rays, made for exactly `may`
+    /// ([`PerMask::ask`]). Waits for them with `wait`, and where neither the general one nor
+    /// another that holds `may` is ready: the exact one compiles sooner than the general.
+    pub(crate) fn ask(
+        &mut self,
+        device: &Device,
+        pipelines: &Pipelines,
+        loading: &Loading,
+        may: u64,
+        traced: bool,
+        wait: bool,
+    ) {
+        let resolve_made = match self.resolve {
+            Resolve::Recorded(p) => pipelines.get(p).is_made(),
+            Resolve::Generated { set, .. } => pipelines.set(set).is_made(),
+        };
+        let ask =
+            |kernel: &mut PerMask, made| kernel.ask(device, pipelines, loading, may, made, wait);
+        // Both are asked for before either is waited for, so that a worker takes one.
+        let resolve = ask(&mut self.resolves, resolve_made);
+        let camera = traced && ask(&mut self.cameras, pipelines.get(self.camera).is_made());
+        if resolve {
+            self.resolves.wait(may);
+        }
+        if camera {
+            self.cameras.wait(may);
+        }
     }
 
     /// The resolve made for scenes whose surfaces and hits may meet `may`

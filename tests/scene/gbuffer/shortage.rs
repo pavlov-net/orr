@@ -127,8 +127,18 @@ fn taken() -> Taken {
         ]
         .map(|k| report.kind(k).bytes),
         image_slot: free.into_iter().max().unwrap_or(0) + 1,
-        threads: std::fs::read_dir("/proc/self/task").unwrap().count(),
+        threads: threads(),
     }
+}
+
+/// The process's threads but the device's own, which each queue starts when it first needs one and
+/// keeps.
+fn threads() -> usize {
+    let tasks = std::fs::read_dir("/proc/self/task").unwrap();
+    let names = tasks.filter_map(|t| std::fs::read_to_string(t.unwrap().path().join("comm")).ok());
+    // A name is cut off after 15 bytes.
+    let of_queue = |name: &str| name.starts_with("orr ") && name.contains(" que");
+    names.filter(|name| !of_queue(name)).count()
 }
 
 /// A command list that finds no memory to begin leaves its pool to the next.
@@ -228,7 +238,8 @@ fn a_render_that_runs_out_of_memory_leaves_its_work_to_the_next_frame() {
     // Without shortages it moves the copy as frame `like` of the other run did, the first there to
     // fail and the last to move it.
     let render = |like: Option<u32>| {
-        let mut w = World::new(&KernelSet::NONE);
+        let mut w = World::loaded_by(1, &renderer_desc(), pack());
+        load_meshes(&mut w.scenes, w.mount, empty_frame);
         let mut placed = place(&mut w, &copies);
         // Lists that found no memory to grow drop work until they try again, once the streaming
         // budgets have had the frames to make room.

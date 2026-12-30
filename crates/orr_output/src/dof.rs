@@ -3,7 +3,7 @@
 
 use orr_gpu::{
     AddressMode, Allocation, CommandList, ComputePipeline, Device, DispatchArgs, Filter, Format,
-    GpuPtr, Hazards, ImageSlots, MemoryKind, SamplerDesc, SamplerIndex, ShaderStage, SpecData,
+    GpuPtr, Hazards, ImageSlots, MemoryKind, PipelineJobs, SamplerDesc, SamplerIndex, SpecData,
     Stages, StorageImageIndex, TextureDesc, TextureIndex, TextureUsage, ViewDesc,
 };
 use orr_scene::{DepthOfField, Focus, Lens, Projection, ViewConstants};
@@ -107,11 +107,9 @@ pub(crate) struct DofKernels {
 }
 
 impl DofKernels {
-    pub(crate) fn new(gpu: &Device) -> Result<Self> {
-        let pipeline = |entry, name| -> Result<ComputePipeline> {
-            let stage = ShaderStage::new(gpu, &dof::MODULE, entry, SpecData::default())?;
-            Ok(gpu.create_compute_pipeline(&stage, name)?)
-        };
+    pub(crate) fn new(jobs: &PipelineJobs) -> Result<Self> {
+        let gpu = jobs.device();
+        let pipeline = |entry, name| jobs.compute(&dof::MODULE, entry, SpecData::default(), name);
         let sampler = |filter| {
             gpu.sampler(&SamplerDesc {
                 mag: filter,

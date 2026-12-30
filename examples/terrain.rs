@@ -3,14 +3,14 @@
 //! the repeat showing, and `orr_terrain`'s grass on the meadows, under a sun, a sky and the air
 //! between.
 //!
-//! `terrain [--materials DIR] [--cache DIR] [--view x,y,z,yaw,pitch,fov] [--sun ELEVATION,AZIMUTH]
+//! `terrain [--materials DIR] [--view x,y,z,yaw,pitch,fov] [--sun ELEVATION,AZIMUTH]
 //! [--no-grass] [--reference] [--extent WxH]
 //! [--reconstruction off|native|upscale|quality|balanced|performance|ultra-performance]
 //! [--frame-generation] [--ev100 V] [--frames N] [--headless] [--timings] [--out frame.png]`. The
 //! textures are photographs published by Poly Haven under CC0, downloaded once and kept in the
 //! system's temporary directory, or `--materials` reads them from `DIR/{soil,meadow,gravel,rock}`,
-//! each holding `albedo`, `normal`, `roughness` and `height` images; `--cache` keeps what it cooks of
-//! them in a directory for the next run. Windowed runs fly the camera with WASD, Q and E and the right
+//! each holding `albedo`, `normal`, `roughness` and `height` images. What it cooks of them is
+//! kept there too. Windowed runs fly the camera with WASD, Q and E and the right
 //! mouse button; on macOS a left click also locks the pointer to look around until Escape.
 //! `--frame-generation` presents a generated image between rendered frames, and `F` switches it. `P`
 //! prints the camera as a `--view` value, whose y is its height over the ground. Headless runs hold it
@@ -45,9 +45,7 @@ use orr::scene::{
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
-use orr_cook::{
-    ArchiveSpec, AssetSpec, CookOptions, Manifest, MeshSettings, Source, TextureSettings, Usage,
-};
+use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source, TextureSettings, Usage};
 use orr_examples::fetch::download_all;
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked_terrain as linked;
@@ -59,8 +57,8 @@ use orr_examples::shaders::altitude;
 use orr_examples::shaders::types::Mountains;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    FrameGenerationSwitch, Options, Workers, assert_clean, breeze, device, enable_reconstruction,
-    fixed_time, mount_at,
+    FrameGenerationSwitch, Options, StartingReconstruction, Workers, assert_clean, breeze,
+    cached_cook, device, fixed_time, mount_at, spawn_cook,
 };
 use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun};
 use orr_terrain::ground::{
@@ -223,6 +221,10 @@ const PALETTES: [Palette; 2] = [
 ];
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
         options.save("terrain", |path| c.save(path));
@@ -263,7 +265,7 @@ fn images(options: &Options) -> Vec<[PathBuf; 4]> {
 }
 
 /// The layers' materials, on a small mesh, with what the heights of each come to.
-fn cook(images: &[[PathBuf; 4]], cache: Option<PathBuf>) -> (Arc<[u8]>, Vec<Relief>) {
+fn cook(images: &[[PathBuf; 4]]) -> (Arc<[u8]>, Vec<Relief>) {
     let usages = [
         Usage::Color,
         Usage::Normal,
@@ -332,11 +334,7 @@ fn cook(images: &[[PathBuf; 4]], cache: Option<PathBuf>) -> (Arc<[u8]>, Vec<Reli
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(Target::Memory, assets)],
     };
-    let options = CookOptions {
-        cache,
-        ..CookOptions::default()
-    };
-    let pack = orr_cook::cook(&manifest, &options)
+    let pack = orr_cook::cook(&manifest, &cached_cook())
         .expect("cook")
         .memory
         .remove(0);
@@ -367,9 +365,10 @@ fn run(options: &Options) -> Option<Screenshot> {
         .value("--view")
         .map_or_else(|| Camera::parse("0,1.7,0,0,-6,55"), Camera::parse);
     let images = images(options);
-    let (pack, reliefs) = cook(&images, options.value("--cache").map(PathBuf::from));
+    let pack = spawn_cook(move || cook(&images));
 
     let gpu = device();
+    let starting = (reconstruction != Reconstruction::Off).then(StartingReconstruction::new);
     let path = CameraPath::for_film(options, &camera);
     let path = path.map(|path| path.over(|cameras| land_heights(gpu, cameras)));
     camera.position.y += land_heights(gpu, &[camera])[0];
@@ -384,18 +383,23 @@ fn run(options: &Options) -> Option<Screenshot> {
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if reconstruction != Reconstruction::Off {
-        enable_reconstruction(&mut renderer);
-    }
     let _workers = Workers::machine(renderer.loading());
+    let history = renderer.create_view_history().expect("view history");
+    let (pack, reliefs) = pack.join().expect("cook");
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(pack), FIRST_FRAME);
-    let mut sky =
-        AtmosphereState::new(gpu, &Atmosphere::earth(DVec3::ZERO, Vec3::Y), 0).expect("atmosphere");
+    if let Some(r) = starting {
+        r.enable(&mut renderer);
+    }
+    let mut sky = AtmosphereState::new(
+        &renderer.pipeline_jobs(),
+        &Atmosphere::earth(DVec3::ZERO, Vec3::Y),
+        0,
+    )
+    .expect("atmosphere");
 
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let layers: Vec<Layer> = (KINDS.iter().zip(&reliefs).enumerate())
         .map(|(i, (kind, relief))| {
@@ -594,6 +598,7 @@ fn run(options: &Options) -> Option<Screenshot> {
                     over_sky: SUN_OVER_SKY,
                 },
                 site: land(1, grass.origin(eye), ground.address(id).0),
+                site_version: 0,
             };
             let scene = &mut f.scene(scene).expect("scene writer");
             grass

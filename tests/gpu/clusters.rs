@@ -873,6 +873,66 @@ fn ptlas_instances_come_and_go() {
     assert_clean();
 }
 
+/// Instances that a PTLAS whose first build had few takes later are traced from the build that writes
+/// them, however many there are.
+#[test]
+fn ptlas_instances_past_the_first_builds_are_all_traced() {
+    const SIDE: u32 = 32;
+    const PLACES: u32 = SIDE * SIDE;
+    // As many as it takes for the stand-in of a PTLAS to give up the room of most of them.
+    const INSTANCES: u32 = 1 << 20;
+    const LATER: u32 = 3 << 17;
+    const FRAMES: usize = 8;
+    const AWAY: f32 = 2000.0;
+    let step = 1.0 / SIDE as f32;
+    let tile = [0.1 * step, 0.1 * step, 0.9 * step, 0.9 * step];
+    let clusters = [grid(7, 1, 1, tile, |_, _| 0.2, 1)];
+    let mut b = Builder::new();
+    let clas = b.build_clas(&clusters, data_flags(), 0, None, None);
+    let blas = b.build_blas(clas.addrs.gpu(), &[vec![0]], None);
+    b.flush();
+    let limits = ptlas_limits(INSTANCES);
+    let (dst, scratch) = b.ptlas_blocks(limits);
+    // Every so many of the later instances one shows, each in a place of its own.
+    let every = LATER / PLACES;
+    let write = |i: u32, blas: u64| {
+        let place = i / every;
+        let [column, row] = [place % SIDE, place / SIDE].map(|c| c as f32 * step);
+        let x = if i.is_multiple_of(every) && place < PLACES {
+            0.0
+        } else {
+            AWAY
+        };
+        ptlas_write(i, i % 2, i, [column + x, row, 0.0], blas, false)
+    };
+    let rays = readback::<u32>(u64::from(W * H) * REC as u64, "rays");
+    for f in 0..FRAMES {
+        let mut ops = PtlasOps::default();
+        match f {
+            0 => (ops.writes).extend((0..INSTANCES).map(|i| write(i, NO_BLAS))),
+            1 => ops.writes.extend((0..LATER).map(|i| write(i, 0))),
+            _ => ops.writes.push(write(1, 0)),
+        }
+        b.build_ptlas(limits, blas.addrs.gpu(), &ops, dst, scratch, f > 0);
+        b.trace_into(Tlas(dst.0), 0, rays.gpu());
+        let point = b.submit();
+        render().wait(point, Duration::from_secs(60)).unwrap();
+        let out = rays.as_slice().unwrap();
+        let met = (0..PLACES).filter(|p| {
+            // Off the diagonal its two triangles share.
+            let pixel = W / SIDE;
+            let (x, y) = (p % SIDE * pixel + pixel / 4, p / SIDE * pixel + pixel / 2);
+            out[((y * W + x) as usize) * REC] == 1
+        });
+        assert_eq!(
+            met.count() as u32,
+            if f > 0 { PLACES } else { 0 },
+            "frame {f}"
+        );
+    }
+    assert_clean();
+}
+
 const LSS_CUSTOM: u32 = 55;
 /// Rays this close to a segment's silhouette or end are not checked.
 const LSS_EDGE: f32 = 1e-3;

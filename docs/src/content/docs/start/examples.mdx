@@ -1,8 +1,8 @@
 ---
 title: Try the examples
-description: Run orr's built-in example programs and preview your own glTF or USD scenes.
+description: Run orr's built-in example programs.
 sidebar:
-  order: 5
+  order: 6
 ---
 
 import Renders from "../../../components/Renders.astro";
@@ -55,54 +55,7 @@ shows progress), and remains responsive. Every launch after that takes the compi
 from a cache on disk.
 :::
 
-## Preview your own glTF or USD file
-
-`scene-viewer` cooks any `.gltf`, `.glb`, `.usd`, `.usda`, `.usdc`, or `.usdz` file at startup and
-displays it through its cameras (or frames the scene automatically if it has none), along with an
-interactive control panel for the sky, sun, fog, exposure, and real-time vs reference mode:
-
-```sh
-bazelisk run //examples:scene-viewer -- $PWD/path/to/scene.glb
-```
-
-<Renders
-  shots={[
-    { name: "glass-bar", alt: "Three shelves of clear, green and brown bottles and glasses on a terracotta wall behind a steel counter, in low sunlight." },
-  ]}
-  caption="The repository's own glass bar: scene-viewer with $PWD/examples/usd/glass_bar.usda --camera Bar --ev100 9."
-/>
-
-It also opens a `.orr` pack, without cooking anything. Cook a large scene once with the
-[`orr_cook` command](/guides/assets/#option-b-cook-offline-with-the-orr_cook-cli), which runs with
-Cargo and so needs all of [Setup](/start/setup/), then view the pack:
-
-```sh
-cargo run --release -p orr_cook -- build assets/manifest.toml
-bazelisk run --config=release //examples:scene-viewer -- $PWD/assets/out/world.orr
-```
-
-For a large glTF scene, set two options on the source in the manifest:
-
-```toml
-gltf = { path = "world.gltf", settings = { layout = "meshes", mesh = { lod = "dag" } } }
-```
-
-`layout` cooks each mesh once and places its copies as instances, and `lod` cooks cluster levels of
-detail that stream from disk. Without `lod`, the pack's whole geometry loads when it mounts.
-
-In the window, WASD moves, Q and E sink and rise, Shift moves faster, and dragging with the right
-mouse button looks around. `--speed` and the panel set the speed.
-
-Useful flags for `scene-viewer`:
-
-- `--asset NAME`: pick the scene to view from a pack that holds several.
-- `--camera NAME`: select a camera by name or USD prim suffix.
-- `--reference`: render the unbiased accumulation reference instead of real-time mode.
-- `--reconstruction off`: inspect raw real-time path tracing without denoising.
-- `--ev100 EV`: lock exposure to a manual EV100 instead of auto exposure.
-- `--speed M/S`: how fast the keys move, 2 m/s by default; raise it for a large world.
-- `--headless --out preview.png`: render offscreen without opening a window and save a PNG.
-- `--record film.mp4`: write a [video of the view](/guides/frames/#record-a-film-from-the-examples).
+To see your own glTF or USD file instead, open it with [the `orr` command](/start/cli/).
 
 ## Common flags
 
@@ -124,7 +77,6 @@ Several also record a video with `--record film.mp4`. See
 | Example | What it demonstrates |
 | --- | --- |
 | `viewer` | Complete starter app: cooked scene, physical sky, auto exposure, ray reconstruction, and `egui` overlay. Great reference for structuring your own app (`examples/viewer.rs` + `examples/src/scene.rs`). |
-| `scene-viewer` | Cooking and placing arbitrary glTF and USD layouts (`add_partition`), USD lights/cameras, subdivision cages, and an interactive `egui` panel. `examples/usd/glass_bar.usda` is a bar full of glasses and bottles to try it on. |
 | `cornell-box` | Classic Cornell box path tracing benchmark. |
 | `sponza` | Downloading, cooking, and flying through Sponza. |
 

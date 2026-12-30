@@ -102,8 +102,8 @@ struct Watched {
     inputs: Vec<PathBuf>,
     /// The write time of each input when it was last compiled or first watched.
     stamps: Vec<Option<SystemTime>>,
-    /// The code the module's pipelines run until a reload replaces it.
-    built: &'static Code,
+    /// The key of the code the module's pipelines run until a reload replaces it.
+    built: [u8; 32],
     /// The code of the last reload.
     reloaded: Option<Arc<Code>>,
 }
@@ -161,14 +161,14 @@ impl Watcher {
         }
     }
 
-    /// Watches every input of `module` as its build manifest lists them, from its code of the
-    /// watcher's variant, which this compiles if no kernel store has it. Idempotent.
+    /// Watches every input of `module` as its build manifest lists them. Compiles nothing.
+    /// Idempotent.
     pub fn watch(&mut self, module: &'static ShaderModule) -> Result<(), KernelError> {
         if self.modules.iter().any(|w| ptr::eq(w.module, module)) {
             return Ok(());
         }
         let (manifest, index) = Manifest::of(module, self.variant)?;
-        let built = module.code(self.variant)?;
+        let built = module.variant_key(self.variant)?;
         let entry = &manifest.modules[index];
         let lookups = match self
             .lookups
@@ -273,11 +273,17 @@ impl Watcher {
         self.lookups[w.lookups].add(fresh.resolved);
         w.inputs = files(&manifest, module, &fresh.inputs);
         w.stamps = w.inputs.iter().map(|p| now(p)).collect();
-        if runs_alike(w.reloaded.as_deref().unwrap_or(w.built), &fresh.code) {
-            return Ok(None);
-        }
         if let Some(store) = store {
             crate::kernel::put(&store, &fresh.key, &fresh.code).map_err(|e| e.to_string())?;
+        }
+        // Pipelines take the build's code from the same place. If none has yet, that is now the
+        // code of the sources as they are.
+        let runs = match &w.reloaded {
+            Some(code) => Some(&**code),
+            None => w.module.code_of(variant, &w.built).ok(),
+        };
+        if runs.is_some_and(|runs| runs_alike(runs, &fresh.code)) {
+            return Ok(None);
         }
         let code = Arc::new(fresh.code);
         w.reloaded = Some(Arc::clone(&code));

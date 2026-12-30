@@ -490,7 +490,7 @@ mod lens_distortion {
             sky.as_mut_slice().unwrap()[0] = bytemuck::Zeroable::zeroed();
             let pan = Self {
                 gpu: gpu.clone(),
-                kernels: OutputKernels::new(gpu).unwrap(),
+                kernels: OutputKernels::new(&tests::gpu::at_first_use(gpu)).unwrap(),
                 output: OutputView::new(gpu, 2).unwrap(),
                 scene: gpu.create_compute_pipeline(&stage, "pan").unwrap(),
                 display: DisplayRequest::default().resolve(&[OutputFormat::Sdr], None, false),

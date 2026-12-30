@@ -1,6 +1,10 @@
 //! A GPUI scene composited through orr's UI hook over a display calibration pattern.
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     use std::time::Instant;
 
     use gpui::{

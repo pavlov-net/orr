@@ -22,6 +22,7 @@ use orr_scene::RendererDesc;
 use orr_scene::testing::renderer_desc;
 use tests::atmosphere::linked::KERNELS;
 use tests::atmosphere::{dir, earth, foggy};
+use tests::gpu::at_first_use;
 use tests::lighting::bed::{
     BLACK_SPHERE, Bed, Item, MIRROR, Paths, Spec, WHITE_SPHERE, pixel_of, pixel_ray, render_paths,
 };
@@ -65,7 +66,7 @@ fn bed(atmosphere: &Atmosphere, copies: Vec<Item>, multiple: bool) -> Bed {
         kernels: &KERNELS,
         ..renderer_desc()
     };
-    let mut sky = AtmosphereState::new(device(), atmosphere, 0).unwrap();
+    let mut sky = AtmosphereState::new(&at_first_use(device()), atmosphere, 0).unwrap();
     sky.set_multiple_scattering(multiple);
     let mut bed = Bed::with_linked(spec, &renderer, 200_000.0, |w| {
         w.set_medium(sky.data());

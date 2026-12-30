@@ -907,6 +907,11 @@ impl Device {
         }
     }
 
+    /// Whether this is a handle from [`Self::cached_pipelines_only`].
+    pub(super) fn compiles_nothing(&self) -> bool {
+        (self.creation_flags).contains(vk::PipelineCreateFlags2::FAIL_ON_PIPELINE_COMPILE_REQUIRED)
+    }
+
     /// Blocks until everything submitted so far, on every queue, has completed.
     pub fn wait_submitted(&self, timeout: Duration) -> Result<(), Error> {
         self.shared.wait_submitted(timeout)

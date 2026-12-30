@@ -9,6 +9,7 @@ members = [
     "tests/shader_math",
     "tests/memory_layer",
     "tests/test_util",
+    "cli",
     "examples",
     "xtask",
 ]
@@ -19,6 +20,7 @@ default-members = [
     "tests/shader_math",
     "tests/memory_layer",
     "tests/test_util",
+    "cli",
     "examples",
 ]
 resolver = "3"

@@ -2,7 +2,8 @@
 //! statistics.
 
 use orr_gpu::{
-    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
+    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, PipelineJobs,
+    Stages,
 };
 use orr_scene::SceneFeatures;
 
@@ -12,7 +13,7 @@ use crate::shaders::world_cache::{
     CACHE_ANEW_FRAMES, CACHE_ANEW_SAMPLES, CACHE_SETTLED_SAMPLES, CELLS_PER_WALK_COUNT, COUNTERS,
     resolve,
 };
-use crate::{Error, KernelSet, pipeline};
+use crate::{Error, KernelSet, job};
 
 /// Threads per resolve workgroup and workgroups per dispatch row (`world_cache/resolve`).
 const RESOLVE_GROUP: u64 = 256;
@@ -157,12 +158,12 @@ pub(crate) struct ResolvePipelines {
 }
 
 impl ResolvePipelines {
-    pub(crate) fn new(device: &Device, kernels: &KernelSet) -> Result<Self, Error> {
+    pub(crate) fn new(jobs: &PipelineJobs, kernels: &KernelSet) -> Result<Self, Error> {
         Ok(Self {
-            begin: pipeline(device, kernels, &resolve::MODULE, "begin")?,
-            resolve: pipeline(device, kernels, &resolve::MODULE, "resolve")?,
-            sweep: pipeline(device, kernels, &resolve::MODULE, "sweep")?,
-            finish: pipeline(device, kernels, &resolve::MODULE, "finish")?,
+            begin: job(jobs, kernels, &resolve::MODULE, "begin")?,
+            resolve: job(jobs, kernels, &resolve::MODULE, "resolve")?,
+            sweep: job(jobs, kernels, &resolve::MODULE, "sweep")?,
+            finish: job(jobs, kernels, &resolve::MODULE, "finish")?,
         })
     }
 }

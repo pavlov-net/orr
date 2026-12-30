@@ -10,6 +10,7 @@ use super::command::CommandList;
 use super::device::Device;
 use super::not_implemented;
 use super::pipeline::ShaderStage;
+use crate::later::Later;
 use crate::{
     DiagnosticsReport, Error, Generated, GpuAddress, MatrixConversion, MatrixFormat,
     MeshPipelineDesc,
@@ -85,24 +86,19 @@ impl Device {
 
 /// Pipelines that GPU-written sequences pick by index; not on Metal yet.
 pub struct ExecutionSet {
-    never: !,
+    pub(crate) made: Later<!>,
 }
 
 impl ExecutionSet {
-    /// Pipelines in the set.
-    pub fn len(&self) -> u32 {
-        match self.never {}
-    }
-
-    /// Whether the set holds no pipeline.
-    pub fn is_empty(&self) -> bool {
-        match self.never {}
+    /// Whether the set is ready to run.
+    pub fn is_made(&self) -> bool {
+        self.made.is_made()
     }
 
     /// Preprocess memory for up to `max` sequences of this set.
-    pub fn preprocess_layout(&self, max: u32) -> Layout {
+    pub fn preprocess_layout(&self, max: u32) -> Result<Layout, Error> {
         let _ = max;
-        match self.never {}
+        match *self.made.get()? {}
     }
 }
 
@@ -134,13 +130,17 @@ impl CommandList<'_> {
     /// Turns `g`'s sequences into commands ahead of [`Self::execute_generated`]; no execution
     /// set exists on Metal.
     pub fn preprocess_generated(&mut self, g: &Generated<'_>) {
-        match g.set.never {}
+        if let Some(set) = self.usable(g.set.made.get()) {
+            match *set {}
+        }
     }
 
     /// Runs `g`'s sequences; no execution set exists on Metal.
     pub fn execute_generated(&mut self, g: &Generated<'_>, preprocessed: bool) {
         let _ = preprocessed;
-        match g.set.never {}
+        if let Some(set) = self.usable(g.set.made.get()) {
+            match *set {}
+        }
     }
 }
 

@@ -21,8 +21,8 @@ use orr::output::Srgb8Image;
 use orr::pack::material::{Material, slot};
 use orr::pack::{AssetId, Target};
 use orr::scene::{
-    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, PackSource,
-    Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc, ViewDesc,
+    FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, PackSource, Projection,
+    RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc, ViewDesc,
 };
 use orr::{FrameDesc, Renderer};
 use orr_cook::{
@@ -32,7 +32,9 @@ use orr_cook::{
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::sun_shade::SunShade;
 use orr_examples::window::Window;
-use orr_examples::{Options, Workers, assert_clean, device, fixed_time, gray_png};
+use orr_examples::{
+    Options, Workers, assert_clean, device, fixed_time, gray_png, mount_at, spawn_cook,
+};
 
 const MODEL: &str = "knot and card";
 const GROUND: &str = "ground";
@@ -46,8 +48,14 @@ const SUN: Vec3 = Vec3::new(-0.453_413_4, 0.654_930_5, 0.604_551_3);
 const TARGET: Vec3 = Vec3::new(0.4, 1.0, 0.0);
 /// Radians per second.
 const ORBIT_RATE: f64 = 0.25;
+/// The frame id the first rendered frame follows, so headless runs repeat exactly.
+const FIRST_FRAME: u64 = 60;
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
         options.save("cluster-rt", |path| c.save_png(path));
@@ -57,6 +65,7 @@ fn main() {
 
 /// Runs the example; headless runs return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
+    let pack = spawn_cook(cook);
     let gpu = device();
     let clusters = options.has("--clusters");
     let mut window = (!options.headless).then(|| Window::new("orr cluster-rt", 1920, 1080));
@@ -67,25 +76,11 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::new(renderer.loading(), 2);
 
-    let mount = renderer.mount(PackSource::Memory(cook()));
-    let mut frame = 0;
-    let start = Instant::now();
-    while matches!(renderer.mount_state(mount), LoadState::Pending) {
-        frame += 1;
-        let f = renderer
-            .begin_frame(FrameDesc {
-                time: fixed_time(frame),
-                scenes: &[],
-                display: None,
-            })
-            .expect("begin frame");
-        f.end().expect("end frame");
-        assert!(start.elapsed() < Duration::from_secs(60), "mount pending");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    if let LoadState::Failed(e) = renderer.mount_state(mount) {
-        panic!("mount failed: {e}");
-    }
+    let (mount, mut frame) = mount_at(
+        &mut renderer,
+        PackSource::Memory(pack.join().expect("cook")),
+        FIRST_FRAME,
+    );
 
     let scene = renderer
         .create_scene(

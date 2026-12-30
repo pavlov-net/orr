@@ -196,8 +196,10 @@ static const float NEE_METAL_ROUGHNESS = 0.3;
 // gather caustic photons, its spectral words (`PathSpectral`) where they may split by wavelength,
 // and a word a slot for what a debug view of the path's first vertex shows where its pipeline may
 // show one; null elsewhere. A view's real-time paths that may split by wavelength also list their
-// companions (`CompanionList`), and one whose bounces run in launches of their own keeps its rays'
-// hits and lists the paths that go on past them (`path_bounce`, `bounce_slots`).
+// companions (`CompanionList`). One whose bounces run in launches of their own keeps its rays' hits
+// in `bounces` and lists the paths that go on past them (`path_bounce`, `bounce_slots`), and one whose
+// launches leave paths for another (`leaves_paths`) keeps what a raygen holds of a path there and
+// lists the paths left (`path_packed`).
 public struct LaunchHeader
 {
     uint4* hot;
@@ -209,7 +211,7 @@ public struct LaunchHeader
     uint4* debug;
     CompanionList* companions;
     uint4* bounces;
-    RayList* bounce_list;  // PATH_BOUNCE_LAUNCHES lists (`bounce_slots`), then their slots
+    RayList* bounce_list;  // PATH_BOUNCE_LAUNCHES lists of the paths that go on (`bounce_slots`), then their slots
     uint2* block_light;    // a view's full paths': a `BlockLight` a block, row by row, where they walk
     ReplayList* replays;   // a view's and its full paths', under LIGHT_WALKS_APART: those that run again
 }
@@ -230,6 +232,10 @@ public struct ReplayList
 
 // Words a slot keeps of its path's bounce: the hit and the payload it is invoked with.
 [Host] public static const uint PATH_BOUNCE_WORDS = 3;
+
+// Words a slot keeps of a path that its group of threads leaves for another launch
+// (`PathTrail.store`).
+[Host] public static const uint PATH_PACKED_WORDS = 1;
 
 // Launches over a view's companions at most, of a launch's slots each.
 [Host] static const uint COMPANION_LAUNCHES = 32;
@@ -340,8 +346,9 @@ public struct PathRoot
     uint width;
     uint width_multiplier;
     uint light_flags;            // LIGHT_*
-    // Which of a view's launches this is: COMPANIONS_* where its paths may split by wavelength, and
-    // the bounce, from 0, of one over a bounce, which no such paths run.
+    // Which of a view's launches this is: COMPANIONS_* where its paths may split by wavelength,
+    // PATHS_* where one may leave paths for another, and the bounce, from 0, of one over a bounce,
+    // which no paths of either kind run.
     uint launched;
 }
 

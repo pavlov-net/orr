@@ -10,7 +10,7 @@ cfg_select! {
         mod reconstruction;
 
         fn main() {
-            reconstruction::main();
+            orr_examples::run(reconstruction::main);
         }
     }
     _ => {

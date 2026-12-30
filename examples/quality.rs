@@ -155,7 +155,7 @@ impl Bench {
             let town = Town::load(&mut renderer, &SceneLightingSettings::default(), bulbs);
             (TOWN, town.scene, town.frame, None)
         } else {
-            let showcase = Showcase::load(&mut renderer, gpu);
+            let showcase = Showcase::load(&mut renderer);
             let sky = Some(showcase.sky);
             (SHOWCASE, showcase.scene, showcase.frame, sky)
         };
@@ -526,6 +526,10 @@ fn lighting(name: &str) -> ViewLighting {
 }
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args();
     let extent = options.extent([1280, 720]);
     let frames = options.frames.map_or(64, |n| n as u32);

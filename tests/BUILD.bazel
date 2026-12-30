@@ -96,6 +96,7 @@ area(
 
 area(
     name = "output",
+    areas = ["gpu"],
     build_sets_flags = True,
     compile_data = [
         "//crates/orr_output:glare",
@@ -300,6 +301,10 @@ LIGHTING_MODULES = {
     "path": [
         "--skip=lighting::path::a_sphere_light_behind_glass",
         "--skip=lighting::path::real_time_paths",
+        # In lighting_path_own_pipelines.
+        "--skip=lighting::path::solid_glass_on_a_producer_entry",
+        "--skip=lighting::path::specialized_pipelines",
+        "--skip=lighting::path::the_background_layer",
     ],
     "subsurface": [
         # Its bumpy sphere lets out a third too much light there in real time, though not on GPUs.
@@ -492,6 +497,18 @@ software_gpu_test(
             "lighting_path_real_time",
             ":gpu_test",
             ["lighting::path::real_time_paths_converge_through_an_interior_around_the_eye"],
+        ),
+        (
+            # Each compiles path pipelines that no other test uses, which add up to more than a runner's
+            # memory after the module's others.
+            "lighting_path_own_pipelines",
+            ":gpu_test",
+            [
+                "lighting::path::solid_glass_on_a_producer_entry",
+                "lighting::path::specialized_pipelines",
+                "lighting::path::the_background_layer",
+                "--test-threads=1",
+            ],
         ),
         (
             # After the others its pipelines no longer fit in a runner's memory.

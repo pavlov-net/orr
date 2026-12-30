@@ -15,6 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use bytemuck::{Zeroable, zeroed_vec};
 use orr_shaders::abi::SpecEntry;
 
 const HEADER_WORDS: usize = 5;
@@ -133,12 +134,13 @@ const DECORATION_SPEC_ID: u32 = 1;
 const MEMORY_ACCESS_ALIGNED: u32 = 0x2;
 
 /// What a pass over the function knows of an id.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Zeroable)]
+#[repr(u32)]
 enum Value {
+    Varying = 0,
     /// Nothing reached it yet.
     Unreached,
     Constant(u32),
-    Varying,
 }
 
 impl Value {
@@ -182,10 +184,12 @@ fn string(words: &[u32]) -> &[u8] {
 }
 
 /// Where a load of a local reads its value from.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Zeroable)]
+#[repr(u32)]
 enum Definition {
     /// Not a load the pass follows.
-    Unknown,
+    #[expect(dead_code, reason = "what a zeroed table holds")]
+    Unknown = 0,
     /// No store reaches it: it reads an undefined value.
     None,
     /// The value a store wrote.
@@ -226,7 +230,7 @@ struct Folder<'a> {
     reaching: Vec<Definition>,
     joins: Vec<Join>,
     /// Scratch for [`reaching_definitions`]: a local's place among its function's, by id.
-    dense: Vec<u32>,
+    dense: Vec<Link>,
     ids: Ids,
     /// The id of the GLSL.std.450 instructions' import, `u32::MAX` where the module has none.
     glsl: u32,
@@ -350,6 +354,25 @@ impl Folder<'_> {
 
 const NONE: u32 = u32::MAX;
 
+/// A place or an id, or [`NONE`], in a table by id. None is all zeros, as is every table's first
+/// value: a module of a few million words has as many ids as a function names thousands, and a table
+/// the allocator hands over zeroed takes memory only where the pass writes it.
+#[derive(Clone, Copy, Zeroable)]
+#[repr(transparent)]
+struct Link(u32);
+
+impl Link {
+    const NONE: Self = Self(0);
+
+    fn new(to: u32) -> Self {
+        Self(!to)
+    }
+
+    fn get(self) -> Option<u32> {
+        (self.0 != 0).then_some(!self.0)
+    }
+}
+
 /// What a pass over one function notes of each id of the module, indexed by id: every entry is
 /// clear between passes, and [`Ids::clear`] clears those `touched` names.
 struct Ids {
@@ -360,18 +383,18 @@ struct Ids {
     /// The stores through the id ([`drop_dead`]).
     stores: Vec<u32>,
     /// The instruction that defines the id, by its place in the function ([`drop_dead`]).
-    defined_at: Vec<u32>,
+    defined_at: Vec<Link>,
     /// The last store through the id, by place, which chains the others ([`drop_dead`]).
-    last_store: Vec<u32>,
+    last_store: Vec<Link>,
     /// The candidate a variable is ([`forward_single_stores`]).
-    candidate: Vec<u32>,
+    candidate: Vec<Link>,
     /// The value a forwarded load gives ([`forward_single_stores`]).
-    forward: Vec<u32>,
+    forward: Vec<Link>,
     /// A label's block ([`fold_function`] and its [`reaching_definitions`],
     /// [`forward_single_stores`]).
-    block: Vec<u32>,
+    block: Vec<Link>,
     /// The last item that reads the id, which chains the others ([`fold_function`]).
-    last_reader: Vec<u32>,
+    last_reader: Vec<Link>,
     touched: Vec<u32>,
 }
 
@@ -381,12 +404,12 @@ impl Ids {
             pointer: vec![false; bound],
             uses: vec![0; bound],
             stores: vec![0; bound],
-            defined_at: vec![NONE; bound],
-            last_store: vec![NONE; bound],
-            candidate: vec![NONE; bound],
-            forward: vec![NONE; bound],
-            block: vec![NONE; bound],
-            last_reader: vec![NONE; bound],
+            defined_at: zeroed_vec(bound),
+            last_store: zeroed_vec(bound),
+            candidate: zeroed_vec(bound),
+            forward: zeroed_vec(bound),
+            block: zeroed_vec(bound),
+            last_reader: zeroed_vec(bound),
             touched: Vec::new(),
         }
     }
@@ -402,10 +425,7 @@ impl Ids {
 
     /// The block labeled `label`, of those the pass at hand noted.
     fn block_of(&self, label: u32) -> Option<u32> {
-        self.block
-            .get(label as usize)
-            .copied()
-            .filter(|&k| k != NONE)
+        self.block.get(label as usize)?.get()
     }
 
     fn clear(&mut self) {
@@ -414,12 +434,12 @@ impl Ids {
             self.pointer[id] = false;
             self.uses[id] = 0;
             self.stores[id] = 0;
-            self.defined_at[id] = NONE;
-            self.last_store[id] = NONE;
-            self.candidate[id] = NONE;
-            self.forward[id] = NONE;
-            self.block[id] = NONE;
-            self.last_reader[id] = NONE;
+            self.defined_at[id] = Link::NONE;
+            self.last_store[id] = Link::NONE;
+            self.candidate[id] = Link::NONE;
+            self.forward[id] = Link::NONE;
+            self.block[id] = Link::NONE;
+            self.last_reader[id] = Link::NONE;
         }
     }
 }
@@ -586,7 +606,7 @@ pub(crate) fn specialize(
     let mut spec_ids: HashMap<u32, u32> = HashMap::new();
     let mut scalar = vec![false; bound];
     let mut scalar_pointer = vec![false; bound];
-    let mut value = vec![Value::Varying; bound];
+    let mut value: Vec<Value> = zeroed_vec(bound);
     let mut frozen: HashMap<u32, u32> = HashMap::new();
     let mut kept_entry = None;
     // The variables the kept entry point lists, and the declarations of the module's.
@@ -678,9 +698,9 @@ pub(crate) fn specialize(
         scalar_pointer,
         local: vec![false; bound],
         value,
-        reaching: vec![Definition::Unknown; bound],
+        reaching: zeroed_vec(bound),
         joins: Vec::new(),
-        dense: vec![u32::MAX; bound],
+        dense: zeroed_vec(bound),
         ids: Ids::new(bound),
         glsl,
         decorated,
@@ -921,7 +941,7 @@ fn fold_function(
         if !folder.ids.touch(b.id) {
             return None;
         }
-        folder.ids.block[b.id as usize] = k as u32;
+        folder.ids.block[b.id as usize] = Link::new(k as u32);
     }
     let index = |ids: &Ids, label: u32| ids.block_of(label).map(|k| k as usize);
     let inst_at = |start: usize| {
@@ -964,17 +984,17 @@ fn fold_function(
         edge_end.push(phis);
     }
     // What reads each id and each join, as chains of items through `next_reader`.
-    let mut next_reader: Vec<(u32, u32)> = Vec::new();
-    let mut join_reader = vec![NONE; folder.joins.len()];
-    let read = |ids: &mut Ids, id: u32, item: u32, next: &mut Vec<(u32, u32)>| {
+    let mut next_reader: Vec<(u32, Link)> = Vec::new();
+    let mut join_reader = vec![Link::NONE; folder.joins.len()];
+    let read = |ids: &mut Ids, id: u32, item: u32, next: &mut Vec<(u32, Link)>| {
         if ids.touch(id) {
             next.push((item, ids.last_reader[id as usize]));
-            ids.last_reader[id as usize] = next.len() as u32 - 1;
+            ids.last_reader[id as usize] = Link::new(next.len() as u32 - 1);
         }
     };
-    let mut read_join = |join: u32, item: u32, next: &mut Vec<(u32, u32)>| {
+    let mut read_join = |join: u32, item: u32, next: &mut Vec<(u32, Link)>| {
         next.push((item, join_reader[join as usize]));
-        join_reader[join as usize] = next.len() as u32 - 1;
+        join_reader[join as usize] = Link::new(next.len() as u32 - 1);
     };
     for (i, &(item, k)) in items.iter().enumerate() {
         let i = i as u32;
@@ -1031,9 +1051,9 @@ fn fold_function(
         }
     };
     // Queues the chain of readers from `reader` on.
-    let readers = |work: &mut Vec<u32>, queued: &mut [bool], mut reader: u32| {
-        while reader != NONE {
-            let (item, next) = next_reader[reader as usize];
+    let readers = |work: &mut Vec<u32>, queued: &mut [bool], mut reader: Link| {
+        while let Some(at) = reader.get() {
+            let (item, next) = next_reader[at as usize];
             if !queued[item as usize] {
                 queued[item as usize] = true;
                 work.push(item);
@@ -1422,14 +1442,14 @@ fn pure(inst: &[u32], glsl: u32, pointer: &[bool]) -> bool {
 fn drop_dead(out: &mut Vec<u32>, from: usize, glsl: u32, ids: &mut Ids) -> Option<()> {
     let mut starts: Vec<usize> = Vec::new();
     // Each store's place, by place, chains the earlier stores through its pointer.
-    let mut earlier_store: Vec<u32> = Vec::new();
+    let mut earlier_store: Vec<Link> = Vec::new();
     // Ids whose definition may have nothing left that reads it.
     let mut work: Vec<u32> = Vec::new();
     for item in instructions(out, from) {
         let (start, inst) = item?;
         let k = starts.len() as u32;
         starts.push(start);
-        earlier_store.push(NONE);
+        earlier_store.push(Link::NONE);
         let based = match op(inst) {
             OP_VARIABLE => inst.get(3) == Some(&STORAGE_FUNCTION),
             OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN | OP_PTR_ACCESS_CHAIN => ids
@@ -1466,14 +1486,14 @@ fn drop_dead(out: &mut Vec<u32>, from: usize, glsl: u32, ids: &mut Ids) -> Optio
                     let p = pointer as usize;
                     ids.stores[p] += 1;
                     earlier_store[k as usize] = ids.last_store[p];
-                    ids.last_store[p] = k;
+                    ids.last_store[p] = Link::new(k);
                 }
                 false
             }
             _ => pure && inst.len() >= 3,
         };
         if defines && ids.touch(inst[2]) {
-            ids.defined_at[inst[2] as usize] = k;
+            ids.defined_at[inst[2] as usize] = Link::new(k);
             work.push(inst[2]);
         }
     }
@@ -1506,11 +1526,12 @@ fn drop_dead(out: &mut Vec<u32>, from: usize, glsl: u32, ids: &mut Ids) -> Optio
         };
     while let Some(id) = work.pop() {
         let i = id as usize;
-        let k = ids.defined_at[i];
-        if k == NONE || removed[k as usize] {
+        let Some(k) = ids.defined_at[i].get().map(|k| k as usize) else {
+            continue;
+        };
+        if removed[k] {
             continue;
         }
-        let k = k as usize;
         if op(&out[inst_at(out, k)]) == OP_VARIABLE {
             // Read nowhere but as the pointer of its stores: it goes with them.
             if ids.uses[i] != ids.stores[i] {
@@ -1518,9 +1539,9 @@ fn drop_dead(out: &mut Vec<u32>, from: usize, glsl: u32, ids: &mut Ids) -> Optio
             }
             remove(out, k, ids, &mut work, &mut removed);
             let mut store = ids.last_store[i];
-            while store != NONE {
-                remove(out, store as usize, ids, &mut work, &mut removed);
-                store = earlier_store[store as usize];
+            while let Some(at) = store.get() {
+                remove(out, at as usize, ids, &mut work, &mut removed);
+                store = earlier_store[at as usize];
             }
         } else if ids.uses[i] == 0 {
             remove(out, k, ids, &mut work, &mut removed);
@@ -1773,7 +1794,7 @@ fn forward_loads(
             && !decorated.get(inst[2] as usize).copied()?
             && ids.touch(inst[2])
         {
-            ids.candidate[inst[2] as usize] = candidates.len() as u32;
+            ids.candidate[inst[2] as usize] = Link::new(candidates.len() as u32);
             candidates.push(Candidate {
                 store: None,
                 stores: 0,
@@ -1785,12 +1806,7 @@ fn forward_loads(
     if candidates.is_empty() {
         return Some(false);
     }
-    let candidate = |ids: &Ids, id: u32| {
-        ids.candidate
-            .get(id as usize)
-            .copied()
-            .filter(|&c| c != NONE)
-    };
+    let candidate = |ids: &Ids, id: u32| ids.candidate.get(id as usize)?.get();
 
     // Each instruction's start and block, and each block's label and successors.
     let mut starts: Vec<usize> = Vec::new();
@@ -1803,7 +1819,7 @@ fn forward_loads(
             if !ids.touch(label) {
                 return None;
             }
-            ids.block[label as usize] = terminators.len() as u32;
+            ids.block[label as usize] = Link::new(terminators.len() as u32);
             terminators.push(start);
         } else if let Some(last) = terminators.last_mut()
             && !matches!(op(inst), OP_LINE | OP_NO_LINE | OP_FUNCTION_END)
@@ -1879,7 +1895,7 @@ fn forward_loads(
             for &load in &c.loads {
                 let result = inst_at(starts[load])[2];
                 if ids.touch(result) {
-                    ids.forward[result as usize] = stored;
+                    ids.forward[result as usize] = Link::new(stored);
                     forwarded.push(result);
                 }
             }
@@ -1888,7 +1904,11 @@ fn forward_loads(
     if forwarded.is_empty() {
         return Some(false);
     }
-    let forwards = |ids: &Ids, id: u32| ids.forward.get(id as usize).is_some_and(|&v| v != NONE);
+    let forwards = |ids: &Ids, id: u32| {
+        ids.forward
+            .get(id as usize)
+            .is_some_and(|v| v.get().is_some())
+    };
 
     // A forwarded value read where the pass does not know the operands keeps its variable.
     let mut kept: HashSet<u32> = HashSet::new();
@@ -1908,18 +1928,18 @@ fn forward_loads(
                 .any(|&load| kept.contains(&inst_at(starts[load])[2]))
             {
                 for &load in &c.loads {
-                    ids.forward[inst_at(starts[load])[2] as usize] = NONE;
+                    ids.forward[inst_at(starts[load])[2] as usize] = Link::NONE;
                 }
             }
         }
-        forwarded.retain(|&id| ids.forward[id as usize] != NONE);
+        forwarded.retain(|&id| ids.forward[id as usize].get().is_some());
         if forwarded.is_empty() {
             return Some(false);
         }
     }
     // A stored value that is itself a forwarded load's names that load's value.
     let resolve = |mut id: u32| {
-        while let Some(&v) = ids.forward.get(id as usize).filter(|&&v| v != NONE) {
+        while let Some(v) = ids.forward.get(id as usize).and_then(|v| v.get()) {
             id = v;
         }
         id
@@ -2025,13 +2045,17 @@ fn reaching_definitions(folder: &mut Folder<'_>, blocks: &[Block]) -> Option<Vec
                 continue;
             }
             let v = &mut folder.dense[variable as usize];
-            if *v == NONE {
-                *v = written.len() as u32;
-                written.push(Vec::new());
-            }
-            match written[*v as usize].last_mut() {
+            let v = v.get().map_or_else(
+                || {
+                    *v = Link::new(written.len() as u32);
+                    written.push(Vec::new());
+                    written.len() - 1
+                },
+                |v| v as usize,
+            );
+            match written[v].last_mut() {
                 Some(last) if last.0 == k as u32 => last.1 = stored,
-                _ => written[*v as usize].push((k as u32, stored)),
+                _ => written[v].push((k as u32, stored)),
             }
         }
     }
@@ -2105,7 +2129,11 @@ fn reaching_definitions(folder: &mut Folder<'_>, blocks: &[Block]) -> Option<Vec
                 .get(variable as usize)
                 .copied()
                 .unwrap_or(false);
-            let v = folder.dense.get(variable as usize).copied().unwrap_or(NONE);
+            let v = folder
+                .dense
+                .get(variable as usize)
+                .and_then(|v| v.get())
+                .unwrap_or(NONE);
             if !local {
                 continue;
             }
