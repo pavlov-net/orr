@@ -1,10 +1,11 @@
 //! Compiles the examples' kernels against orr's shader roots, with orr's Slang structs mapped to
-//! the Rust types orr publishes, and orr's kernels seven times: with the planet's sky and medium
+//! the Rust types orr publishes, and orr's kernels eight times: with the planet's sky and medium
 //! linked, with the clouds' in their place, and beside the planet's orr_terrain's grass on the
 //! examples' meadow (`grass/`), its ground and ocean about the ocean example's islet (`ocean/`),
 //! and its grass and ground over the lands of the terrain example (`terrain/`) and of the
 //! nvidia-forest one (`nvidia-forest/land/`), and beside the clouds the ocean, the ground and
-//! grass over the earth example's land, and signs' reflective sheeting (`earth/`).
+//! grass over the earth example's land, and signs' reflective sheeting (`earth/`),
+//! once as they are and once of clay.
 
 use orr_shaders::build::{Build, Error, LinkPoint};
 
@@ -55,6 +56,19 @@ fn build() -> Result<(), Error> {
         )
         .out_dir("linked_ocean")
         .compile()?;
+    with_earth().out_dir("linked_planet").compile()?;
+    with_earth()
+        .wrap_surfaces("orr_scene.clay", "ClaySurface")
+        .out_dir("linked_clay")
+        .compile()?;
+    with_ground("nvidia-forest/land", "PackSite", "PackLand")
+        .out_dir("linked_forest")
+        .compile()?;
+    Ok(())
+}
+
+/// orr's kernels with all that the earth example links.
+fn with_earth() -> Build {
     let earth = with_clouds()
         .dep("orr_terrain")
         .include("earth")
@@ -82,12 +96,6 @@ fn build() -> Result<(), Error> {
             "OceanDisplacement",
         )
         .link(LinkPoint::Surface, "sheeting", "sheeting", "Sheeting")
-        .out_dir("linked_planet")
-        .compile()?;
-    with_ground("nvidia-forest/land", "PackSite", "PackLand")
-        .out_dir("linked_forest")
-        .compile()?;
-    Ok(())
 }
 
 /// orr's kernels with `AtmosphereSky` and `AtmosphereMedium` linked.

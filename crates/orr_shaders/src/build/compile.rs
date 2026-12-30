@@ -154,6 +154,15 @@ impl Build {
         self
     }
 
+    /// Shades every hit of the kernels that use [`LinkPoint::Surface`] through `ty<S>`, a public
+    /// `ISurfaces` generic over the `ISurfaces` `S` they have otherwise: the standard surface with
+    /// the linked ones. `module` is found as [`link`](Self::link)'s. `orr_scene.clay`'s
+    /// `ClaySurface` shows the scene's light on clay. At most one wraps a build's surfaces.
+    pub fn wrap_surfaces(mut self, module: &str, ty: &str) -> Self {
+        self.links.push(Link::wrapper(module, ty));
+        self
+    }
+
     /// Uses an existing `#[repr(C)]` Rust type for a Slang struct instead of generating
     /// one; the generated code asserts its size and field offsets.
     pub fn extern_type(mut self, slang_name: &str, rust_path: &str) -> Self {

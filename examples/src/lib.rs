@@ -121,6 +121,11 @@ pub mod linked_planet {
     include!(concat!(env!("OUT_DIR"), "/linked_planet/orr_kernels.rs"));
 }
 
+/// [`linked_planet`]'s with every opaque surface of clay (`orr_scene.clay`), under the same ids.
+pub mod linked_clay {
+    include!(concat!(env!("OUT_DIR"), "/linked_clay/orr_kernels.rs"));
+}
+
 impl SiteData for Meadow {
     const TYPE: &'static str = "MeadowSite";
 }

@@ -32,9 +32,11 @@
 //! pass through the mountains and the sun through to them, `--finest LEVEL` sets the finest
 //! level of terrain, and `--photons N` how many photons a frame starts for caustics.
 //!
-//! `--triangles KIND` shows the triangles that the frame's rays meet: `edges` writes how much of each
-//! pixel their edges cover, as EXRs, and `lit` their surfaces in even white light. The edges laid over the
-//! surfaces are a wireframe.
+//! `--show KIND` shows what the frame's rays meet in place of its light: `edges` how much of each pixel
+//! the edges of the triangles cover, `lit` their surfaces in even white light, `clusters` a color for
+//! each cluster, `normals` the normals in the view's axes and `albedo` the base colors, all but `lit`
+//! written as EXRs. The edges laid over the lit surfaces are a wireframe. `--clay` keeps the light and
+//! makes every opaque surface a matte gray but glass.
 //!
 //! `--timings` prints the time from one frame to the next and the GPU time of each pass, the medians
 //! over the second half of the run.
@@ -76,6 +78,7 @@ use orr_examples::flight::{self, Film, Flight};
 use orr_examples::fly::Camera;
 use orr_examples::grade::GradeFile;
 use orr_examples::ground::{Coast, RegionGround, Seen};
+use orr_examples::linked_clay;
 use orr_examples::linked_planet::{KERNELS, displacement, surface};
 use orr_examples::lod::Lods;
 use orr_examples::movers::Movers;
@@ -102,6 +105,9 @@ const EXTENT: [u32; 2] = [1920, 1080];
 const HEADLESS_FRAMES: u64 = 160;
 /// The frame id the scene is created in, after the pack has mounted.
 const FIRST_FRAME: u64 = 500;
+/// The frame at whose time the shown clock starts: past those that packs take to mount, whose number
+/// varies, so the wind repeats from run to run.
+const CLOCK_FRAME: u64 = 10_000;
 /// The exposure of sunlit ground: a black sky or a dark sea in view would brighten a metered one.
 const EV100: f32 = 14.4;
 /// Frames a still camera renders before it starts averaging, while maps stream in.
@@ -494,7 +500,11 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
 
     let mut window = (!options.headless).then(|| Window::new("orr earth", extent[0], extent[1]));
     let mut desc = RendererDesc {
-        kernels: &KERNELS,
+        kernels: if options.has("--clay") {
+            &linked_clay::KERNELS
+        } else {
+            &KERNELS
+        },
         ..RendererDesc::default()
     };
     let mut cells = stages.iter().filter_map(Stage::cell_log2);
@@ -559,18 +569,21 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         });
 
     let sun = numbers(options, "--sun").map_or(shot.sun, |s| s.map(|v| v as f32));
-    let triangles = options.value("--triangles").map(|kind| match kind {
+    let traced = options.value("--show").map(|kind| match kind {
         "edges" => TracedKind::Wireframe,
         "lit" => TracedKind::Lit,
-        _ => panic!("--triangles takes edges or lit, not {kind}"),
+        "clusters" => TracedKind::Clusters,
+        "normals" => TracedKind::ViewNormal,
+        "albedo" => TracedKind::BaseColor,
+        _ => panic!("--show takes edges, lit, clusters, normals or albedo, not {kind}"),
     });
     let ev100 = match numbers(options, "--ev").map(|[v]| v as f32) {
-        None if triangles.is_some() => Some(ev100_from_exposure(1.0)),
+        None if traced.is_some() => Some(ev100_from_exposure(1.0)),
         given => given,
     };
     // The flight's sun and exposure change along it, unless they are given.
     let sinking = flight.is_some() && options.value("--sun").is_none();
-    let graded = flight.is_some() && triangles.is_none() && !options.has("--no-grade");
+    let graded = flight.is_some() && traced.is_none() && !options.has("--no-grade");
     let look = grade_file
         .as_deref()
         .map(|path| GradeFile::new(path, Default::default()));
@@ -772,7 +785,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let capture = options.headless || options.out.is_some();
     let lens = LensSwitches::new(options).lens();
     let lens = Lens {
-        shutter: if triangles.is_some() {
+        shutter: if traced.is_some() {
             0.0
         } else {
             lens.shutter
@@ -797,7 +810,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         ViewLighting::default()
     };
     let lighting = ViewLighting {
-        debug_view: triangles.map_or(LightingDebugView::None, LightingDebugView::Traced),
+        debug_view: traced.map_or(LightingDebugView::None, LightingDebugView::Traced),
         ..lighting
     };
     let mut camera = Camera::placed("shot", pose.position, pose.rotation, pose.fov_y);
@@ -943,7 +956,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         let mut f = renderer
             .begin_frame(FrameDesc {
                 time: FrameTime {
-                    absolute: fixed_time(frame + 1).absolute + t,
+                    absolute: fixed_time((frame + 1).max(CLOCK_FRAME)).absolute + t,
                     delta,
                 },
                 scenes: &listed,
@@ -1045,11 +1058,11 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             camera_cut: crossed || reread.is_some(),
             not_rendering_scene: false,
             screenshot: (capture && film.map_or(final_frame, |f| f.takes(i))).then_some(
-                match triangles {
-                    Some(TracedKind::Wireframe) => {
-                        ScreenshotRequest::SceneReferred { rec709: true }
+                match traced {
+                    None | Some(TracedKind::Lit) => {
+                        ScreenshotRequest::Display { include_ui: false }
                     }
-                    _ => ScreenshotRequest::Display { include_ui: false },
+                    Some(_) => ScreenshotRequest::SceneReferred { rec709: true },
                 },
             ),
             texture_filter: TextureFilter::Hardware,

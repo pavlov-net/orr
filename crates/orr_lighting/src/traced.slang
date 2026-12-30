@@ -1,9 +1,11 @@
 // The traced-scene debug view: each pixel's camera ray traced against the scene's acceleration
 // structure as the path rays meet it, shown by distance or normal, by how it disagrees with what
-// the raster drew, by whether the drawn first vertex's ray toward the sun leaves the scene, or as
-// the edges of the structure's triangles or their surfaces in even white light.
+// the raster drew, by whether the drawn first vertex's ray toward the sun leaves the scene, as the
+// edges of the structure's triangles or their surfaces in even white light, or by its clusters, its
+// normals to the view or its base color.
 #include "orr_root.h"
 import orr_shaders.abi;
+import orr_color.primaries;
 import orr_shaders.math;
 import orr_shaders.random;
 import orr_shaders.sampling;
@@ -25,6 +27,9 @@ static const uint TRACED_DISAGREEMENT = 2;
 static const uint TRACED_SUN = 3;
 static const uint TRACED_WIREFRAME = 4;
 static const uint TRACED_LIT = 5;
+static const uint TRACED_CLUSTERS = 6;
+static const uint TRACED_VIEW_NORMAL = 7;
+static const uint TRACED_BASE_COLOR = 8;
 
 struct TracedRoot
 {
@@ -56,6 +61,8 @@ static const float WIRE_LEAST = 0.15;
 // The wireframe's camera rays per pixel, and the lit surfaces'.
 static const uint WIRE_RAYS = 16;
 static const uint LIT_RAYS = 4;
+// The camera rays per pixel of what shows a hit's own surface.
+static const uint SURFACE_RAYS = 4;
 static const float3 LIT_BACKGROUND = float3(0.32, 0.35, 0.39);
 // What the lit surfaces reflect, and how often their light does.
 static const float LIT_ALBEDO = 0.75;
@@ -139,6 +146,40 @@ float3 triangles(SceneRoot* s, ViewConstants* v, uint2 pixel, bool lit)
     return sum / float(rays);
 }
 
+// A bright color of its own for each hash `h`, linear Rec. 2020.
+float3 hash_color(uint h)
+{
+    float hue = pcg_float(h);
+    float3 c = 0.5 + 0.5 * cos(2.0 * PI * (hue + float3(0.0, 1.0 / 3.0, 2.0 / 3.0)));
+    return mul(REC709_TO_REC2020, c * lerp(0.35, 1.0, pcg_float(pcg(h))));
+}
+
+// What the surfaces met through `pixel` show with `mode`, over the lit surfaces' sky.
+float3 surfaces(SceneRoot* s, ViewConstants* v, uint2 pixel, uint mode)
+{
+    Sampler u = Sampler(pixel, v.sample_index, v.seed);
+    uint mask = mode == TRACED_BASE_COLOR ? MASK_OPAQUE : MASK_OPAQUE | MASK_DIELECTRIC;
+    float3 sum = float3(0.0);
+    for (uint k = 0; k < SURFACE_RAYS; k++)
+    {
+        float3 near = view_position(v, (float2(pixel) + u.next2()) / float2(v.extent), 1.0);
+        float3 dir = normalize(render_direction(v, near));
+        TracedSurface h = traced_surface<Surface>(s, v, render_from_view(v, near), dir, mask);
+        if (!h.hit)
+            sum += LIT_BACKGROUND;
+        else if (mode == TRACED_CLUSTERS)
+            sum += hash_color(h.cluster);
+        else if (mode == TRACED_VIEW_NORMAL)
+        {
+            float3 n = float3(dot(h.surface.normal, render_direction(v, float3(1, 0, 0))), dot(h.surface.normal, render_direction(v, float3(0, 1, 0))), dot(h.surface.normal, render_direction(v, float3(0, 0, 1))));
+            sum += mul(REC709_TO_REC2020, 0.5 * n + 0.5);
+        }
+        else
+            sum += h.surface.bsdf.base_color;
+    }
+    return sum / float(SURFACE_RAYS);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void traced(uint3 id: SV_DispatchThreadID)
@@ -151,6 +192,11 @@ void traced(uint3 id: SV_DispatchThreadID)
     if (root.mode == TRACED_WIREFRAME || root.mode == TRACED_LIT)
     {
         root.radiance.store(pixel, float4(triangles(s, v, pixel, root.mode == TRACED_LIT), 1.0));
+        return;
+    }
+    if (root.mode >= TRACED_CLUSTERS)
+    {
+        root.radiance.store(pixel, float4(surfaces(s, v, pixel, root.mode), 1.0));
         return;
     }
     PathStart start = pinhole_start(v, root.gbuffer, pixel, true);

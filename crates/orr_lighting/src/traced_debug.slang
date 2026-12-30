@@ -4,10 +4,13 @@
 module traced_debug;
 
 import orr_shaders.abi;
+import orr_shaders.random;
 import orr_shaders.trace;
 import orr_pack.mesh;
+import orr_scene.gbuffer;
 import orr_scene.hit;
 import orr_scene.lights;
+import orr_scene.producer;
 import orr_scene.surface;
 import orr_scene.tables;
 import orr_scene.visibility;
@@ -107,6 +110,62 @@ public TracedCorners traced_corners<S : ISurfaces>(SceneRoot* s, ViewConstants* 
         for (uint i = 0; i < 3; i++)
             o.corners[i] = place(tri.placement, tri.placed ? tri.corners.position[i] : positions[i]);
     }
+    return o;
+}
+
+// A hash that names cluster `cluster` of the producer entry at PTLAS index `index` by the place of its
+// first vertex in the world: entries emit their clusters anew every frame, in any order.
+uint emitted_name(SceneRoot* s, uint index, uint cluster)
+{
+    uint entry;
+    if (!hit_producer(s, index, entry) || s.batches[entry].clusters == nullptr)
+        return hash_combine(index, cluster);
+    Placement placement;
+    producer_placement(s, s.producers[entry], FRAME_NOW, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), placement);
+    ProducerBatch b = s.batches[entry];
+    ProducerClusterGpu k = b.clusters[cluster];
+    uint last = max(uint(k.vertex_count), 1) - 1;
+    float3 p0 = place(placement, b.positions[k.first_vertex]);
+    float3 p1 = place(placement, b.positions[k.first_vertex + last / 2]);
+    float3 p2 = place(placement, b.positions[k.first_vertex + last]);
+    // Steps of up to a quarter of its size. Vertices often lie on a grid of powers of two, so the
+    // steps' edges lie off it.
+    float size = max(max(distance(p0, p1), distance(p1, p2)), max(distance(p2, p0), 1e-3));
+    int level = int(ceil(log2(size))) - 3;
+    int3 cell;
+    float3 offset;
+    world_cell(s.origin_cell.xyz, float3(0.0), p0, uint(s.origin_cell.w), cell, offset);
+    uint3 at = pcg3d(uint3(int3(floor(offset * exp2(-float(level)) + 0.37))));
+    uint3 c = pcg3d(uint3(cell));
+    return hash_combine(hash_combine(hash_combine(entry, uint(level)), at.x), c.x);
+}
+
+// The surface of a ray's closest hit, and the cluster it lies in.
+public struct TracedSurface
+{
+    public bool hit;
+    public uint cluster;     // a hash that names it from frame to frame
+    public GSurface surface;
+}
+
+// The closest hit as `traced_hit` finds it, with its shaded surface.
+public TracedSurface traced_surface<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 origin, float3 dir, uint mask)
+{
+    RayCone cone = { 0.0, 0.0 };
+    HitContext context = hit_context(HIT_SECONDARY, 1, cone, 0.0);
+    Alpha<S> a = { s, v, dir, context };
+    float3 positions[3];
+    Hit h = trace_closest(scene_traced(s), path_ray(origin, dir, positive_infinity()), mask, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
+    TracedSurface o = TracedSurface();
+    o.hit = h.hit;
+    if (!h.hit)
+        return o;
+    uint copy;
+    if (hit_copy(s, h.instance_index, copy))
+        o.cluster = hash_combine(s.models[traced_record(s, copy).model].mesh, s.clusters[h.cluster_id].mesh_cluster);
+    else
+        o.cluster = emitted_name(s, h.instance_index, uint(h.cluster_id));
+    o.surface = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, context).surface;
     return o;
 }
 
