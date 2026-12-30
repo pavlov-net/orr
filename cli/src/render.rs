@@ -20,6 +20,8 @@ use crate::{Result, print_json};
 const SECONDS: f64 = 10.0;
 /// Seconds that `--orbit` takes when `--duration` doesn't say.
 const ORBIT_SECONDS: f64 = 18.0;
+/// Frames until what a view needs is loading.
+const LOADING: u32 = 8;
 /// Samples in each frame of the reference.
 const SAMPLES: u32 = 1024;
 /// The most images written at once.
@@ -100,10 +102,10 @@ fn runs(frames: Range<u64>, wanted: impl Fn(u64) -> bool) -> Vec<Range<u64>> {
     runs
 }
 
-/// The first of the frames that play unseen before frame `n`, up to `settle` of them and none before
-/// `next`.
+/// The first of the frames that play unseen before frame `n`: `settle` of them, but one at least,
+/// which `n` moves on from, and none before `next`.
 fn lead_in(n: u64, settle: u32, next: u64) -> u64 {
-    n.saturating_sub(settle.into()).max(next)
+    n.saturating_sub(settle.max(1).into()).max(next)
 }
 
 fn check(args: &Render, out: &Out) -> Result<()> {
@@ -308,12 +310,19 @@ impl Job<'_> {
                     // denoiser has of the frames before it moved too.
                     let first = lead_in(n, settle, next.unwrap_or(0));
                     if next != Some(first) {
-                        let held = |i| Shot {
-                            cut: next.is_some() && i == 0,
-                            ..self.shot(first, 0.0, 1.0 / 60.0)
-                        };
-                        let hold = settle - (n - first) as u32;
-                        session.settle(hold, held, |session| sink.update(session))?;
+                        // What it shows at its end loads first.
+                        let end = n.saturating_sub(1);
+                        let before = [
+                            (end, LOADING),
+                            (first, settle.saturating_sub((n - first) as u32)),
+                        ];
+                        for (at, frames) in &before[usize::from(first == end)..] {
+                            let held = |i| Shot {
+                                cut: i == 0,
+                                ..self.shot(*at, 0.0, 1.0 / 60.0)
+                            };
+                            session.settle(*frames, held, |session| sink.update(session))?;
+                        }
                     }
                     for unseen in first..n {
                         session.frame(None, self.shot(unseen, 0.0, step))?;
@@ -544,6 +553,8 @@ mod tests {
         assert_eq!(lead_in(0, 60, 0), 0);
         assert_eq!(lead_in(40, 60, 0), 0);
         assert_eq!(lead_in(100, 60, 0), 40);
+        // Frame 100 has one to move on from.
+        assert_eq!(lead_in(100, 0, 0), 99);
         // Without a cut where the last run ended.
         assert_eq!(lead_in(100, 60, 98), 98);
         assert_eq!(lead_in(100, 60, 12), 40);

@@ -64,7 +64,8 @@ orr render boat.usd --out boat.exr --quality reference --samples 4096
 
 ### Long renders
 
-Ctrl+C stops a render after the frames under way. Numbered images can go on from there. `--resume` keeps the ones that are already there, and `--chunk 3/10`
+Ctrl+C stops a render after the frames under way. A film that it cuts short stays beside its place as
+`boat.partial.mp4`. Numbered images can go on from where they stopped. `--resume` keeps the ones that are already there, and `--chunk 3/10`
 renders the third of ten parts, so that several machines can share the work:
 
 ```sh

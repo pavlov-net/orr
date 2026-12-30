@@ -2,9 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use orr::gpu::{
-    Device, Format, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
-};
+use orr::gpu::{Device, Format, Texture, TextureDesc, TextureMemory, TextureUsage};
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Vec3};
 use orr::output::{
@@ -68,8 +66,6 @@ pub(crate) struct Session {
     pub(crate) frames_in_flight: u32,
     /// Seconds on the renderer's clock.
     now: f64,
-    /// The last frame.
-    last: Option<(u64, TimelinePoint)>,
     /// The exposure of the newest completed frame.
     pub(crate) exposure: Option<ExposureTelemetry>,
 }
@@ -157,6 +153,9 @@ impl Session {
             let page = InstancePageInfo::parse(&try_read_blob(&scene.archive, page, 0)?)?;
             desc.cell_log2 = page.header.cell_log2;
         }
+        stop::check()?;
+        // Goes after the renderer if this fails.
+        let _finished = Finished(gpu);
         let mut renderer = Renderer::new(gpu, desc)?;
         // A window can turn it on later.
         let denoises = (window || picture.output.reconstruction != Reconstruction::Off)
@@ -167,6 +166,7 @@ impl Session {
         let history = renderer.create_view_history()?;
         let sources = std::iter::once(scene.source.clone()).chain(dome).collect();
         let (mounts, frame) = try_mount_all_at(&mut renderer, sources, FIRST_FRAME, Duration::MAX)?;
+        stop::check()?;
         let mut cast = Cast::new(&renderer, mounts[0], scene, &look.motion, picture.size)?;
         let dome = match mounts.get(1) {
             Some(&mount) => Some(renderer.dome(mount, AssetId::from_name(DOME))?),
@@ -178,13 +178,15 @@ impl Session {
         let stage =
             renderer.create_scene(&SceneDesc::default(), &SceneLightingSettings::default())?;
         if !window {
-            // The pipelines that a cache holds are there soon.
             let started = Instant::now();
-            while renderer.paths_outstanding() > 0 && started.elapsed() < CACHED_PATHS {
+            let mut said = false;
+            while renderer.paths_outstanding() > 0 {
+                stop::check()?;
+                if !said && started.elapsed() > CACHED_PATHS {
+                    log::info!("compiling the kernels, which takes minutes the first time");
+                    said = true;
+                }
                 std::thread::sleep(Duration::from_millis(10));
-            }
-            if renderer.paths_outstanding() > 0 {
-                log::info!("compiling the kernels, which takes minutes the first time");
             }
             renderer.wait_paths()?;
         }
@@ -276,7 +278,6 @@ impl Session {
             denoises,
             frames_in_flight,
             now: fixed_time(frame).absolute,
-            last: None,
             exposure: None,
         })
     }
@@ -319,7 +320,7 @@ impl Session {
             }
             // A window that shows nothing now.
             _ => {
-                self.last = Some((id, f.end()?));
+                f.end()?;
                 return Ok(id);
             }
         };
@@ -366,7 +367,7 @@ impl Session {
             ..ViewHooks::default()
         };
         f.render_view(&view, shot.lighting, &output, &mut hooks)?;
-        self.last = Some((id, f.end()?));
+        f.end()?;
         Ok(id)
     }
 
@@ -396,22 +397,27 @@ impl Session {
         self.renderer.stats().frame
     }
 
-    /// Waits for the last frame.
+    /// Waits for every frame.
     pub(crate) fn wait(&self) -> Result<()> {
-        if let Some((_, point)) = self.last {
-            let queue = self.gpu.queue(QueueKind::Render);
-            let queue = queue.ok_or("the device has no render queue")?;
-            queue.wait(point, PATIENCE)?;
+        Ok(self.gpu.wait_submitted(PATIENCE)?)
+    }
+}
+
+/// Waits for what the GPU has to do when it goes, however that is.
+struct Finished(&'static Device);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        if let Err(e) = self.0.wait_submitted(PATIENCE) {
+            log::warn!("{e}");
         }
-        Ok(())
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Err(e) = self.wait() {
-            log::warn!("{e}");
-        }
+        // Before what its frames use goes.
+        drop(Finished(self.gpu));
     }
 }
 
