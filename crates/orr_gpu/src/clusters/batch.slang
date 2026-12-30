@@ -1,4 +1,5 @@
-// The records of a cluster operation, one a group of its kernel, and where its results go.
+// The records of a cluster operation and where its results go. Each record has a group of the
+// operation's kernel, or several along z, of which one places its result.
 module batch;
 
 import orr_shaders.abi;
@@ -10,7 +11,7 @@ import orr_gpu.clusters.object;
 // Only their sizes are written.
 [Host] public static const uint PLACE_NONE = 2;
 
-// Groups along x of a dispatch of one group per record; more go on along y.
+// Records along x of a dispatch of groups for each record; more go on along y.
 [Host] public static const uint GROUP_ROW = 1 << 15;
 
 public uint record_of(uint3 group)
@@ -24,6 +25,14 @@ public uint record_of(uint3 group)
 public uint item_of(uint3 group, uint thread)
 {
     return record_of(group) * ITEMS + thread;
+}
+
+// The groups of a dispatch of one thread per item of `items`.
+public uint[3] grid(uint items)
+{
+    uint groups = (items + ITEMS - 1) / ITEMS;
+    uint[3] g = { min(groups, GROUP_ROW), (groups + GROUP_ROW - 1) / GROUP_ROW, 1 };
+    return g;
 }
 
 public struct Batch

@@ -174,6 +174,85 @@ fn a_renderer_that_runs_out_of_memory_as_it_is_made_leaves_nothing() {
     assert_nothing_left(&before);
 }
 
+/// Arenas whose first blocks find memory and a later one none give those back.
+#[test]
+fn arenas_that_run_out_of_memory_leave_nothing() {
+    let _serial = serial();
+    if shortage().is_none() {
+        return;
+    }
+    let before = taken();
+    drop(with_shortages(Shortages::All, || {
+        assert_nothing_left(&before);
+        device().create_device_arenas(3, 1 << 16, "arenas")
+    }));
+    assert_nothing_left(&before);
+}
+
+/// Whichever allocation of a view's first render fails, the next frame renders the view, with a copy
+/// where the frame that failed moved it, and in the end as if none had failed, in no more memory.
+#[test]
+fn a_render_that_runs_out_of_memory_leaves_its_work_to_the_next_frame() {
+    let _serial = serial();
+    let Some(layer) = shortage() else {
+        return;
+    };
+    let copies = ["ball", "leaf", "door"].map(|model| Item {
+        model,
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    });
+    // A mount that ran out of memory before this test may have left some.
+    let messages = device().validation_messages();
+    // Without shortages it moves the copy as frame `like` of the other run did, the first there to
+    // fail and the last to move it.
+    let render = |like: Option<u32>| {
+        let mut w = World::new(&KernelSet::NONE);
+        let mut placed = place(&mut w, &copies);
+        // Lists that found no memory to grow drop work until they try again, once the streaming
+        // budgets have had the frames to make room.
+        w.short = true;
+        let eye = DVec3::new(0.3, 1.0, 4.0);
+        let mut lost = None;
+        for takes in 0.. {
+            w.scenes.destroy_view_history(placed.history);
+            placed.history = w.scenes.create_view_history().unwrap();
+            let mut shot = Shot::at(eye, DVec3::ZERO, 1);
+            if lost.is_none() {
+                let height = like.unwrap_or(takes) as f32 * 0.05;
+                shot.moved = vec![(0, Affine3::from_translation(Vec3::Y * height))];
+            }
+            let mut f = begin_shot(&mut w, &placed, &shot, |_| {});
+            f.update_scenes(&mut |_| {}).unwrap();
+            let found = like.map_or(takes, |_| u32::MAX);
+            let (out, short) = with_takes(layer, found, false, true, || {
+                f.raster_view(&shot_view(&placed, &shot, placed.history))?;
+                f.end(&[])
+            });
+            if let Err(e) = out {
+                assert!(short, "takes {takes}: {e}");
+                lost.get_or_insert(takes);
+            } else if !short {
+                break;
+            }
+            shoot(&mut w, &placed, &Shot::at(eye, DVec3::ZERO, 1));
+        }
+        let shot = Shot::at(eye, DVec3::ZERO, 1);
+        for _ in 0..48 {
+            shoot(&mut w, &placed, &shot);
+        }
+        let g = shoot(&mut w, &placed, &shot);
+        ((g.ids, g.clusters, g.depth, g.a, g.b), taken(), lost)
+    };
+    let (rendered, after, lost) = render(None);
+    assert!(lost.is_some(), "no frame failed");
+    let (expected, before, _) = render(lost);
+    assert!(rendered == expected, "the renders differ");
+    assert!(!after.more_than(&before), "{after:?}, {before:?} without");
+    let reported = device().validation_messages() - messages;
+    assert_eq!(reported, 0, "validation messages (see the log)");
+}
+
 /// Whichever allocation of a mount and of its meshes' loads fails, the mount becomes ready or
 /// fails, and leaves nothing taken once it is unmounted.
 #[test]

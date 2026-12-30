@@ -5,6 +5,7 @@ module visibility;
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.packing;
+import orr_shaders.turn;
 import orr_pack.mesh;
 import orr_pack.splats;
 import orr_scene.producer;
@@ -142,6 +143,17 @@ public uint grid_thread(uint3 id)
     return id.y * (64 * GRID_X) + id.x;
 }
 
+/// The instance slot that dispatched thread `id` takes of the scene's awake blocks, in a kernel over
+/// them (BLOCK_ARGS); false past the last of the scene's `slots`.
+public bool awake_slot(SceneRoot* s, uint3 id, uint slots, out uint slot)
+{
+    uint t = grid_thread(id);
+    uint i = t / SLOT_BLOCK;
+    bool any = i < s.blocks[BLOCK_LISTED];
+    slot = any ? s.blocks[BLOCK_FIRST + 2 * i + 1] * SLOT_BLOCK + t % SLOT_BLOCK : 0;
+    return any && slot < slots;
+}
+
 /// Sizes the mesh draws over list `list`'s `n` entries: draw $i$ takes them from
 /// $i \cdot \mathit{draw\_groups}$.
 public void write_draws(RasterGpu* r, uint list, uint n)
@@ -181,9 +193,9 @@ public struct RasterRoot
 
 /// The current or `previous` transform of `index` in `group` relative to the eye. False when the
 /// group hides the instance.
-public bool placement(GroupGpu* g, bool previous, uint index, ViewConstants* v, out Placement p)
+public bool placement(GroupGpu* g, uint frame, uint index, ViewConstants* v, out Placement p)
 {
-    return placement(g, previous, index, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), p);
+    return placement(g, frame, index, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), p);
 }
 
 /// The instance's current placement.
@@ -654,25 +666,25 @@ public InstanceGpu visible_record(SceneRoot* s, VisibleCluster vc)
 
 /// The view-relative placement of visible cluster `vc`, current or previous; false when its
 /// group or pose hides it.
-public bool visible_placement(SceneRoot* s, ViewConstants* v, VisibleCluster vc, bool previous, out Placement p)
+public bool visible_placement(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint frame, out Placement p)
 {
     uint entry;
     if (visible_producer(s, vc, entry))
-        return producer_placement(s, s.producers[entry], previous, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), p);
+        return producer_placement(s, s.producers[entry], frame, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), p);
     InstanceGpu inst = visible_record(s, vc);
     Placement copy;
     p = Placement();
-    if (!copy_placement(s, vc.instance, inst, previous, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), copy))
+    if (!copy_placement(s, vc.instance, inst, frame, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), copy))
         return false;
     Cluster c = load_cluster(vc.page, vc.local);
     // 0 gives NO_POOL.
     uint pool = (vc.traced >> TRACED_POOL_SHIFT) - 1;
     bool posed = visible_traced(vc)
-        ? traced_posed(s, vc.instance, vc.element, pool != NO_POOL, previous)
-        : drawn_posed(s, vc.instance, c, vc.element, previous);
+        ? traced_posed(s, vc.instance, vc.element, pool != NO_POOL, frame != FRAME_NOW)
+        : drawn_posed(s, vc.instance, c, vc.element, frame != FRAME_NOW);
     p = copy;
     uint part;
-    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c.part, vc.element, posed, pool, previous, p, part);
+    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c.part, vc.element, posed, pool, frame, p, part);
 }
 
 // Triangle `triangle` of drawn record `vc` of entry `entry`, as the linked `D` derives it.
@@ -1027,20 +1039,61 @@ public PrimaryHit primary_hit(SceneRoot* s, ViewConstants* v, VisibleCluster vc,
     return primary_hit<NoDrawn>(s, v, vc, triangle, pixel_center);
 }
 
+/// `facing_normal_change` of triangle `triangle` of visible cluster `vc`; 0 on points, splats,
+/// strands and drawn clusters, whose triangles are made up for the view or by a pass.
+public float3x3 visible_normal_change(SceneRoot* s, ViewConstants* v, VisibleCluster vc, uint triangle, float3 facing)
+{
+    TracedTriangle tri = TracedTriangle();
+    if (!visible_placement(s, v, vc, false, tri.placement))
+        return float3x3(0.0);
+    uint entry;
+    if (visible_producer(s, vc, entry))
+    {
+        ProducerBatch b = s.batches[entry];
+        if ((may2(MAY2_POINTS) && b.points != 0) || (may2(MAY2_SPLATS) && b.splats != nullptr)
+            || (may2(MAY2_STRANDS) && s.producers[entry].strands != 0) || visible_drawn(vc))
+            return float3x3(0.0);
+        tri.corners = producer_triangle(b, b.clusters[vc.cluster], triangle, false).corners;
+    }
+    else
+    {
+        InstanceGpu inst = visible_record(s, vc);
+        ModelGpu* model = s.models + inst.model;
+        Cluster k = load_cluster(vc.page, vc.local);
+        tri.corners = load_corners(vc.page, k, triangle, cluster_mesh(s, model, vc.element).mesh);
+        SkinnedGpu sk;
+        if (copy_skin(s, inst, sk))
+            skinned_corners(sk, s.meshes + model.mesh, vc.page, k, vc.cluster, triangle, false, tri.corners);
+    }
+    return facing_normal_change(tri, facing);
+}
+
+/// Where what `visible_motion` moved was last frame.
+public struct Moved
+{
+    Placement last;   ///< its placement, this frame's where it had none
+    bool known;       ///< it had one
+    bool vertices;    ///< its vertices moved in their mesh, by a skeleton or a producer's own
+}
+
 /// Previous uv minus current uv, unjittered, of the point at eye-relative `relative` near `hit`
 /// on triangle `triangle` of visible cluster `vc`: its previous position comes from the previous
 /// transform of the same mesh-space point. A producer batch with previous positions, a skinned
 /// copy skinned by last frame's palette, or an edit whose vertices a kernel moved, moves the
 /// point by its vertices' motion too, as does a drawn triangle, by the corners `hit` holds of
-/// last frame's draw.
-public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, PrimaryHit hit, uint triangle, float3 relative)
+/// last frame's draw. `depth_change` gets its linear depth then less that now, and `moved` what
+/// `visible_turn` takes of it.
+public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, PrimaryHit hit, uint triangle, float3 relative, out float depth_change, out Moved moved)
 {
     float4 current = mul(v.clip_from_view, float4(view_from_relative(v, relative), 1.0));
     Placement p = hit.placement;
     float3 object = mul(linear_inverse(p.linear), relative - p.translation);
     Placement prev;
-    if (!visible_placement(s, v, vc, true, prev))
+    moved.known = visible_placement(s, v, vc, true, prev);
+    if (!moved.known)
         prev = p;
+    moved.last = prev;
+    moved.vertices = false;
     uint entry;
     bool deformed = false;
     Corners c = Corners();
@@ -1067,6 +1120,7 @@ public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, 
     {
         ProducerBatch pb = s.batches[entry];
         deformed = pb.previous != nullptr;
+        moved.vertices = deformed;
         if (deformed)
             c = producer_triangle(pb, pb.clusters[vc.cluster], triangle, true).corners;
     }
@@ -1076,6 +1130,7 @@ public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, 
         ModelGpu* model = s.models + inst.model;
         MeshGpu* mesh = s.meshes + model.mesh;
         deformed = copy_skin(s, inst, k);
+        moved.vertices = deformed;
         if (deformed)
             skinned_corners(k, mesh, vc.page, load_cluster(vc.page, vc.local), vc.cluster, triangle, true, c);
         else
@@ -1088,5 +1143,287 @@ public float2 visible_motion(SceneRoot* s, ViewConstants* v, VisibleCluster vc, 
     }
     float3 prev_relative = place(prev, object) + v.eye_motion.xyz;
     float4 previous = mul(v.prev_clip_from_view, float4(mul(v.prev_view_from_world_rotation, float4(prev_relative, 0.0)), 1.0));
+    depth_change = previous.w - current.w;
     return motion_between(previous, current);
+}
+
+// Paths that bend while the shutter is open, for motion blur.
+
+// A path that leaves its chord by less than this many render pixels is taken as straight.
+static const float BEND_PIXELS = 0.25;
+// One that leaves it by less than this share of its length is too.
+static const float BEND_SHARE = 0.04;
+// The largest change of the turn from one frame to the next, as a share of it, for which the three
+// frames place the pivot.
+static const float STEADY_SHARE = 0.25;
+
+// `t`, of the point now at view-space `x`, packed in units of its depth if its path bends.
+uint4 pack_bent(ViewConstants* v, Turn t, float3 x)
+{
+    float unit = -1.0 / x.z;
+    if (!(unit > 0.0))
+        return uint4(0);
+    t.arm *= unit;
+    t.drift *= unit;
+    // A quarter turn each way shows any bend.
+    float time = min(v.open_half, 0.5 * PI / length(t.rate));
+    float3 at = x * unit;
+    float3 a = at + turn_offset(t, -time);
+    float3 b = at + turn_offset(t, time);
+    float2 pixels = 0.5 * float2(v.extent) * float2(v.clip_from_view[0][0], v.clip_from_view[1][1]);
+    // Behind the camera, a path has no image: the chord of the motion ends it off screen.
+    if (a.z >= 0.0 || b.z >= 0.0)
+        return uint4(0);
+    float2 sa = a.xy / -a.z, sb = b.xy / -b.z;
+    float bend = length((0.5 * (sa + sb) - at.xy) * pixels);
+    float chord = length(0.5 * (sb - sa) * pixels);
+    return bend > BEND_PIXELS && bend > BEND_SHARE * chord ? pack_turn(t) : uint4(0);
+}
+
+// The packed turn (`GBufferGpu.turns`) of a point of a rigid body from where it is now, was last
+// frame and the frame before (`x`, relative to each frame's eye) and what took the body's space to the
+// world then (`linear`). Without `known` the frame before last is not known, and the body is taken to
+// turn about an axis that only slides along itself.
+uint4 body_turn(ViewConstants* v, float3x3 linear[3], float3 x[3], bool known)
+{
+    float3x3 now = mul(affine_linear(v.view_from_world_rotation), linear[0]);
+    float3x3 last = mul(affine_linear(v.prev_view_from_world_rotation), linear[1]);
+    float3 rate = rotation_vector(mul(now, linear_inverse(last)));
+    if (all(rate == 0.0))
+        return uint4(0);
+    float3 p = view_from_relative(v, x[0]);
+    float3 q = mul(v.prev_view_from_world_rotation, float4(x[1], 0.0));
+    if (known)
+    {
+        float3x3 before = mul(affine_linear(v.before_view_from_world_rotation), linear[2]);
+        float3 rate_before = rotation_vector(mul(last, linear_inverse(before))) / v.step_ratio;
+        if (length(rate - rate_before) <= STEADY_SHARE * length(rate))
+        {
+            float3 r = mul(v.before_view_from_world_rotation, float4(x[2], 0.0));
+            return pack_bent(v, turn_through(p - q, q - r, rate, v.step_ratio), p);
+        }
+    }
+    return pack_bent(v, turn_about_axis(p - q, rate), p);
+}
+
+// The packed turn of the point now at `x`, relative to the eye, on a body whose pivot is at `pivot`
+// now and was at `pivot_last` last frame, relative to each frame's eye, and which turns by the
+// view-space rotation vector `rate` per frame.
+uint4 pivot_turn(ViewConstants* v, float3 x, float3 pivot, float3 pivot_last, float3 rate)
+{
+    if (all(rate == 0.0))
+        return uint4(0);
+    float3 p = view_from_relative(v, x);
+    float3 c = view_from_relative(v, pivot);
+    float3 c_last = mul(v.prev_view_from_world_rotation, float4(pivot_last, 0.0));
+    return pack_bent(v, turn_about_pivot(p - c, c - c_last, rate), p);
+}
+
+// The view-space rotation vector per frame of still points, as the camera turns.
+float3 camera_rate(ViewConstants* v)
+{
+    return rotation_vector(mul(affine_linear(v.view_from_world_rotation), transpose(affine_linear(v.prev_view_from_world_rotation))));
+}
+
+/// The packed turn of a still point at `x` from the eye, or where `w` is 0 of the sky in that direction.
+public uint4 still_turn(ViewConstants* v, float3 x, float w)
+{
+    if (v.camera_turns == 0)
+        return uint4(0);
+    float3 last = x + w * v.eye_motion.xyz;
+    float3x3 none = float3x3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
+    float3x3 linear[3] = { none, none, none };
+    float3 at[3] = { x, last, last + w * v.eye_motion_before.xyz };
+    return body_turn(v, linear, at, true);
+}
+
+// How the triangle with these corners lies in its mesh: its edges and a normal as long as they are.
+float3x3 corner_frame(float3 position[3])
+{
+    float3 a = position[1] - position[0];
+    float3 b = position[2] - position[0];
+    float3 n = cross(a, b);
+    return transpose(float3x3(a, b, n / sqrt(max(length(n), F32_MIN_NORMAL))));
+}
+
+// Whether the corners of a triangle that were at `last` have turned about a pivot in their mesh faster
+// than their mesh turned, and that `pivot` now and `pivot_last` last frame, in mesh space; `now` holds
+// the corners now and `object` and `object_last` the point's places.
+bool turned_in_mesh(float3 now[3], float3 last[3], float3 object, float3 object_last, float3x3 linear, float3x3 linear_last, out float3 pivot, out float3 pivot_last)
+{
+    pivot = 0.0;
+    pivot_last = 0.0;
+    float3 rate = rotation_vector(mul(corner_frame(now), linear_inverse(corner_frame(last))));
+    float3 mesh_rate = rotation_vector(mul(linear, linear_inverse(linear_last)));
+    if (length(rate) <= length(mesh_rate))
+        return false;
+    Turn t = turn_about_axis(object - object_last, rate);
+    pivot = object - t.arm;
+    pivot_last = pivot - t.drift;
+    return true;
+}
+
+// The spin of entry `index` of group `g`; false where none says how fast it turns.
+bool group_spin(GroupGpu* g, uint index, out SpinGpu spin)
+{
+    spin = SpinGpu();
+    if (g.spins == nullptr || index >= g.count)
+        return false;
+    spin = g.spins[index];
+    return any(spin.rate != 0.0);
+}
+
+// The turn that `spins` of the group that places what `relative` is on, by its entry `index`, or for a
+// copy `inst` whose part `part` is `posed`, of its pose group say; false where neither does.
+bool told_turn(SceneRoot* s, ViewConstants* v, uint group, uint index, InstanceGpu inst, bool posed, uint part, float3 relative, out uint4 turn)
+{
+    turn = 0;
+    if (s.spins == 0)
+        return false;
+    GroupGpu* placing = s.groups + group;
+    GroupGpu* posing = s.groups + inst.pose_group;
+    posed = posed && posing.spins != nullptr;
+    if (placing.spins == nullptr && !posed)
+        return false;
+    Placement now, last;
+    if (!placement(placing, FRAME_NOW, index, v, now) || !placement(placing, FRAME_LAST, index, v, last))
+        return false;
+    SpinGpu spin;
+    float3 rate;
+    float3 pivot, pivot_last;
+    float3x4 pose, pose_last;
+    MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+    if (group_spin(placing, index, spin))
+    {
+        rate = spin.rate;
+        pivot = pivot_last = spin.pivot;
+    }
+    else if (posed && group_spin(posing, pose_entry(inst, mesh, part), spin)
+        && part_pose(s, inst, mesh, part, FRAME_NOW, pose) && part_pose(s, inst, mesh, part, FRAME_LAST, pose_last))
+    {
+        rate = mul(now.linear, spin.rate) / now.scale;
+        pivot = transform_point(pose, spin.pivot);
+        pivot_last = transform_point(pose_last, spin.pivot);
+    }
+    else
+    {
+        return false;
+    }
+    turn = pivot_turn(v, relative, place(now, pivot), place(last, pivot_last) + v.eye_motion.xyz, view_from_relative(v, rate) * v.delta_time + camera_rate(v));
+    return true;
+}
+
+// The packed turn of the point at `relative`, placed by `p` now, by `last` last frame and, where
+// `known`, by `before` the frame before, all relative to this frame's eye. On a mesh whose vertices
+// move (`deformed`) `now` and `then` are the corners of its triangle now and last frame, else it lay at
+// `object`, mesh space, all along.
+uint4 placed_turn(ViewConstants* v, Placement p, Placement last, Placement before, bool known, bool deformed, float3 now[3], float3 then[3], float2 bary, float3 relative)
+{
+    float3 object = mul(linear_inverse(p.linear), relative - p.translation);
+    float3 object_last = object;
+    if (deformed)
+    {
+        float3 moved = (1.0 - bary.x - bary.y) * (then[0] - now[0]) + bary.x * (then[1] - now[1]) + bary.y * (then[2] - now[2]);
+        object_last += moved;
+        float3 pivot, pivot_last;
+        if (turned_in_mesh(now, then, object, object_last, p.linear, last.linear, pivot, pivot_last))
+        {
+            float3x3 a = mul(affine_linear(v.view_from_world_rotation), mul(p.linear, corner_frame(now)));
+            float3x3 b = mul(affine_linear(v.prev_view_from_world_rotation), mul(last.linear, corner_frame(then)));
+            return pivot_turn(v, relative, place(p, pivot), place(last, pivot_last) + v.eye_motion.xyz, rotation_vector(mul(a, linear_inverse(b))));
+        }
+    }
+    float3x3 linear[3] = { p.linear, last.linear, before.linear };
+    float3 x[3] = { relative, place(last, object_last) + v.eye_motion.xyz, place(before, object_last) + v.eye_motion.xyz + v.eye_motion_before.xyz };
+    return body_turn(v, linear, x, known);
+}
+
+// Whether the linear parts of `a` and `b` are the same.
+bool same_linear(Placement a, Placement b)
+{
+    return all(a.linear[0] == b.linear[0]) && all(a.linear[1] == b.linear[1]) && all(a.linear[2] == b.linear[2]);
+}
+
+/// The packed turn (`GBufferGpu.turns`) of what `visible_motion` gave the motion of and `moved`. A drawn
+/// entry's triangles, points and strands turn with their entry alone, whatever moves them in it.
+public uint4 visible_turn(SceneRoot* s, ViewConstants* v, VisibleCluster vc, PrimaryHit hit, uint triangle, float3 relative, Moved moved)
+{
+    bool still = v.camera_turns == 0 && !moved.vertices && same_linear(hit.placement, moved.last);
+    if (still && s.spins == 0)
+        return uint4(0);
+    if (!moved.known)
+        return still_turn(v, relative, 1.0);
+    uint entry;
+    uint4 turn;
+    Corners now = Corners();
+    Corners then = Corners();
+    if (visible_producer(s, vc, entry))
+    {
+        ProducerGpu p = s.producers[entry];
+        if (told_turn(s, v, p.group, p.group_index, InstanceGpu(), false, 0, relative, turn))
+            return turn;
+        if (moved.vertices)
+        {
+            ProducerBatch b = s.batches[entry];
+            now = producer_triangle(b, b.clusters[vc.cluster], triangle, false).corners;
+            then = producer_triangle(b, b.clusters[vc.cluster], triangle, true).corners;
+        }
+    }
+    else
+    {
+        InstanceGpu inst = visible_record(s, vc);
+        Cluster k = load_cluster(vc.page, vc.local);
+        bool posed = !moved.vertices && s.spins != 0 && drawn_posed(s, vc.instance, k, vc.element, true);
+        if (told_turn(s, v, inst.group, inst.group_index, inst, posed, hit.input.part, relative, turn))
+            return turn;
+        SkinnedGpu sk;
+        if (moved.vertices && copy_skin(s, inst, sk))
+        {
+            MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
+            skinned_corners(sk, mesh, vc.page, k, vc.cluster, triangle, false, now);
+            skinned_corners(sk, mesh, vc.page, k, vc.cluster, triangle, true, then);
+        }
+    }
+    if (still)
+        return uint4(0);
+    Placement before;
+    bool known = visible_placement(s, v, vc, FRAME_BEFORE, before);
+    return placed_turn(v, hit.placement, moved.last, before, known, moved.vertices, now.position, then.position, hit.input.barycentrics, relative);
+}
+
+/// The packed turn (`GBufferGpu.turns`) of the point a ray met at `bary` on triangle `primitive` of
+/// cluster `cluster_id` of PTLAS instance `instance_index`; 0 on a strand.
+public uint4 hit_turn(SceneRoot* s, ViewConstants* v, uint instance_index, uint cluster_id, uint primitive, float2 bary)
+{
+    TracedTriangle now, last, before;
+    if (!traced_triangle(s, instance_index, cluster_id, primitive, FRAME_NOW, now))
+        return uint4(0);
+    float3 relative = traced_point(now, bary) - v.eye_render.xyz;
+    if (!traced_triangle(s, instance_index, cluster_id, primitive, FRAME_LAST, last))
+        return still_turn(v, relative, 1.0);
+    uint entry;
+    uint4 turn;
+    bool deformed;
+    if (hit_producer(s, instance_index, entry))
+    {
+        ProducerGpu p = s.producers[entry];
+        if (told_turn(s, v, p.group, p.group_index, InstanceGpu(), false, 0, relative, turn))
+            return turn;
+        deformed = s.batches[entry].previous != nullptr;
+    }
+    else
+    {
+        InstanceGpu inst = traced_record(s, now.instance);
+        deformed = now.deformed;
+        bool posed = !deformed && inst.pose_group != 0 && copy_posed(s, now.instance, true);
+        if (told_turn(s, v, inst.group, inst.group_index, inst, posed, now.part, relative, turn))
+            return turn;
+    }
+    if (!deformed && v.camera_turns == 0 && same_linear(now.placement, last.placement))
+        return uint4(0);
+    bool known = traced_triangle(s, instance_index, cluster_id, primitive, FRAME_BEFORE, before);
+    now.placement.translation -= v.eye_render.xyz;
+    last.placement.translation -= v.eye_render.xyz;
+    before.placement.translation -= v.eye_render.xyz;
+    return placed_turn(v, now.placement, last.placement, before.placement, known, deformed, now.corners.position, last.corners.position, bary, relative);
 }

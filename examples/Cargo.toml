@@ -8,7 +8,7 @@ license.workspace = true
 publish = false
 
 [features]
-default = ["dlss", "metalfx"]
+default = ["dlss", "metalfx", "oidn"]
 gpui = ["dep:gpui", "dep:orr_gpui"]
 # The physics example. Compiles Jolt, which is C++.
 jolt = ["dep:orr_jolt"]
@@ -17,6 +17,8 @@ jolt = ["dep:orr_jolt"]
 dlss = ["orr/dlss"]
 # orr's `metalfx`: MetalFX reconstruction on Apple.
 metalfx = ["orr/metalfx"]
+# orr's `oidn`: Open Image Denoise where there is no DLSS.
+oidn = ["orr/oidn"]
 # orr's `pcl-stats`: hdr-calibration reports PC latency to the NVIDIA overlay and FrameView.
 pcl-stats = ["orr/pcl-stats"]
 # orr's `nsight-perf`: bench adds per-pass Nsight Perf SDK counters to its report.
@@ -97,6 +99,14 @@ path = "dielectrics.rs"
 [[example]]
 name = "many-lights"
 path = "many-lights.rs"
+
+[[example]]
+name = "night-scenes"
+path = "night-scenes.rs"
+
+[[example]]
+name = "ocean"
+path = "ocean.rs"
 
 [[example]]
 name = "sky"

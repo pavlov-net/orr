@@ -76,6 +76,27 @@ the renderer:
 }
 ```
 
+### Other Vulkan GPUs: Open Image Denoise
+
+[`orr::output::Oidn`](/rust/orr_output/oidn/) runs the temporal denoiser and upscaler of Intel's
+Open Image Denoise 3 on any Vulkan GPU orr supports, and uses the GPU's matrix units where the
+driver offers them. It upscales up to 3 times per axis and has no frame generation.
+
+Ship the network's weights with your app: `rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza` from
+[its weights repository](https://github.com/RenderKit/oidn-weights/tree/oidn3). A smaller network
+pruned from it, which is faster and less exact, loads the same way.
+
+```rust
+#[cfg(not(target_vendor = "apple"))]
+{
+    let weights = std::fs::read("rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza")?;
+    renderer.set_reconstruction(orr::output::Oidn::new(&gpu, &weights)?);
+}
+```
+
+orr's examples use it where the GPU has no DLSS. Set `ORR_DENOISER=oidn`, or `oidn-pruned` for the
+smaller network, to use it on an NVIDIA GPU too.
+
 ### Choosing a quality preset
 
 [`ViewOutput::default()`](/rust/orr_output/viewoutput/) enables ray reconstruction automatically ([`Reconstruction::Upscale`](/rust/orr_output/reconstruction/)([`UpscaleQuality::Auto`](/rust/orr_output/upscalequality/))),
@@ -152,7 +173,11 @@ let output = ViewOutput {
 
 - **Glare, motion blur, and depth of field** live on [`LitView::lens`](/rust/orr/litview/) ([`Lens::default()`](/rust/orr_scene/lens/) enables
   glare and shutter motion blur; set `lens.glare = None` or `lens.shutter = 0.0` to turn them off,
-  and set `lens.depth_of_field` for physical depth of field).
+  and set `lens.depth_of_field` for physical depth of field). Motion blur follows turning objects
+  along their arcs; see [Moving objects from frame to frame](/guides/scenes/#moving-objects-from-frame-to-frame)
+  for what turns half a revolution or more in a frame. Straight streaks end at
+  `ViewOutput::post.motion_blur_radius` of the output width each way (3% by default). Raise it where a
+  fast background or camera blurs too little, with `motion_blur_samples` to keep long streaks smooth.
 
 ## Drawing a UI overlay (`ViewHooks::ui`)
 

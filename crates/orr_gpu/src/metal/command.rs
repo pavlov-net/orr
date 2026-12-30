@@ -378,6 +378,10 @@ impl<'q> CommandList<'q> {
         )
     }
 
+    pub(crate) fn queue_kind(&self) -> crate::QueueKind {
+        self.queue.kind
+    }
+
     pub(crate) fn cluster_caps(&self) -> ClusterCaps {
         self.queue.shared.caps.cluster
     }
@@ -671,6 +675,11 @@ impl<'q> CommandList<'q> {
         self.end_label();
         self.begin_group(name);
         self.label = Some(name);
+    }
+
+    /// The open label.
+    pub(crate) fn open_label(&self) -> Option<&'static str> {
+        self.label
     }
 
     fn end_label(&mut self) {

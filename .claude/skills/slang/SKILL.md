@@ -110,8 +110,9 @@ CPU too and have tests in `tests/shader_math`.
 The build's `Metal`, `PointerStep` and `SplitHalves` lints catch the common forms, and `Undefined`
 catches a read of a value nothing has set. Beyond them:
 
-- Metal can't take the address of an array element (`&cdf[0]`), and can't emit a struct holding
-  a pointer to its own type. Hold a byte pointer instead.
+- Metal can't take the address of an array element (`&cdf[0]`) or, outside a generic function, of a
+  field behind a pointer (`&r.queue.froxels`). Step or cast the pointer. It can't emit a struct
+  holding a pointer to its own type either. Hold a byte pointer instead.
 - NVIDIA's driver adds a backward pointer step as an unsigned 32-bit offset, 4 GiB away. Index
   forward from a base.
 - `WaveIsFirstLane` in a branch that only some of a wave's lanes take can hold for none of them on

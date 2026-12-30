@@ -8,8 +8,8 @@ use orr_math::{Mat3, Vec3};
 use orr_pack::material::Hair;
 use orr_scene::{DirectionalLight, DiscProfile, Light};
 use tests::lighting::bed::{
-    Bed, FLOOR, FURNACE_RADIANCE, Item, MIRROR, Paths, Spec, StrandRow, assert_close, mean_where,
-    pixel_of, reference, render_paths, surface_mean,
+    Analytic, Bed, FLOOR, FURNACE_RADIANCE, Item, MIRROR, Paths, Spec, StrandRow, assert_close,
+    mean_where, pixel_of, reference, render_paths, surface_mean,
 };
 use tests::lighting::{assert_clean, device, require};
 
@@ -62,6 +62,41 @@ fn hair_that_absorbs_nothing_returns_a_uniform_environment() {
         let sky = mean_where(&image, |p| p[3] < 0.5);
         assert_close(&format!("the sky in {what}"), sky, expected, 1e-3);
     }
+    assert_clean();
+}
+
+/// Close strands that absorb nothing still return the light of a uniform environment in real time,
+/// though much of it scatters off more of them than a path has bounces elsewhere.
+#[test]
+fn close_hair_keeps_light_that_scatters_often() {
+    let mut bed = Bed::with(Spec {
+        copies: Vec::new(),
+        eye: Vec3::new(0.0, 0.0, 3.0),
+        ..Analytic::Furnace.spec()
+    });
+    // One behind the other as the eye sees them, so light goes on between them.
+    bed.set_hair(
+        StrandRow {
+            count: 24,
+            first: Vec3::new(-0.6, -0.8, 0.5),
+            step: Vec3::new(0.05, 0.0, -0.05),
+            along: Vec3::new(0.0, 1.6, 0.0),
+            radius: 0.03,
+            albedo: [0.5; 3],
+        },
+        Hair::default(),
+    );
+    let settings = ViewLighting {
+        max_bounces: 0,
+        ..ViewLighting::default()
+    };
+    let image = render_paths(&mut bed, &paths(settings), 64, 1);
+    assert_close(
+        "close strands",
+        surface_mean(&image),
+        FURNACE_RADIANCE.map(f64::from),
+        0.005,
+    );
     assert_clean();
 }
 

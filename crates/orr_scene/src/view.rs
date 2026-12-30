@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use orr_gpu::{Allocation, DispatchArgs, GpuPtr, Texture};
+use orr_gpu::{Allocation, DispatchArgs, GpuPtr, Texture, TimelinePoint};
 use orr_math::camera::rh::proj::vulkan;
 use orr_math::{Affine3, DVec3, IVec3, Mat4, Quat, UVec2, Vec2, Vec4};
 use orr_pack::AffineRows;
@@ -37,6 +37,10 @@ pub struct ViewConstants {
     pub eye_render: [f32; 4],
     /// This frame's camera minus last frame's, w 0.
     pub eye_motion: [f32; 4],
+    /// [`Self::view_from_world_rotation`] of the frame before last.
+    pub before_view_from_world_rotation: [[f32; 4]; 3],
+    /// Last frame's camera minus that of the frame before it, w 0.
+    pub eye_motion_before: [f32; 4],
     /// w = cell_log2.
     pub eye_cell: [i32; 4],
     /// The camera's offset in its world cell [`Self::eye_cell`], m, w 0.
@@ -69,6 +73,15 @@ pub struct ViewConstants {
     /// 1 where the view's [`OpaqueHook`](crate::OpaqueHook) draws over what its camera rays or its
     /// raster found.
     pub drawn: u32,
+    /// Half the time the shutter is open ([`Lens::shutter`]), in frames, at most; 0 for a view
+    /// without motion blur, whose scene then may not keep the transforms of the frame before last.
+    pub open_half: f32,
+    /// How long last frame took against this one.
+    pub step_ratio: f32,
+    /// 1 where the camera turns enough for the paths of still points to bend.
+    pub camera_turns: u32,
+    /// Zero.
+    pub _pad: u32,
 }
 
 /// How a view's material textures are filtered.
@@ -100,8 +113,25 @@ pub struct ExposureState {
     pub long_term_ev100: f32,
     /// The white point the view is balanced from, CIE 1931 xy.
     pub white_point_xy: [f32; 2],
-    /// 0: no exposure set; 1: set, the pre-exposure waiting; 2: adapting.
+    /// 0: no exposure set; 1: set, adapting.
     pub initialized: u32,
+    /// The adapted exposure over [`Self::pre_exposure`], or the target's where that is lower, a half
+    /// float: what brings the render's radiance to the brightness it is shown at, or soon will be.
+    pub level: u32,
+}
+
+/// What a ray reconstruction takes for surfaces that glow, whose emission its diffuse albedo guide
+/// holds. One that takes no such range gets albedos of at most 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlowRange {
+    /// The largest channel of the diffuse albedo guide before [`Self::divisor`] divides it. A
+    /// brighter color keeps its hue.
+    pub albedo: f32,
+    /// Both albedo guides are divided by this.
+    pub divisor: f32,
+    /// The largest channel of the pre-exposed radiance of a pixel whose guide shows a surface that
+    /// glows brighter than this. A brighter color keeps its hue.
+    pub radiance: f32,
 }
 
 /// A persistent camera's state between frames: its previous camera and exposure slots.
@@ -337,6 +367,8 @@ pub struct RasterView {
     pub history: ViewHistoryId,
     /// The scene's sky statistics, which lighting's scene pass writes and exposure reads.
     pub sky_stats: GpuPtr<crate::SkyStats>,
+    /// The exposure the view was rendered with.
+    pub exposure: GpuPtr<ExposureState>,
     /// The scene's first focus in render space; the view's camera while the scene has none.
     pub focus: [f32; 3],
     /// What [`scene`](RasterView::scene) says the scene's light tables hold.
@@ -347,6 +379,24 @@ pub struct RasterView {
 /// from and the one it writes.
 pub(crate) const EXPOSURE_SLOTS: u64 = 3;
 
+/// Where a view's camera was, and how long the frame from there to its next place took, s.
+#[derive(Clone, Copy)]
+struct PastCamera {
+    position: DVec3,
+    rotation: Quat,
+    delta: f32,
+}
+
+/// What a frame that renders a view finds, which comes back when the frame is lost.
+pub(crate) struct Rendering {
+    frame: u64,
+    slot: u32,
+    previous: Option<ViewDesc>,
+    before: Option<PastCamera>,
+    /// [`ViewTargets::hzb_view`]: none once the targets are made anew.
+    pub(crate) hzb_view: Option<(SceneId, [u32; 2])>,
+}
+
 pub(crate) struct ViewHistory {
     pub(crate) exposure: Allocation<ExposureState>,
     /// The exposure slot the view's next render writes.
@@ -355,6 +405,12 @@ pub(crate) struct ViewHistory {
     /// output passes may still run.
     exposure_delayed: bool,
     pub(crate) previous: Option<ViewDesc>,
+    /// The camera before `previous`, none after a cut.
+    before: Option<PastCamera>,
+    /// The last frame that laid out its arena, 0 for none.
+    pub(crate) laid_out: u64,
+    /// What the last frame that rendered the view found.
+    pub(crate) rendering: Option<Rendering>,
     pub(crate) targets: Option<ViewTargets>,
     /// The transient targets of the view's render, orr_scene's and the later passes'.
     pub(crate) arena: ViewArena,
@@ -386,6 +442,9 @@ impl ViewHistory {
             slot: 1,
             exposure_delayed,
             previous: None,
+            before: None,
+            laid_out: 0,
+            rendering: None,
             targets: None,
             arena,
             lists: None,
@@ -396,6 +455,41 @@ impl ViewHistory {
             rendered: SlotFrames::new(readback.len() as u32),
             readback,
             probes: Vec::new(),
+        }
+    }
+
+    /// Keeps what `frame` finds before its first render of the view moves it on.
+    pub(crate) fn begin_render(&mut self, frame: u64) {
+        if self.rendering.as_ref().is_none_or(|r| r.frame != frame) {
+            self.rendering = Some(Rendering {
+                frame,
+                slot: self.slot,
+                previous: self.previous,
+                before: self.before,
+                hzb_view: self.targets.as_ref().and_then(|t| t.hzb_view),
+            });
+        }
+    }
+
+    /// The output passes of `frame` were submitted, which `point` signals.
+    pub(crate) fn output_submitted(&mut self, frame: u64, point: TimelinePoint) {
+        if self.rendering.as_ref().is_some_and(|r| r.frame == frame) {
+            self.arena.output_submitted(point);
+        }
+    }
+
+    /// Takes back the renders of `frame`, whose last work was never submitted. Where some was, the
+    /// targets the view keeps may hold part of a render, so the next starts over.
+    pub(crate) fn lost(&mut self, frame: u64, submitted: bool) {
+        self.probes.retain(|p| p.context.frame != frame);
+        let Some(r) = self.rendering.take_if(|r| r.frame == frame) else {
+            return;
+        };
+        self.slot = r.slot;
+        self.previous = r.previous.filter(|_| !submitted);
+        self.before = r.before;
+        if let Some(t) = &mut self.targets {
+            t.hzb_view = r.hzb_view.filter(|_| !submitted);
         }
     }
 }
@@ -415,6 +509,12 @@ fn jittered(clip_from_view: Mat4, jitter: Vec2, extent: UVec2) -> Mat4 {
     shift * clip_from_view
 }
 
+/// The least turn of the camera over half the open shutter, rad, that can bend a still point's path
+/// past the share of its length `visibility.slang` lets pass as straight (`BEND_SHARE`): an arc leaves
+/// its chord by a quarter of its angle, and perspective at most triples that at the corners of the
+/// widest views.
+const BENDING_CAMERA: f32 = 0.02;
+
 /// Builds the view's constants and moves its history on to this frame.
 pub(crate) fn view_constants(
     desc: &ViewDesc,
@@ -429,9 +529,33 @@ pub(crate) fn view_constants(
     let clip_jittered = jittered(clip, desc.jitter, desc.render_extent);
     let previous = match history.previous {
         Some(p) if p.scene == desc.scene && !desc.camera_cut => p,
-        _ => *desc,
+        _ => {
+            history.before = None;
+            *desc
+        }
     };
+    // A camera without a longer past has moved as it does now.
+    let before = history.before.unwrap_or_else(|| {
+        let turned = previous.rotation * desc.rotation.inverse();
+        PastCamera {
+            position: 2.0 * previous.position - desc.position,
+            rotation: (turned * previous.rotation).normalize(),
+            delta: delta_time,
+        }
+    });
+    let step_ratio = if before.delta > 0.0 && delta_time > 0.0 {
+        before.delta / delta_time
+    } else {
+        1.0
+    };
+    history.before = Some(PastCamera {
+        position: previous.position,
+        rotation: previous.rotation,
+        delta: delta_time,
+    });
     history.previous = Some(*desc);
+    let open_half = 0.5 * desc.lens.shutter;
+    let turned = desc.rotation.angle_between(previous.rotation);
     let slots = EXPOSURE_SLOTS as u32;
     let exposure_next = history.slot;
     let back = |n: u32| (exposure_next + slots - n) % slots;
@@ -458,6 +582,11 @@ pub(crate) fn view_constants(
             .as_vec3()
             .extend(0.0)
             .to_array(),
+        before_view_from_world_rotation: rotation_rows(before.rotation),
+        eye_motion_before: (previous.position - before.position)
+            .as_vec3()
+            .extend(0.0)
+            .to_array(),
         eye_cell: eye.cell.extend(cell_log2 as i32).to_array(),
         eye_offset: eye.offset.extend(0.0).to_array(),
         jitter: desc.jitter.to_array(),
@@ -476,5 +605,9 @@ pub(crate) fn view_constants(
         exposure_newest,
         exposure_next,
         drawn: drawn.into(),
+        open_half,
+        step_ratio,
+        camera_turns: (turned * open_half > BENDING_CAMERA).into(),
+        _pad: 0,
     }
 }

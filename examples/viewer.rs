@@ -2,14 +2,14 @@
 //! a glowing panel on a ground, under `orr_atmosphere`'s sky and medium and a sun. Each frame
 //! traces one path per pixel, auto exposure meters and adapts to the result, and an egui
 //! overlay shows the exposure. The camera orbits the scene; a still camera averages its
-//! frames in a scene-referred hook. Windowed runs denoise with DLSS ray reconstruction where
-//! NGX is available.
+//! frames in a scene-referred hook. Windowed runs denoise with ray reconstruction.
 //!
 //! `viewer [--still] [--reference] [--frames N] [--headless] [--out file.png]`. `--reference`
-//! renders the accumulation reference at 64 bounces and 64 dielectric vertices, without DLSS.
+//! renders the accumulation reference at 64 bounces and 64 dielectric vertices, without a denoiser.
 //! Headless runs keep the camera still, render 480 x 270 for 120 frames unless told otherwise
 //! and write the last frame as a PNG; windowed runs with `--out` write their last frame as the
-//! window shows it, overlay included.
+//! window shows it, overlay included. `--record FILE` writes a film along the orbit
+//! instead (`orr_examples::film` describes its flags).
 
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use orr::math::Vec3;
 use orr::math::camera::rh::view;
 use orr::output::{
     AccumulatedImage, Accumulator, DisplayRequest, ExposureTelemetry, HookPass, ResolvedDisplay,
-    ScreenshotRequest, ViewOutput,
+    Screenshot, ScreenshotRequest, ViewOutput,
 };
 use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
@@ -27,9 +27,7 @@ use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
 use orr_examples::window::Window;
-use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
-};
+use orr_examples::{Options, Workers, assert_clean, device, enable_reconstruction, fixed_time};
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
@@ -43,19 +41,18 @@ const ACCUMULATE_AFTER: u32 = 30;
 const REFERENCE_DEPTH: u32 = 64;
 
 fn main() {
-    let options = Options::from_args();
+    let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        let path = options.out_path("viewer");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save("viewer", |path| c.save(path));
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
-    let mut window = (!options.headless).then(|| Window::new("orr viewer", 1920, 1080));
+    let mut window = (!options.headless)
+        .then(|| Window::for_run(options, "orr viewer", options.extent([1920, 1080])));
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
@@ -90,7 +87,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         )
         .expect("headless target")
     });
-    let mut overlay = Overlay::new(desc.frames_in_flight);
+    let mut overlay = Overlay::for_run(options, desc.frames_in_flight);
     let capture = options.headless || options.out.is_some();
     let still = options.headless || options.has("--still");
     let mut average = Accumulator::new(
@@ -126,12 +123,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
-            fixed_time(i).absolute
-        } else {
-            started.elapsed().as_secs_f64()
-        };
+        let t = options.clock(i, started);
         let time = FrameTime {
             absolute: fixed_time(frame + 1).absolute + t,
             delta: (t - previous) as f32,
@@ -213,8 +205,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(average);
     drop(overlay);
     drop(headless_target);

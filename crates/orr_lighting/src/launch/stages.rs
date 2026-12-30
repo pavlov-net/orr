@@ -119,10 +119,11 @@ impl Geometry {
         }
     }
 
-    /// The `path_may2` bits its stages are made without.
+    /// The `path_may2` bits its stages are made without. Every one of them keeps the hair bit: a
+    /// path's ray may come from a strand of hair, whatever it meets.
     fn without(self) -> u128 {
         let producers = scene_bit(SceneFeatures::PRODUCERS);
-        let strands = scene_bit(SceneFeatures::STRANDS);
+        let strands = scene_bit(SceneFeatures::STRANDS) & !scene_bit(SceneFeatures::HAIR);
         match self {
             Self::Copies => producers | strands,
             Self::Producers | Self::Triangles => strands,
@@ -332,15 +333,11 @@ impl Table {
     fn first_launch(&self, source: u32) -> Launched {
         // An update path may start in the interiors around its surface.
         let eye = (self.eye_interior).filter(|_| source == PATH_SOURCE_UPDATE);
+        // It leaves its gather to the launch that records its vertex.
+        let gather = self.gather.filter(|_| source != PATH_SOURCE_UPDATE);
         Launched {
             traces: false,
-            calls: calls([
-                self.first,
-                self.first_hair,
-                eye,
-                self.gather,
-                self.emitter_view,
-            ]),
+            calls: calls([self.first, self.first_hair, eye, gather, self.emitter_view]),
         }
     }
 
@@ -1492,5 +1489,16 @@ mod tests {
         let may = MAY_VIEW | MAY_EMISSIVE;
         assert!(!emits(may));
         assert!(emits(may | scene_bit(SceneFeatures::EMISSIVE_DECALS)));
+    }
+
+    /// The stage of a triangle's hit asks whether the ray left a strand of hair.
+    #[test]
+    fn triangles_know_of_hair() {
+        let hair = scene_bit(SceneFeatures::HAIR);
+        let strands = scene_bit(SceneFeatures::STRANDS) & !hair;
+        let table = Table::new(MAY_VIEW | hair | strands, &KernelSet::NONE);
+        let own = |s: &&Spec| s.entry == "surface_hit" && s.geometry == Some(Geometry::Copies);
+        let stage = table.specs.iter().find(own).expect("the copies' stage");
+        assert_eq!(stage.may & (hair | strands), hair);
     }
 }

@@ -477,7 +477,7 @@ impl Swapchain {
             Error::Invalid("the device was created without QueueRequest::present".into())
         })?;
         // SAFETY: the caller's handles name a live window and its connection.
-        let surface = unsafe { surface::create(shared, &fns.window_systems, window, display) }?;
+        let surface = unsafe { surface::create(shared, &fns.surface_extensions, window, display) }?;
         let sleep = if shared.caps.low_latency {
             let mut ty = vk::SemaphoreTypeCreateInfo::default()
                 .semaphore_type(vk::SemaphoreType::TIMELINE)

@@ -34,74 +34,113 @@ public static const uint RAY_GROUP = 32;
 // leaves few workgroups idle past the list's end.
 static const uint RAY_ROW = 1024;
 
-// `RayJob.flags`: the ray flags (RAY_FLAG_*, with RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE), a
-// shadow ray's SHADOW_* mode and these bits.
-static const uint JOB_RAY_FLAGS = 0x7ff;
-static const uint JOB_MODE_SHIFT = 21;
+// The bits of `RayJob.word` under the JOB_* ones: the client's index, so a list's jobs come from
+// this many records of the client at most.
+[Host] public static const uint JOB_USER_BITS = 26;
 // The ray goes to the environment, whose map holds the linked medium.
-static const uint JOB_ENVIRONMENT = 1u << 23;
-// A ray whose light may come through the surfaces of solid glass, which a manifold walk takes
-// where the ray meets solid glass: the client's, which the tracer does not read.
-public static const uint JOB_WALKS = 1u << 24;
-// A walking job whose light's other chains seeded walks look for wherever its ray goes: the
-// client's.
-public static const uint JOB_SEEDS = 1u << 28;
-// A froxel's job toward a shadowed light that walks first from the start direction of a chain its
-// froxel took of late, as its own walk, which `RayJob.extra` holds: the client's.
-public static const uint JOB_RECALL = 1u << 29;
-// Of those, one whose chain is a neighbor's, recalled only in a frame its seeds run: the client's.
-public static const uint JOB_RECALL_SEEDED = 1u << 30;
-// The hit context's texture feedback.
-static const uint JOB_FEEDBACK = 1u << 26;
+public static const uint JOB_ENVIRONMENT = 1u << 26;
 // A shadow ray of a light surfaces cast no shadow from: it meets medium proxies alone.
 public static const uint JOB_MEDIA_ONLY = 1u << 27;
+// A ray whose light may come through the surfaces of solid glass, which a manifold walk takes
+// where the ray meets solid glass: the client's, which the tracer does not read.
+public static const uint JOB_WALKS = 1u << 28;
+// A walking job whose light's other chains seeded walks look for wherever its ray goes: the
+// client's.
+public static const uint JOB_SEEDS = 1u << 29;
+// A froxel's job toward a shadowed light that walks first from the start direction of a chain its
+// froxel took of late, as its own walk, which `RayJob.extra` holds: the client's.
+public static const uint JOB_RECALL = 1u << 30;
+// Of those, one whose chain is a neighbor's, recalled only in a frame its seeds run: the client's.
+public static const uint JOB_RECALL_SEEDED = 1u << 31;
 
 // No job.
 public static const uint NO_JOB = 0xffffffff;
 
-// One ray to trace, 48 bytes. The cone is the hit context's at the origin, which every candidate
-// of the ray takes, in the top halves of its f32s (`pack_top16`); its tap is hardware filtering.
+// One ray to trace, 32 bytes. What every job shares is the tracer's: `SHADOW_JOB_FLAGS`, the mode
+// SHADOW_UNBENT and `shadow_job_context`.
 public struct RayJob
 {
     float3 origin;
     float t_max;
-    float3 direction;    // unit
-    uint flags;          // JOB_*
-    uint cone;           // the cone's width at the origin (m) in the low half, its spread (rad) in the high half
+    float2 way;          // the unit direction, as `oct_wrap` codes it
     uint extra;          // the client's; `shadow_job` sets 0
-    uint depth;          // the hit context's path depth
-    uint user;           // the client's
+    uint word;           // the client's index in the low JOB_USER_BITS, JOB_* above
+
+    public float3 direction()
+    {
+        return oct_unwrap(way);
+    }
+
+    public uint user()
+    {
+        return word & ((1u << JOB_USER_BITS) - 1);
+    }
+
+    // Whether the job has a bit of `flags`, of JOB_*.
+    public bool has(uint flags)
+    {
+        return (word & flags) != 0;
+    }
 }
+
+// The ray flags of a shadow job's ray.
+public static const uint SHADOW_JOB_FLAGS = RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE;
+
+// The path depth of a shadow job's hit context.
+public static const uint SHADOW_JOB_DEPTH = 1;
 
 // `ShadowResult.status`.
 static const uint SHADOW_THIN = 0;    // the thin tracer's: the candidates' product along a ray that crosses no interior surface
-static const uint SHADOW_FLAGGED = 1; // left to the full handling
-public static const uint SHADOW_FULL = 2;    // the full handling's, with `ShadowFull` at the job's index
-public static const uint SHADOW_WALKS = 3;   // left by the full handling to the client's walk (JOB_WALKS), which writes it
+public static const uint SHADOW_FLAGGED = 1; // left to the full handling
+public static const uint SHADOW_WALKS = 2;   // left by the full handling to the client's walk (JOB_WALKS), which writes it
+public static const uint SHADOW_FULL = 3;    // the full handling's, whole in `ShadowFull` at the job's index
+public static const uint SHADOW_WALKED = 4;  // as SHADOW_FULL, of a job a manifold walk took
+public static const uint SHADOW_WALKED_SEEDS_LIT = 5; // and a chain its seeded walks found took light
 
-// What a shadow job's ray lets through, 16 bytes. A thin result holds the product of the
-// candidates; `thin_outcome` gives what the full handling would make of it.
+// What a shadow job's ray lets through, 8 bytes: a thin result's product of the candidates as three
+// halves, of which `thin_outcome` gives what the full handling would make, and in the top half of
+// `status_z` the status.
 public struct ShadowResult
 {
-    float3 transmittance;
-    uint status;             // SHADOW_*
+    uint xy;
+    uint status_z;
+
+    public __init(float3 transmittance, uint status)
+    {
+        xy = pack_half2x16(transmittance.xy);
+        status_z = pack_half(transmittance.z) | (status << 16);
+    }
+
+    public float3 transmittance()
+    {
+        return float3(unpack_half2x16(xy), unpack_half(status_z));
+    }
+
+    // SHADOW_*.
+    public uint status()
+    {
+        return status_z >> 16;
+    }
+
+    // Whether `ShadowFull` holds the job's result.
+    public bool full()
+    {
+        return status() >= SHADOW_FULL;
+    }
 }
 
-// The rest of what the full handling finds for a shadow job: the interiors' optical depth along
-// the ray, and for a job a manifold walk took (`walked` holds WALKED), that along its chain's first
-// leg, the direction the chain leaves its origin along, and the start direction of the first chain
-// other than the straight way that took light, as `oct_encode_snorm16` codes it, NO_CHAIN for none.
+// What the full handling finds for a shadow job, 32 bytes: what its ray lets through past the
+// interiors' optical depth along it, which it holds apart, and for a job a manifold walk took, the
+// depth along its chain's first leg and, as `oct_encode_snorm16` codes them, the direction the chain
+// leaves its origin along and the start direction of the first chain other than the straight way
+// that took light, NO_CHAIN for none.
 public struct ShadowFull
 {
+    float3 transmittance;
+    uint arrival;
     float3 depth;
-    uint walked;         // WALKED_*, 0 where no walk took the job
-    float3 arrival;
     uint chain;
 }
-
-// `ShadowFull.walked`: a manifold walk took the job, and a chain its seeded walks found took light.
-public static const uint WALKED = 1;
-public static const uint WALKED_SEEDS_LIT = 2;
 
 // A code `oct_encode_snorm16` never makes.
 public static const uint NO_CHAIN = 0x80008000u;
@@ -118,7 +157,8 @@ public struct RayList
 
 // The thin shadow tracer's root (`rays/shadow.slang`), over a client's shadow rays: a lane per
 // job of `lists[0]`, whose results it writes and whose flagged jobs' indices it appends to
-// `flagged`, counted and dispatched by `lists[1]`. The client's full handling writes `full`.
+// `flagged`, counted and dispatched by `lists[1]`. The client's full handling writes `full`. Those
+// two are null where no ray can be flagged: the scene holds no layer and no medium proxy.
 public struct ShadowTraceRoot
 {
     SceneRoot* scene;
@@ -131,45 +171,24 @@ public struct ShadowTraceRoot
     RayList* lists;          // the jobs', then the flagged jobs'
 }
 
-// A shadow job: a ray from `origin` along unit `direction` to `t_max`, with ray flags
-// `ray_flags`, in mode `mode` (SHADOW_*), whose candidates take `context` (its cone at the
-// origin, no tap) as hits the camera does not see, which a shadow ray's are in either tracer
-// (`ShadowCover.context`).
-public RayJob shadow_job(float3 origin, float3 direction, float t_max, uint ray_flags, uint mode, HitContext context, bool environment, uint user)
+// A shadow job: a ray from `origin` along unit `direction` to `t_max`, for the client's `user`.
+public RayJob shadow_job(float3 origin, float3 direction, float t_max, uint user)
 {
     RayJob j;
     j.origin = origin;
     j.t_max = t_max;
-    j.direction = direction;
-    j.flags = (ray_flags & JOB_RAY_FLAGS) | (mode << JOB_MODE_SHIFT)
-        | (environment ? JOB_ENVIRONMENT : 0)
-        | (context.feedback ? JOB_FEEDBACK : 0);
-    j.cone = pack_top16(context.cone_width) | (pack_top16(context.cone_spread) << 16);
+    j.way = oct_wrap(direction);
     j.extra = 0;
-    j.depth = context.depth;
-    j.user = user;
+    j.word = user;
     return j;
 }
 
-public uint job_ray_flags(RayJob j)
+// What the candidates of a shadow job's ray take: no cone, and hits the camera does not see, which a
+// shadow ray's are in either tracer (`ShadowCover.context`).
+public HitContext shadow_job_context()
 {
-    return j.flags & JOB_RAY_FLAGS;
-}
-
-uint job_mode(RayJob j)
-{
-    return (j.flags >> JOB_MODE_SHIFT) & 3;
-}
-
-public bool job_environment(RayJob j)
-{
-    return (j.flags & JOB_ENVIRONMENT) != 0;
-}
-
-public HitContext job_context(RayJob j)
-{
-    RayCone cone = { unpack_top16(j.cone & 0xffff), unpack_top16(j.cone >> 16) };
-    return hit_context(HIT_SECONDARY, j.depth, cone, 0.0, float2(-1.0), (j.flags & JOB_FEEDBACK) != 0);
+    RayCone cone = { 0.0, 0.0 };
+    return hit_context(HIT_SECONDARY, SHADOW_JOB_DEPTH, cone, 0.0);
 }
 
 // Appends this lane to `list`'s count where `take`, with one atomic per wave: the index it takes,
@@ -212,10 +231,9 @@ public uint list_index(uint3 group, uint lane)
     return (group.y * RAY_ROW + group.x) * RAY_GROUP + lane;
 }
 
-// The thin tracer's candidates of one shadow ray, as `ShadowCandidates` takes them in mode
-// `mode`, except those it flags: a medium proxy with a volume to march and a dielectric surface
-// that a SHADOW_PATH ray takes as a window or a SHADOW_UNBENT ray crosses. A flagged candidate
-// passes the ray and counts as the full handling counts it.
+// The thin tracer's candidates of one shadow ray, as `ShadowCandidates` takes them in the mode
+// SHADOW_UNBENT, except those it flags: a medium proxy with a volume to march and a dielectric surface
+// the ray crosses. A flagged candidate passes the ray and counts as the full handling counts it.
 struct ThinShadow<S : ISurfaces> : ICandidate
 {
     SceneRoot* scene;
@@ -223,8 +241,6 @@ struct ThinShadow<S : ISurfaces> : ICandidate
     float3 origin;
     float3 dir;
     float t_max;
-    HitContext context;
-    uint mode;
     bool flagged;
 
     bool positions(Candidate c)
@@ -256,34 +272,32 @@ struct ThinShadow<S : ISurfaces> : ICandidate
         if (c.cluster_id < 0)
             return float3(1.0);
         uint found;
-        float3 t = thin_candidate<S>(scene, view, context, mode, dir, c.class_id, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, may(MAY_LAYERS), may(MAY_PARTICLES), counted, found);
+        float3 t = thin_candidate<S>(scene, view, shadow_job_context(), SHADOW_UNBENT, dir, c.class_id, c.instance_index, uint(c.cluster_id), c.primitive_index, c.barycentrics, may(MAY_LAYERS), may(MAY_PARTICLES), counted, found);
         if ((found & SHADOW_CROSSES) != 0)
             flagged = true;
         return t;
     }
 }
 
-// The thin tracer of shadow job `job`: `surface_visibility`'s traces in the job's mode with the
-// cheap candidates handled and the rest flagged. A thin result holds the candidates' product, 0
-// where the ray is blocked; a flagged one holds nothing. A ray past SHADOW_CANDIDATES non-opaque
-// candidates in one of its traces adds 1 to `overflows` where its result is thin, and the full
-// handling counts it otherwise.
-ShadowResult trace_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, RayJob job, uint* overflows)
+// The thin tracer of a shadow ray from `origin` along unit `dir` to `t_max`, through medium proxies
+// alone where `media_only`: `surface_visibility`'s traces in the mode SHADOW_UNBENT with ray flags
+// `ray_flags`, the cheap candidates handled and the rest flagged. A thin result holds the candidates'
+// product, 0 where the ray is blocked; a flagged one holds nothing. A ray past SHADOW_CANDIDATES
+// non-opaque candidates in one of its traces adds 1 to `overflows` where its result is thin, and the
+// full handling counts it otherwise.
+public ShadowResult trace_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 origin, float3 dir, float t_max, uint ray_flags, bool media_only, uint* overflows)
 {
-    uint mode = job_mode(job);
-    HitContext context = job_context(job);
-    ThinShadow<S> h = { s, v, job.origin, job.direction, job.t_max, context, mode, false };
+    ThinShadow<S> h = { s, v, origin, dir, t_max, false };
     RayDesc ray;
-    ray.Origin = job.origin;
-    ray.Direction = job.direction;
+    ray.Origin = origin;
+    ray.Direction = dir;
     ray.TMin = 0.0;
-    ray.TMax = job.t_max;
-    uint flags = job_ray_flags(job) | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH;
+    ray.TMax = t_max;
+    uint flags = ray_flags | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH;
     float3 product = float3(1.0);
     bool overflow = false;
     bool flagged = false;
-    bool media_only = (job.flags & JOB_MEDIA_ONLY) != 0;
-    uint mask = media_only ? MASK_MEDIUM : mode == SHADOW_UNBENT ? SHADOW_MASK & ~MASK_DIELECTRIC : SHADOW_MASK;
+    uint mask = media_only ? MASK_MEDIUM : SHADOW_MASK & ~MASK_DIELECTRIC;
     uint pass_flags = flags;
     for (uint pass = 0; pass < 2 && (!media_only || may(MAY_PROXIES)); pass++)
     {
@@ -294,7 +308,7 @@ ShadowResult trace_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, RayJob 
         product *= p;
         overflow = overflow || more;
         flagged = h.flagged && !all(product == 0.0);
-        if (pass == 1 || media_only || mode != SHADOW_UNBENT)
+        if (pass == 1 || media_only)
             break;
         // Solid glass that the first trace commits takes the full handling's second trace of
         // everything forced non-opaque; the full handling retraces the dielectrics of a flagged
@@ -307,20 +321,17 @@ ShadowResult trace_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, RayJob 
     }
     if (overflow && !flagged && overflows != nullptr)
         InterlockedAdd(*overflows, 1u);
-    ShadowResult r;
-    r.transmittance = flagged ? float3(0.0) : product;
-    r.status = flagged ? SHADOW_FLAGGED : SHADOW_THIN;
-    return r;
+    return ShadowResult(flagged ? float3(0.0) : product, flagged ? SHADOW_FLAGGED : SHADOW_THIN);
 }
 
-// What thin result `r` of a shadow job that reaches `t_max` in mode `mode` lets through to the
-// job's origin, inside the interiors of `inside` there, as the full handling gives it, with in
-// `depth` the interiors' optical depth, which means nothing where the transmittance is 0.
-public float3 thin_outcome(SceneRoot* s, float t_max, uint mode, ShadowResult r, Interior inside, out float3 depth)
+// What thin result `r` of a shadow job that reaches `t_max` lets through to the job's origin, inside
+// the interiors of `inside` there, as the full handling gives it, with in `depth` the interiors'
+// optical depth, which means nothing where the transmittance is 0.
+public float3 thin_outcome(SceneRoot* s, float t_max, ShadowResult r, Interior inside, out float3 depth)
 {
     float scale;
-    depth = straight_depth(s, inside, t_max, mode == SHADOW_UNBENT, scale);
-    return r.transmittance * scale;
+    depth = straight_depth(s, inside, t_max, true, scale);
+    return r.transmittance() * scale;
 }
 
 // Lane `lane` of workgroup `group` of a thin shadow tracer: traces its job where it
@@ -332,9 +343,10 @@ public void trace_shadow_lane<S : ISurfaces>(ShadowTraceRoot r, uint3 group, uin
     bool flagged = false;
     if (i < r.lists[0].count)
     {
-        ShadowResult s = trace_shadow<S>(r.scene, r.view, r.jobs[i], r.overflows);
+        RayJob job = r.jobs[i];
+        ShadowResult s = trace_shadow<S>(r.scene, r.view, job.origin, job.direction(), job.t_max, SHADOW_JOB_FLAGS, job.has(JOB_MEDIA_ONLY), r.overflows);
         r.results[i] = s;
-        flagged = s.status == SHADOW_FLAGGED;
+        flagged = s.status() == SHADOW_FLAGGED;
     }
     uint end;
     RayList* flagged_list = r.lists + 1;

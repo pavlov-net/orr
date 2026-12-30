@@ -5,6 +5,7 @@ mod accel;
 mod aftermath;
 mod cache;
 mod command;
+mod coopmat;
 mod coopvec;
 mod debug;
 mod device;

@@ -49,6 +49,7 @@ orr_io = { path = "crates/orr_io", version = "0.0.3" }
 orr_jolt = { path = "crates/orr_jolt", version = "0.0.3" }
 orr_lighting = { path = "crates/orr_lighting", version = "0.0.3" }
 orr_math = { path = "crates/orr_math", version = "0.0.3" }
+orr_oidn = { path = "crates/orr_oidn", version = "0.0.3" }
 orr_output = { path = "crates/orr_output", version = "0.0.3", default-features = false }
 orr_memory = { path = "crates/orr_memory", version = "0.0.3" }
 orr_metalfx = { path = "crates/orr_metalfx", version = "0.0.3" }
@@ -232,6 +233,9 @@ opt-level = 0
 [profile.dev.package.orr_metalfx]
 opt-level = 0
 
+[profile.dev.package.orr_oidn]
+opt-level = 0
+
 [profile.dev.package.orr_animation]
 opt-level = 0
 
@@ -328,6 +332,8 @@ hooks = [
     { id = "typos", name = "typos", entry = "typos --force-exclude", language = "system", types = ["text"] },
     { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all", language = "system", types = ["rust"], pass_filenames = false, stage_fixed = true },
     { id = "cargo-deny", name = "cargo deny", entry = "cargo deny --locked check bans licenses sources", language = "system", files = 'Cargo\.(toml|lock)$|^\.deny\.toml$', pass_filenames = false },
+    # A cloud session's git commits as Claude until its name is set.
+    { id = "commit-author", name = "author and committer aren't Claude", entry = "! { git var GIT_AUTHOR_IDENT; git var GIT_COMMITTER_IDENT; } | grep -iF '<noreply@anthropic.com>'", language = "system", shell = "sh", stages = ["commit-msg"], pass_filenames = false },
 ]
 
 [[workspace.metadata.prek.repos]]

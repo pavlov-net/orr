@@ -1,10 +1,10 @@
 // The world cache: one hash grid of radiance cells per scene. A cell holds the incident
 // radiance over the hemisphere of its normal bucket, as E / pi: the light a surface of
 // albedo 1 there scatters, so surfaces of every material in a cell share it. Update paths
-// add samples to cells; the scene pass blends each frame's samples into the resolved value
-// and evicts cells left without samples; path vertices read resolved cells to end paths. Each
-// sample also reaches the two cells above its own, twice and four times as large, which stand in
-// for a cell that has too few samples yet.
+// add samples to cells; the scene pass's resolve blends the samples since the last into the
+// resolved value and evicts cells left without samples; path vertices read resolved cells to end
+// paths. Each sample also reaches the two cells above its own, twice and four times as large, which
+// stand in for a cell that has too few samples yet.
 //
 // Cells sit on absolute voxel coordinates: per level j the voxel edge is
 // 2^(base_cell_log2 + j) m, and a coordinate is the render origin's cell scaled to voxels
@@ -39,7 +39,7 @@ static const uint CACHE_PROBE = 8;
 public static const uint CACHE_TOMBSTONE = 0xffffffff;
 
 // Key bits: 19 per voxel axis (coordinates wrap at 2^19 voxels), the level, then the
-// normal bucket.
+// normal bucket. Cells of `cache_deep_normal` keep 18 per axis, under one of their octant's three.
 static const uint CACHE_AXIS_BITS = 19;
 static const uint CACHE_LEVEL_SHIFT = 57;
 static const uint CACHE_BUCKET_SHIFT = 61;
@@ -48,43 +48,27 @@ public static const uint CACHE_MAX_LEVEL = 15;
 // Resolved radiance is stored as rgb9e5 of E / pi x 2^-8: 1.5e-5 to 1.7e7 nits.
 public static const float CACHE_STORE_SCALE = 1.0 / 256.0;
 
-// A sample brighter than this times its cell's resolved luminance is scaled down to it, in
-// cells that are not responsive, with at least `CACHE_RESPONSIVE_SAMPLES` of history and some
-// light. Light reached only by BSDF rays (emitters that light sampling does not pick) arrives
-// as rare samples tens of times the mean, so the ratio stays well above that.
-static const float CACHE_FIREFLY_RATIO = 256.0;
-
-// Samples of history a responsive cell keeps, and the least any cell keeps but for a while after the
-// global light fell (`CACHE_FALL_SHARE`) and as lights change (`CACHE_FORGOTTEN_SAMPLES`). A cell
-// that holds as many has settled (`WorldCacheGpu.settles`).
-[Host] public static const float CACHE_RESPONSIVE_SAMPLES = 8.0;
+// The least samples of history a cell keeps, but for a while after the global light fell
+// (`CACHE_FALL_SHARE`) and as lights change (`CACHE_FORGOTTEN_SAMPLES`). A cell that holds as many
+// has settled (`WorldCacheGpu.settles`).
+[Host] public static const float CACHE_SETTLED_SAMPLES = 8.0;
 // How many cells above its own a sample also adds to (`cache_add_up`). They stand in for a cell that
 // has yet to settle (`cache_read_up`), as ORCA reads the smallest of its multi-scale voxels that
 // holds light.
 public static const uint CACHE_UP_LEVELS = 2;
 static const uint CACHE_UP_STREAM = 0x5F356495;
 // The parts of one sample that a cell's count adds up (`cache_add`).
-public static const uint CACHE_SAMPLE_PARTS = 4;
-
-// How a cell's light moves, which decides how much history its resolve keeps (`LightChange`):
-// running means of each frame's luminance at `LIGHT_FAST_RATE` and of its squared distance from
-// that mean at `LIGHT_SIGMA_RATE`. The light has changed where the fast mean stands off the
-// resolved luminance by more than `LIGHT_CHANGE_SHARE` of it and by more than its noise, whose
-// variance `LIGHT_CHANGE_NOISE` scales. Decided on earlier frames alone, it rarely fires while a
-// cell's light holds, however skewed its samples, so such a cell keeps its whole history and its
-// mean stays unbiased. A limit that a frame's own estimate sets, or that an estimate's change
-// relative to the mean moves, fires on skewed noise and biases the cell.
-static const float LIGHT_FAST_RATE = 0.25;
-static const float LIGHT_SIGMA_RATE = 0.06;
-public static const float LIGHT_CHANGE_SHARE = 0.15;
-static const float LIGHT_CHANGE_NOISE = 1.25;
+public static const uint CACHE_SAMPLE_PARTS = 256;
+// A steady cell's samples reach each cell above it in one of this many frames (`cache_add_up`).
+static const uint CACHE_UP_FRAMES = 4;
 
 // A fall of the global light dims every cell, which is wrong for those lit by other light. They
 // feed on each other's light, so each takes in the others' recovery only as its own old samples
-// go. While the falls of late took more than LIGHT_CHANGE_SHARE of the light, cells keep
-// CACHE_FALL_SHARE of the samples that settle one, so paths that can go on past them do. A frame
-// keeps CACHE_FALL_KEEP of that share: a sunset's holds for about 60 frames after it, and the slow
+// go. While the falls of late took more than CACHE_FALL_LEAST of the light, cells keep
+// CACHE_FALL_SHARE of the samples that settle one, so paths that can go on past them do. A resolve
+// keeps CACHE_FALL_KEEP of that share: a sunset's holds for about 60 of them after it, and the slow
 // fall of an afternoon's light never reaches it.
+public static const float CACHE_FALL_LEAST = 0.15;
 public static const float CACHE_FALL_SHARE = 0.5;
 public static const float CACHE_FALL_KEEP = 31.0 / 32.0;
 // Samples of history every cell keeps in the frame that lights of the scene change: their share of a
@@ -93,14 +77,10 @@ public static const float CACHE_FALL_KEEP = 31.0 / 32.0;
 // that must end there take its old light, which its next sample outweighs. For the
 // CACHE_ANEW_FRAMES after such a frame CACHE_ANEW_SAMPLES settle a cell, since paths that go on past
 // every cell cost more. So few must outweigh its old light even where that was tens of times
-// brighter.
+// brighter. A cache emptied since the change has no old light, and its cells settle as usual.
 public static const float CACHE_FORGOTTEN_SAMPLES = 1.0 / 32.0;
 [Host] public static const float CACHE_ANEW_SAMPLES = 2.0;
 [Host] public static const uint CACHE_ANEW_FRAMES = 60;
-
-// Set in `resolved.y` where the cell's light has changed (`light_changed`) as its last resolve
-// left it.
-public static const uint CACHE_FLAG_RESPONSIVE = 1u << 24;
 
 // How many of a cell's edges a ray must be longer than for its path to end there. Within them the
 // light its start takes depends on where in the cell the ray lands, which the cell's mean hides: a
@@ -145,10 +125,11 @@ public struct WorldCacheStatsGpu
 public struct WalkCount
 {
     // Which of the places and lights that share it it is of (WALK_KEY), then how many walked and how
-    // many of those found their light, 10 bits each.
+    // many found their light, 10 bits each.
     uint total;
     // The frame's walks, which the scene pass adds to `total` (`fold_walks`): the greatest key of
-    // those that walked, how many did and how many found their light.
+    // those that walked, how many did and how many found their light, where one that went on by
+    // roulette counts for those it stopped too.
     uint key;
     uint walks;
     uint found;
@@ -156,22 +137,20 @@ public struct WalkCount
 
 [Host] public static const uint CELLS_PER_WALK_COUNT = 4;
 
-// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]`,
-// `change[i]` and a quarter of a `WalkCount`: 36 B, and `premultiplied_accumulated[i]` and
-// `premultiplied[i]` where the cache keeps premultiplied light: 24 B more.
+// One scene's cache for one frame. Cell i is `checks[i]`, `accumulated[i]`, `resolved[i]` and a
+// quarter of a `WalkCount`: 32 B, and `premultiplied_accumulated[i]` and `premultiplied[i]` where the
+// cache keeps premultiplied light: 24 B more.
 public struct WorldCacheGpu
 {
     uint* checks;                // the check of the cell's key; 0 = empty
-    // f32 bits of the frame's summed samples, and how many arrived, in parts of one
+    // f32 bits of the summed samples since the last resolve, and how many arrived, in parts of one
     // (CACHE_SAMPLE_PARTS); cleared by the resolve.
     uint4* accumulated;
-    // x: rgb9e5 of E / pi x CACHE_STORE_SCALE. y: frames since the last sample (bits 0-7),
-    // samples of history in 1/256ths (8-23, `cache_history`), CACHE_FLAG_RESPONSIVE.
+    // x: rgb9e5 of E / pi x CACHE_STORE_SCALE. y: resolves since the last sample (bits 0-7),
+    // samples of history in 1/256ths (8-23, `cache_history`).
     uint2* resolved;
-    // The cell's `LightChange` (`pack_light_change`); read and written by the resolve.
-    uint* change;
     // Null, or the same light premultiplied by the albedo of the surfaces that sent it, which a
-    // view's sparse paths read at a hit they do not shade: the frame's summed samples (f32 bits,
+    // view's sparse paths read at a hit they do not shade: the summed samples (f32 bits,
     // their count in `accumulated`), and rgb9e5 of the light x CACHE_STORE_SCALE in y, blended and
     // evicted with the cell's E / pi. x: `checks[i]` as the last resolve left it, but
     // CACHE_TOMBSTONE for a cell yet to settle.
@@ -183,10 +162,11 @@ public struct WorldCacheGpu
     float lod_scale;
     uint capacity_mask;
     int base_cell_log2;
-    // The samples of history a cell settles with: CACHE_RESPONSIVE_SAMPLES, or CACHE_ANEW_SAMPLES for a
-    // while after lights changed.
+    // The samples of history a cell settles with: CACHE_SETTLED_SAMPLES, or CACHE_ANEW_SAMPLES for a
+    // while after lights changed, unless the cache was emptied since.
     float settles;
-    uint _pad0;
+    // Resolves without a sample from which a path's first vertex adds to any cell (`cache_add`).
+    uint idle;
 }
 
 // A cell of the cache: its key, level and voxel edge.
@@ -198,16 +178,68 @@ public struct CacheCell
     float size;                  // m
 }
 
-// The normal bucket of `n`: its dominant axis and sign, 1 to 6, and 7 where `n` is 0, of a strand
-// of hair, which takes light from every side. Axis-aligned surfaces whose normals wobble around a
-// zero component stay in one bucket.
+// What stands for the normal of the first strand of hair that a path meets straight off another, along
+// `dir`: a vector of components CACHE_DEEP long with the signs of `dir`. View paths end in the cells
+// it picks, which hold only the light that update paths found from such a strand on. Light falls off so
+// fast into fur that the mean over all of a cell's strands is wrong for the ones paths reach, but the
+// mean over the strands they reach at the same step is right. Each octant of `dir` has cells of its
+// own, since hair scatters forward: a path on its way out to the light finds more of it than one that
+// goes in at the same place, and the two come from different parts of the picture.
+public float3 cache_deep_normal(float3 dir)
+{
+    return select(dir < 0.0, float3(-CACHE_DEEP), float3(CACHE_DEEP));
+}
+static const float CACHE_DEEP = 2.0;
+
+// How many levels below the base cell those cells start: strands lie so close that a base cell
+// holds a whole coat of fur seen from near by.
+static const int CACHE_DEEP_LEVELS = 5;
+
+// Whether `n` is of `cache_deep_normal`.
+public bool cache_deep(float3 n)
+{
+    return may2(MAY2_HAIR) && abs(n.x) == CACHE_DEEP;
+}
+
+// The normal bucket of `n`: its dominant axis and sign, 1 to 6, 7 where `n` is 0, of a strand of
+// hair, which takes light from every side, and 0 where it is of `cache_deep_normal`, with its octant
+// from CACHE_OCTANT_SHIFT on. Axis-aligned surfaces whose normals wobble around a zero component stay
+// in one bucket.
 public uint normal_bucket(float3 n)
 {
+    if (cache_deep(n))
+        return cache_octant(n) << CACHE_OCTANT_SHIFT;
     float3 a = abs(n);
     uint axis = a.x >= a.y && a.x >= a.z ? 0 : a.y >= a.z ? 1 : 2;
     if (n[axis] == 0.0)
         return 7;
     return 1 + axis * 2 + (n[axis] < 0.0 ? 1 : 0);
+}
+
+static const uint CACHE_OCTANT_SHIFT = 3;
+
+// The octant `n` lies in: bit k is set where axis k is below 0.
+uint cache_octant(float3 n)
+{
+    return (n.x < 0.0 ? 1 : 0) | (n.y < 0.0 ? 2 : 0) | (n.z < 0.0 ? 4 : 0);
+}
+
+// A bit of octant `octant` per axis.
+uint3 octant_axes(uint octant)
+{
+    return (uint3(octant) >> uint3(0, 1, 2)) & 1;
+}
+
+// Whether normal bucket `bucket` is of `cache_deep_normal`.
+bool cache_deep_bucket(uint bucket)
+{
+    return may2(MAY2_HAIR) && (bucket & 7) == 0;
+}
+
+// The bits of each voxel coordinate that keys of normal bucket `bucket` keep.
+uint cache_axis_bits(uint bucket)
+{
+    return cache_deep_bucket(bucket) ? CACHE_AXIS_BITS - 1 : CACHE_AXIS_BITS;
 }
 
 // The voxel coordinate along one axis of render-space `p` for a render origin at cell
@@ -233,7 +265,7 @@ public uint2 cache_key(int4 origin_cell, float3 p, int k, uint level, uint bucke
     return cache_key(origin_cell, p, k, level, bucket, carry);
 }
 
-// `cache_key`, and in `carry` the two bits of each voxel coordinate past the CACHE_AXIS_BITS the
+// `cache_key`, and in `carry` the two bits of each voxel coordinate past the `cache_axis_bits` the
 // key keeps (x in bits 0-1, y 2-3, z 4-5), which `cache_key_up` needs.
 public uint2 cache_key(int4 origin_cell, float3 p, int k, uint level, uint bucket, out uint carry)
 {
@@ -242,20 +274,22 @@ public uint2 cache_key(int4 origin_cell, float3 p, int k, uint level, uint bucke
     v.x = voxel_coordinate(origin_cell.x, cell_log2, p.x, k);
     v.y = voxel_coordinate(origin_cell.y, cell_log2, p.y, k);
     v.z = voxel_coordinate(origin_cell.z, cell_log2, p.z, k);
-    uint3 past = (v >> CACHE_AXIS_BITS) & 3;
+    uint3 past = (v >> cache_axis_bits(bucket)) & 3;
     carry = past.x | (past.y << 2) | (past.z << 4);
     return pack_cache_key(v, level, bucket);
 }
 
-// The key of voxel coordinates `v`, of which it keeps CACHE_AXIS_BITS, at level `level` with
+// The key of voxel coordinates `v`, of which it keeps `cache_axis_bits`, at level `level` with
 // normal bucket `bucket`.
 uint2 pack_cache_key(uint3 v, uint level, uint bucket)
 {
-    uint mask = (1u << CACHE_AXIS_BITS) - 1;
-    v &= mask;
+    uint bits = cache_axis_bits(bucket);
+    v &= (1u << bits) - 1;
+    if (cache_deep_bucket(bucket))
+        v |= octant_axes(bucket >> CACHE_OCTANT_SHIFT) << bits;
     uint low = v.x | (v.y << CACHE_AXIS_BITS);
     uint high = (v.y >> (32 - CACHE_AXIS_BITS)) | (v.z << (2 * CACHE_AXIS_BITS - 32))
-        | (level << (CACHE_LEVEL_SHIFT - 32)) | (bucket << (CACHE_BUCKET_SHIFT - 32));
+        | (level << (CACHE_LEVEL_SHIFT - 32)) | ((bucket & 7) << (CACHE_BUCKET_SHIFT - 32));
     return uint2(low, high);
 }
 
@@ -270,9 +304,16 @@ public uint2 cache_key_up(uint2 key, uint carry, uint up)
     v.x = key.x & mask;
     v.y = ((key.x >> CACHE_AXIS_BITS) | (key.y << (32 - CACHE_AXIS_BITS))) & mask;
     v.z = (key.y >> (2 * CACHE_AXIS_BITS - 32)) & mask;
-    v |= (uint3(carry, carry >> 2, carry >> 4) & 3) << CACHE_AXIS_BITS;
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
     uint bucket = key.y >> (CACHE_BUCKET_SHIFT - 32);
+    uint bits = cache_axis_bits(bucket);
+    if (cache_deep_bucket(bucket))
+    {
+        uint3 octant = v >> bits;
+        bucket |= (octant.x | (octant.y << 1) | (octant.z << 2)) << CACHE_OCTANT_SHIFT;
+        v &= (1u << bits) - 1;
+    }
+    v |= (uint3(carry, carry >> 2, carry >> 4) & 3) << bits;
     return pack_cache_key(v >> up, level + up, bucket);
 }
 
@@ -285,31 +326,61 @@ public bool cache_key_over(uint2 key, uint3 fed)
     return levels <= CACHE_UP_LEVELS && all(key == cache_key_up(fed.xy, fed.z, levels));
 }
 
-// Levels above 0 a scene's cache uses: voxels grow to the cell edge.
-uint cache_max_level(WorldCacheGpu* c, SceneRoot* s)
+// Whether `key` is of a cell of `cache_deep_normal`.
+public bool cache_deep_key(uint2 key)
 {
-    return uint(clamp(s.origin_cell.w - c.base_cell_log2, 0, int(CACHE_MAX_LEVEL)));
+    return cache_deep_bucket(key.y >> (CACHE_BUCKET_SHIFT - 32));
 }
 
-// The level a point `distance` m from the nearest focus reads for blend draw `u`.
-uint cache_level(WorldCacheGpu* c, SceneRoot* s, float distance, float u)
+// Log2 of the voxel edge in m at level 0 of the cells of normal bucket `bucket`.
+int cache_base_log2(WorldCacheGpu* c, uint bucket)
 {
-    float level = log2(max(distance, 1e-6) / c.lod_scale);
-    return uint(clamp(floor(level + u), 0.0, float(cache_max_level(c, s))));
+    return c.base_cell_log2 - (cache_deep_bucket(bucket) ? CACHE_DEEP_LEVELS : 0);
 }
 
-// The code of a normal of 0: no direction's holds snorm16's second -1.
+// Levels above 0 a scene's cache uses for cells of edge 2^base m at level 0: voxels grow to the cell
+// edge.
+uint cache_max_level(SceneRoot* s, int base)
+{
+    return uint(clamp(s.origin_cell.w - base, 0, int(CACHE_MAX_LEVEL)));
+}
+
+// The level a point `distance` m from the nearest focus reads in cells of edge 2^base m at level 0 for
+// blend draw `u`.
+uint cache_level(WorldCacheGpu* c, SceneRoot* s, int base, float distance, float u)
+{
+    float level = log2(max(distance, 1e-6) / c.lod_scale) + float(c.base_cell_log2 - base);
+    return uint(clamp(floor(level + u), 0.0, float(cache_max_level(s, base))));
+}
+
+// The codes of a normal of 0 and, under its octant, of `cache_deep_normal`: no direction's holds
+// snorm16's second -1.
 static const uint CACHE_NO_NORMAL = 0x80008000;
+static const uint CACHE_DEEP_CODE = 0x80000000;
 
-// The normal `n` of a cell's surface, 0 of a strand of hair, as a path's words hold it.
+// The normal `n` of a cell's surface, 0 or of `cache_deep_normal` where it is a strand of hair, as a
+// path's words hold it.
 public uint cache_normal_encode(float3 n)
 {
+    if (cache_deep(n))
+        return CACHE_DEEP_CODE | cache_octant(n);
     return may2(MAY2_HAIR) && all(n == 0.0) ? CACHE_NO_NORMAL : oct_encode_snorm16(n);
 }
 
 public float3 cache_normal_decode(uint e)
 {
+    if (may2(MAY2_HAIR) && (e & ~7u) == CACHE_DEEP_CODE)
+        return cache_deep_normal(select(octant_axes(e) != 0, float3(-1.0), float3(1.0)));
     return may2(MAY2_HAIR) && e == CACHE_NO_NORMAL ? float3(0.0) : oct_decode_snorm16(e);
+}
+
+// Where `u` jitters a point across a voxel of edge 1 in the tangent plane of normal `n`, for a strand
+// of hair the plane of x and y.
+float3 cache_jitter(float3 n, float2 u)
+{
+    float3 t, b;
+    orthonormal_basis(cache_deep(n) ? float3(0.0) : n, t, b);
+    return t * (u.x - 0.5) + b * (u.y - 0.5);
 }
 
 // The cell of the surface at render-space `p` with normal `n`. `u.z` blends levels; `u.xy`
@@ -317,17 +388,17 @@ public float3 cache_normal_decode(uint e)
 public CacheCell cache_cell(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 n, float3 u, bool jitter)
 {
     CacheCell cell;
-    cell.level = cache_level(c, s, nearest_focus(s, p, c.focus), u.z);
-    int k = c.base_cell_log2 + int(cell.level);
+    uint bucket = normal_bucket(n);
+    int base = cache_base_log2(c, bucket);
+    cell.level = cache_level(c, s, base, nearest_focus(s, p, c.focus), u.z);
+    int k = base + int(cell.level);
     cell.size = exp2(float(k));
     float3 q = p;
     if (jitter)
     {
-        float3 t, b;
-        orthonormal_basis(n, t, b);
-        q += (t * (u.x - 0.5) + b * (u.y - 0.5)) * cell.size;
+        q += cache_jitter(n, u.xy) * cell.size;
     }
-    cell.key = cache_key(s.origin_cell, q, k, cell.level, normal_bucket(n), cell.carry);
+    cell.key = cache_key(s.origin_cell, q, k, cell.level, bucket, cell.carry);
     return cell;
 }
 
@@ -337,16 +408,16 @@ public CacheCell cache_cell(WorldCacheGpu* c, SceneRoot* s, float3 p, float3 n, 
 public bool cache_cell_up(WorldCacheGpu* c, SceneRoot* s, CacheCell cell, float3 p, float3 n, uint up, float2 u, out CacheCell coarse)
 {
     coarse = cell;
+    uint bucket = normal_bucket(n);
     uint level = cell.level + up;
-    if (level > cache_max_level(c, s))
+    int base = cache_base_log2(c, bucket);
+    if (level > cache_max_level(s, base))
         return false;
-    int k = c.base_cell_log2 + int(level);
+    int k = base + int(level);
     coarse.level = level;
     coarse.size = exp2(float(k));
-    float3 t, b;
-    orthonormal_basis(n, t, b);
-    float3 q = p + (t * (u.x - 0.5) + b * (u.y - 0.5)) * coarse.size;
-    coarse.key = cache_key(s.origin_cell, q, k, level, normal_bucket(n), coarse.carry);
+    float3 q = p + cache_jitter(n, u) * coarse.size;
+    coarse.key = cache_key(s.origin_cell, q, k, level, bucket, coarse.carry);
     return true;
 }
 
@@ -450,63 +521,6 @@ public bool cache_settled(WorldCacheGpu* c, float history)
     return history >= c.settles;
 }
 
-public bool cache_responsive_flag(uint2 r)
-{
-    return (r.y & CACHE_FLAG_RESPONSIVE) != 0;
-}
-
-// A cell's recent light (`LIGHT_FAST_RATE`): the fast mean of its frames' luminance and the RMS
-// of their distance from it.
-public struct LightChange
-{
-    float fast;
-    float sigma;
-}
-
-// `x` >= 0 as a 16-bit code of its log2 in steps of 1/1024 octave from 2^-32 nits, 0 for 0: a
-// step of 0.07% of the value, as fine for the dimmest light a cell holds as for the brightest,
-// which saturates at 2^32 nits. Running means at `LIGHT_SIGMA_RATE` move by less than a half
-// float's or a bfloat16's step near their target and would stall there.
-uint light_code(float x)
-{
-    return x > 0.0 ? uint(clamp(round((log2(x) + 32.0) * 1024.0), 1.0, 65535.0)) : 0;
-}
-
-float from_light_code(uint c)
-{
-    return c == 0 ? 0.0 : exp2(float(c) / 1024.0 - 32.0);
-}
-
-// The change a cell held, as `pack_light_change` packs it.
-public LightChange unpack_light_change(uint w)
-{
-    LightChange c = { from_light_code(w & 0xffff), from_light_code(w >> 16) };
-    return c;
-}
-
-public uint pack_light_change(LightChange c)
-{
-    return light_code(c.fast) | (light_code(c.sigma) << 16);
-}
-
-// Whether the light of a cell whose resolved luminance is `before` has changed.
-public bool light_changed(LightChange c, float before)
-{
-    float d = abs(c.fast - before);
-    return d > LIGHT_CHANGE_SHARE * before && d * d > LIGHT_CHANGE_NOISE * c.sigma * c.sigma;
-}
-
-// `c` after a frame of luminance `now` that moved the resolved estimate by `moved` of the way to
-// it: the fast mean moves at least as far, so a frame that sways the estimate more than the fast
-// mean (many samples against little history) can't trip `light_changed` on its own.
-public LightChange light_change_after(LightChange c, float now, float moved)
-{
-    float e = now - c.fast;
-    c.sigma = sqrt(lerp(c.sigma * c.sigma, e * e, LIGHT_SIGMA_RATE));
-    c.fast = lerp(c.fast, now, max(LIGHT_FAST_RATE, moved));
-    return c;
-}
-
 public float3 cache_radiance(uint2 r)
 {
     return unpack_rgb9e5(r.x) * (1.0 / CACHE_STORE_SCALE);
@@ -520,15 +534,18 @@ public void count_add(uint* p, bool count)
         InterlockedAdd(*p, 1u);
 }
 
-// Adds one sample of E / pi to cell `key` from a surface of albedo `albedo` (as `cache_albedo`
-// gives it), claiming the cell when it is new. Samples that are not finite are dropped, negative
-// channels taken as 0, and samples brighter than `CACHE_FIREFLY_RATIO` times a settled cell's
-// luminance scaled down to it. Where the cache keeps premultiplied light, the sample times
-// `albedo` adds to that, from every pipeline whether or not it runs sparse paths, as the resolve
-// divides it by the cell's whole count. The sample weighs `parts` of CACHE_SAMPLE_PARTS of one,
-// and adds to COUNT_UPDATES where it `counts`. Says whether the cell is steady: it has settled, and
-// its light isn't changing.
-public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo, uint parts = CACHE_SAMPLE_PARTS, bool counts = true)
+// Adds one sample of E / pi to cell `key` from a surface of albedo `albedo` (as `IBsdf.mean_albedo`
+// gives it), claiming the cell when it is new. Samples that are not finite are dropped, and negative
+// channels taken as 0. None is cut for its brightness: in deep shade most of the light arrives in
+// rare samples hundreds of times a cell's mean. Where the cache keeps premultiplied light, the
+// sample times `albedo` adds to that, from every pipeline whether or not it runs sparse paths, as
+// the resolve divides it by the cell's whole count. The sample weighs `parts` of CACHE_SAMPLE_PARTS
+// of one, and adds to COUNT_UPDATES where it `counts`. One that `fills` is left out of a cell with
+// CACHE_SETTLED_SAMPLES of history that had a sample in the last `idle` resolves: a path's first
+// vertex is seen from the camera, often at a flat angle where a floor shows little of the light it
+// sends up, while the paths that end in its cell come as the bounces that feed it do, from every
+// side. Says whether the cell is steady: it has as much history.
+public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo, uint parts = CACHE_SAMPLE_PARTS, bool counts = true, bool fills = false)
 {
     bool valid = all(isfinite(sample));
     sample = max(sample, float3(0.0));
@@ -539,14 +556,9 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
     if (!stored)
         return false;
     uint2 r = c.resolved[slot];
-    float cap = CACHE_FIREFLY_RATIO * luminance_rec2020(cache_radiance(r));
-    bool steady = cache_history(r) >= CACHE_RESPONSIVE_SAMPLES && !cache_responsive_flag(r);
-    if (steady && cap > 0.0)
-    {
-        float y = luminance_rec2020(sample);
-        if (y > cap)
-            sample *= cap / y;
-    }
+    bool steady = cache_history(r) >= CACHE_SETTLED_SAMPLES;
+    if (fills && steady && (r.y & 0xFF) < c.idle)
+        return steady;
     sample *= float(parts) / float(CACHE_SAMPLE_PARTS);
     uint* a = (uint*)(c.accumulated + slot);
     float* f = (float*)a;
@@ -566,26 +578,28 @@ public bool cache_add(WorldCacheGpu* c, uint2 key, float3 sample, float3 albedo,
 }
 
 // `cache_add` to `key`'s cell and the CACHE_UP_LEVELS cells above it (`cache_key_up`, with the
-// key's `carry`) that lie within the scene's top level. Lookups read those above only where a cell
-// has yet to settle, so a steady cell's samples reach each of them in one of CACHE_SAMPLE_PARTS
-// frames, whole. Those of a new cell, or of one whose light changes, always do, each as one part, so
-// neither kind of cell counts for more above. The cell's turn is drawn anew each time around, since
-// full and update paths take their blocks' pixels in turn too. Three sites, written out: one site in
-// a loop slowed Metal's view paths by 2.6 ms of 152 on the lakeshore bench, though the code is
-// smaller.
-public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint frame, float3 sample, float3 albedo)
+// key's `carry`) that lie within the scene's top level, the sample weighing `parts` of
+// CACHE_SAMPLE_PARTS. Lookups read those above only where a cell has yet to settle, so a steady
+// cell's samples reach each of them in one of CACHE_UP_FRAMES frames, whole. Those of a new cell
+// always do, at 1 / CACHE_UP_FRAMES of their weight, so neither kind of cell counts for more above.
+// The cell's turn is drawn anew each time around, since full and update paths take their blocks'
+// pixels in turn too. Three sites, written out: one site in a loop slowed Metal's view paths by
+// 2.6 ms of 152 on the lakeshore bench, though the code is smaller.
+public void cache_add_up(WorldCacheGpu* c, SceneRoot* s, uint2 key, uint carry, uint frame, float3 sample, float3 albedo, bool fills, uint parts = CACHE_SAMPLE_PARTS)
 {
     static_assert(CACHE_UP_LEVELS == 2, "cache_add_up writes one site out per level");
     uint level = (key.y >> (CACHE_LEVEL_SHIFT - 32)) & CACHE_MAX_LEVEL;
-    uint levels = min(CACHE_UP_LEVELS, cache_max_level(c, s) - min(level, cache_max_level(c, s)));
-    bool steady = cache_add(c, key, sample, albedo);
-    if (steady && (pcg(key.x ^ pcg(key.y ^ pcg(frame / CACHE_SAMPLE_PARTS))) ^ frame) % CACHE_SAMPLE_PARTS != 0)
+    uint most = cache_max_level(s, cache_base_log2(c, key.y >> (CACHE_BUCKET_SHIFT - 32)));
+    uint levels = min(CACHE_UP_LEVELS, most - min(level, most));
+    bool steady = cache_add(c, key, sample, albedo, parts, true, fills);
+    if (steady && (pcg(key.x ^ pcg(key.y ^ pcg(frame / CACHE_UP_FRAMES))) ^ frame) % CACHE_UP_FRAMES != 0)
         levels = 0;
-    uint parts = steady ? CACHE_SAMPLE_PARTS : 1;
+    if (!steady)
+        parts = max(parts / CACHE_UP_FRAMES, 1);
     if (levels >= 1)
-        cache_add(c, cache_key_up(key, carry, 1), sample, albedo, parts, false);
+        cache_add(c, cache_key_up(key, carry, 1), sample, albedo, parts, false, fills);
     if (levels >= 2)
-        cache_add(c, cache_key_up(key, carry, 2), sample, albedo, parts, false);
+        cache_add(c, cache_key_up(key, carry, 2), sample, albedo, parts, false, fills);
 }
 
 // The resolved E / pi of `key`'s cell, 0 when the cell is absent or has no history yet. Returns its
@@ -653,7 +667,7 @@ static const float WALK_CHANCE_LEAST = 1.0 / 16.0;
 // directional light, and its key.
 public uint2 walk_count(WorldCacheGpu* c, SceneRoot* s, float3 p, uint light)
 {
-    uint level = cache_level(c, s, nearest_focus(s, p, c.focus), 0.0);
+    uint level = cache_level(c, s, c.base_cell_log2, nearest_focus(s, p, c.focus), 0.0);
     uint2 key = cache_key(s.origin_cell, p, c.base_cell_log2 + int(level) + WALK_PLACE_DOUBLINGS, level, 0);
     uint h = cache_hash(uint2(key.x, key.y ^ pcg(light)));
     return uint2(h & (c.capacity_mask / CELLS_PER_WALK_COUNT), pcg(h ^ 0x9e3779b9u) & WALK_KEY);
@@ -671,14 +685,15 @@ public float walk_chance(WorldCacheGpu* c, uint2 count)
     return clamp(2.0 * sqrt(float(total & 0x3ff) / float(walks)), WALK_CHANCE_LEAST, 1.0);
 }
 
-// Counts a walk, `lit` where it found its light, from the next frame on.
-public void count_walk(WorldCacheGpu* c, uint2 count, bool lit)
+// Counts a walk, which found its light for `lit` walks, 0 where it found none, from the next frame
+// on.
+public void count_walk(WorldCacheGpu* c, uint2 count, uint lit)
 {
     WalkCount* w = c.walks + count.x;
     InterlockedMax(w.key, count.y);
     InterlockedAdd(w.walks, 1);
-    if (lit)
-        InterlockedAdd(w.found, 1);
+    if (lit != 0)
+        InterlockedAdd(w.found, lit);
 }
 
 // Adds the last frame's walks to the total of `w`. Another place's count gives way once walks
@@ -708,6 +723,8 @@ public void fold_walks(WalkCount* w)
             walks /= 2;
             found /= 2;
         }
+        // Walks that found light for several can outnumber those that walked.
+        found = min(found, walks);
     }
     *w = { key | (walks << 10) | found, 0, 0, 0 };
 }
@@ -764,13 +781,6 @@ static const float CACHE_NARROW_SHARE = 0.5;
 public bool cache_takes<B : IBsdf>(B b)
 {
     return b.narrow_share(CACHE_BROAD_SPREAD) < CACHE_NARROW_SHARE;
-}
-
-// The albedo a cell's E / pi scales by for a surface of lobe albedos `a` and parameters `p`:
-// every reflection lobe, the subsurface share taken as diffuse reflection of its color.
-public float3 cache_albedo(LobeAlbedo a, BsdfParams p)
-{
-    return a.diffuse + a.specular + a.subsurface * p.subsurface_color;
 }
 
 // Irradiance at a surface at render-space `position` with normal `normal`, from the cache:

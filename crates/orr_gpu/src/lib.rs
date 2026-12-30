@@ -97,6 +97,7 @@ mod specialize;
 mod steps;
 mod sync;
 mod texture;
+mod workspace;
 
 #[cfg(all(feature = "nsight-perf", target_vendor = "apple"))]
 compile_error!("the nsight-perf feature needs the Vulkan backend; Apple targets have none");
@@ -137,7 +138,9 @@ pub use accel::{
     ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance, ClassicKind, InstanceFlags,
     LssEndCaps, MicromapDesc, MicromapTriangle, MicromapUsage, OmmFormat,
 };
-pub use caps::{Caps, ComponentType, CooperativeVectorCombination, Limits};
+pub use caps::{
+    Caps, ComponentType, CooperativeMatrixCombination, CooperativeVectorCombination, Limits,
+};
 pub use command::{DecompressRegion, DispatchArgs, MemoryCopy, MeshArgs, TextureCopy};
 pub use compile::{
     CodeStatistics, CompileCost, CompileRecord, PipelineKind, PipelineReport, RayShader, StageEntry,
@@ -174,7 +177,7 @@ pub use orr_shaders::{
 pub use present::{
     HdrMetadata, LatencyMarker, LatencyTimings, OutputFormat, PresentMode, Refresh, SwapchainDesc,
 };
-pub use queue::{PassResult, PipelineStats, QueueKind, QueueRequest};
+pub use queue::{GpuBusy, PassResult, PipelineStats, QueueKind, QueueRequest};
 pub use raster::{
     Blend, BlendEquation, BlendFactor, BlendOp, ClearColor, ClearTarget, ColorAttachment,
     ColorLoad, ColorMask, ColorTarget, Cull, DepthAttachment, DepthBias, DepthLoad, DepthTarget,
@@ -199,6 +202,7 @@ pub use texture::{
 };
 #[cfg(all(feature = "nsight-perf", not(target_vendor = "apple")))]
 pub use vulkan::CounterSession;
+pub use workspace::Workspace;
 
 pub use backend::{
     Allocation, ClassicAs, CommandList, ComputePipeline, Device, DeviceArenas, DeviceHooks,

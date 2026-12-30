@@ -5,6 +5,7 @@ module pipeline;
 import orr_shaders.abi;
 import orr_shaders.debug;
 import orr_shaders.math;
+import orr_shaders.metal_triangle;
 import orr_shaders.trace;
 import orr_shaders.traced;
 __exported import orr_shaders.hits;
@@ -51,8 +52,8 @@ public TriangleAttributes triangle_attributes(Traced hit)
 // - w1: a triangle hit's primitive data address (xy) and barycentrics (zw); any other hit's
 //   geometry and primitive index (xy), and a procedural hit's attributes (zw, up to 8 bytes).
 // - w2, w3: the ray's world origin and direction, and the address of the `Tlas` it traced.
-// A triangle's primitive data is what the backend gives every triangle (`orr_shaders.trace`): its
-// cluster ID, geometry index and flags, triangle in the cluster and corners.
+// A triangle's primitive data is what the backend gives every triangle, which
+// `orr_shaders.metal_triangle` reads.
 public struct Traced : ITracedHit
 {
     uint4 w0;
@@ -100,7 +101,8 @@ public struct Traced : ITracedHit
 
     uint instance_index()
     {
-        return w0.z;
+        Tlas t = { tlas() };
+        return t.ptlas_instance(w0.z);
     }
 
     uint custom_index()
@@ -121,18 +123,18 @@ public struct Traced : ITracedHit
 
     uint geometry_index()
     {
-        return triangle() ? data()[1] & 0xffffff : w1.x;
+        return triangle() ? metal_triangle_geometry(data()) : w1.x;
     }
 
     uint primitive_index()
     {
-        return triangle() ? data()[2] : w1.y;
+        return triangle() ? metal_triangle_index(data()) : w1.y;
     }
 
     // -1 outside cluster geometry.
     int cluster_id()
     {
-        return triangle() ? int(data()[0]) : -1;
+        return triangle() ? metal_triangle_cluster(data()) : -1;
     }
 
     // A triangle hit's barycentrics.
@@ -147,14 +149,10 @@ public struct Traced : ITracedHit
         return reinterpret<A>(w1.zw);
     }
 
-    // A triangle hit's corners in object space, from its primitive data.
+    // A triangle hit's corners in object space.
     float3[3] corners()
     {
-        float* f = (float*)(data() + 3);
-        float3 p[3];
-        for (uint c = 0; c < 3; c++)
-            p[c] = float3(f[c * 3], f[c * 3 + 1], f[c * 3 + 2]);
-        return p;
+        return metal_triangle_corners(data());
     }
 
     float3 world_origin()
@@ -176,19 +174,19 @@ public struct Traced : ITracedHit
     // `v` to `mul(linear, v)`.
     float3x3 object_to_world()
     {
-        return instance_linear(instance_descriptor(tlas(), instance_index()));
+        return instance_linear(instance_descriptor(tlas(), w0.z));
     }
 
     // The ray in the hit instance's object space.
     float3 object_origin()
     {
-        uint64_t d = instance_descriptor(tlas(), instance_index());
+        uint64_t d = instance_descriptor(tlas(), w0.z);
         return mul(linear_inverse(instance_linear(d)), world_origin() - instance_column(d, 3));
     }
 
     float3 object_direction()
     {
-        uint64_t d = instance_descriptor(tlas(), instance_index());
+        uint64_t d = instance_descriptor(tlas(), w0.z);
         return mul(linear_inverse(instance_linear(d)), world_direction());
     }
 
@@ -383,7 +381,7 @@ public Traced trace_hit<P>(Tlas tlas, uint flags, uint mask, uint ray_type, uint
     h.w0.x = function_id;
     if (ASSERTS)
     {
-        uint64_t d = instance_descriptor(tlas.address, h.instance_index());
+        uint64_t d = instance_descriptor(tlas.address, h.w0.z);
         if (function_id != instance_contribution(d) + h.geometry_index() * (ray_types & 15) + (ray_type & 15))
             pipeline_check_failed(PIPELINE_CHECK_FUNCTION_ID);
     }
@@ -565,10 +563,16 @@ public typealias BuiltInHit = TracedTriangle<Traced, true>;
 
 public typealias RayBuiltIns = TracedRay<Traced>;
 
-// The built-ins of the shader that calls it.
+// The built-ins of the any-hit or closest-hit shader that calls it.
 public RayBuiltIns ray_builtins()
 {
     return RayBuiltIns(orr_hit, orr_t_min);
+}
+
+// Those of the intersection shader that calls it: its hit names the structure.
+public RayBuiltIns intersection_builtins(Tlas tlas)
+{
+    return ray_builtins();
 }
 
 // Checks of `ASSERTS` builds that the device counts (`PipelineLaunch.checks`), where the target

@@ -14,9 +14,32 @@ pub struct MeshBuilder {
     parts: Vec<u16>,
     pivots: Vec<Vec3>,
     part: (u16, Vec3),
+    in_meters: bool,
+}
+
+/// Where `p` of a surface that faces `normal` lies in m across and down it, seen from its front.
+fn flat_uv(p: Vec3, normal: Vec3) -> Vec2 {
+    let facing = normal.abs();
+    if facing.y >= facing.x && facing.y >= facing.z {
+        Vec2::new(p.x, p.z * normal.y.signum())
+    } else if facing.x >= facing.z {
+        Vec2::new(-p.z * normal.x.signum(), -p.y)
+    } else {
+        Vec2::new(p.x * normal.z.signum(), -p.y)
+    }
 }
 
 impl MeshBuilder {
+    /// A builder whose quads, boxes and tubes have texture coordinates in m, so that a texture is as
+    /// large on each and runs on from one to the next. They lie along the two axes that a flat
+    /// shape faces least, and around and along a tube.
+    pub fn in_meters() -> Self {
+        Self {
+            in_meters: true,
+            ..Self::default()
+        }
+    }
+
     fn vertex(&mut self, p: Vec3, n: Vec3, uv: Vec2) -> u32 {
         self.positions.push(p);
         self.normals.push(n);
@@ -58,7 +81,12 @@ impl MeshBuilder {
                 let p = corners[0]
                     .lerp(corners[1], u)
                     .lerp(corners[3].lerp(corners[2], u), v);
-                self.vertex(p, normal, Vec2::new(u, 1.0 - v));
+                let uv = if self.in_meters {
+                    flat_uv(p, normal)
+                } else {
+                    Vec2::new(u, 1.0 - v)
+                };
+                self.vertex(p, normal, uv);
             }
         }
         for j in 0..n {
@@ -224,6 +252,11 @@ impl MeshBuilder {
         let side = axis.any_orthonormal_vector();
         let up = axis.cross(side);
         let first = self.positions.len() as u32;
+        let size = if self.in_meters {
+            Vec2::new(std::f32::consts::PI * (ra + rb), a.distance(b))
+        } else {
+            Vec2::new(1.0, 4.0)
+        };
         for r in 0..=rings {
             let t = r as f32 / rings as f32;
             let center = a.lerp(b, t);
@@ -231,11 +264,8 @@ impl MeshBuilder {
             for s in 0..=segments {
                 let phi = s as f32 / segments as f32 * std::f32::consts::TAU;
                 let n = side * phi.cos() + up * phi.sin();
-                self.vertex(
-                    center + n * radius,
-                    n,
-                    Vec2::new(s as f32 / segments as f32, t * 4.0),
-                );
+                let uv = size * Vec2::new(s as f32 / segments as f32, t);
+                self.vertex(center + n * radius, n, uv);
             }
         }
         let w = segments + 1;

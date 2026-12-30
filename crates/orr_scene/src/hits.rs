@@ -222,6 +222,12 @@ impl HitTables {
         self.logged = held;
     }
 
+    /// Drops the tables `frame` asked for, whose list was never submitted, for the next frame that
+    /// asks to write anew.
+    pub(crate) fn lost(&mut self, frame: u64) {
+        self.tables.retain(|t| t.used != frame);
+    }
+
     /// The table of `pipeline`'s `groups` over a scene of `runs` runs (below what an instance's
     /// 24-bit contribution names, as the scene's run table keeps them), whose root is `root`, at
     /// material hit epoch `epoch`: what has changed in it is written by `list`'s next work, after

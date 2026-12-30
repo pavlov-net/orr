@@ -157,6 +157,7 @@ pub use producer::{
 };
 pub use producer_blocks::{BLOCK_CLUSTERS, ClusterBlocks};
 pub use ptlas::RtStats;
+pub use raster::{DEPTH_CHANGE, turn_requests, turns_index};
 pub use residency::{ClassStats, RequestSource, ResidencyClass, ResidencyStats};
 pub use scene::{
     ChosenInstancesDesc, CopyVariant, DebugLod, EnvironmentData, GroupKind, GroupWriter,
@@ -178,8 +179,8 @@ pub use time::FrameTime;
 pub use transparency::TransparencyPass;
 pub use traverse::CutStats;
 pub use view::{
-    DepthOfField, ExposureState, Focus, Glare, Lens, LensDistortion, Projection, RasterView,
-    TextureFilter, ViewConstants, ViewDesc, ViewHistoryId,
+    DepthOfField, ExposureState, Focus, Glare, GlowRange, Lens, LensDistortion, Projection,
+    RasterView, TextureFilter, ViewConstants, ViewDesc, ViewHistoryId,
 };
 pub use wind::{Swaying, Wake};
 pub use world::WorldPos;

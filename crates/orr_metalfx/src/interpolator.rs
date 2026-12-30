@@ -138,7 +138,7 @@ impl FrameInterpolator {
         let (color, previous) = (held(inputs.color), held(inputs.previous_color));
         let (depth, motion) = (held(inputs.depth), held(inputs.motion));
         let output = held(inputs.output);
-        let distortion = key.distortion.then(|| inputs.distortion.map(held));
+        let distortion = inputs.distortion.map(held);
         let [mx, my] = crate::conventions::motion_scale(key.input);
         let [x, y] = crate::conventions::jitter(inputs.jitter);
         let i = *inputs;
@@ -171,7 +171,7 @@ impl FrameInterpolator {
             let base = ProtocolObject::<dyn MTLFXFrameInterpolatorBase>::from_ref(f);
             set_interpolator_matrices(base, world_to_view, view_to_clip);
             if let Some(d) = &distortion {
-                set_interpolator_distortion(base, d.as_ref().map(Keep::get));
+                set_interpolator_distortion(base, d.get());
             }
             // SAFETY: a Metal 4 effect encoding into a Metal 4 command buffer of its device.
             unsafe { f.encodeToCommandBuffer(buffer) }

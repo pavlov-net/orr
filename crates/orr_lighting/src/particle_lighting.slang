@@ -264,7 +264,9 @@ public void particle_front(ParticleLighting* l, VisibleCluster vc, PrimaryHit hi
         return;
     ViewConstants* v = l.view;
     uint2 pixel = min(uint2(p), v.extent - 1);
-    float2 motion = visible_motion(l.scene, v, vc, hit, primitive, hit.relative);
+    float depth_change;
+    Moved moved;
+    float2 motion = visible_motion(l.scene, v, vc, hit, primitive, hit.relative, depth_change, moved);
     atomic_max_u64(l.overlay_front + pixel.y * v.extent.x + pixel.x, overlay_front_word(device_depth(v, hit.input.position), motion, 0.0));
 }
 

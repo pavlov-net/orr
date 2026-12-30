@@ -818,11 +818,23 @@ struct Lot
     }
 }
 
+// The standard deviation of the heights left of a layer's relief under which it counts as level, in
+// steps: under a tenth of a pixel where the steps are those of segments of a few pixels.
+static const float LEVEL = 1.0 / 64.0;
+
+// Whether what the relief of layer `l` has left that is not finer than `step` m is as good as none.
+bool is_level(GroundLayer* l, float step)
+{
+    return l.spread * l.spread - lost_variance(*l, step) < LEVEL * LEVEL * step * step;
+}
+
 // Enters the candidates at `p` into `contest`. `steps` are those between the points that ask.
 // Without `heights` they all count as equally high: which shows goes by its share alone, which is its
 // layer's times its side's times its corner's, so each of those is picked in turn and only that one enters.
-// With `report` the heights read are reported to the frame's texture feedback.
-public void enter_layers(GroundGpu* g, SceneRoot* scene, GroundPoint p, Steps steps, Softness soft, bool heights, bool report, inout Contest contest)
+// With `report` the heights read are reported to the frame's texture feedback. With `level`, for
+// `Contest.surface` alone, layers whose relief is all but gone have their mean height, and enter once
+// each where there are no others there: the parts of a layer's share then add up.
+public void enter_layers(GroundGpu* g, SceneRoot* scene, GroundPoint p, Steps steps, Softness soft, bool heights, bool report, bool level, inout Contest contest)
 {
     Lying lying = Lying(p.cover);
     uint4 there = select(p.cover.shares > 0.0, uint4(1), uint4(0));
@@ -832,6 +844,8 @@ public void enter_layers(GroundGpu* g, SceneRoot* scene, GroundPoint p, Steps st
     float greatest = NONE;
     float total = 0.0;
     uint2 broken = uint2(0);
+    // The layers whose heights are read, a bit each.
+    uint rough = 0;
     [loop]
     for (uint k = 0; k < LAND_LAYERS; k++)
     {
@@ -840,6 +854,8 @@ public void enter_layers(GroundGpu* g, SceneRoot* scene, GroundPoint p, Steps st
         float breakup = g.layers[layer].breakup;
         if (several && size > NONE && breakup > 0.0)
             size += breakup * layer_noise(slant, 0.31, 3.5, 3 * layer, p.land.step);
+        if (size > NONE && heights && !(level && is_level(g.layers + layer, p.land.step)))
+            rough |= 1u << k;
         if (size > greatest)
         {
             total *= exp(greatest - size);
@@ -873,6 +889,13 @@ public void enter_layers(GroundGpu* g, SceneRoot* scene, GroundPoint p, Steps st
             continue;
         uint layer = lying.layer(k);
         GroundLayer* l = g.layers + layer;
+        if (level && rough == 0)
+        {
+            contest.enter({ layer | 1 << 8, float2(0.0) }, lies, l.rise * p.room, soft);
+            continue;
+        }
+        MaterialGpu* m = scene.materials + l.material;
+        bool reads = (rough >> k & 1) != 0 && l.scale > 0.0 && material_bound(m, TEXTURE_DISPLACEMENT);
         [loop]
         for (uint axis = 0; axis < 3; axis++)
         {
@@ -902,7 +925,7 @@ public void enter_layers(GroundGpu* g, SceneRoot* scene, GroundPoint p, Steps st
                 LayerPlace place = { layer | axis << 8, float2(t.past.x, upward(axis) * t.past.y) };
                 float share = lies * faces[axis] * near[c];
                 float2 turn = float2(1.0, 0.0);
-                if (turns)
+                if (turns && (reads || !level))
                 {
                     HexCorner corner = t.corner(c);
                     uint h = corner_hash(corner.id, seed);
@@ -912,8 +935,7 @@ public void enter_layers(GroundGpu* g, SceneRoot* scene, GroundPoint p, Steps st
                     place.uv = float2(turn.x * from.x + turn.y * from.y, turn.x * from.y - turn.y * from.x) + float2(pcg_float(h + 1), pcg_float(h + 2));
                 }
                 float height = l.rise;
-                MaterialGpu* m = scene.materials + l.material;
-                if (heights && l.scale > 0.0 && material_bound(m, TEXTURE_DISPLACEMENT))
+                if (reads)
                 {
                     UvFootprint f = place_footprint(l, place, turn, steps, float2(-1.0));
                     UvFootprint uv[2] = { f, f };

@@ -9,7 +9,7 @@ use super::device::{Device, Shared};
 use super::garbage::Item;
 use super::memory::Allocation;
 use crate::accel::check_as_range;
-use crate::clusters::{BlasBuild, CLASSIC_TAG, Geometry, TlasMemory};
+use crate::clusters::{BlasBuild, CLASSIC_TAG, Geometry, TlasBuild, TlasMemory};
 use crate::{
     Caps, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicKind, Error, GpuAddress, GpuPtr,
     Hazards, LssEndCaps, MicromapDesc, MicromapTriangle, OmmFormat, RtasFlags, RtasSizes, Stages,
@@ -106,12 +106,23 @@ fn cluster_flags(flags: RtasFlags) -> vk::BuildAccelerationStructureFlagsKHR {
     } else {
         flags
     };
-    vk_build_flags((flags - RtasFlags::ALLOW_OMM) | RtasFlags::ALLOW_DATA_ACCESS)
+    let compaction = if flags.contains(RtasFlags::TRANSIENT) {
+        vk::BuildAccelerationStructureFlagsKHR::empty()
+    } else {
+        vk::BuildAccelerationStructureFlagsKHR::ALLOW_COMPACTION
+    };
+    vk_build_flags((flags - RtasFlags::ALLOW_OMM) | RtasFlags::ALLOW_DATA_ACCESS) | compaction
 }
 
-/// The flags of what stands in for a PTLAS, which every build rebuilds whole.
-const PTLAS_FLAGS: vk::BuildAccelerationStructureFlagsKHR =
-    vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD;
+/// The flags of what stands in for a PTLAS.
+fn ptlas_flags(build: TlasBuild) -> vk::BuildAccelerationStructureFlagsKHR {
+    match build {
+        TlasBuild::Fast => vk::BuildAccelerationStructureFlagsKHR::PREFER_FAST_BUILD,
+        TlasBuild::Updatable(_) | TlasBuild::Update(_) => {
+            vk::BuildAccelerationStructureFlagsKHR::ALLOW_UPDATE
+        }
+    }
+}
 
 fn geometry_flags(opaque: bool) -> vk::GeometryFlagsKHR {
     if opaque {
@@ -350,6 +361,12 @@ impl Shared {
         }
     }
 
+    /// Bytes a structure of `size` takes in a block, and their alignment.
+    #[expect(clippy::unused_self, reason = "Metal's backend asks the device")]
+    pub(crate) fn accel_place(&self, size: u64) -> (u64, u64) {
+        (size, 256)
+    }
+
     /// Sizes of what stands in for a cluster BLAS.
     pub(crate) fn blas_sizes(&self, geometries: &[Geometry], flags: RtasFlags) -> RtasSizes {
         let (geometries, counts) = cluster_geometries(geometries, 0);
@@ -357,10 +374,19 @@ impl Shared {
         self.build_sizes(ClassicKind::Blas, flags, &geometries, &counts)
     }
 
-    /// Sizes of what stands in for a PTLAS of `instances` instances.
-    pub(crate) fn tlas_sizes(&self, instances: u32) -> RtasSizes {
+    /// Sizes of what stands in for a PTLAS of `instances` instances, built by `build`.
+    pub(crate) fn tlas_sizes(&self, instances: u32, build: TlasBuild) -> RtasSizes {
         let geometry = instances_geometry(GpuAddress(0));
-        self.build_sizes(ClassicKind::Tlas, PTLAS_FLAGS, &[geometry], &[instances])
+        let flags = ptlas_flags(build);
+        self.build_sizes(ClassicKind::Tlas, flags, &[geometry], &[instances])
+    }
+
+    /// Whether the stand-in of a PTLAS of `instances` instances is updated in place. A build here
+    /// takes its count from the CPU, so the one an update may need can't be left out where it
+    /// doesn't, and costs more than the update saves: only lavapipe does it, so that tests there
+    /// cover it, and from so few instances that scenes' tests do.
+    pub(crate) fn updates_tlas(&self, instances: u32) -> bool {
+        self.reads_untaken && instances >= 1 << 11
     }
 }
 
@@ -453,8 +479,7 @@ impl CommandList<'_> {
     }
 
     /// Records the builds of what stands in for cluster BLAS, with scratch memory of their own.
-    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>], flags: RtasFlags) {
-        let flags = cluster_flags(flags);
+    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>]) {
         let geometries: Vec<_> = builds
             .iter()
             .map(|b| cluster_geometries(b.geometries, b.triangles.corners))
@@ -462,7 +487,7 @@ impl CommandList<'_> {
         let infos: Vec<_> = builds
             .iter()
             .zip(&geometries)
-            .map(|(b, (g, _))| build_info(b.dst, flags, g, b.scratch))
+            .map(|(b, (g, _))| build_info(b.dst, cluster_flags(b.flags), g, b.scratch))
             .collect();
         let counts: Vec<_> = geometries.iter().map(|(_, c)| c.as_slice()).collect();
         self.record_builds(&infos, &counts);
@@ -474,10 +499,15 @@ impl CommandList<'_> {
         dst: &ClassicAs,
         instances: GpuAddress,
         count: u32,
+        build: TlasBuild,
         scratch: GpuAddress,
     ) {
         let geometries = [instances_geometry(instances)];
-        let info = build_info(dst, PTLAS_FLAGS, &geometries, scratch);
+        let flags = ptlas_flags(build);
+        let mut info = build_info(dst, flags, &geometries, scratch);
+        if matches!(build, TlasBuild::Update(_)) {
+            info = info.mode(vk::BuildAccelerationStructureModeKHR::UPDATE);
+        }
         self.record_builds(&[info], &[&[count]]);
     }
 
@@ -546,6 +576,30 @@ impl CommandList<'_> {
     /// Copies `src` into `dst` compacted, then makes `dst` visible to traces and builds.
     /// `dst` needs the size [`CommandList::classic_compacted_size`] reported.
     pub fn compact_classic(&mut self, dst: &ClassicAs, src: &ClassicAs) {
+        self.compact(&[(dst, src)]);
+        if let (Some(to), Some(from)) = (&dst.tlas, &src.tlas) {
+            to.follow(self, dst.id(), from);
+        }
+    }
+
+    /// Writes the size each of `from` compacts to at `dst`, as
+    /// [`CommandList::classic_compacted_size`] does.
+    pub(crate) fn compacted_sizes(&mut self, from: &[&ClassicAs], dst: GpuPtr<u64>) {
+        for (i, a) in from.iter().enumerate() {
+            self.classic_compacted_size(a, dst.offset(i as u64));
+        }
+    }
+
+    /// Copies the second of each of `pairs` into the first compacted, then makes them visible to
+    /// traces and builds.
+    pub(crate) fn compact(&mut self, pairs: &[(&ClassicAs, &ClassicAs)]) {
+        for (dst, src) in pairs {
+            self.copy_compacted(dst, src);
+        }
+        self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
+    }
+
+    fn copy_compacted(&mut self, dst: &ClassicAs, src: &ClassicAs) {
         assert_eq!(dst.kind, src.kind, "compaction keeps the kind");
         let info = vk::CopyAccelerationStructureInfoKHR::default()
             .src(src.raw)
@@ -557,10 +611,6 @@ impl CommandList<'_> {
                 .shared
                 .accel_fn
                 .cmd_copy_acceleration_structure(self.cmd(), &info);
-        }
-        self.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
-        if let (Some(to), Some(from)) = (&dst.tlas, &src.tlas) {
-            to.follow(self, dst.id(), from);
         }
     }
 

@@ -43,7 +43,8 @@ use orr::output::dlss::raw::Ngx;
 use orr::output::dlss::{Mode, Quality, SuperResolution};
 use orr::output::{
     Display, DisplayRequest, FrameGenerationBackend, FrameGenerationMode, Image, Reconstruction,
-    UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleMode, UpscaleQuality, ViewOutput,
+    Screenshot, UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleMode, UpscaleQuality,
+    ViewOutput,
 };
 use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter, ViewDesc};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
@@ -53,8 +54,8 @@ use orr_examples::scene::{FOV_Y, SUN, Showcase, TARGET, orbit_eye};
 use orr_examples::shaders::sun_shadow;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    LensSwitches, LinearCapture, Options, PlatformBackend, Workers, assert_clean, device,
-    fixed_time, platform_backend,
+    LensSwitches, Options, PlatformBackend, Workers, assert_clean, device, enable_reconstruction,
+    fixed_time, linear_image, platform_backend,
 };
 
 /// Radians per second.
@@ -72,9 +73,7 @@ pub(crate) fn main() {
             log::info!("SR preset {p}");
         }
         if let Some(c) = run.and_then(|run| run.capture) {
-            let path = options.out_path("reconstruction-sr");
-            c.srgb8().save_png(&path);
-            log::info!("wrote {}", path.display());
+            options.save("reconstruction-sr", |path| c.save(path));
         }
     } else {
         run(&options);
@@ -174,9 +173,7 @@ fn run(options: &Options) {
     display.set_ui_per_present(options.has("--ui-per-present"));
 
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if let Some(sdk) = &sdk {
-        renderer.set_reconstruction(sdk.clone());
-    }
+    enable_reconstruction(&mut renderer);
     let _workers = Workers::machine(renderer.loading());
     let mut showcase = Showcase::load(&mut renderer, gpu);
     let scene = showcase.scene;
@@ -332,7 +329,7 @@ const SR_SKY: [f32; 3] = [0.18, 0.24, 0.34];
 /// What a `--sr` run showed.
 pub(crate) struct SrRun {
     /// The last frame of a headless run.
-    pub capture: Option<LinearCapture>,
+    pub capture: Option<Screenshot>,
     /// The SR preset NGX applied, from its log; `None` with `--native` or off DLSS.
     pub preset: Option<char>,
 }
@@ -624,7 +621,7 @@ pub(crate) fn run_sr(options: &Options) -> Option<SrRun> {
     }
     let capture = readback
         .filter(|_| last.is_some())
-        .map(|out| LinearCapture::from_rgba16f(SR_HEADLESS_EXTENT, &out));
+        .map(|out| linear_image(SR_HEADLESS_EXTENT, &out));
     drop(sr);
     drop(showcase);
     drop(display);

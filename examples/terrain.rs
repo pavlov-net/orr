@@ -4,15 +4,22 @@
 //! between.
 //!
 //! `terrain [--materials DIR] [--cache DIR] [--view x,y,z,yaw,pitch,fov] [--sun ELEVATION,AZIMUTH]
-//! [--no-grass] [--reference] [--extent WxH] [--reconstruction off|native|upscale|quality|performance] [--ev100 V]
-//! [--frames N] [--headless] [--timings] [--out frame.png]`. The textures are photographs published by Poly Haven
-//! under CC0, downloaded once and kept in the system's temporary directory, or `--materials` reads them from
-//! `DIR/{soil,meadow,gravel,rock}`, each holding `albedo`, `normal`, `roughness` and `height` images;
-//! `--cache` keeps what it cooks of them in a directory for the next run. Windowed runs fly the
-//! camera with WASD, Q and E and the right mouse button; `P` prints the camera as a `--view` value,
-//! whose y is its height over the ground. Headless runs hold it still and write the last frame.
+//! [--no-grass] [--reference] [--extent WxH]
+//! [--reconstruction off|native|upscale|quality|balanced|performance|ultra-performance]
+//! [--frame-generation] [--ev100 V] [--frames N] [--headless] [--timings] [--out frame.png]`. The
+//! textures are photographs published by Poly Haven under CC0, downloaded once and kept in the
+//! system's temporary directory, or `--materials` reads them from `DIR/{soil,meadow,gravel,rock}`,
+//! each holding `albedo`, `normal`, `roughness` and `height` images; `--cache` keeps what it cooks of
+//! them in a directory for the next run. Windowed runs fly the camera with WASD, Q and E and the right
+//! mouse button; on macOS a left click also locks the pointer to look around until Escape.
+//! `--frame-generation` presents a generated image between rendered frames, and `F` switches it. `P`
+//! prints the camera as a `--view` value, whose y is its height over the ground. Headless runs hold it
+//! still and write the last frame.
 //! `--timings` prints the time from one frame to the next and the GPU time of each pass, the median
-//! over the second half of the run.
+//! over the second half of the run. `--record FILE` writes a
+//! film instead of opening a window (`orr_examples::film` describes its flags), of a walk ahead from
+//! the view or along the path in `--path FILE` (`orr_examples::path`),
+//! whose heights are over the ground.
 #![allow(clippy::print_stdout, reason = "the example's own output")]
 
 use std::path::{Path, PathBuf};
@@ -26,7 +33,7 @@ use orr::gpu::{
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Mat4, UVec2, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, Exposure, HookPass, Reconstruction,
+    AccumulatedImage, Accumulator, DisplayRequest, Exposure, HookPass, Reconstruction, Screenshot,
     ScreenshotRequest, ViewOutput,
 };
 use orr::pack::material::{Material, TextureBinding, slot};
@@ -45,14 +52,15 @@ use orr_examples::fetch::download_all;
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked_terrain as linked;
 use orr_examples::mesh::MeshBuilder;
+use orr_examples::path::CameraPath;
 use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
 use orr_examples::scene::direction;
 use orr_examples::shaders::altitude;
 use orr_examples::shaders::types::Mountains;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, breeze, device, enable_reconstruction, fixed_time,
-    mount_at,
+    FrameGenerationSwitch, Options, Workers, assert_clean, breeze, device, enable_reconstruction,
+    fixed_time, mount_at,
 };
 use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette, Sun};
 use orr_terrain::ground::{
@@ -145,37 +153,45 @@ const MAPS: [(&str, &str); 4] = [
     ("height", "disp"),
 ];
 
-/// m: the land's height at (`x`, `z`).
-fn land_height(gpu: &Device, x: f64, z: f64) -> f64 {
+/// m: the land's height at each camera's `x` and `z`.
+fn land_heights(gpu: &Device, cameras: &[Camera]) -> Vec<f64> {
     let stage = ShaderStage::new(gpu, &altitude::MODULE, "main", SpecData::default())
         .expect("altitude kernel");
     let pipeline = gpu
         .create_compute_pipeline(&stage, "altitude")
         .expect("altitude pipeline");
+    let count = cameras.len() as u64;
     let mut land = gpu
         .gpu_malloc::<Mountains>(MemoryKind::Upload, 1, "land")
         .expect("land");
     land.as_mut_slice().expect("mapped")[0] = bytemuck::Zeroable::zeroed();
-    let height = gpu
-        .gpu_malloc::<f32>(MemoryKind::Readback, 1, "height")
-        .expect("height");
-    let mut root = gpu
-        .gpu_malloc::<altitude::Root>(MemoryKind::Upload, 1, "root")
-        .expect("root");
-    root.as_mut_slice().expect("mapped")[0] = altitude::Root {
-        land: land.gpu(),
-        height: height.gpu(),
-        at_x: x as f32,
-        at_z: z as f32,
-        _pad: 0,
-    };
+    let heights = gpu
+        .gpu_malloc::<f32>(MemoryKind::Readback, count, "heights")
+        .expect("heights");
+    let mut roots = gpu
+        .gpu_malloc::<altitude::Root>(MemoryKind::Upload, count, "roots")
+        .expect("roots");
     let render = gpu.queue(QueueKind::Render).expect("render queue");
     let mut list = render.command_list().expect("command list");
-    list.dispatch(&pipeline, root.gpu(), [1, 1, 1]);
+    let at = roots.gpu();
+    for (i, (root, camera)) in (roots.as_mut_slice().expect("mapped").iter_mut())
+        .zip(cameras)
+        .enumerate()
+    {
+        *root = altitude::Root {
+            land: land.gpu(),
+            height: heights.gpu().offset(i as u64),
+            at_x: camera.position.x as f32,
+            at_z: camera.position.z as f32,
+            _pad: 0,
+        };
+        list.dispatch(&pipeline, at.offset(i as u64), [1, 1, 1]);
+    }
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     let point = render.submit(vec![list], &[]).expect("submit");
     render.wait(point, Duration::from_secs(10)).expect("wait");
-    height.as_slice().expect("mapped")[0].into()
+    let heights = heights.as_slice().expect("mapped").iter();
+    heights.map(|&h| h.into()).collect()
 }
 
 /// The color of the soil and the meadow under the grass, linear Rec.2020.
@@ -207,11 +223,9 @@ const PALETTES: [Palette; 2] = [
 ];
 
 fn main() {
-    let options = Options::from_args();
+    let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        let path = options.out_path("terrain");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save("terrain", |path| c.save(path));
     }
     assert_clean();
 }
@@ -330,7 +344,7 @@ fn cook(images: &[[PathBuf; 4]], cache: Option<PathBuf>) -> (Arc<[u8]>, Vec<Reli
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-fn run(options: &Options) -> Option<Capture> {
+fn run(options: &Options) -> Option<Screenshot> {
     let reference = options.has("--reference");
     let extent = options.extent(if options.headless {
         HEADLESS_EXTENT
@@ -356,8 +370,11 @@ fn run(options: &Options) -> Option<Capture> {
     let (pack, reliefs) = cook(&images, options.value("--cache").map(PathBuf::from));
 
     let gpu = device();
-    camera.position.y += land_height(gpu, camera.position.x, camera.position.z);
-    let mut window = (!options.headless).then(|| Window::new("orr terrain", extent[0], extent[1]));
+    let path = CameraPath::for_film(options, &camera);
+    let path = path.map(|path| path.over(|cameras| land_heights(gpu, cameras)));
+    camera.position.y += land_heights(gpu, &[camera])[0];
+    let mut window = (!options.headless)
+        .then(|| Window::for_run_along(options, "orr terrain", extent, path).lock_on_click());
     let desc = RendererDesc {
         kernels: &linked::KERNELS,
         ..RendererDesc::default()
@@ -365,6 +382,7 @@ fn run(options: &Options) -> Option<Capture> {
     let mut display = window
         .as_ref()
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
+    let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off {
         enable_reconstruction(&mut renderer);
@@ -509,12 +527,7 @@ fn run(options: &Options) -> Option<Capture> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
-            fixed_time(i).absolute
-        } else {
-            started.elapsed().as_secs_f64()
-        };
+        let t = options.clock(i, started);
         let time = FrameTime {
             absolute: fixed_time(frame + 1).absolute + t,
             delta: (t - previous) as f32,
@@ -522,10 +535,15 @@ fn run(options: &Options) -> Option<Capture> {
         previous = t;
         if let Some(w) = window.as_mut() {
             camera.fly(w, SPEED, time.delta);
-            if w.take_keys().contains(&KeyCode::KeyP) {
-                let mut over = camera;
-                over.position.y -= land_height(gpu, over.position.x, over.position.z);
-                note_view("terrain", &over);
+            for key in w.take_keys() {
+                if key == KeyCode::KeyP {
+                    let mut over = camera;
+                    over.position.y -= land_heights(gpu, &[over])[0];
+                    note_view("terrain", &over);
+                }
+                if let Some(d) = display.as_mut() {
+                    frame_generation.press(d, key);
+                }
             }
         }
 
@@ -670,8 +688,7 @@ fn run(options: &Options) -> Option<Capture> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(average);
     drop(headless_target);
     drop(display);

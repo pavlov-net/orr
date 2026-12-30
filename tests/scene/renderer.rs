@@ -10,14 +10,16 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use orr::lighting::{ReferenceSettings, ViewLighting};
 use orr::output::{
-    AutoExposure, DofPath, Exposure, GlareMethod, GuideReads, HookPass, OutputDebug, PostQuality,
-    Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
-    ReconstructionMode, ReconstructionSupport, UpscaleQuality, ViewOutput,
+    AutoExposure, AutoWhiteBalance, DofPath, Exposure, GlareMethod, GuideReads, HookPass,
+    LocalExposure, OutputDebug, PostQuality, Reconstruction, ReconstructionBackend,
+    ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport,
+    UpscaleQuality, ViewOutput,
 };
 use orr::scene::{
     ArenaReport, DepthOfField, DirectionalLight, DiscProfile, Focus, FrameTime, Glare, GroupKind,
@@ -120,6 +122,7 @@ fn empty_frames_and_scene_frames_submit_in_order() {
     assert_eq!(
         steps,
         [
+            "wait",
             "begin_frame",
             "write",
             "update_scenes",
@@ -252,7 +255,7 @@ fn editing_a_kernel_body_swaps_its_pipeline_and_bad_edits_keep_the_old_one() {
 }
 
 /// Triangles of the quad over `corners`, in order around its edge, facing `normal`.
-fn quad(m: &mut MeshInput, corners: [Vec3; 4], normal: Vec3) {
+pub(super) fn quad(m: &mut MeshInput, corners: [Vec3; 4], normal: Vec3) {
     let first = m.positions.len() as u32;
     m.positions.extend(corners);
     m.normals.extend([normal; 4]);
@@ -280,7 +283,7 @@ fn cube() -> MeshInput {
 }
 
 /// A pack of `models`, each a mesh with one material.
-fn pack_of<const N: usize>(models: [(&str, MeshInput, Material); N]) -> Arc<[u8]> {
+pub(super) fn pack_of<const N: usize>(models: [(&str, MeshInput, Material); N]) -> Arc<[u8]> {
     pack_with(models, Vec::new())
 }
 
@@ -444,7 +447,7 @@ fn sun() -> Light {
 }
 
 /// The view of `scene` from `eye`, looking at the origin, rendered into `image`.
-fn view_of<'a>(
+pub(super) fn view_of<'a>(
     scene: SceneId,
     history: orr::scene::ViewHistoryId,
     eye: DVec3,
@@ -1045,7 +1048,7 @@ fn the_path_mask_is_what_a_specialized_view_asks_for() {
 fn specialized_masks(pack: Arc<[u8]>, lightings: &[ViewLighting]) -> Vec<u128> {
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
-    assert!(r.set_reconstruction(Passthrough(Arc::default())));
+    assert!(r.set_reconstruction(Passthrough::default()));
     let loading = r.loading();
     let workers: Vec<_> = Vec::from_fn(8, |_| {
         let l = Arc::clone(&loading);
@@ -1201,9 +1204,15 @@ fn a_failed_path_compile_comes_back_from_render_view_and_wait_paths() {
     assert_eq!(r.paths_outstanding(), 0);
 }
 
+/// The box is glass, whose layer guides share memory with the froxels' light, which the frames with
+/// hooks light, and the paths.
 #[test]
 fn aliased_view_targets_render_the_same_images_in_less_memory() {
-    let pack = floor_and_box();
+    let pack = floor_and_box_of(Material {
+        transmission_weight: 1.0,
+        specular_ior: 1.5,
+        ..Material::default()
+    });
     let (aliased, report) = hooked_frames(&pack, true);
     let (separate, unaliased) = hooked_frames(&pack, false);
     let texel = &aliased[0][..8];
@@ -1373,14 +1382,22 @@ fn a_camera_cut_starts_exposure_over_at_its_reference() {
     assert_clean();
 }
 
-/// Ray reconstruction's stand-in at the output size: it passes the radiance through and
-/// notes each evaluation's reset.
-struct Passthrough(Arc<Mutex<Vec<bool>>>);
+/// Ray reconstruction's stand-in at the output size: it passes the radiance through, or with
+/// `shows` gives an image of its own, gray and pre-exposed, row by row, notes each evaluation's
+/// reset, and fails while `fails`.
+#[derive(Default)]
+struct Passthrough {
+    resets: Arc<Mutex<Vec<bool>>>,
+    fails: Arc<AtomicBool>,
+    shows: Option<Vec<f32>>,
+}
 
 struct PassthroughFeature {
     size: [u32; 2],
     texels: Allocation<[u16; 4]>,
+    shows: bool,
     resets: Arc<Mutex<Vec<bool>>>,
+    fails: Arc<AtomicBool>,
 }
 
 impl ReconstructionBackend for Passthrough {
@@ -1413,11 +1430,23 @@ impl ReconstructionBackend for Passthrough {
         _: [u32; 2],
         output: [u32; 2],
     ) -> orr_output::Result<Box<dyn ReconstructionFeature>> {
-        let texels = u64::from(output[0] * output[1]);
+        let count = u64::from(output[0] * output[1]);
+        let kind = match self.shows {
+            Some(_) => MemoryKind::Upload,
+            None => MemoryKind::DeviceLocal,
+        };
+        let mut texels = device().gpu_malloc::<[u16; 4]>(kind, count, "passthrough")?;
+        if let Some(image) = &self.shows {
+            for (texel, value) in texels.as_mut_slice().unwrap().iter_mut().zip(image) {
+                *texel = [half::f16::from_f32(*value).to_bits(); 4];
+            }
+        }
         Ok(Box::new(PassthroughFeature {
             size: output,
-            texels: device().gpu_malloc(MemoryKind::DeviceLocal, texels, "passthrough")?,
-            resets: Arc::clone(&self.0),
+            texels,
+            shows: self.shows.is_some(),
+            resets: Arc::clone(&self.resets),
+            fails: Arc::clone(&self.fails),
         }))
     }
 }
@@ -1449,12 +1478,108 @@ impl ReconstructionFeature for PassthroughFeature {
         inputs: &ReconstructionInputs<'_>,
     ) -> orr_output::Result<()> {
         self.resets.lock().unwrap().push(inputs.reset);
+        if self.fails.load(Ordering::Relaxed) {
+            return Err(orr_output::Error::DlaaUnavailable);
+        }
         let whole = TextureRegion::whole_mip(inputs.color.desc(), 0);
-        list.copy_from_texture(self.texels.gpu().cast(), inputs.color, &whole);
-        list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
+        if !self.shows {
+            list.copy_from_texture(self.texels.gpu().cast(), inputs.color, &whole);
+            list.barrier(Stages::TRANSFER, Stages::TRANSFER, Hazards::empty());
+        }
         list.copy_to_texture(inputs.output, &whole, self.texels.gpu().cast());
         Ok(())
     }
+}
+
+/// Faint light that ray reconstruction leaves in a black sky doesn't move the view's exposure,
+/// without hooks and with hooks that draw nothing.
+#[test]
+fn light_ray_reconstruction_leaves_in_a_black_sky_is_not_metered() {
+    const LIT: f32 = 0.25;
+    let d = device();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
+    let mut shown = vec![LIT; 320 * 240];
+    shown[..320 * 120].fill(LIT * 1e-4);
+    assert!(r.set_reconstruction(Passthrough {
+        shows: Some(shown),
+        ..Passthrough::default()
+    }));
+    let loading = r.loading();
+    let worker = {
+        let l = Arc::clone(&loading);
+        std::thread::spawn(move || l.run_worker())
+    };
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
+    let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    let history = r.create_view_history().unwrap();
+    r.wait_paths().unwrap();
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let image = d
+        .create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, 320, 240, usage),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap();
+    let start = Exposure::default().start().pre_exposure;
+    let expected = orr_output::ev100_from_luminance(LIT / start);
+    for hooked in [false, true] {
+        frame += 1;
+        let listed = [scene];
+        let mut f = r
+            .begin_frame(FrameDesc {
+                time: time(frame),
+                scenes: &listed,
+                display: None,
+            })
+            .unwrap();
+        if !hooked {
+            place_floor_and_box(&f, scene, models);
+        }
+        f.update_scenes(&mut |_| {}).unwrap();
+        let mut transparency = |_: &mut TransparencyPass<'_, '_>, _| {};
+        let mut scene_referred = |_: &mut HookPass<'_, '_>| {};
+        let mut hooks = ViewHooks::default();
+        if hooked {
+            hooks.transparency = Some(&mut transparency);
+            hooks.scene_referred = Some(&mut scene_referred);
+        }
+        // Level, so the upper half shows the sky alone.
+        let view = LitView {
+            rotation: Quat::IDENTITY,
+            camera_cut: true,
+            ..view_of(scene, history, DVec3::new(0.0, 2.0, 4.0), &image)
+        };
+        f.render_view(
+            &view,
+            &ViewLighting::default(),
+            &ViewOutput::default(),
+            &mut hooks,
+        )
+        .unwrap();
+        wait(f.end().unwrap());
+        frame += 1;
+        let f = r
+            .begin_frame(FrameDesc {
+                time: time(frame),
+                scenes: &listed,
+                display: None,
+            })
+            .unwrap();
+        let metered = f.exposure_telemetry(history).unwrap().metered_ev100;
+        assert!(
+            metered.is_some_and(|ev100| (ev100 - expected).abs() < 0.01),
+            "hooks {hooked}: {metered:?} of {expected}"
+        );
+        wait(f.end().unwrap());
+    }
+    loading.stop_workers();
+    worker.join().unwrap();
+    assert_clean();
 }
 
 /// One frame of a sequence: whether the scene's light is on, whether the frame is a camera
@@ -1471,15 +1596,15 @@ fn overlaps_paths(d: &Device) -> bool {
     d.caps().occupancy_priority && d.queue(QueueKind::Compute).is_some()
 }
 
-/// Ray reconstruction drops its history on a camera cut's frame and on the frame lit with
-/// the step from the reference to the exposure the view sets, and on no other, with every
-/// frame waited on and with frames left in flight. Each case gives its frames, then per
-/// frame whether ray reconstruction resets (`?`: either, the frame after a cut whose
-/// telemetry may not be back; `a`: on exactly one of them, by when the readback lands), then
-/// the frames lit with a step when each frame's telemetry is back before the next. Where
-/// frames may overlap, all of it but the cuts comes a frame later.
+/// Ray reconstruction drops its history on a camera cut's frame, on the frame lit with a step in
+/// pre-exposure, and once a frame has completed whose light came or went, and on no other but the
+/// frame lit with what an automatic cut's frame left, with every frame waited on and with frames left
+/// in flight. Each case gives its frames, then per frame whether ray reconstruction resets (`a`: on
+/// exactly one of the `a`s beside it, by when the readback lands; `s`: on at least one), then the
+/// frames lit with a step when each frame's telemetry is back before the next. Where frames may
+/// overlap, steps come a frame later.
 #[test]
-fn ray_reconstruction_resets_on_the_frame_pre_exposure_steps() {
+fn ray_reconstruction_resets_on_steps_in_pre_exposure_and_changes_of_light() {
     for frames_in_flight in [renderer_desc().frames_in_flight, 1] {
         resets_on_steps(frames_in_flight);
     }
@@ -1498,7 +1623,11 @@ fn resets_on_steps(frames_in_flight: u32) {
         manual: Some(MANUAL_EV100),
     };
     let cut = |shot: Shot| Shot { cut: true, ..shot };
-    let cases: [(&str, Vec<Shot>, &str, &str); 6] = [
+    let dark = Shot {
+        lit: false,
+        ..manual
+    };
+    let cases: [(&str, Vec<Shot>, &str, &str); 7] = [
         (
             "a cut with light",
             vec![cut(auto(true)), auto(true), auto(true), auto(true)],
@@ -1516,7 +1645,7 @@ fn resets_on_steps(frames_in_flight: u32) {
                 auto(true),
                 auto(true),
             ],
-            "T?FFaaF",
+            "TTFsssF",
             "FFFFTFF",
         ),
         (
@@ -1528,16 +1657,15 @@ fn resets_on_steps(frames_in_flight: u32) {
         (
             "manual exposure over an unset view",
             vec![cut(auto(false)), manual, manual, manual],
-            "T?TF",
+            "TTss",
             "FFTF",
         ),
         (
             "manual exposure over a view whose pre-exposure waits",
             vec![cut(auto(false)), auto(true), manual, manual, manual],
-            "T?FTF",
+            "TTssF",
             "FFFTF",
         ),
-        // The step to the manual exposure is no cut's: nothing resets on it.
         (
             "manual exposure over an adapting view",
             vec![
@@ -1548,8 +1676,20 @@ fn resets_on_steps(frames_in_flight: u32) {
                 manual,
                 manual,
             ],
-            "TTFFFF",
+            "TTFFFT",
             "FTFFFT",
+        ),
+        (
+            "light that goes out and comes back under manual exposure",
+            [
+                vec![cut(manual)],
+                vec![manual; 3],
+                vec![dark; 4],
+                vec![manual; 4],
+            ]
+            .concat(),
+            "TFFFFaaFFaaF",
+            "FFFFFFFFFFFF",
         ),
     ];
 
@@ -1559,14 +1699,22 @@ fn resets_on_steps(frames_in_flight: u32) {
         ..renderer_desc()
     };
     let delayed = overlaps_paths(d);
-    // A frame later, after the case's cut.
-    let expected = |frames: &str| match delayed {
-        true => format!("{}F{}", &frames[..1], &frames[1..frames.len() - 1]),
+    // A step comes a frame later, after the case's cut; a change of light doesn't.
+    let expected = |frames: &str| match delayed && !frames.contains('a') {
+        true => (frames[..1].chars())
+            .chain("F".chars())
+            .chain(frames[1..frames.len() - 1].chars())
+            .zip(frames.chars())
+            .map(|(later, now)| if now == 's' { now } else { later })
+            .collect(),
         false => frames.to_owned(),
     };
     let mut r = Renderer::new(d, desc).unwrap();
     let resets = Arc::new(Mutex::new(Vec::new()));
-    assert!(r.set_reconstruction(Passthrough(Arc::clone(&resets))));
+    assert!(r.set_reconstruction(Passthrough {
+        resets: Arc::clone(&resets),
+        ..Passthrough::default()
+    }));
     let loading = r.loading();
     let worker = {
         let l = Arc::clone(&loading);
@@ -1664,18 +1812,20 @@ fn resets_on_steps(frames_in_flight: u32) {
                 .iter()
                 .map(|&r| if r { 'T' } else { 'F' })
                 .collect();
-            let either = got
-                .chars()
-                .zip(reset.chars())
-                .filter(|(_, want)| *want == 'a')
-                .filter(|(got, _)| *got == 'T')
-                .count();
-            let fits = got.len() == reset.len()
-                && got
-                    .chars()
-                    .zip(reset.chars())
-                    .all(|(got, want)| matches!(want, '?' | 'a') || got == want)
-                && either == usize::from(reset.contains('a'));
+            // Runs of frames that ask alike.
+            let mut fits = got.len() == reset.len();
+            let mut at = 0;
+            for run in reset.as_bytes().chunk_by(|a, b| a == b) {
+                let frames = &got[at..at + run.len()];
+                let resets = frames.matches('T').count();
+                fits &= match run[0] {
+                    b'a' => resets == 1,
+                    b's' => resets >= 1,
+                    b'T' => resets == run.len(),
+                    _ => resets == 0,
+                };
+                at += run.len();
+            }
             assert!(
                 fits,
                 "{name}, waited {waited}, delayed {delayed}: resets {got} against {reset}"
@@ -1696,13 +1846,16 @@ fn resets_on_steps(frames_in_flight: u32) {
                 .map(|step| if step { 'T' } else { 'F' })
                 .collect();
             assert_eq!(steps, stepped, "{name}, delayed {delayed}: steps");
-            // Every reset but a cut's lands on a step, the reads of `?` and `a` included.
+            // Every step resets, and nothing else does but a cut, the frame after it and a change of
+            // light.
             for (i, shot) in shots.iter().enumerate() {
                 let reset = got.as_bytes()[i] == b'T';
                 let step = steps.as_bytes()[i] == b'T';
+                let relit = i > 1 && shots[i - 1].lit != shots[i - 2].lit;
+                assert!(!step || reset, "{name}: frame {i} steps with no reset");
                 assert!(
-                    !reset || shot.cut || step,
-                    "{name}: frame {i} resets with no step"
+                    step || !reset || shot.cut || i == 1 + usize::from(delayed) || relit,
+                    "{name}: frame {i} resets for nothing"
                 );
             }
         }
@@ -1812,11 +1965,21 @@ impl ReconstructionFeature for LateFeature {
     }
 }
 
+/// How [`late_reads`] runs its frames.
+#[derive(Clone, Copy, PartialEq)]
+enum Pace {
+    /// Each frame completes before the next begins.
+    Waited,
+    InFlight,
+    /// In flight, every other frame timed exactly.
+    Exact,
+}
+
 /// Renders `pack`'s floor and box by traced camera rays, the camera jumping around them each
-/// frame, with a slow ray reconstruction and each frame waited on or left in flight. Returns what
-/// each frame's ray reconstruction read, as linear green and as depth, and whether any frame's
-/// paths began before the ray reconstruction of the frame before had ended.
-fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
+/// frame, with a slow ray reconstruction. Returns what each frame's ray reconstruction read, as
+/// linear green and as depth, and whether any frame's paths (with [`Pace::Exact`] any pass of it)
+/// began before the ray reconstruction of the frame before had ended.
+fn late_reads(pack: &Arc<[u8]>, pace: Pace) -> (Vec<[Vec<f64>; 2]>, bool) {
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
     let reads = Arc::new(Mutex::new(Vec::new()));
@@ -1844,6 +2007,7 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
     let mut last = None;
     for i in 0..10 {
         frame += 1;
+        r.set_exact_timing(pace == Pace::Exact && i % 2 == 0);
         let mut f = r
             .begin_frame(FrameDesc {
                 time: time(frame),
@@ -1871,7 +2035,7 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
         )
         .unwrap();
         let end = f.end().unwrap();
-        if waited {
+        if pace == Pace::Waited {
             wait(end);
         }
         last = Some(end);
@@ -1880,9 +2044,11 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
             let pass = stats.gpu.iter().find(|p| p.name == name);
             pass.and_then(|p| p.cpu)
         };
-        if let (Some((began, _)), Some((_, ended))) =
-            (pass("view and update paths"), pass("ray_reconstruction"))
-        {
+        let began = match pace {
+            Pace::Exact => stats.gpu.iter().filter_map(|p| Some(p.cpu?.0)).min(),
+            _ => pass("view and update paths").map(|(began, _)| began),
+        };
+        if let (Some(began), Some((_, ended))) = (began, pass("ray_reconstruction")) {
             times.insert(stats.frame, (began, ended));
         }
     }
@@ -1910,8 +2076,8 @@ fn late_reads(pack: &Arc<[u8]>, waited: bool) -> (Vec<[Vec<f64>; 2]>, bool) {
 #[test]
 fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
     let pack = floor_and_box();
-    let (waited, _) = late_reads(&pack, true);
-    let (overlapped, overlaps) = late_reads(&pack, false);
+    let (waited, _) = late_reads(&pack, Pace::Waited);
+    let (overlapped, overlaps) = late_reads(&pack, Pace::InFlight);
     let d = device();
     if d.caps().calibrated_timestamps {
         assert_eq!(overlaps, overlaps_paths(d), "whether frames overlapped");
@@ -1932,6 +2098,18 @@ fn traced_views_overlap_the_ray_reconstruction_of_the_frame_before() {
             );
         }
     }
+    assert_clean();
+}
+
+/// A frame timed exactly overlaps neither the frame before nor the one after, whose work on another
+/// queue would stretch its passes.
+#[test]
+fn exactly_timed_frames_run_beside_no_other_frame() {
+    let (_, overlaps) = late_reads(&floor_and_box(), Pace::Exact);
+    assert!(
+        !overlaps,
+        "a frame began beside the ray reconstruction before it"
+    );
     assert_clean();
 }
 
@@ -2101,7 +2279,7 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
 
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
-    assert!(r.set_reconstruction(Passthrough(Arc::default())));
+    assert!(r.set_reconstruction(Passthrough::default()));
     let _workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &lamp(), &mut frame);
@@ -2480,11 +2658,137 @@ fn a_converged_reference_shows_the_box_filtered_edge() {
     assert_clean();
 }
 
+/// A frame dropped after it rendered a view, the view's first render or a later one, and a frame
+/// that ends without a render that failed leave the next to render the view as if they never were,
+/// at the exposure it had. Only ray reconstruction starts over.
+#[test]
+fn a_lost_render_leaves_its_view_as_it_found_it() {
+    let d = device();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
+    let resets = Arc::new(Mutex::new(Vec::new()));
+    let fails = Arc::new(AtomicBool::new(false));
+    assert!(r.set_reconstruction(Passthrough {
+        resets: Arc::clone(&resets),
+        fails: Arc::clone(&fails),
+        shows: None,
+    }));
+    let loading = r.loading();
+    let worker = {
+        let l = Arc::clone(&loading);
+        std::thread::spawn(move || l.run_worker())
+    };
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
+    let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let image = d
+        .create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, 320, 240, usage),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap();
+    let output = ViewOutput {
+        local_exposure: Some(LocalExposure { strength: 0.5 }),
+        white_balance: Some(AutoWhiteBalance::default()),
+        debug: OutputDebug::Linear,
+        ..ViewOutput::default()
+    };
+    // Each frame's mean green and the pre-exposure it leaves, of a scene and a view of its own, with
+    // frames `dropped` and renders `failed` before them.
+    let mut render = |dropped: &[usize], failed: &[usize]| {
+        let scene = r
+            .create_scene(&SceneDesc::default(), &Default::default())
+            .unwrap();
+        let history = r.create_view_history().unwrap();
+        r.wait_paths().unwrap();
+        resets.lock().unwrap().clear();
+        let mut placed = false;
+        let mut shown = Vec::new();
+        for i in 0..4 {
+            let lost = dropped.contains(&i) || failed.contains(&i);
+            for lost in [true, false].into_iter().filter(|l| lost || !l) {
+                frame += 1;
+                let listed = [scene];
+                let mut f = r
+                    .begin_frame(FrameDesc {
+                        time: time(frame),
+                        scenes: &listed,
+                        display: None,
+                    })
+                    .unwrap();
+                if !std::mem::replace(&mut placed, true) {
+                    place_floor_and_box(&f, scene, models);
+                }
+                let eye = DVec3::new(3.0, 2.5, 5.0);
+                let fail = lost && failed.contains(&i);
+                fails.store(fail, Ordering::Relaxed);
+                let rendered = f.render_view(
+                    &view_of(scene, history, eye, &image),
+                    &ViewLighting::default(),
+                    &output,
+                    &mut ViewHooks::default(),
+                );
+                assert_eq!(rendered.is_err(), fail);
+                if lost && !fail {
+                    continue;
+                }
+                wait(f.end().unwrap());
+                if lost {
+                    continue;
+                }
+                let green = linear_green(&image);
+                let f = r
+                    .begin_frame(FrameDesc {
+                        time: time(frame),
+                        scenes: &[],
+                        display: None,
+                    })
+                    .unwrap();
+                let exposed = f.exposure_telemetry(history).unwrap().pre_exposure;
+                wait(f.end().unwrap());
+                shown.push([
+                    green.iter().sum::<f64>() / green.len() as f64,
+                    f64::from(exposed),
+                ]);
+            }
+        }
+        (shown, std::mem::take(&mut *resets.lock().unwrap()))
+    };
+    let (expected, _) = render(&[], &[]);
+    let (shown, resets) = render(&[0, 2], &[3]);
+    // Two of each render but the second.
+    assert_eq!(resets.len(), 7);
+    assert!(
+        resets[4] && resets[6],
+        "ray reconstruction kept its history: {resets:?}"
+    );
+    for (i, (a, b)) in shown.iter().zip(&expected).enumerate() {
+        for (a, b) in a.iter().zip(b) {
+            assert!(
+                (a / b - 1.0).abs() < 0.03,
+                "render {i}: {shown:?} against {expected:?}"
+            );
+        }
+    }
+    loading.stop_workers();
+    worker.join().unwrap();
+    assert_clean();
+}
+
 /// `image`'s linear green, row by row, as an `OutputDebug::Linear` view wrote it.
 fn linear_green(image: &orr_gpu::Texture) -> Vec<f64> {
+    linear_rgb(image).iter().map(|p| p[1]).collect()
+}
+
+/// The linear color of an image `OutputDebug::Linear` left.
+pub(super) fn linear_rgb(image: &orr_gpu::Texture) -> Vec<[f64; 3]> {
     let texels = read_texture(image, &TextureRegion::whole_mip(image.desc(), 0));
     bytemuck::pod_collect_to_vec::<u8, [u16; 4]>(&texels)
         .iter()
-        .map(|t| orr_color::srgb_decode(f64::from(half::f16::from_bits(t[1]).to_f32())))
+        .map(|t| {
+            [t[0], t[1], t[2]]
+                .map(|c| orr_color::srgb_decode(f64::from(half::f16::from_bits(c).to_f32())))
+        })
         .collect()
 }

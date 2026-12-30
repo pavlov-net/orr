@@ -4,13 +4,13 @@
 
 use orr_gpu::KernelSet;
 use orr_lighting::{GuideKind, LightingDebugView, ViewLighting};
-use orr_math::{Mat3, Quat, Vec2, Vec3};
-use orr_scene::Light;
-use orr_scene::ViewDesc;
+use orr_math::{Mat2, Mat3, Quat, Vec2, Vec3};
+use orr_pack::material::{Material, slot};
+use orr_scene::{BoundTexture, GlowRange, Light, MaterialGpu, ViewDesc};
 use tests::lighting::assert_clean;
 use tests::lighting::bed::{
-    Analytic, Bed, EXTENT, FLOOR, GLASS_SLAB, GuideImages, Item, MIRROR, Paths, SKY,
-    SLAB_THICKNESS, SUN, Spec, StrandRow, TINTED_SLAB, look,
+    Analytic, Bed, EMITTER, EXTENT, FLOOR, GLASS_SLAB, GuideImages, Item, MIRROR, MIRROR_SPHERE,
+    Paths, SKY, SLAB_THICKNESS, SUN, Spec, StrandRow, TINTED_SLAB, look,
 };
 
 fn paths(settings: ViewLighting) -> Paths {
@@ -124,6 +124,62 @@ fn cornell_box_walls_take_their_base_colors_and_the_emitter_its_emission() {
         counts[..3].iter().all(|&n| n > 100) && counts[3] > 0,
         "{counts:?}"
     );
+    assert_clean();
+}
+
+/// A denoiser that takes a range for surfaces that glow gets a colored lamp far brighter than white
+/// with its hue in both the guide and the radiance, and every albedo over the range's divisor.
+#[test]
+fn a_glow_range_keeps_the_hue_of_a_lamp_brighter_than_white() {
+    const EMISSION: Vec3 = Vec3::new(40.0, 10.0, 2.5);
+    let glow = GlowRange {
+        albedo: 16.0,
+        divisor: 4.0,
+        radiance: 32.0,
+    };
+    let mut bed = Bed::new(Analytic::CornellBox);
+    let lamp = Material {
+        base_color: [0.0; 3],
+        specular_weight: 0.0,
+        emission_color: (EMISSION / EMISSION.x).to_array(),
+        emission_luminance: EMISSION.x,
+        ..Material::default()
+    };
+    let lamp = MaterialGpu::new(&lamp, &[BoundTexture::NONE; slot::COUNT]);
+    let id = bed.material(EMITTER);
+    bed.write_materials(|w| w.update(id, &lamp).unwrap());
+    let [(g, light), (ranged_g, ranged_light)] = [None, Some(glow)].map(|glow| {
+        let mut p = paths(ViewLighting::default());
+        p.glow = glow;
+        let light = bed.accumulate(1, 0, &mut |list, f| p.record(list, f));
+        (bed.guides(), light.mean)
+    });
+    // Half floats round by at most this share of a value.
+    let is = |got: [f32; 4], want: Vec3| {
+        (rgb(got) - want).abs().max_element() <= 2f32.powi(-10) * want.max_element()
+    };
+    let (mut lamps, mut walls) = (0, 0);
+    for i in 0..g.depth.len() {
+        if g.depth[i][0] == 0.0 {
+            continue;
+        }
+        let (diffuse, ranged) = (g.diffuse_albedo[i], ranged_g.diffuse_albedo[i]);
+        if rgb(diffuse) == Vec3::ONE {
+            lamps += 1;
+            assert!(is(light[i], EMISSION), "lamp {i}: {:?}", light[i]);
+            let guide = EMISSION * (glow.albedo / EMISSION.x / glow.divisor);
+            assert!(is(ranged, guide), "lamp {i}: {ranged:?}");
+            let kept = EMISSION * (glow.radiance / EMISSION.x);
+            assert!(is(ranged_light[i], kept), "lamp {i}: {:?}", ranged_light[i]);
+        } else {
+            walls += 1;
+            let want = rgb(diffuse) / glow.divisor;
+            assert!(is(ranged, want), "wall {i}: {ranged:?} {want}");
+        }
+        let (specular, ranged) = (rgb(g.specular_albedo[i]), ranged_g.specular_albedo[i]);
+        assert!(is(ranged, specular / glow.divisor), "pixel {i}: {ranged:?}");
+    }
+    assert!(lamps > 0 && walls > 100, "{lamps} {walls}");
     assert_clean();
 }
 
@@ -281,6 +337,12 @@ impl Camera {
         );
         let view = Vec3::new(ndc.x * self.aspect / self.f, -ndc.y / self.f, -1.0);
         ((self.rotation * view).normalize(), ndc)
+    }
+
+    /// The unit world direction through `ndc`.
+    fn dir(&self, ndc: Vec2) -> Vec3 {
+        let view = Vec3::new(ndc.x * self.aspect / self.f, -ndc.y / self.f, -1.0);
+        (self.rotation * view).normalize()
     }
 
     /// The ndc of world point `p`, or of direction `p` at infinity with `point` false.
@@ -553,6 +615,124 @@ fn specular_motion_follows_the_mirror_image_under_camera_motion() {
     );
     // The mirror's own surface moves differently from its reflection.
     assert!(apart * 10 > (to_floor + to_sky) * 9, "{apart}");
+    assert_clean();
+}
+
+/// Where a camera sees, in the unit sphere about `center`, what it reflects: the point of the floor
+/// or, off it, the direction in the sky.
+fn sphere_shows(center: Vec3, eye: Vec3, dir: Vec3) -> Option<(Vec3, f32, Option<Vec3>, Vec3)> {
+    let to = eye - center;
+    let b = to.dot(dir);
+    let q = b * b - (to.length_squared() - 1.0);
+    if q < 0.0 {
+        return None;
+    }
+    let x = eye + dir * (-b - q.sqrt());
+    let n = x - center;
+    let r = dir - 2.0 * dir.dot(n) * n;
+    let floor = floor_hit(x, r).filter(|&(_, reach)| reach < FLOOR_HALF - MARGIN);
+    Some((x, -dir.dot(n), floor.map(|(t, _)| x + r * t), r))
+}
+
+#[test]
+fn specular_motion_follows_the_image_in_a_curved_mirror() {
+    let center = Vec3::new(0.0, 1.3, -1.0);
+    let place = |model, at| Item {
+        model,
+        linear: Mat3::IDENTITY,
+        at,
+    };
+    let spec = Spec {
+        copies: vec![place(FLOOR, Vec3::ZERO), place(MIRROR_SPHERE, center)],
+        lights: vec![Light::Directional(SUN)],
+        environment: Some(SKY),
+        eye: Vec3::new(0.0, 1.3, 2.5),
+        target: center,
+        fov_y: 0.7,
+        focus: None,
+    };
+    let previous = Camera::new(&spec);
+    let eye = spec.eye + Vec3::new(0.04, 0.02, -0.02);
+    let target = spec.target;
+    let mut bed = Bed::with(spec);
+    let p = paths(ViewLighting::default());
+    bed.accumulate(1, 0, &mut |list, f| p.record(list, f));
+    bed.follow(eye, target, 1, &mut |list, f| p.record(list, f));
+    let current = Camera::new(&bed.spec);
+    let g = bed.guides();
+    let (mut to_floor, mut to_sky) = (0, 0);
+    let (mut worst, mut sum, mut flat_sum, mut own_sum) = (0f32, 0.0, 0.0, 0.0);
+    for (i, &[du, dv, ..]) in g.specular_motion.iter().enumerate() {
+        let (dir, ndc) = current.pixel(i);
+        let Some((x, cos, point, r)) = sphere_shows(center, current.eye, dir) else {
+            continue;
+        };
+        if cos < 0.2 {
+            continue;
+        }
+        // How far off the reflection is that the last camera saw at `at`.
+        let (u, w) = r.any_orthonormal_pair();
+        let miss = |at: Vec2| {
+            let (_, _, p, d) = sphere_shows(center, previous.eye, previous.dir(at))?;
+            match (point, p) {
+                (Some(a), Some(b)) => Some(Vec2::new(b.x - a.x, b.z - a.z)),
+                (None, None) => Some(Vec2::new(d.dot(u), d.dot(w))),
+                _ => None,
+            }
+        };
+        // Newton's method, from the last frame's pixel of the mirror's own point.
+        let own = previous.ndc(x, true);
+        let mut at = own;
+        let mut met = false;
+        for _ in 0..8 {
+            const STEP: f32 = 2e-3;
+            let (Some(m), Some(a), Some(b), Some(c), Some(d)) = (
+                miss(at),
+                miss(at + Vec2::X * STEP),
+                miss(at - Vec2::X * STEP),
+                miss(at + Vec2::Y * STEP),
+                miss(at - Vec2::Y * STEP),
+            ) else {
+                met = false;
+                break;
+            };
+            let step =
+                Mat2::from_cols((a - b) / (2.0 * STEP), (c - d) / (2.0 * STEP)).inverse() * m;
+            at -= step;
+            met = step.length() < 1e-4;
+        }
+        if !met {
+            continue;
+        }
+        let flat = match point {
+            Some(p) => {
+                to_floor += 1;
+                previous.ndc(x + dir * (p - x).length(), true)
+            }
+            None => {
+                to_sky += 1;
+                previous.ndc(dir, false)
+            }
+        };
+        let got = Vec2::new(du, dv);
+        let error = (got - (at - ndc) * 0.5).length();
+        worst = worst.max(error);
+        sum += error;
+        flat_sum += (flat - at).length() * 0.5;
+        own_sum += (own - at).length() * 0.5;
+    }
+    let seen = (to_floor + to_sky) as f32;
+    let figures = format!(
+        "{to_floor} floor, {to_sky} sky; mean error {}, worst {worst}; as a flat mirror {}, as its own surface {}",
+        sum / seen,
+        flat_sum / seen,
+        own_sum / seen
+    );
+    log::info!("{figures}");
+    assert!(to_floor > 100 && to_sky > 100, "{figures}");
+    // The scene tells a curved mirror from a flat one and from a surface that shows only itself.
+    assert!(flat_sum > 2e-3 * seen && own_sum > 2e-3 * seen, "{figures}");
+    assert!(worst < 1e-3, "{figures}");
     assert_clean();
 }
 

@@ -59,8 +59,8 @@ use orr::lighting::{
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Mat3, Mat4, UVec2, Vec3};
 use orr::output::{
-    DisplayRequest, Exposure, Reconstruction, ScreenshotRequest, UpscaleMode, UpscaleQuality,
-    ViewOutput,
+    DisplayRequest, Exposure, Reconstruction, ScreenshotRequest, Srgb8Image, UpscaleMode,
+    UpscaleQuality, ViewOutput,
 };
 use orr::pack::material::{Material, slot};
 use orr::pack::mesh::MeshInfo;
@@ -70,9 +70,8 @@ use orr::scene::{
     BoundTexture, ClusterTopology, CopyVariant, DirectionalLight, DiscProfile, FrameStats,
     FrameTime, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, Light, LightId,
     LoadState, MaterialGpu, MaterialWriter, ModelId, MountId, Opacity, OpaquePass, PackSource,
-    PipelineId, Pose, ProducerDesc, ProducerId, ProducerUpdate, Projection, RendererDesc,
-    SceneCompute, SceneDesc, SceneId, Swaying, TextureFilter, TransformGroupDesc, TransformGroupId,
-    TransparencyPass, ViewHistoryId,
+    PipelineId, Pose, ProducerId, Projection, RendererDesc, SceneCompute, SceneDesc, SceneId,
+    Swaying, TextureFilter, TransformGroupDesc, TransformGroupId, TransparencyPass, ViewHistoryId,
 };
 use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::solar_disc;
@@ -81,13 +80,15 @@ use orr_cook::{ArchiveSpec, AssetSpec, LodMode, Manifest, MeshSettings, Source};
 use orr_cook::{TextureSettings, Usage};
 use orr_terrain::grass::{FrameInput, Grass, GrassDesc, GrassSettings, Palette, Pipelines, Sun};
 
-use crate::field::{Heights, Slab, Terrain, patch_triangles};
+use crate::field::{
+    self, Heights, PARTICLE_VERTICES, Slab, Swarm, Terrain, particle_triangles, patch_triangles,
+};
 use crate::linked_grass::{KERNELS, drawn, surface};
 use crate::mesh::MeshBuilder;
 use crate::shaders::types::Meadow;
 use crate::shaders::{fireflies, glow, slab, sway, terrain};
 use crate::window::Window;
-use crate::{Capture, Options, Workers, breeze, device, entry_head, fixed_time, gray_png};
+use crate::{Options, Workers, breeze, device, entry_head, fixed_time, gray_png};
 
 mod lakeside;
 
@@ -116,9 +117,6 @@ const FOV_Y: f32 = 0.9;
 /// World cells, 2^8 = 256 m.
 const CELL_LOG2: u32 = 8;
 const CELL: f32 = 256.0;
-const PARTICLES_PER_CLUSTER: u32 = 16;
-/// The swarm of particles: its center and radius over the meadow.
-const SWARM_RADIUS: f32 = 40.0;
 
 const TERRAIN: ProducerId = ProducerId(0);
 const FAR_TERRAIN: ProducerId = ProducerId(1);
@@ -379,7 +377,11 @@ impl Settings {
                 "--grass-density" => s.blades.density = number(value()),
                 "--grass-range" => s.blades.range = number(value()),
                 "--grass-full" => s.blades.full = number(value()),
-                "--grass-tufts" => s.blades.tuft_start = number(value()),
+                "--grass-tufts" => {
+                    let start = number(value());
+                    s.blades.tuft_full += start - s.blades.tuft_start;
+                    s.blades.tuft_start = start;
+                }
                 "--tuftedness" => s.blades.tuftedness = [0.0, 1.0].map(|_| number(value())),
                 "--exact-blades" => s.blades.exact_blades = number(value()) as u32,
                 "--chords" => s.blades.chords = number(value()) as u32,
@@ -997,8 +999,8 @@ struct DenseVegetation {
     heights: Heights,
     far: Option<(Heights, Terrain)>,
     land: Terrain,
-    /// The middle of the meadow.
-    swarm: [f32; 2],
+    /// The particles over the meadow.
+    swarm: Option<Swarm>,
     /// The ground as the grass and the swarm read it, one for each frame in flight and one more.
     meadows: Allocation<Meadow>,
     /// This frame's.
@@ -1327,6 +1329,14 @@ impl DenseVegetation {
             fireflies: compute(renderer, &fireflies::MODULE),
             sway: compute(renderer, &sway::MODULE),
         };
+        let clusters = settings.particles.div_ceil(field::PARTICLES);
+        let swarm = (clusters > 0).then(|| Swarm {
+            clusters,
+            center: meadow.map(|v| v + MEADOW_SIDE / 2.0),
+            radius: 40.0,
+            size: 0.05,
+            opacity: Opacity::Particle,
+        });
         let slots = u64::from(RendererDesc::default().frames_in_flight) + 1;
         let mut meadows = gpu
             .gpu_malloc::<Meadow>(MemoryKind::Upload, slots, "meadows")
@@ -1542,10 +1552,9 @@ impl DenseVegetation {
                 vertex_count: 81,
                 triangles: &patch,
             }];
-            let octahedra = octahedra_triangles();
             let particle_topology = [ClusterTopology {
-                vertex_count: 6 * PARTICLES_PER_CLUSTER,
-                triangles: &octahedra,
+                vertex_count: PARTICLE_VERTICES,
+                triangles: &particle_triangles(),
             }];
             let (soil, pond, glowing) = ([soil], [pond], [glowing]);
             w.set_producer(
@@ -1564,23 +1573,9 @@ impl DenseVegetation {
                 .as_ref()
                 .map(|s| s.desc(&patch_topology, &pond, (world, 0)));
             w.set_producer(WATER, slab.as_ref()).expect("pond");
-            let clusters = settings.particles.div_ceil(PARTICLES_PER_CLUSTER);
-            if clusters > 0 {
-                w.set_producer(
-                    PARTICLES,
-                    Some(&ProducerDesc {
-                        max_clusters: clusters,
-                        max_vertices: clusters * 6 * PARTICLES_PER_CLUSTER,
-                        update: ProducerUpdate::EveryFrame,
-                        topologies: &particle_topology,
-                        materials: &glowing,
-                        transform: (world, 0),
-                        opacity: Opacity::Particle,
-                        previous_positions: true,
-                        ..ProducerDesc::default()
-                    }),
-                )
-                .expect("particles");
+            if let Some(swarm) = &swarm {
+                let desc = swarm.desc(&particle_topology, &glowing, (world, 0));
+                w.set_producer(PARTICLES, Some(&desc)).expect("particles");
             }
 
             // The lamps stand 4 m apart along the shore script's first view, closer where that
@@ -1695,7 +1690,7 @@ impl DenseVegetation {
             _cover: cover,
             far,
             land,
-            swarm: meadow.map(|v| v + MEADOW_SIDE / 2.0),
+            swarm,
             meadow: meadows.gpu(),
             meadows,
             grass,
@@ -1753,27 +1748,9 @@ impl DenseVegetation {
         if let Some(s) = &self.water {
             s.record(c, WATER, self.kernels.water, t);
         }
-        let clusters = self.settings.particles.div_ceil(PARTICLES_PER_CLUSTER);
-        if clusters > 0 {
-            let root = c
-                .put_root(&fireflies::Root {
-                    scene: c.root,
-                    meadow: self.meadow,
-                    producer: c.producer_entry(PARTICLES).expect("the particles are set"),
-                    clusters,
-                    center_x: self.swarm[0],
-                    center_z: self.swarm[1],
-                    radius: SWARM_RADIUS,
-                    size: 0.05,
-                    time: t,
-                    previous_time: previous,
-                })
-                .expect("particle root");
-            c.cmd.dispatch(
-                c.pipeline(self.kernels.fireflies),
-                root,
-                [clusters.div_ceil(64), 1, 1],
-            );
+        if let Some(swarm) = &self.swarm {
+            let kernel = self.kernels.fireflies;
+            swarm.record(c, PARTICLES, kernel, self.meadow, t, previous);
         }
         c.sway(&self.grove_sway, None).expect("sway");
         for p in self.poses.iter().filter(|p| p.group != TransformGroupId(0)) {
@@ -1820,29 +1797,11 @@ fn compute(renderer: &mut Renderer, module: &'static orr::gpu::ShaderModule) -> 
         .expect("pipeline")
 }
 
-/// The triangles of a particle cluster: 16 octahedra of six vertices, eight faces each.
-fn octahedra_triangles() -> Vec<[u8; 3]> {
-    // Vertices +x, -x, +y, -y, +z, -z.
-    let faces = [
-        [0, 2, 4],
-        [2, 1, 4],
-        [1, 3, 4],
-        [3, 0, 4],
-        [2, 0, 5],
-        [1, 2, 5],
-        [3, 1, 5],
-        [0, 3, 5],
-    ];
-    (0..PARTICLES_PER_CLUSTER)
-        .flat_map(|p| faces.iter().map(move |f| f.map(|k: u32| (p * 6 + k) as u8)))
-        .collect()
-}
-
 // --- Running --------------------------------------------------------------------------------
 
 /// What a run collected: per script, the figures of each frame it rendered.
 pub struct Run {
-    pub capture: Option<Capture>,
+    pub capture: Option<Srgb8Image>,
     pub scripts: Vec<(Script, Vec<Sample>)>,
     pub tree_count: u32,
     pub peak_resident_texture_bytes: u64,
@@ -2257,7 +2216,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
     let capture = last
         .filter(|_| options.headless)
         .and_then(|(id, _)| renderer.screenshots(scene.history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .map(|shot| shot.srgb8());
     if let Some(arena) = renderer.view_arena_report(scene.history) {
         log::info!(
             "view targets take {:.1} MiB, {:.1} MiB unaliased",

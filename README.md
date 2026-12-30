@@ -30,8 +30,8 @@ no legacy raster path carried along.
 
 - **Geometry:** Cluster LOD DAGs, traced camera rays into a visibility buffer, cluster acceleration
   structures and partitioned TLAS, opacity micromaps, GPU skinning, skeletal animation
-  (`orr_animation`), Catmull-Clark subdivision, linear swept sphere strands, terrain and fields of
-  grass (`orr_terrain`), projected decals, and large-world origin rebasing.
+  (`orr_animation`), Catmull-Clark subdivision, linear swept sphere strands, terrain, fields of
+  grass and an FFT ocean (`orr_terrain`), projected decals, and large-world origin rebasing.
 - **Physics:** Rigid bodies, joints, and collision shapes cooked from USD and simulated with
   [Jolt](https://github.com/jrouwe/JoltPhysics), cloth made in code, and cooked hair simulated on
   the GPU, with blended poses and motion vectors (`orr_jolt`).
@@ -44,8 +44,9 @@ no legacy raster path carried along.
   scattering, volumetric media, and a spectral planetary sky (`orr_atmosphere`).
 - **Output:** Linear Rec.2020 rendering with Gran Turismo 7's tone mapping, live OS HDR/EDR
   adaptation, NVIDIA DLSS (ray reconstruction, super resolution, DLAA, frame generation, and
-  Reflex) and Apple MetalFX (ray reconstruction, temporal upscaling, and frame interpolation),
-  auto exposure, depth of field, motion blur, glare, and `orr_egui` / `orr_gpui` UI overlays.
+  Reflex), Apple MetalFX (ray reconstruction, temporal upscaling, and frame interpolation), Open
+  Image Denoise 3 (denoising and temporal upscaling on other Vulkan GPUs), auto exposure, depth of
+  field, motion blur, glare, and `orr_egui` / `orr_gpui` UI overlays.
 - **Architecture:** Following Sebastian Aaltonen's
   [No Graphics API](https://www.sebastianaaltonen.com/blog/no-graphics-api): plain GPU-addressed
   structs, direct mapped uploads in a fixed frame order, compile-time linked Slang shaders, and
@@ -54,6 +55,10 @@ no legacy raster path carried along.
 See the [full feature list](https://orr.graphics/start/features/) on the docs site for details.
 
 ## Getting started
+
+orr runs on NVIDIA RTX GPUs on Windows and Linux, and on Macs with an M3 or later. It should also run
+on recent AMD GPUs, and on Intel Arc on Linux, but is untested there. See
+[which GPUs it supports](https://orr.graphics/start/introduction/#hardware-and-platform-support).
 
 With [Bazelisk](https://github.com/bazelbuild/bazelisk) installed:
 

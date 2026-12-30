@@ -26,7 +26,7 @@ use orr::gpu::MemoryKind;
 use orr::gpu::{CounterMetric, PassCounters, PassResult};
 use orr::lighting::{LightingStats, MediaStats};
 use orr::scene::FrameStats;
-use orr_examples::perf::{pass_times, percentile};
+use orr_examples::perf::{frame_gpu_ms, pass_times, percentile};
 #[cfg(feature = "nsight-perf")]
 use orr_examples::request_perf_counters;
 use orr_examples::vegetation::{Run, Sample, Script, Settings, run, settled};
@@ -66,7 +66,7 @@ fn main() {
         None => println!("\nno counters: the log says why"),
     }
     if let (Some(capture), Some(path)) = (&r.capture, &options.out) {
-        capture.save_png(&path.with_extension("png"));
+        orr_examples::save_png(capture, &path.with_extension("png"));
     }
     let path = write_report(&settings, &r, options.out);
     println!("\nwrote {}", path.display());
@@ -89,12 +89,6 @@ fn cpu_times(samples: &[Sample]) -> BTreeMap<&'static str, Vec<f64>> {
         }
     }
     out
-}
-
-fn frame_gpu_ms<'a>(frames: impl Iterator<Item = &'a FrameStats>) -> Vec<f64> {
-    frames
-        .map(|f| f.gpu.iter().map(|p| p.gpu_ms).sum())
-        .collect()
 }
 
 /// Sum the launches in each frame before taking percentiles. A slow view and a slow
@@ -158,12 +152,13 @@ fn every_pass_exact<'a>(mut frames: impl Iterator<Item = &'a FrameStats>) -> boo
 }
 
 fn print_script(script: Script, samples: &[Sample]) {
+    let frames = frame_gpu_ms(stats(samples));
     println!(
         "\n{}: {} frames, GPU frame {:.3} ms median, {:.3} ms p90",
         script.name(),
         samples.len(),
-        median(&frame_gpu_ms(stats(samples))),
-        percentile(&frame_gpu_ms(stats(samples)), 0.9)
+        median(&frames),
+        percentile(&frames, 0.9)
     );
     let mut passes: Vec<(&str, f64, f64)> = pass_times(stats(samples))
         .into_iter()

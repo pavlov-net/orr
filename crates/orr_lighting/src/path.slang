@@ -158,8 +158,22 @@ static const uint WAVELENGTH_STREAM = 0xD3A2646C;
 // Vertices of an update path that add samples to the cache.
 static const uint UPDATE_VERTICES = 4;
 
-// Segments at least this long add the medium's in-scatter as well as its transmittance.
+// Segments at least this long, m, add the medium's in-scatter as well as its transmittance.
 public static const float INSCATTER_SEGMENT = 500.0;
+
+// Those past a layer or a scatter, or in front of what the camera sees in a mirror, add it at any
+// length where the medium takes at least this share of the light, about what clear air takes over
+// INSCATTER_SEGMENT. Where it takes less, some of them add as much more of it, so that no edge shows
+// (`inscatter_chance`).
+static const float INSCATTER_OPACITY = 0.01;
+
+// The chance that such a segment adds the medium's in-scatter, which is weighed by 1 over it, by the
+// segment's `transmittance`. Its floor bounds that weight for a medium that emits more than it
+// absorbs.
+public float inscatter_chance(float3 transmittance)
+{
+    return clamp((1.0 - luminance_rec2020(transmittance)) / INSCATTER_OPACITY, 1.0 / 16.0, 1.0);
+}
 
 // Next-event estimation on a metal smoother than this runs with probability roughness /
 // `NEE_METAL_ROUGHNESS`; BSDF rays carry the rest.
@@ -253,7 +267,10 @@ public struct PathRoot
     // A view's first lights (`FirstLight`), one per pixel at the G-buffer's extent, which its
     // paths' first vertices on the G-buffer take in place of their candidates; null for none.
     FirstLight* first_lights;
-    uint max_bounces;
+    // The bounces after which a path ends in the low 16 bits, and those after which one ends at a
+    // strand of hair or a surface that a ray off one meets, no fewer, in the high 16
+    // (`max_bounces`, `strand_bounces`).
+    uint bounces;
     uint roulette_depth;         // Russian roulette ends paths from this bounce on
     uint mode;                   // PATH_*
     uint frame;
@@ -271,7 +288,8 @@ public struct PathRoot
     // (`fed_word`), 0 without x1.
     WImage2D<uint2> feedback;
     uint local_columns;
-    // The view's layer memory (`layer_tile_bits`), its froxels this frame (null for none), the
+    // The view's layer memory (`layer_tile_bits`; null in a frame without layer guides, whose
+    // pixels meet no layer and start in no interior), its froxels this frame (null for none), the
     // layer vertices a path may have, the dielectric whose interior holds the eye (MATERIAL_NONE
     // for none) and DIELECTRIC_* flags.
     LayerGuide* layers;
@@ -364,11 +382,6 @@ public struct LayerGuide
     float medium_end;
     // The interiors at the pixel's near-plane point.
     EyeInterior near_interior;
-    // Written by the view dispatch with DIELECTRIC_FROST, on every pixel whether its tile was
-    // traced or not: `guide_luminance` of what the frosted-glass term blurs, the pixel's radiance
-    // or, where it has a blur in a tile the term reads (TILE_BLURRED), that of the path from its
-    // G-buffer surface.
-    float background;
     // With DIELECTRIC_FROST on a pixel whose dominant layer is rough transmission: half
     // floats of the blur its lobes give the background, as a radius in pixels (low), and of
     // the transmission's `guide_luminance` (high); 0 elsewhere.
@@ -384,7 +397,8 @@ public static const uint TILE_BLURRED = 1 << 1;
 
 // A view's layer memory at G-buffer extent `extent`, from `LayerGuide*`: a guide per pixel in
 // rows of extent.x; then per LAYER_TILE tile, in rows, a word of TILE_* bits; then the indices of
-// the traced ones; then their count and the workgroups of the layer guides' dispatch over them.
+// the traced ones; then their count and the workgroups of the layer guides' dispatch over them;
+// then, where the view runs with DIELECTRIC_FROST, a background per pixel (`layer_backgrounds`).
 public uint* layer_tile_bits(LayerGuide* layers, uint2 extent)
 {
     return (uint*)(layers + extent.x * extent.y);
@@ -400,6 +414,22 @@ public uint* layer_tile_args(LayerGuide* layers, uint2 extent)
     return layer_tile_list(layers, extent) + layer_tile_count(extent);
 }
 
+// Written by the view dispatch with DIELECTRIC_FROST, on every pixel whether its tile was traced
+// or not: `guide_luminance` of what the frosted-glass term blurs, the pixel's radiance or, where it
+// has a blur in a tile the term reads (TILE_BLURRED), that of the path from its G-buffer surface. In
+// rows of extent.x, apart from the guides, so that the term's reads share cache lines.
+public float* layer_backgrounds(LayerGuide* layers, uint2 extent)
+{
+    return (float*)(layer_tile_args(layers, extent) + 4);
+}
+
+// `pixel`'s of `layer_backgrounds`.
+public float* layer_background(PathRoot r, uint2 pixel)
+{
+    uint2 extent = r.gbuffer.extent;
+    return layer_backgrounds(r.layers, extent) + pixel.y * extent.x + pixel.x;
+}
+
 // The pixel of invocation `lane` (row-major in its tile) of listed tile `entry`.
 uint2 layer_tile_pixel(PathRoot r, uint entry, uint2 lane)
 {
@@ -409,7 +439,11 @@ uint2 layer_tile_pixel(PathRoot r, uint entry, uint2 lane)
     return uint2(index % columns, index / columns) * LAYER_TILE + lane;
 }
 
-// The pixel of invocation `lane` of an 8 x 4 workgroup of the dispatch over the listed tiles,
+// The workgroup of the dispatch over the listed tiles: half a tile.
+public static const uint LAYER_GROUP_X = LAYER_TILE;
+public static const uint LAYER_GROUP_Y = LAYER_TILE / 2;
+
+// The pixel of invocation `lane` of a workgroup of the dispatch over the listed tiles,
 // two workgroups to a tile; false past the list or the extent.
 public bool layer_group_pixel(PathRoot r, uint3 group, uint2 lane, out uint2 pixel)
 {
@@ -418,7 +452,7 @@ public bool layer_group_pixel(PathRoot r, uint3 group, uint2 lane, out uint2 pix
     pixel = uint2(0);
     if ((g >> 1) >= layer_tile_args(r.layers, extent)[0])
         return false;
-    pixel = layer_tile_pixel(r, g >> 1, lane + uint2(0, 4 * (g & 1)));
+    pixel = layer_tile_pixel(r, g >> 1, lane + uint2(0, LAYER_GROUP_Y * (g & 1)));
     return all(pixel < extent);
 }
 
@@ -845,6 +879,18 @@ interface IScatter
     float3 eval_and_pdf(float3 wi, out float pdf, out float3 diffuse);
     // Whether `eval_and_pdf` gives 0 toward every direction.
     bool specular_only();
+}
+
+// The bounces after which a path ends, and those after which one ends at a strand of hair or a
+// surface that a ray off one meets.
+public uint max_bounces(PathRoot r)
+{
+    return r.bounces & 0xFFFF;
+}
+
+public uint strand_bounces(PathRoot r)
+{
+    return r.bounces >> 16;
 }
 
 // Light candidates a path's first vertex draws, and each later vertex.
@@ -1286,10 +1332,17 @@ public struct CacheUpdate
     private uint carry[UPDATE_VERTICES];    // the cell's `CacheCell.carry`, for the cells above it
     float3 scale[UPDATE_VERTICES];      // 1 / (throughput x albedo) per channel, 0 where the albedo is
     float3 before[UPDATE_VERTICES];     // the path's radiance on arrival
+    // What the sample of the vertex that feeds a cell of `cache_deep_normal` weighs there, in parts of
+    // CACHE_SAMPLE_PARTS, 0 until one does. View paths weigh the cell's light by their throughput
+    // times the strand's albedo, so its mean does too. That is about the albedo squared where a path
+    // came straight off a strand like it, which this divides by, so that cells in dark hair settle
+    // after as many samples as others.
+    private uint deep_parts;
 
     __init()
     {
         count = 0;
+        deep_parts = 0;
         for (uint i = 0; i < UPDATE_VERTICES; i++)
         {
             keys[i] = 0;
@@ -1310,6 +1363,18 @@ public struct CacheUpdate
         fed = uint3(0);
         if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
             return false;
+        // View paths end at the first strand they meet off another, so only that one feeds deep cells.
+        if (cache_deep(normal))
+        {
+            if (deep_parts != 0)
+                normal = float3(0.0);
+            else
+            {
+                float own = max_component(unpack_rgb9e5(albedo));
+                float share = min(max_component(weight) / max(own * own, 1e-6), 16.0);
+                deep_parts = uint(ceil(share * float(CACHE_SAMPLE_PARTS)));
+            }
+        }
         CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
         fed = uint3(cell.key, cell.carry);
         keys[count] = cell.key;
@@ -1328,7 +1393,7 @@ public struct CacheUpdate
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
-            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]));
+            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]), i == 0, cache_deep_key(keys[i]) ? deep_parts : CACHE_SAMPLE_PARTS);
         }
     }
 }
@@ -1530,25 +1595,27 @@ uint2 block_side(PathRoot r, uint2 block)
     return min(r.gbuffer.extent - block * r.block, uint2(r.block));
 }
 
-// The pixel of block `block` whose full path runs this frame: one of the block's pixels inside the
-// G-buffer, so every block has one however the extent cuts it. Each pixel of a whole block takes
-// its turn once in as many frames as it has pixels, in an order drawn anew for each block and each
-// such cycle (a random bijection of the index's bits), as ORCA's noise picks its sparse pixels at
-// random; an order that repeats could fall into step with the camera's jitter. A block the extent
-// cuts takes its pixels in turn.
-public uint2 block_pixel(PathRoot r, uint2 block)
+// The pixel of block `block` whose full or update path runs this frame: one of the block's pixels
+// inside the G-buffer, so every block has one however the extent cuts it. Each pixel of a whole
+// block takes its turn once in as many frames as it has pixels, in an order drawn anew for each
+// block and each such cycle (a random bijection of the index's bits), as ORCA's noise picks its
+// sparse pixels at random; an order that repeats could fall into step with the camera's jitter, or
+// with the frames that run update paths. A block the extent cuts takes its pixels in turn from a
+// random one on. `stream` separates the orders of launches that may run in one frame.
+public uint2 block_pixel(PathRoot r, uint2 block, uint stream = 0u)
 {
     uint2 corner = block * r.block;
     uint2 side = block_side(r, block);
     uint n = side.x * side.y;
+    uint seed = r.seed ^ BLOCK_STREAM ^ stream;
     if (n == r.block * r.block)
     {
         uint shift = firstbitlow(r.block);
-        uint3 draw = pcg3d(uint3(block, (r.seed ^ BLOCK_STREAM) + (r.frame >> 2 * shift)));
+        uint3 draw = pcg3d(uint3(block, seed + (r.frame >> 2 * shift)));
         uint offset = ((r.frame ^ draw.x) * (2 * draw.y + 1) + draw.z) & (n - 1);
         return corner + uint2(offset & (r.block - 1), offset >> shift);
     }
-    uint offset = (r.frame + pcg3d(uint3(block, r.seed ^ BLOCK_STREAM)).x) % n;
+    uint offset = (r.frame + pcg3d(uint3(block, seed + r.frame / n)).x) % n;
     return corner + uint2(offset % side.x, offset / side.x);
 }
 
@@ -1591,8 +1658,9 @@ public void first_vertex_view<S : ISurfaces>(PathRoot r, uint2 pixel, inout Samp
         bool found = cache_lookup(r.cache, r.scene, cell, x1.surface.position, cache_normal(x1.surface), rng, cached);
         if (r.mode == PATH_CACHE)
         {
-            LobeAlbedo albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).albedo() : vertex_bsdf(x1, x1.surface.bsdf).albedo();
-            radiance = pre_exposure * cache_albedo(albedo, x1.surface.bsdf) * cached;
+            BsdfParams p = x1.surface.bsdf;
+            float3 albedo = shades_hair(x1.surface) ? strand_bsdf(r.scene, x1).mean_albedo(p) : bsdf_mean_albedo(p);
+            radiance = pre_exposure * albedo * cached;
         }
         else
             radiance = float3(float(cell.level), found ? 1.0 : 0.0, unit_float(cache_hash(cell.key) * 2654435761u));

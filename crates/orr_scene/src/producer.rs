@@ -246,6 +246,12 @@ pub struct ProducerDesc<'a> {
     /// entry's materials displace as [`MaterialWriter::update`](crate::MaterialWriter::update)
     /// changes them.
     pub displacement_reach: f32,
+    /// The entry's linked displacement goes by the undisplaced point alone (its position, the segment
+    /// asked for there and the scene's data), so patches that share an edge displace its points to
+    /// the same bits. orr then leaves out the passes that join what differs there, and their memory.
+    /// One that reads a uv, a normal, a material or the patch's user word opens cracks where those
+    /// differ.
+    pub displaced_by_place: bool,
     /// A tessellated entry keeps four words for each vertex the tessellator makes, which its linked
     /// displacement leaves there (`DisplacedPoint.words`) for its linked surface to read at hits
     /// (`displaced_words`), so that a hit need not work out again what the vertices know.
@@ -312,6 +318,7 @@ impl Default for ProducerDesc<'_> {
             max_patch_vertices: 0,
             displacement: 0,
             displacement_reach: 0.0,
+            displaced_by_place: false,
             displaced_words: false,
             opacity: Opacity::Opaque,
             materials: &[],
@@ -367,18 +374,19 @@ impl Op {
     }
 
     pub(crate) fn record(&self, list: &mut CommandList<'_>, scratch: GpuAddress) {
-        list.rtas_execute(
-            &self.desc,
-            &RtasIo {
-                args: self.records,
-                count: self.count,
-                dst_implicit: self.results.gpu().address(),
-                dst_addresses: self.addresses,
-                dst_sizes: GpuPtr::NULL,
-                scratch,
-                src: GpuAddress(0),
-            },
-        );
+        list.rtas_execute(&self.desc, &self.io(scratch));
+    }
+
+    fn io(&self, scratch: GpuAddress) -> RtasIo {
+        RtasIo {
+            args: self.records,
+            count: self.count,
+            dst_implicit: self.results.gpu().address(),
+            dst_addresses: self.addresses,
+            dst_sizes: GpuPtr::NULL,
+            scratch,
+            src: GpuAddress(0),
+        }
     }
 }
 
@@ -455,8 +463,8 @@ pub(crate) struct Producer {
     /// Those where rays meet its clusters at opaque vertices: none where its clusters are
     /// dielectric or presence layers.
     pub(crate) opaque_materials: Vec<MaterialId>,
-    /// Updates of its scene since it was set.
-    pub(crate) updates: u64,
+    /// A submitted frame has updated its scene since it was set.
+    pub(crate) updated: bool,
     /// Cluster, vertex, segment and direct cluster count of its batch.
     pub(crate) counts: GpuPtr<[u32; 4]>,
     /// The counts its kernel emits against: the patch batch's for a tessellated entry.
@@ -490,9 +498,7 @@ impl Producer {
     /// build every frame.
     pub(crate) fn due(&self) -> bool {
         self.accel.is_some()
-            && (self.update == ProducerUpdate::EveryFrame
-                || self.updates == 0
-                || self.tess.is_some())
+            && (self.update == ProducerUpdate::EveryFrame || !self.updated || self.tess.is_some())
     }
 }
 
@@ -863,6 +869,7 @@ pub(crate) fn build(
             desc.max_clusters,
             desc.max_vertices,
             desc.max_patch_clusters,
+            !desc.displaced_by_place,
             &mut take,
         )
     });
@@ -1133,7 +1140,11 @@ pub(crate) fn build(
                 RtasOpDesc {
                     op: RtasOp::BuildClusterBlas,
                     mode: RtasMode::Implicit,
-                    flags: RtasFlags::FAST_TRACE,
+                    flags: if tessellated || desc.update == ProducerUpdate::EveryFrame {
+                        RtasFlags::FAST_TRACE | RtasFlags::TRANSIENT
+                    } else {
+                        RtasFlags::FAST_TRACE
+                    },
                     vertex_format: ClusterVertexFormat::F32x3,
                     limits: RtasLimits::Blas(BlasLimits {
                         max_args: 1,
@@ -1273,7 +1284,7 @@ pub(crate) fn build(
             } else {
                 Vec::new()
             },
-            updates: 0,
+            updated: false,
             counts: counts.cast(),
             emit_counts,
             tess: tess_layout.map(|l| EntryTess {
@@ -1360,7 +1371,7 @@ impl Job<'_> {
         self.accel()
             .templates
             .as_ref()
-            .filter(|_| self.producer.updates == 0)
+            .filter(|_| !self.producer.updated)
     }
 }
 
@@ -1446,6 +1457,12 @@ pub(crate) fn record(
             Hazards::ACCEL_STRUCT,
         );
     };
+    let execute = |list: &mut CommandList<'_>, s: &mut Scratch, ops: Vec<&Op>| {
+        let ops: Vec<_> = (ops.iter())
+            .map(|op| (op.desc, op.io(s.take(op.scratch(device)))))
+            .collect();
+        list.rtas_execute_all(&ops);
+    };
     list.begin_pass("producers", false);
     if jobs.iter().any(|j| j.templates().is_some()) {
         for (j, &r) in jobs.iter().zip(&roots) {
@@ -1454,10 +1471,8 @@ pub(crate) fn record(
             }
         }
         to_build(list);
-        let mut s = scratch();
-        for op in jobs.iter().filter_map(Job::templates) {
-            op.record(list, s.take(op.scratch(device)));
-        }
+        let templates = jobs.iter().filter_map(Job::templates).collect();
+        execute(list, &mut scratch(), templates);
         to_compute(list);
     }
     for &r in &roots {
@@ -1487,13 +1502,10 @@ pub(crate) fn record(
         list.dispatch_indirect(p.get(k.records), r, j.accel().grid);
     }
     to_build(list);
-    let mut s = scratch();
-    for j in jobs {
-        let a = j.accel();
-        for op in a.instantiate.iter().chain(&a.direct) {
-            op.record(list, s.take(op.scratch(device)));
-        }
-    }
+    let clas = (jobs.iter().map(Job::accel))
+        .flat_map(|a| a.instantiate.iter().chain(&a.direct))
+        .collect();
+    execute(list, &mut scratch(), clas);
     to_compute(list);
     let step = |list: &mut CommandList<'_>| {
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
@@ -1515,18 +1527,19 @@ pub(crate) fn record(
     }
     to_build(list);
     let mut s = scratch();
+    let blas = (jobs.iter())
+        .filter_map(|j| j.accel().blas.as_ref())
+        .collect();
+    execute(list, &mut s, blas);
     for j in jobs {
         let a = j.accel();
-        if let Some(op) = &a.blas {
-            op.record(list, s.take(op.scratch(device)));
-        }
         if let Some(w) = &a.classic {
             let build = ClassicBuild {
                 desc: &w.desc,
                 dst: &w.blas,
                 scratch: s.take(w.scratch),
             };
-            if w.desc.flags.contains(RtasFlags::ALLOW_UPDATE) && j.producer.updates != 0 {
+            if w.desc.flags.contains(RtasFlags::ALLOW_UPDATE) && j.producer.updated {
                 list.update_classic(&build);
             } else {
                 list.build_classic(&build);

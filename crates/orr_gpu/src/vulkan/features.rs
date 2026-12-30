@@ -24,19 +24,26 @@ const REQUIRED_EXTENSIONS: &[&CStr] = &[
     lye::khr::shader_quad_control::NAME,
 ];
 
-/// Required on devices that present (`QueueRequest::present`). The maintenance extensions go by
-/// their EXT names, since loaders such as Ubuntu 24.04's hide the KHR one of the instance's.
-const SURFACE_EXTENSIONS: &[&CStr] = &[
-    lye::khr::swapchain::NAME,
-    lye::ext::swapchain_maintenance1::NAME,
+/// The two names of surface and swapchain maintenance, preferred first, as the instance's
+/// extension and the device's that needs it. Both have the same structs. Devices that present
+/// (`QueueRequest::present`) require one pair: loaders such as Ubuntu 24.04's hide the KHR one of
+/// the instance's, and AMD's Windows driver has no EXT ones.
+pub(super) const SURFACE_MAINTENANCE: [(&CStr, &CStr); 2] = [
+    (
+        lye::ext::surface_maintenance1::NAME,
+        lye::ext::swapchain_maintenance1::NAME,
+    ),
+    (
+        lye::khr::surface_maintenance1::NAME,
+        lye::khr::swapchain_maintenance1::NAME,
+    ),
 ];
 
-/// Instance extensions of devices that present, beside those of the window systems
-/// ([`super::surface`]).
+/// Instance extensions of devices that present, beside [`SURFACE_MAINTENANCE`] and those of the
+/// window systems ([`super::surface`]).
 pub(super) const SURFACE_INSTANCE_EXTENSIONS: &[&CStr] = &[
     lye::khr::surface::NAME,
     lye::khr::get_surface_capabilities2::NAME,
-    lye::ext::surface_maintenance1::NAME,
     lye::ext::swapchain_colorspace::NAME,
 ];
 
@@ -79,6 +86,7 @@ pub(super) struct Optional {
     pub(super) pageable_memory: bool,
     pub(super) shader_abort: bool,
     pub(super) cooperative_vector: bool,
+    pub(super) cooperative_matrix: bool,
     pub(super) shader_float8: bool,
     pub(super) memory_decompression: bool,
     /// `VK_EXT_external_memory_host`.
@@ -144,6 +152,7 @@ pub(crate) struct FeatureChain {
     abort: vk::PhysicalDeviceShaderAbortFeaturesKHR<'static>,
     constant_data: vk::PhysicalDeviceShaderConstantDataFeaturesKHR<'static>,
     coop: vk::PhysicalDeviceCooperativeVectorFeaturesNV<'static>,
+    matrix: vk::PhysicalDeviceCooperativeMatrixFeaturesKHR<'static>,
     replicated: vk::PhysicalDeviceShaderReplicatedCompositesFeaturesEXT<'static>,
     float8: vk::PhysicalDeviceShaderFloat8FeaturesEXT<'static>,
     decompression: vk::PhysicalDeviceMemoryDecompressionFeaturesEXT<'static>,
@@ -226,6 +235,9 @@ impl FeatureChain {
         if opt.cooperative_vector {
             chain.push(ptr(&mut self.coop));
             chain.push(ptr(&mut self.replicated));
+        }
+        if opt.cooperative_matrix {
+            chain.push(ptr(&mut self.matrix));
         }
         if opt.shader_float8 {
             chain.push(ptr(&mut self.float8));
@@ -370,9 +382,10 @@ pub(super) fn has(list: &[vk::ExtensionProperties], name: &CStr) -> Option<u32> 
 
 /// Checks `physical` against orr's required set and what `desc` asks for, and picks the
 /// optional items it offers, leaving out the optional extensions `desc` skips. The error
-/// names the first missing item.
+/// names the first missing item. `surface_extensions` are the instance's.
 pub(super) fn select(
     instance: &lye::Instance,
+    surface_extensions: &[&CStr],
     physical: vk::PhysicalDevice,
     desc: &DeviceDesc<'_>,
     kernels: orr_shaders::Variant,
@@ -383,7 +396,17 @@ pub(super) fn select(
     // SAFETY: `physical` came from this instance.
     let list = unsafe { instance.enumerate_device_extension_properties(physical, None) }
         .map_err(|e| format!("extension list ({e})"))?;
-    let surface_names = if surface { SURFACE_EXTENSIONS } else { &[] };
+    let surface_names = if surface {
+        let (_, maintenance) = SURFACE_MAINTENANCE
+            .iter()
+            .find(|(of_instance, name)| {
+                surface_extensions.contains(of_instance) && has(&list, name).is_some()
+            })
+            .ok_or("surface_maintenance1 and swapchain_maintenance1, both VK_EXT or both VK_KHR")?;
+        &[lye::khr::swapchain::NAME, maintenance][..]
+    } else {
+        &[]
+    };
     for name in REQUIRED_EXTENSIONS.iter().chain(surface_names) {
         if has(&list, name).is_none() {
             return Err(name.to_string_lossy().into_owned());
@@ -430,6 +453,7 @@ pub(super) fn select(
             && present(lye::khr::shader_constant_data::NAME),
         cooperative_vector: present(lye::nv::cooperative_vector::NAME)
             && present(lye::ext::shader_replicated_composites::NAME),
+        cooperative_matrix: present(lye::khr::cooperative_matrix::NAME),
         shader_float8: present(lye::ext::shader_float8::NAME),
         memory_decompression: present(lye::ext::memory_decompression::NAME),
         host_memory: present(lye::ext::external_memory_host::NAME),
@@ -658,6 +682,7 @@ pub(super) fn select(
     opt.shader_abort &= q.abort.shader_abort != 0 && q.constant_data.shader_constant_data != 0;
     opt.cooperative_vector &=
         q.coop.cooperative_vector != 0 && q.replicated.shader_replicated_composites != 0;
+    opt.cooperative_matrix &= q.matrix.cooperative_matrix != 0;
     opt.shader_float8 &= q.float8.shader_float8 != 0;
     opt.memory_decompression &= q.decompression.memory_decompression != 0;
     opt.frame_boundary &= q.frame_boundary.frame_boundary != 0;
@@ -798,6 +823,7 @@ pub(super) fn select(
     e.constant_data.shader_constant_data = 1;
     e.coop.cooperative_vector = 1;
     e.replicated.shader_replicated_composites = 1;
+    e.matrix.cooperative_matrix = 1;
     e.float8.shader_float8 = 1;
     e.decompression.memory_decompression = 1;
     e.frame_boundary.frame_boundary = 1;
@@ -878,6 +904,10 @@ pub(super) fn select(
             lye::nv::cooperative_vector::NAME,
             lye::ext::shader_replicated_composites::NAME,
         ],
+    );
+    add(
+        opt.cooperative_matrix,
+        &[lye::khr::cooperative_matrix::NAME],
     );
     add(opt.shader_float8, &[lye::ext::shader_float8::NAME]);
     add(

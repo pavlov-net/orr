@@ -7,8 +7,9 @@ description: "Explains how orr imports glTF and how to settle what a glTF value 
 
 orr_cook reads glTF (`.gltf` and `.glb`) with the `gltf` crate and cooks the default scene.
 The module docs in `crates/orr_cook/src/gltf/` are the map: `mod.rs` for meshes, models and what
-moves, `data.rs` for buffers, accessors and extensions, `material.rs` for the mapping table to
-OpenPBR, and `camera.rs` for cameras. Read the one you touch and keep it true.
+moves, `splats.rs` for Gaussian splats, `data.rs` for buffers, accessors and extensions,
+`material.rs` for the mapping table to OpenPBR, and `camera.rs` for cameras. Read the one you touch
+and keep it true.
 
 ## Where the answer comes from
 
@@ -43,7 +44,7 @@ doc lists. Keep that handling there, not spread through the importer, and keep t
   thin-walled. `thicknessTexture` stays unread: the README tells ray tracers to use the traced
   distance instead.
 - **Points, lines and primitives without positions** are skipped with a warning, not cooked as
-  something else.
+  something else. Points with `KHR_gaussian_splatting` are the exception, and cook as splats.
 
 ## Checking a change
 

@@ -26,7 +26,7 @@ public struct GroundHeight : IDisplacement
         py = p.over(p.land.step * py);
         Softness soft = ground_softness(g, p);
         Contest contest = Contest(-1.0);
-        enter_layers(g, i.scene, p, Steps(px, py), soft, true, false, contest);
+        enter_layers(g, i.scene, p, Steps(px, py), soft, true, false, true, contest);
         float relief = max(contest.surface(soft), p.cover.water);
         return { p.at + relief * p.out - i.position, p.normal, kept_point(p, relief) };
     }

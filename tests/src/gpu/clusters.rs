@@ -641,6 +641,8 @@ pub struct Builder {
     trace: ComputePipeline,
     /// Points the next submit waits for.
     pub waits: Vec<TimelinePoint>,
+    /// The cluster ops of [`Self::together`] so far.
+    held: Option<Vec<(RtasOpDesc, RtasIo)>>,
 }
 
 impl Default for Builder {
@@ -657,6 +659,7 @@ impl Builder {
             args: pipeline(&cluster_args::MODULE, "main"),
             trace: pipeline(&cluster_trace::MODULE, "main"),
             waits: Vec::new(),
+            held: None,
         }
     }
 
@@ -718,6 +721,15 @@ impl Builder {
         );
     }
 
+    /// Records the cluster ops of `ops` as one [`CommandList::rtas_execute_all`].
+    pub fn together<T>(&mut self, ops: impl FnOnce(&mut Self) -> T) -> T {
+        self.held = Some(Vec::new());
+        let out = ops(self);
+        let held = self.held.take().unwrap();
+        self.list().rtas_execute_all(&held);
+        out
+    }
+
     /// One cluster op over `n` records the args kernel writes from `root` (`dst` and
     /// `count` filled in here), into `implicit` or a fresh block.
     pub fn cluster_op(
@@ -756,18 +768,19 @@ impl Builder {
             .gpu_malloc::<u32>(MemoryKind::Readback, u64::from(n), "sizes")
             .unwrap();
         let dst_addresses = addrs.unwrap_or_else(|| out_addrs.gpu());
-        self.list().rtas_execute(
-            desc,
-            &RtasIo {
-                args: records.address(),
-                count,
-                dst_implicit: implicit,
-                dst_addresses,
-                dst_sizes: sizes.gpu(),
-                scratch: scratch.address(),
-                src: GpuAddress(0),
-            },
-        );
+        let io = RtasIo {
+            args: records.address(),
+            count,
+            dst_implicit: implicit,
+            dst_addresses,
+            dst_sizes: sizes.gpu(),
+            scratch: scratch.address(),
+            src: GpuAddress(0),
+        };
+        match &mut self.held {
+            Some(held) => held.push((*desc, io)),
+            None => self.list().rtas_execute(desc, &io),
+        }
         Out {
             addrs: out_addrs,
             sizes,
@@ -887,6 +900,17 @@ impl Builder {
         groups: &[Vec<u32>],
         implicit: Option<GpuAddress>,
     ) -> Out {
+        self.build_blas_with(RtasFlags::FAST_TRACE, table, groups, implicit)
+    }
+
+    /// [`Self::build_blas`] with `flags`.
+    pub fn build_blas_with(
+        &mut self,
+        flags: RtasFlags,
+        table: GpuPtr<u64>,
+        groups: &[Vec<u32>],
+        implicit: Option<GpuAddress>,
+    ) -> Out {
         let flat: Vec<u32> = groups.iter().flatten().copied().collect();
         let mut first = 0u64;
         let blas: Vec<ClusterBlas> = groups
@@ -918,7 +942,7 @@ impl Builder {
         let desc = RtasOpDesc {
             op: RtasOp::BuildClusterBlas,
             mode: RtasMode::Implicit,
-            flags: RtasFlags::FAST_TRACE,
+            flags,
             vertex_format: ClusterVertexFormat::F32x3,
             limits: RtasLimits::Blas(BlasLimits {
                 max_args: groups.len() as u32,

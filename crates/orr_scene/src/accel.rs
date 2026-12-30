@@ -15,6 +15,7 @@
 //! tasks meanwhile and stays the one that submits the loading queue.
 
 use std::collections::BTreeMap;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use orr_gpu::{
@@ -22,10 +23,11 @@ use orr_gpu::{
     Device, GpuAddress, GpuPtr, Hazards, KernelSet, MemoryKind, MemoryPriority, Micromap,
     MicromapDesc, MicromapTriangle, MicromapUsage, MoveKind, MoveLimits, OmmFormat, QueueKind,
     RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, ShaderStage, SpecData, Stages,
-    TimelinePoint,
+    TimelinePoint, Workspace,
 };
 use orr_pack::instance::{hides, section_bit};
 use orr_pack::mesh::{Cluster, CutKey, Element, MeshHeader, Part, ShapeRef, in_cut};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::clas_pool::ClasPool;
 use crate::clusters::ClusterTable;
@@ -45,6 +47,9 @@ const DAG_CUTS: usize = 12;
 /// batch alone. The CLAS kernel runs a workgroup for each, and a device may run no more than this
 /// along an axis.
 pub(crate) const BATCH_CLUSTERS: usize = 65_535;
+/// CLAS that one build of a mount's cluster BLAS covers at most; a larger BLAS is a build alone. The
+/// memory a build works in, and its results until they are packed, grow with them.
+const BATCH_BLAS_CLAS: u32 = 1 << 14;
 
 /// The loading side's acceleration-structure kernels.
 pub(crate) struct AccelKernels {
@@ -656,7 +661,7 @@ fn region_micromap(
         "micromap",
     )?;
     let micromap = device.create_micromap(sizes.result_max, &block, 0)?;
-    let scratch = step.block(MemoryKind::DeviceLocal, sizes.scratch, "omm scratch")?;
+    let scratch = step.block::<u8>(sizes.scratch)?;
     let list = step.list()?;
     list.label("micromaps");
     list.build_micromap(&desc, &micromap, scratch.address());
@@ -710,10 +715,12 @@ pub(crate) struct Step<'d> {
     /// The CLAS pool whose CLAS its lists read.
     reads: Option<&'d ClasPool>,
     list: Option<CommandList<'d>>,
-    keep: Vec<Allocation<u8>>,
-    /// The last submitted list's memory, which the next list may still read (a move reads
-    /// the implicit build's results); dropped when that next list is submitted.
-    previous: Vec<Allocation<u8>>,
+    /// What only the open list reads and works in.
+    memory: Workspace,
+    /// What the open list writes for the next one, as an implicit build does for the move after it.
+    results: Workspace,
+    /// What the last submitted list wrote for the open one.
+    previous: Workspace,
     wait: Vec<TimelinePoint>,
 }
 
@@ -724,8 +731,9 @@ impl<'d> Step<'d> {
             kind,
             reads: None,
             list: None,
-            keep: Vec::new(),
-            previous: Vec::new(),
+            memory: device.workspace(),
+            results: device.workspace(),
+            previous: device.workspace(),
             wait: wait.into_iter().collect(),
         }
     }
@@ -741,27 +749,13 @@ impl<'d> Step<'d> {
         Ok(self.list.as_mut().expect("opened above"))
     }
 
-    fn block(&mut self, kind: MemoryKind, bytes: u64, name: &str) -> Result<GpuPtr<u8>> {
-        let a = self.device.gpu_malloc::<u8>(kind, bytes.max(16), name)?;
-        let gpu = a.gpu();
-        self.keep.push(a);
-        Ok(gpu)
-    }
-
-    fn upload<T: bytemuck::Pod>(&mut self, values: &[T], name: &str) -> Result<GpuPtr<T>> {
-        let bytes = size_of_val(values) as u64;
-        let mut a = self
-            .device
-            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.max(16), name)?;
-        a.as_mut_slice().expect("upload is mapped")[..bytes as usize]
-            .copy_from_slice(bytemuck::cast_slice(values));
-        let gpu = a.gpu().cast();
-        self.keep.push(a);
-        Ok(gpu)
+    /// `count` values that only the open list's work uses.
+    fn block<T>(&mut self, count: u64) -> Result<GpuPtr<T>> {
+        Ok(self.memory.allocate(MemoryKind::DeviceLocal, count)?)
     }
 
     fn dispatch(&mut self, p: &ComputePipeline, root: &AccelRoot, groups: u32) -> Result<()> {
-        let root = self.upload(std::slice::from_ref(root), "accel root")?;
+        let root = self.memory.upload(std::slice::from_ref(root))?;
         let list = self.list()?;
         list.dispatch(p, root, [groups.max(1), 1, 1]);
         list.barrier(
@@ -784,7 +778,10 @@ impl<'d> Step<'d> {
             })?,
             None => queue.submit(vec![list], &wait)?,
         };
-        self.previous = std::mem::take(&mut self.keep);
+        let new = || self.device.workspace();
+        std::mem::replace(&mut self.memory, new()).free_after(point);
+        let results = std::mem::replace(&mut self.results, new());
+        std::mem::replace(&mut self.previous, results).free_after(point);
         Ok(point)
     }
 
@@ -798,7 +795,9 @@ impl<'d> Step<'d> {
 struct Implicit {
     addresses: GpuPtr<u64>,
     count: GpuPtr<u32>,
-    sizes: Allocation<u32>,
+    /// What each result takes, one for each of [`Self::results`].
+    sizes: GpuPtr<u32>,
+    results: usize,
 }
 
 /// Moves one batch into a block of exactly its aligned size for each consecutive run of
@@ -811,7 +810,7 @@ fn pack(
     runs: &[usize],
     keep: &mut Vec<Allocation<u8>>,
 ) -> Result<Vec<u64>> {
-    let sizes = built.sizes.as_slice().expect("readback is mapped");
+    let sizes = step.previous.read(built.sizes, built.results);
     let mut dst = Vec::with_capacity(sizes.len());
     let mut total = 0u64;
     for &n in runs {
@@ -840,7 +839,7 @@ fn pack(
         size_of::<u64>() as u32
     );
     let n = sizes.len() as u32;
-    let dst_addresses = step.upload(&dst, "move destinations")?;
+    let dst_addresses = step.memory.upload(&dst)?;
     let desc = RtasOpDesc {
         op: RtasOp::Move,
         mode: RtasMode::Explicit,
@@ -854,7 +853,7 @@ fn pack(
         }),
     };
     let sizes = step.device.rtas_sizes(&desc);
-    let scratch = step.block(MemoryKind::DeviceLocal, sizes.scratch, "move scratch")?;
+    let scratch = step.block::<u8>(sizes.scratch)?;
     let list = step.list()?;
     list.label(match kind {
         MoveKind::Clas => "move clusters",
@@ -876,9 +875,9 @@ fn pack(
     Ok(dst)
 }
 
-/// Runs one implicit cluster op, labeled `name`, and reads back only the sizes needed to pack its
-/// results.
-async fn implicit(
+/// Records one implicit cluster op, labeled `name`, which writes only the sizes needed to pack its
+/// results, for [`Step::submit_and_wait`] to bring back.
+fn implicit(
     step: &mut Step<'_>,
     name: &'static str,
     desc: &RtasOpDesc,
@@ -887,23 +886,16 @@ async fn implicit(
 ) -> Result<Implicit> {
     let d = step.device;
     let stride = u64::from(d.rtas_args_stride(desc.op));
-    let records = step.block(MemoryKind::DeviceLocal, stride * u64::from(n), "records")?;
-    let count = step
-        .block(MemoryKind::DeviceLocal, 4, "record count")?
-        .cast::<u32>();
+    let records = step.block(stride * u64::from(n))?;
+    let count = step.results.allocate(MemoryKind::DeviceLocal, 1)?;
     step.list()?.label(name);
     write(step, records, count)?;
     let sizes = d.rtas_sizes(desc);
-    let dst = step.block(
-        MemoryKind::DeviceLocal,
-        sizes.result_max,
-        "implicit results",
-    )?;
-    let scratch = step.block(MemoryKind::DeviceLocal, sizes.scratch, "build scratch")?;
-    let addresses = step
-        .block(MemoryKind::DeviceLocal, 8 * u64::from(n), "addresses")?
-        .cast::<u64>();
-    let built = d.gpu_malloc::<u32>(MemoryKind::Readback, u64::from(n), "built sizes")?;
+    let scratch = step.block::<u8>(sizes.scratch)?;
+    let results = &mut step.results;
+    let dst = results.allocate::<u8>(MemoryKind::DeviceLocal, sizes.result_max)?;
+    let addresses = results.allocate(MemoryKind::DeviceLocal, n.into())?;
+    let built = results.allocate(MemoryKind::Readback, n.into())?;
     step.list()?.rtas_execute(
         desc,
         &RtasIo {
@@ -911,18 +903,18 @@ async fn implicit(
             count,
             dst_implicit: dst.address(),
             dst_addresses: addresses,
-            dst_sizes: built.gpu(),
+            dst_sizes: built,
             scratch: scratch.address(),
             src: GpuAddress(0),
         },
     );
     step.list()?
         .barrier(Stages::AS_BUILD, Stages::HOST, Hazards::empty());
-    step.submit_and_wait().await?;
     Ok(Implicit {
         addresses,
         count,
         sizes: built,
+        results: n as usize,
     })
 }
 
@@ -1082,7 +1074,7 @@ pub(crate) async fn build(
     }
 
     // One cluster BLAS per cut over the moved CLAS.
-    let mut jobs = BlasJobs::default();
+    let mut jobs = CutJobs::default();
     let mut plans = Vec::new();
     let mut per_mesh = Vec::with_capacity(meshes.len());
     let mut rt_cuts: Vec<Vec<RtClusters>> = Vec::with_capacity(meshes.len());
@@ -1113,8 +1105,7 @@ pub(crate) async fn build(
         }
         rt_cuts.push(rt);
     }
-    let all = [jobs.counts.len()];
-    let blas = jobs.build(&mut step, k, &all, &mut accel.blocks).await?;
+    let blas = jobs.build(&mut step, k, &mut accel.blocks).await?;
 
     let part_rows: usize = plans
         .iter()
@@ -1214,7 +1205,8 @@ pub(crate) async fn build(
         l += words.len();
     }
     // Everything fallible comes before the last submit, so a failed build leaves its moves
-    // unsubmitted.
+    // unsubmitted. Meshes without triangles leave no list open.
+    step.list()?;
     let point = step.submit()?;
 
     let mut first = 0u64;
@@ -1306,20 +1298,70 @@ pub(crate) fn address_jobs(
 struct BlasJobs {
     counts: Vec<u32>,
     lists: Vec<u64>,
+    /// By the count and the sum of the hashes of its CLAS, a BLAS and where its addresses start.
+    known: FxHashMap<(usize, u64), (usize, usize)>,
 }
 
 impl BlasJobs {
-    fn add(&mut self, clas: impl IntoIterator<Item = u64>) -> usize {
-        let first = self.lists.len();
-        self.lists.extend(clas);
-        self.counts.push((self.lists.len() - first) as u32);
-        self.counts.len() - 1
+    /// The job over `clas`, an earlier one where it has the same CLAS in any order.
+    fn add(&mut self, clas: &[u64]) -> usize {
+        let sorted = |clas: &[u64]| {
+            let mut c = clas.to_vec();
+            c.sort_unstable();
+            c
+        };
+        let sum = (clas.iter()).fold(0_u64, |s, c| s.wrapping_add(FxBuildHasher.hash_one(c)));
+        let new = (self.counts.len(), self.lists.len());
+        let (job, at) = *self.known.entry((clas.len(), sum)).or_insert(new);
+        if job < new.0 {
+            let known = &self.lists[at..][..clas.len()];
+            if known == clas || sorted(known) == sorted(clas) {
+                return job;
+            }
+        }
+        self.counts.push(clas.len() as u32);
+        self.lists.extend_from_slice(clas);
+        new.0
+    }
+
+    /// The implicit build of every BLAS.
+    fn desc(&self) -> RtasOpDesc {
+        blas_desc(self.counts.iter().copied())
+    }
+
+    /// The `records` kernel's jobs, with the CLAS lists at `lists`.
+    fn address_jobs(&self, lists: GpuAddress) -> impl Iterator<Item = AddressJob> {
+        address_jobs(lists, self.counts.iter().copied())
+    }
+
+    /// The CLAS of each BLAS.
+    fn lists(&self) -> Vec<&[u64]> {
+        let mut lists = &self.lists[..];
+        (self.counts.iter())
+            .map(|&n| lists.split_off(..n as usize).unwrap())
+            .collect()
+    }
+}
+
+/// The BLAS of cuts, and what each is for, which names its memory in the device's report.
+#[derive(Default)]
+struct CutJobs {
+    blas: BlasJobs,
+    uses: Vec<&'static str>,
+}
+
+impl CutJobs {
+    fn add(&mut self, name: &'static str, clas: &[u64]) -> usize {
+        let job = self.blas.add(clas);
+        if job == self.uses.len() {
+            self.uses.push(name);
+        }
+        job
     }
 
     /// The BLAS of a cut whose clusters are `members`: over all of them; with animated part
     /// clusters also over its body (when not empty), one per animated part of `parts` with
-    /// clusters in it, and one per part group of `groups` with clusters in it, which a group
-    /// of one part shares with the part.
+    /// clusters in it, and one per part group of `groups` with clusters in it.
     fn plan_cut(
         &mut self,
         cut: Cut,
@@ -1334,25 +1376,22 @@ impl BlasJobs {
         } = cut;
         let split = CutSplit::of(members.iter().map(|m| (m.clas, m.section, m.part)), 0);
         // A discrete level can hold all of its geometry in its elements' shape meshes.
-        let rest = (!members.is_empty()).then(|| self.add(split.whole));
+        let rest = (!members.is_empty()).then(|| self.add("mesh BLAS", &split.whole));
         let lists = split.parts;
         let (body, parts, groups) = if let Some(body) = split.body {
-            let body = (!body.is_empty()).then(|| self.add(body));
+            let body = (!body.is_empty()).then(|| self.add("body BLAS", &body));
             let jobs: Vec<Option<usize>> = (0..parts)
-                .map(|j| Some(self.add(lists.get(&j)?.iter().copied())))
+                .map(|j| Some(self.add("part BLAS", lists.get(&j)?)))
                 .collect();
             let groups = groups.map(|g| {
                 g.members
                     .iter()
-                    .map(|m| match m[..] {
-                        [j] => jobs[j as usize],
-                        _ => {
-                            let clas: Vec<u64> = (m.iter().filter_map(|j| lists.get(j)))
-                                .flatten()
-                                .copied()
-                                .collect();
-                            (!clas.is_empty()).then(|| self.add(clas))
-                        }
+                    .map(|m| {
+                        let clas: Vec<u64> = (m.iter().filter_map(|j| lists.get(j)))
+                            .flatten()
+                            .copied()
+                            .collect();
+                        (!clas.is_empty()).then(|| self.add("part group BLAS", &clas))
                     })
                     .collect()
             });
@@ -1371,43 +1410,72 @@ impl BlasJobs {
         }
     }
 
-    /// The implicit build of every BLAS.
-    fn desc(&self) -> RtasOpDesc {
-        blas_desc(self.counts.iter().copied())
-    }
-
-    /// The `records` kernel's jobs, with the CLAS lists at `lists`.
-    fn address_jobs(&self, lists: GpuAddress) -> impl Iterator<Item = AddressJob> {
-        address_jobs(lists, self.counts.iter().copied())
-    }
-
-    /// Builds every BLAS, moved into a block of exactly their size for each consecutive run of
-    /// `runs` jobs, which `keep` takes; returns their addresses.
+    /// Builds every BLAS, [`BATCH_BLAS_CLAS`] at a time, those of one use beside each other, moved into
+    /// blocks of exactly their size, which `keep` takes; returns their addresses.
     async fn build(
         &self,
         step: &mut Step<'_>,
         k: &AccelKernels,
-        runs: &[usize],
         keep: &mut Vec<Allocation<u8>>,
     ) -> Result<Vec<u64>> {
-        let address_list = step.upload(&self.lists, "BLAS CLAS addresses")?;
-        let blas_jobs: Vec<AddressJob> = self.address_jobs(address_list.address()).collect();
-        let n = blas_jobs.len() as u32;
-        let desc = self.desc();
-        let built = implicit(step, "cluster BLAS", &desc, n, |step, records, count| {
-            let root = AccelRoot {
-                addresses: step.upload(&blas_jobs, "BLAS jobs")?,
-                records,
-                record_count: count,
-                count: n,
-                ..bytemuck::Zeroable::zeroed()
-            };
-            step.dispatch(&k.records, &root, n.div_ceil(64))
-        })
-        .await?;
-        let align = u64::from(step.device.caps().cluster.align_blas);
-        pack(step, MoveKind::ClusterBlas, align, built, runs, keep)
+        let lists = self.blas.lists();
+        let mut order: Vec<usize> = (0..lists.len()).collect();
+        order.sort_by_key(|&j| self.uses[j]);
+        let counts: Vec<u32> = order.iter().map(|&j| self.blas.counts[j]).collect();
+        let mut blas = vec![0; lists.len()];
+        for batch in batches(&counts, BATCH_BLAS_CLAS) {
+            let mut built = Vec::new();
+            for same in order[batch].chunk_by(|&a, &b| self.uses[a] == self.uses[b]) {
+                let clas: Vec<&[u64]> = same.iter().map(|&j| lists[j]).collect();
+                built.push((same, record_blas(step, k, self.uses[same[0]], &clas)?));
+            }
+            step.submit_and_wait().await?;
+            for (same, built) in built {
+                for (&j, address) in same
+                    .iter()
+                    .zip(pack_blas(step, built, &[same.len()], keep)?)
+                {
+                    blas[j] = address;
+                }
+            }
+        }
+        Ok(blas)
     }
+}
+
+/// Records the build of a cluster BLAS over each of `lists` of CLAS, labeled `name`.
+fn record_blas(
+    step: &mut Step<'_>,
+    k: &AccelKernels,
+    name: &'static str,
+    lists: &[&[u64]],
+) -> Result<Implicit> {
+    let counts = lists.iter().map(|l| l.len() as u32);
+    let desc = blas_desc(counts.clone());
+    let addresses = step.memory.upload(&lists.concat())?;
+    let jobs: Vec<AddressJob> = address_jobs(addresses.address(), counts).collect();
+    let n = jobs.len() as u32;
+    implicit(step, name, &desc, n, |step, records, count| {
+        let root = AccelRoot {
+            addresses: step.memory.upload(&jobs)?,
+            records,
+            record_count: count,
+            count: n,
+            ..bytemuck::Zeroable::zeroed()
+        };
+        step.dispatch(&k.records, &root, n.div_ceil(64))
+    })
+}
+
+/// [`pack`] of cluster BLAS.
+fn pack_blas(
+    step: &mut Step<'_>,
+    built: Implicit,
+    runs: &[usize],
+    keep: &mut Vec<Allocation<u8>>,
+) -> Result<Vec<u64>> {
+    let align = u64::from(step.device.caps().cluster.align_blas);
+    pack(step, MoveKind::ClusterBlas, align, built, runs, keep)
 }
 
 /// A finer cached cut of a streaming mesh: the memory of its BLAS and of the table of its parts'
@@ -1437,19 +1505,23 @@ pub(crate) async fn build_fine_cuts(
 ) -> Result<(Vec<(RtCutGpu, Box<FineCut>)>, TimelinePoint)> {
     let mut step = Step::new(device, build_queue(device), None);
     step.reads = clas;
-    let mut jobs = BlasJobs::default();
+    let mut jobs = CutJobs::default();
     let (mut plans, mut runs) = (
         Vec::with_capacity(cuts.len()),
         Vec::with_capacity(cuts.len()),
     );
     for c in cuts {
-        let first = jobs.counts.len();
+        let first = jobs.uses.len();
         let clusters = RtClusters::of(&c.members);
         plans.push((jobs.plan_cut(c.cut, &c.members, c.parts, None), clusters));
-        runs.push(jobs.counts.len() - first);
+        runs.push(jobs.uses.len() - first);
+        // Each cut has a block of its own.
+        jobs.blas.known.clear();
     }
     let mut blocks = Vec::with_capacity(runs.len());
-    let blas = jobs.build(&mut step, k, &runs, &mut blocks).await?;
+    let built = record_blas(&mut step, k, "fine cut BLAS", &jobs.blas.lists())?;
+    step.submit_and_wait().await?;
+    let blas = pack_blas(&mut step, built, &runs, &mut blocks)?;
     // Everything fallible comes before the submit, so failed cuts have no build in flight.
     let mut built = Vec::with_capacity(plans.len());
     for ((p, clusters), block) in plans.into_iter().zip(blocks) {
@@ -1552,21 +1624,22 @@ struct MaskJobs {
 }
 
 impl MaskJobs {
-    fn add(&mut self, clas: Vec<u64>, slots: Vec<GpuPtr<u64>>) {
-        self.blas.add(clas);
-        self.slots.push(slots);
+    fn add(&mut self, clas: &[u64], slots: Vec<GpuPtr<u64>>) {
+        let job = self.blas.add(clas);
+        match self.slots.get_mut(job) {
+            Some(s) => s.extend(slots),
+            None => self.slots.push(slots),
+        }
     }
 
     /// Records on `list` one implicit build of the jobs and the copies of their addresses into
-    /// their slots. Returns the block they are in, none without jobs; `keep` takes the build's
-    /// scratch, to free once the list has run.
+    /// their slots. Returns the block they are in, none without jobs.
     fn build(
         self,
         device: &Device,
         k: &AccelKernels,
         window: &UploadWindow,
         list: &mut CommandList<'_>,
-        keep: &mut Vec<Allocation<u8>>,
     ) -> Result<Option<Arc<Allocation<u8>>>> {
         let Self { blas, slots } = self;
         let n = slots.len() as u32;
@@ -1587,8 +1660,9 @@ impl MaskJobs {
         let (count, _) = window.slice::<u32>(device, 1)?;
         let (addresses, _) = window.slice::<u64>(device, n)?;
         let (built, _) = window.slice::<u32>(device, n)?;
-        let scratch = device.gpu_malloc::<u8>(dl, sizes.scratch.max(16), "mask BLAS scratch")?;
-        let scratch_at = scratch.gpu().address();
+        // Dropped while the list is open, it lasts as long as the list needs it.
+        let mut memory = device.workspace();
+        let scratch = memory.allocate::<u8>(dl, sizes.scratch)?;
         let block = Arc::new(device.gpu_malloc_with_priority::<u8>(
             dl,
             MemoryPriority::High,
@@ -1603,7 +1677,6 @@ impl MaskJobs {
             ..bytemuck::Zeroable::zeroed()
         };
         let root = window.put_root(device, &root)?;
-        keep.push(scratch);
         list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&k.records, root, [n.div_ceil(64), 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
@@ -1615,7 +1688,7 @@ impl MaskJobs {
                 dst_implicit: block.gpu().address(),
                 dst_addresses: addresses,
                 dst_sizes: built,
-                scratch: scratch_at,
+                scratch: scratch.address(),
                 src: GpuAddress(0),
             },
         );
@@ -1631,15 +1704,13 @@ impl MaskJobs {
 
 /// Records on `list` the BLAS of each `(mesh, mask)` over the clusters the mask leaves of the
 /// mesh's pinned cuts, one implicit build for all, and the copies of their addresses into each
-/// table, whose finer cuts' slots stay 0 for [`build_fine_masks`]; `keep` takes the build's
-/// scratch, to free once the list has run.
+/// table, whose finer cuts' slots stay 0 for [`build_fine_masks`].
 pub(crate) fn build_masks(
     device: &Device,
     k: &AccelKernels,
     window: &UploadWindow,
     list: &mut CommandList<'_>,
     masks: &[(&MeshRt, u16)],
-    keep: &mut Vec<Allocation<u8>>,
 ) -> Result<Vec<MaskBlas>> {
     let dl = MemoryKind::DeviceLocal;
     let mut jobs = MaskJobs::default();
@@ -1650,7 +1721,7 @@ pub(crate) fn build_masks(
         for (k, cut) in rt.cuts.iter().enumerate() {
             let [whole, body] = [k, cuts + k].map(|s| table.gpu().offset(s as u64));
             for (clusters, slots) in cut.lists(mask, whole, body) {
-                jobs.add(clusters, slots);
+                jobs.add(&clusters, slots);
             }
         }
         tables.push(table);
@@ -1661,7 +1732,7 @@ pub(crate) fn build_masks(
     for t in &tables {
         list.copy(t.gpu().cast(), zeros.cast(), t.size());
     }
-    let block = jobs.build(device, k, window, list, keep)?;
+    let block = jobs.build(device, k, window, list)?;
     list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
     Ok(tables
         .into_iter()
@@ -1688,7 +1759,6 @@ pub(crate) fn build_fine_masks(
     window: &UploadWindow,
     list: &mut CommandList<'_>,
     masks: &[FineMask<'_>],
-    keep: &mut Vec<Allocation<u8>>,
 ) -> Result<Option<Arc<Allocation<u8>>>> {
     let mut jobs = MaskJobs::default();
     let zero = window.put(device, &0u64)?;
@@ -1700,27 +1770,27 @@ pub(crate) fn build_fine_masks(
         }
         let [whole, body] = m.slots;
         for (clusters, slots) in m.cut.clusters.lists(m.mask, whole, body) {
-            jobs.add(clusters, slots);
+            jobs.add(&clusters, slots);
         }
     }
-    let block = jobs.build(device, k, window, list, keep)?;
+    let block = jobs.build(device, k, window, list)?;
     list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
     Ok(block)
 }
 
-/// Consecutive runs of clusters of triangle counts `tris`, at most `BATCH_CLUSTERS` clusters
-/// and `triangles` triangles each (a larger cluster alone).
-pub(crate) fn batches(tris: &[u32], triangles: u32) -> Vec<std::ops::Range<usize>> {
+/// Consecutive runs of items of sizes `sizes`, at most `BATCH_CLUSTERS` of them and `limit` in all
+/// each (a larger one alone).
+pub(crate) fn batches(sizes: &[u32], limit: u32) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut start = 0;
-    while start < tris.len() {
+    while start < sizes.len() {
         let mut end = start;
         let mut sum = 0;
-        while end < tris.len() && end - start < BATCH_CLUSTERS {
-            if end > start && sum + tris[end] > triangles {
+        while end < sizes.len() && end - start < BATCH_CLUSTERS {
+            if end > start && sum + sizes[end] > limit {
                 break;
             }
-            sum += tris[end];
+            sum += sizes[end];
             end += 1;
         }
         out.push(start..end);
@@ -1890,41 +1960,25 @@ async fn build_clas(
     };
     let built = implicit(step, name, &desc, n, |step, records, count| {
         let root = AccelRoot {
-            clas: step.upload(&jobs, "CLAS jobs")?,
+            clas: step.memory.upload(&jobs)?,
             records,
             record_count: count,
-            vertices: step
-                .block(
-                    MemoryKind::DeviceLocal,
-                    12 * u64::from(vertices),
-                    "positions",
-                )?
-                .cast(),
-            triangle_flags: step
-                .block(MemoryKind::DeviceLocal, 4 * u64::from(triangles), "flags")?
-                .cast(),
-            omm_indices: step
-                .block(MemoryKind::DeviceLocal, 4 * u64::from(triangles), "omm")?
-                .cast(),
-            bounds: step
-                .block(
-                    MemoryKind::DeviceLocal,
-                    if template { 32 * u64::from(n) } else { 16 },
-                    "template bounds",
-                )?
-                .cast(),
+            vertices: step.block(3 * u64::from(vertices))?,
+            triangle_flags: step.block(triangles.into())?,
+            omm_indices: step.block(triangles.into())?,
+            bounds: step.block(if template { 8 * u64::from(n) } else { 4 })?,
             count: n,
             ..bytemuck::Zeroable::zeroed()
         };
         step.dispatch(&k.clas, &root, n)
-    })
-    .await?;
+    })?;
+    step.submit_and_wait().await?;
     let (kind, align) = if template {
         (MoveKind::Template, caps.cluster.align_template)
     } else {
         (MoveKind::Clas, caps.cluster.align_clas)
     };
-    let all = [built.sizes.as_slice().expect("readback is mapped").len()];
+    let all = [built.results];
     let moved = pack(step, kind, u64::from(align), built, &all, keep)?;
     for (&(mi, ci), a) in batch.iter().zip(moved) {
         clas[mi][ci] = a;
@@ -1935,6 +1989,33 @@ async fn build_clas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parts 0 to 2 have a cluster each, and part 3 has none.
+    #[test]
+    fn parts_and_groups_over_the_same_clusters_share_a_blas() {
+        let groups = PartGroups {
+            members: vec![vec![0], vec![1, 2], vec![1, 2, 3], vec![3], vec![0, 1, 2]],
+            ..PartGroups::default()
+        };
+        let members = [0, 1, 2].map(|part| CutMember {
+            clas: 64 * (3 - u64::from(part)),
+            section: 0,
+            part: Some(part),
+        });
+        let cut = Cut {
+            error: 0.0,
+            clusters: vec![0, 1, 2],
+            row: 0,
+        };
+        let mut jobs = CutJobs::default();
+        let plan = jobs.plan_cut(cut, &members, 4, Some(&groups));
+        assert_eq!(plan.rest, Some(0));
+        assert_eq!(plan.body, None);
+        assert_eq!(plan.parts, Some(vec![Some(1), Some(2), Some(3), None]));
+        let shared = vec![Some(1), Some(4), Some(4), None, Some(0)];
+        assert_eq!(plan.groups, Some(shared));
+        assert_eq!(jobs.blas.counts, [3, 1, 1, 1, 2]);
+    }
 
     #[test]
     fn every_cut_keeps_the_row_of_its_threshold() {

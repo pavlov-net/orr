@@ -4,8 +4,7 @@
 //! under a striped studio environment. The scene cooks at startup as one model, its glass
 //! tracing as a dielectric by its clusters' class, with no cook cache. The keys 1 to 7 switch
 //! between the glTF's cameras, and each averages its frames in a scene-referred hook. Windowed
-//! runs denoise with DLSS ray reconstruction where NGX is available, and an overlay shows frame
-//! and GPU pass times.
+//! runs denoise with ray reconstruction, and an overlay shows frame and GPU pass times.
 //!
 //! `cornell-box [--assets DIR] [--camera NAME] [--reference] [--photons N] [--caustic-history N]
 //! [--caustic-jitter F] [--no-vsync] [--frames N] [--headless] [--out file.png]`: `DIR` holds
@@ -27,7 +26,8 @@ use orr::gpu::{
 use orr::lighting::{CausticSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Mat3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, HookPass, ScreenshotRequest, UiPass, ViewOutput,
+    AccumulatedImage, Accumulator, DisplayRequest, HookPass, Screenshot, ScreenshotRequest, UiPass,
+    ViewOutput,
 };
 use orr::pack::layout::CameraSource;
 use orr::pack::{AffineRows, AssetId, Target, names};
@@ -44,8 +44,8 @@ use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
-    init_logging, mount_at,
+    Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, init_logging,
+    mount_at,
 };
 
 const HEADLESS_EXTENT: [u32; 2] = [960, 540];
@@ -88,9 +88,7 @@ fn main() {
     init_logging();
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        let path = options.out_path("cornell-box");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save("cornell-box", |path| c.save(path));
     }
     assert_clean();
 }
@@ -178,7 +176,7 @@ fn number<T: std::str::FromStr<Err: std::fmt::Display>>(
 
 /// Runs the example; headless runs and windowed runs with `--out` and `--frames` return their
 /// last frame.
-fn run(options: &Options) -> Option<Capture> {
+fn run(options: &Options) -> Option<Screenshot> {
     let (gltf, studio) = match options.value("--assets") {
         Some(dir) => {
             let dir = Path::new(dir);
@@ -482,8 +480,7 @@ fn run(options: &Options) -> Option<Capture> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(average);
     drop(overlay);
     drop(headless_target);

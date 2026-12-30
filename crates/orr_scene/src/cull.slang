@@ -38,6 +38,8 @@ void clear(uint3 id: SV_DispatchThreadID)
     uint pixels = r.gbuffer.extent.x * r.gbuffer.extent.y;
     if (i < pixels)
         r.gbuffer.visibility[i] = 0;
+    if (r.gbuffer.turning != nullptr && i <= (pixels + 31) / 32)
+        r.gbuffer.turning[i] = 0;
     if (i < COUNTS)
         r.counts[i] = i == COUNT_DRAWS ? 1 : i == COUNT_VISIBLE && r.gbuffer.traced != 0 ? pixels : 0;
     if (i <= 3 * r.bins)
@@ -84,8 +86,8 @@ void instances(uint3 id: SV_DispatchThreadID)
     SceneRoot* s = root.scene;
     ViewConstants* v = root.view;
     RasterGpu* r = root.raster;
-    uint slot = grid_thread(id);
-    if (slot >= r.slots)
+    uint slot;
+    if (!awake_slot(s, id, r.slots, slot))
         return;
     bool second = root.value != 0;
     bool seen = root.value == SEEN_PASS;

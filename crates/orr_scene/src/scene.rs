@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
 use orr_gpu::{
-    Allocation, Device, GpuAddress, GpuPtr, KernelSet, LinkPoint, MemoryKind, MemoryPriority,
-    check_data,
+    Allocation, Device, DispatchArgs, GpuAddress, GpuPtr, KernelSet, LinkPoint, MemoryKind,
+    MemoryPriority, check_data,
 };
 use orr_math::{DVec3, IVec3};
 use orr_pack::instance::Prototype;
@@ -15,7 +15,7 @@ use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FocusPoint;
-use crate::air::{Air, LeadCells, Wind};
+use crate::air::{Air, HeldCells, Wind};
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::groom::{self, GroomDesc, GroomPose};
@@ -40,7 +40,8 @@ use crate::shaders::runs::{
     ROW_PRODUCER, ROW_SET, ROW_SLOT_SHIFT, ROW_SOLID,
 };
 use crate::shaders::tables::{
-    CHAIN_RUNS, CHAIN_STILL_RUNS, PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED,
+    BLOCK_ARGS, BLOCK_FIRST, CHAIN_RUNS, CHAIN_STILL_RUNS, PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED,
+    SLOT_BLOCK,
 };
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
@@ -57,7 +58,7 @@ use crate::world::WorldPos;
 use crate::{
     DecalBinGpu, DecalGpu, DomeGpu, EmissiveGpu, Error, GroupGpu, InstanceGpu, LightGpu,
     MediumProxyGpu, ProducerBatch, ProducerGpu, ProducerStateGpu, Result, SceneRoot, SkinStateGpu,
-    SkinnedGpu, SkyStats, SlotStateGpu, TessStateGpu, ViewConstants,
+    SkinnedGpu, SkyStats, SlotStateGpu, SpinGpu, TessStateGpu, ViewConstants,
 };
 
 /// `tables.slang` `NO_MATERIAL_SET`.
@@ -440,11 +441,18 @@ pub struct ChosenInstancesDesc<'a> {
     pub user_tag: u32,
 }
 
+/// Words of `SceneRoot.blocks` for `slots` instance slots.
+fn block_words(slots: u32) -> u32 {
+    BLOCK_FIRST + 2 * slots.div_ceil(SLOT_BLOCK)
+}
+
 pub(crate) struct Tables {
     pub(crate) root: Allocation<SceneRoot>,
     /// By slot, like `slot_state` and the PTLAS slot table: the three grow together.
     pub(crate) instances: Column<InstanceGpu>,
     pub(crate) slot_state: Column<SlotStateGpu>,
+    /// `SceneRoot.blocks`, which grow with them.
+    pub(crate) blocks: Column<u32>,
     pub(crate) groups: Column<GroupGpu>,
     /// The consumer's material sets, which hold every entry a write or a copy has named.
     pub(crate) material_sets: Column<MaterialId>,
@@ -488,6 +496,45 @@ pub(crate) struct Tables {
     pub(crate) proxies: Column<MediumProxyGpu>,
 }
 
+impl Tables {
+    /// The grid over the scene's awake blocks of slots, as this frame's animation pass sizes it.
+    pub(crate) fn awake(&self) -> GpuPtr<DispatchArgs> {
+        self.blocks.entry(BLOCK_ARGS).cast()
+    }
+
+    /// Has the next frame walk the blocks that hold `range` (`SceneRoot.blocks`).
+    fn wake(&self, seq: u64, range: InstanceRange) -> Record {
+        let first = range.first / SLOT_BLOCK;
+        let end = (range.first + range.count).div_ceil(SLOT_BLOCK);
+        Record {
+            seq,
+            dst: self.blocks.entry(BLOCK_FIRST + 2 * first).address().0,
+            count: end - first,
+            stride: 2,
+            op: Op::Fill(0),
+        }
+    }
+}
+
+/// Which of a group's buffers holds the transforms of which frame.
+#[derive(Clone, Copy)]
+pub(crate) struct BufferOrder {
+    pub(crate) current: usize,
+    /// Last frame's: the current ones where nothing changed since, or it has none.
+    previous: usize,
+    /// Those of the frame before last, where they are known.
+    before: Option<usize>,
+}
+
+impl BufferOrder {
+    /// Of a new group.
+    const FIRST: Self = Self {
+        current: 0,
+        previous: 0,
+        before: None,
+    };
+}
+
 pub(crate) struct Group {
     pub(crate) writer: GroupWriter,
     /// The kind [`SceneWriter::create_transform_group`] made it as; none for orr's own groups.
@@ -501,12 +548,15 @@ pub(crate) struct Group {
     slots: BTreeMap<u32, u32>,
     /// Producer entries, pages and hung groups that read it.
     users: u32,
-    /// `current` and the other buffer; GPU groups swap them every updated frame.
+    /// The buffers of this frame's and last frame's transforms, and while a view of the scene has
+    /// motion blur a third of the frame before's; each updated frame they change places.
     pub(crate) buffers: Vec<Allocation<u8>>,
-    pub(crate) current: usize,
-    /// `GroupGpu::previous` points at the current buffer.
-    pub(crate) previous_is_current: bool,
+    pub(crate) order: BufferOrder,
+    /// Its [`GroupGpu::spins`], from the first [`SceneWriter::spins`].
+    pub(crate) spins: Option<Allocation<SpinGpu>>,
     pub(crate) created_frame: u64,
+    /// No submitted frame has updated it: it has no transforms of a frame before.
+    pub(crate) fresh: bool,
     /// The box of its transforms' translations, m from its anchor, while the CPU knows it: a
     /// page's, and those of a group whose transforms were all written in the frame it was made.
     pub(crate) extent: Option<(orr_math::Vec3, orr_math::Vec3)>,
@@ -597,14 +647,105 @@ pub(crate) struct PageGroup {
 }
 
 impl Group {
+    /// Whether an update has anything to do for it.
+    pub(crate) fn turns(&self) -> bool {
+        self.fresh
+            || self.written
+            || self.moved_from.is_some()
+            || self.page_changed()
+            || match self.writer {
+                GroupWriter::Cpu => self.order.previous != self.order.current,
+                GroupWriter::Gpu => true,
+                GroupWriter::Page => false,
+            }
+    }
+
+    pub(crate) fn page_changed(&self) -> bool {
+        self.page.is_some_and(|p| p.changed)
+    }
+
+    /// Ends what an update did for it, whose list was submitted.
+    fn submitted(&mut self) {
+        self.moved_from = None;
+        self.fresh = false;
+        self.written = false;
+        self.still.clear();
+        if let Some(p) = &mut self.page {
+            p.changed = false;
+        }
+    }
+
     /// The buffer last frame's transforms are in.
     pub(crate) fn previous(&self) -> &Allocation<u8> {
-        let previous = if self.previous_is_current {
-            self.current
+        &self.buffers[self.order.previous]
+    }
+
+    /// The buffer of the transforms of the frame before last, where it is neither of the others.
+    pub(crate) fn before(&self) -> Option<&Allocation<u8>> {
+        let BufferOrder {
+            current,
+            previous,
+            before,
+        } = self.order;
+        before
+            .filter(|&b| b != current && b != previous)
+            .map(|b| &self.buffers[b])
+    }
+
+    /// Makes room for the transforms of the frame before last, which it keeps from then on; the words
+    /// to zero before kernels write them, if any.
+    pub(crate) fn keep_before(&mut self, device: &Device) -> Result<Option<(GpuPtr<u8>, u32)>> {
+        if self.buffers.len() != 2 {
+            return Ok(None);
+        }
+        let bytes = self.buffers[0].size();
+        let buffer = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, bytes, "transforms")?;
+        let at = buffer.gpu();
+        self.buffers.push(buffer);
+        // A CPU group's buffers are copied whole before anything reads them.
+        Ok((self.writer == GroupWriter::Gpu).then(|| (at, words(bytes as usize))))
+    }
+
+    /// The buffer that the next frame needs least: neither the current one nor, of three, last frame's.
+    fn spare(&self) -> usize {
+        let three = self.buffers.len() == 3;
+        (0..self.buffers.len())
+            .rev()
+            .find(|&i| i != self.order.current && !(three && i == self.order.previous))
+            .expect("two buffers or three")
+    }
+
+    /// Moves a [`GroupWriter::Cpu`] group on by a frame, whose current transforms stay where they are.
+    /// Where it `changes` them, the caller copies them, as they were last frame, into
+    /// [`previous`](Self::previous).
+    pub(crate) fn step_cpu(&mut self, changes: bool) {
+        let BufferOrder {
+            current, previous, ..
+        } = self.order;
+        let last = if changes { self.spare() } else { current };
+        let before = if changes && previous != current {
+            previous
         } else {
-            1 - self.current
+            last
         };
-        &self.buffers[previous]
+        self.order = BufferOrder {
+            current,
+            previous: last,
+            before: (!changes || self.buffers.len() == 3).then_some(before),
+        };
+    }
+
+    /// Moves a [`GroupWriter::Gpu`] group on by a frame, whose kernels write every transform.
+    pub(crate) fn step_gpu(&mut self) {
+        let BufferOrder {
+            current, previous, ..
+        } = self.order;
+        let next = self.spare();
+        self.order = BufferOrder {
+            current: next,
+            previous: current,
+            before: Some(previous).filter(|&b| b != current && b != next),
+        };
     }
 
     /// Drops slots `first..end` from the runs it places or poses.
@@ -643,9 +784,10 @@ impl Group {
                 offset: orr_math::Vec3::ZERO,
             },
             buffers: Vec::new(),
-            current: 0,
-            previous_is_current: true,
+            order: BufferOrder::FIRST,
+            spins: None,
             created_frame: frame,
+            fresh: true,
             extent: Some((origin, origin + orr_math::Vec3::from_array(header.extent))),
             written: false,
             still: Vec::new(),
@@ -682,6 +824,8 @@ impl Group {
                 frame_origin,
                 current: records,
                 previous: records,
+                before: records,
+                spins: GpuPtr::NULL,
                 count: self.count,
                 format: GROUP_QUANTIZED_PAGE,
                 anchor_cell: self.anchor.cell.to_array(),
@@ -695,8 +839,13 @@ impl Group {
             };
         }
         GroupGpu {
-            current: self.buffers[self.current].gpu(),
+            current: self.buffers[self.order.current].gpu(),
             previous: self.previous().gpu(),
+            before: self
+                .order
+                .before
+                .map_or(GpuPtr::NULL, |b| self.buffers[b].gpu()),
+            spins: self.spins.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
             count: self.count,
             format: 0,
             anchor_cell: self.anchor.cell.to_array(),
@@ -1094,6 +1243,11 @@ impl SceneCpu {
 }
 
 pub(crate) struct SceneCpu {
+    /// A view of the scene has had motion blur, so its groups keep the transforms of the frame before
+    /// last.
+    pub(crate) keeps_before: bool,
+    /// Some group has had [`SceneWriter::spins`].
+    pub(crate) spins: bool,
     pub(crate) slots: RangeAllocator,
     /// By slot.
     slot_holds: Vec<SlotHold>,
@@ -1172,7 +1326,7 @@ pub(crate) struct SceneCpu {
     pub(crate) air: Air,
     /// The air of the scene's last update.
     pub(crate) air_shown: Option<Air>,
-    pub(crate) lead_cells: LeadCells,
+    pub(crate) air_cells: HeldCells,
     pub(crate) near_range: f32,
     pub(crate) ptlas: Ptlas,
     pub(crate) lights: crate::lights::LightKinds,
@@ -1196,6 +1350,8 @@ pub(crate) struct SceneCpu {
     /// traversal tests what they saw, the tessellator's edge factors what last frame's first
     /// saw.
     pub(crate) seen_by: Vec<LastView>,
+    /// The last frame that rendered the scene, and `seen_by` as it found it.
+    seen_before: (u64, Vec<LastView>),
     /// Where each decal is listed, by `DecalId`; none for an id that holds no decal.
     pub(crate) decals: Vec<Option<Listing>>,
     /// Only decals that write emission can turn a non-emitting hit into a light.
@@ -1227,6 +1383,8 @@ pub(crate) struct SceneCpu {
     pub(crate) emissive_blocks: ClusterBlocks<EmissiveBlock>,
     /// The last frame `update_scenes` updated the scene.
     pub(crate) last_update: u64,
+    /// What the last update did, until its frame is submitted or lost.
+    pub(crate) update: Option<Update>,
     /// Cooked pages placed in the scene.
     pub(crate) pages: Vec<PagePlacement>,
     /// Pages removed in a frame, freed once that frame has completed.
@@ -1239,6 +1397,102 @@ pub(crate) struct SceneCpu {
     /// Entries of skinned pages' material sets by the frames that removed them, freed once
     /// those have completed.
     pub(crate) skinned_sets_removed: Vec<(u64, (u32, u32))>,
+}
+
+/// What an update of a scene in a frame not submitted yet did on the CPU. The frame's first
+/// submit ends what the update recorded ([`SceneCpu::submitted`]); a frame lost before it leaves
+/// the GPU's scene as it was, and so the CPU's ([`SceneCpu::lost`]).
+pub(crate) struct Update {
+    /// The entries of `pending_foci` it took: the frame may add others after it.
+    pub(crate) foci: usize,
+    /// The groups it did anything for, each with its buffers' number and order before.
+    pub(crate) groups: Vec<(u32, usize, BufferOrder)>,
+    /// The pages it expanded.
+    pub(crate) pages: Vec<u32>,
+    /// These as they were before it, the foci where it took others.
+    pub(crate) focused: Option<Vec<FocusPoint>>,
+    origin_cell: IVec3,
+    air: Air,
+}
+
+impl SceneCpu {
+    /// Opens a frame's update.
+    pub(crate) fn begin_update(&mut self) {
+        self.update = Some(Update {
+            foci: 0,
+            groups: Vec::new(),
+            pages: Vec::new(),
+            focused: None,
+            origin_cell: self.origin_cell,
+            air: self.air,
+        });
+    }
+
+    /// Keeps `seen_by` as `frame` finds it, before its first render of the scene.
+    pub(crate) fn begin_seen(&mut self, frame: u64) {
+        if self.seen_before.0 != frame {
+            self.seen_before.0 = frame;
+            self.seen_before.1.clone_from(&self.seen_by);
+        }
+    }
+
+    /// Ends the work of its update in `frame`, whose list was submitted.
+    fn submitted(&mut self, frame: u64) {
+        let Some(update) = self.update.take() else {
+            return;
+        };
+        self.last_update = frame;
+        self.records.clear();
+        self.pending_foci.drain(..update.foci);
+        // One update may give every copy new entries, the next ones none.
+        self.entry_jobs = Vec::new();
+        for (id, ..) in update.groups {
+            if let Some(g) = &mut self.groups[id as usize] {
+                g.submitted();
+            }
+        }
+        for page in update.pages {
+            let p = &mut self.pages[page as usize];
+            (p.expanded, p.entries_stale) = (true, false);
+        }
+        self.air_shown = Some(self.air);
+        self.decals_changed = false;
+        self.domes_changed = false;
+        for p in self.producers.iter_mut().flatten() {
+            p.updated = true;
+        }
+        self.ptlas.submitted(frame);
+        if let Some(cuts) = &mut self.cuts {
+            cuts.submitted();
+        }
+    }
+
+    /// Takes back what `frame`, the scene's `clock`th, did beside its writes, which stay for the
+    /// next update: its last list was never submitted.
+    pub(crate) fn lost(&mut self, frame: u64, clock: u64) {
+        self.pending_foci.retain(|&(_, added, _)| added != clock);
+        self.hits.lost(frame);
+        if self.seen_before.0 == frame {
+            std::mem::swap(&mut self.seen_by, &mut self.seen_before.1);
+        }
+        let Some(update) = self.update.take() else {
+            return;
+        };
+        for (id, buffers, order) in update.groups {
+            if let Some(g) = &mut self.groups[id as usize] {
+                // What fills one it made was lost too.
+                g.buffers.truncate(buffers);
+                g.order = order;
+            }
+        }
+        if let Some(foci) = update.focused {
+            self.foci = foci;
+        }
+        self.origin_cell = update.origin_cell;
+        // The wind is the writers'.
+        let wind = std::mem::replace(&mut self.air, update.air).wind;
+        self.air.wind = wind;
+    }
 }
 
 /// A view of a scene: its history, the frame and its constants.
@@ -1621,6 +1875,7 @@ impl Scene {
         let slots = grown("instance slots", held, count, limit)?;
         let instances = t.instances.room(device, slots)?;
         let slot_state = t.slot_state.room(device, slots)?;
+        let blocks = t.blocks.room(device, block_words(slots))?;
         let partitions = cpu.ptlas.slot_table.room(device, slots)?;
         // No frame has recorded a read of the slots' cuts while the scene is written.
         if let Some(cuts) = &mut cpu.cuts {
@@ -1628,6 +1883,7 @@ impl Scene {
         }
         t.instances.grow(instances, slots);
         t.slot_state.grow(slot_state, slots);
+        t.blocks.grow(blocks, block_words(slots));
         cpu.ptlas.grow_slots(partitions, slots);
         cpu.slot_holds.resize(slots as usize, SlotHold::FREE);
         cpu.slots.grow(held, slots);
@@ -1918,56 +2174,57 @@ impl Scene {
     pub(crate) fn land(
         &self,
         cpu: &SceneCpu,
-        frame: u64,
         copies: &mut Vec<TableCopy>,
         records: &mut Vec<Record>,
     ) {
-        self.tables.instances.land(frame, copies, records);
-        self.tables.slot_state.land(frame, copies, records);
-        cpu.ptlas.land(frame, copies, records);
-        self.tables.groups.land(frame, copies, records);
-        self.tables.material_sets.land(frame, copies, records);
-        self.tables.page_sets.land(frame, copies, records);
-        self.tables.choices.land(frame, copies, records);
-        self.tables.runs.land(frame, copies, records);
-        self.tables.model_runs.land(frame, copies, records);
-        self.tables.decals.land(frame, copies, records);
-        self.tables.skinned.land(frame, copies, records);
-        self.tables.skin_state.land(frame, copies, records);
-        self.tables.proxies.land(frame, copies, records);
-        self.tables.lights.land(frame, copies, records);
-        self.tables.emissive.land(frame, copies, records);
-        self.tables.emissive_lists.land(frame, copies, records);
-        self.tables.producers.land(frame, copies, records);
-        self.tables.batches.land(frame, copies, records);
-        self.tables.patches.land(frame, copies, records);
-        self.tables.tess_state.land(frame, copies, records);
-        self.tables.producer_state.land(frame, copies, records);
+        self.tables.instances.land(copies, records);
+        self.tables.slot_state.land(copies, records);
+        self.tables.blocks.land(copies, records);
+        cpu.ptlas.land(copies, records);
+        self.tables.groups.land(copies, records);
+        self.tables.material_sets.land(copies, records);
+        self.tables.page_sets.land(copies, records);
+        self.tables.choices.land(copies, records);
+        self.tables.runs.land(copies, records);
+        self.tables.model_runs.land(copies, records);
+        self.tables.decals.land(copies, records);
+        self.tables.skinned.land(copies, records);
+        self.tables.skin_state.land(copies, records);
+        self.tables.proxies.land(copies, records);
+        self.tables.lights.land(copies, records);
+        self.tables.emissive.land(copies, records);
+        self.tables.emissive_lists.land(copies, records);
+        self.tables.producers.land(copies, records);
+        self.tables.batches.land(copies, records);
+        self.tables.patches.land(copies, records);
+        self.tables.tess_state.land(copies, records);
+        self.tables.producer_state.land(copies, records);
     }
 
-    /// Frees the tables moved from in frames at or before `completed`.
-    pub(crate) fn retire(&self, cpu: &SceneCpu, completed: u64) {
-        self.tables.instances.retire(completed);
-        self.tables.slot_state.retire(completed);
-        cpu.ptlas.retire_tables(completed);
-        self.tables.groups.retire(completed);
-        self.tables.material_sets.retire(completed);
-        self.tables.page_sets.retire(completed);
-        self.tables.choices.retire(completed);
-        self.tables.runs.retire(completed);
-        self.tables.model_runs.retire(completed);
-        self.tables.decals.retire(completed);
-        self.tables.skinned.retire(completed);
-        self.tables.skin_state.retire(completed);
-        self.tables.proxies.retire(completed);
-        self.tables.lights.retire(completed);
-        self.tables.emissive.retire(completed);
-        self.tables.emissive_lists.retire(completed);
-        self.tables.producers.retire(completed);
-        self.tables.batches.retire(completed);
-        self.tables.patches.retire(completed);
-        self.tables.tess_state.retire(completed);
-        self.tables.producer_state.retire(completed);
+    /// Ends the work of its update in `frame`, whose list was submitted.
+    pub(crate) fn submitted(&mut self, frame: u64) {
+        self.cpu.get_mut().unwrap().submitted(frame);
+        self.tables.instances.submitted();
+        self.tables.slot_state.submitted();
+        self.tables.blocks.submitted();
+        self.tables.groups.submitted();
+        self.tables.material_sets.submitted();
+        self.tables.page_sets.submitted();
+        self.tables.choices.submitted();
+        self.tables.runs.submitted();
+        self.tables.model_runs.submitted();
+        self.tables.decals.submitted();
+        self.tables.skinned.submitted();
+        self.tables.skin_state.submitted();
+        self.tables.proxies.submitted();
+        self.tables.lights.submitted();
+        self.tables.emissive.submitted();
+        self.tables.emissive_lists.submitted();
+        self.tables.producers.submitted();
+        self.tables.batches.submitted();
+        self.tables.patches.submitted();
+        self.tables.tess_state.submitted();
+        self.tables.producer_state.submitted();
     }
 
     /// What the root of the scene's next update says its light tables hold, and the root of
@@ -2562,10 +2819,14 @@ impl Scene {
     /// write.
     pub(crate) fn new(device: &Device, desc: &SceneDesc, seq: u64) -> Result<Self> {
         let dl = MemoryKind::DeviceLocal;
+        // A scene without copies dispatches over no blocks.
+        let blocks = Column::new(device, MemoryPriority::Normal, "slot blocks", true)?;
+        blocks.reserve(device, block_words(0))?;
         let tables = Tables {
             root: device.gpu_malloc(dl, 1, "scene root")?,
             instances: Column::new(device, MemoryPriority::Normal, "instances", true)?,
             slot_state: Column::new(device, MemoryPriority::Normal, "slot state", true)?,
+            blocks,
             groups: Column::new(device, MemoryPriority::Normal, "transform groups", true)?,
             material_sets: Column::new(device, MemoryPriority::Normal, "material sets", true)?,
             page_sets: Table::below(
@@ -2637,6 +2898,8 @@ impl Scene {
             desc: *desc,
             tables,
             cpu: Mutex::new(SceneCpu {
+                keeps_before: false,
+                spins: false,
                 slots: RangeAllocator::new(0),
                 slot_holds: Vec::new(),
                 copies: Counts::default(),
@@ -2676,7 +2939,7 @@ impl Scene {
                 surface_data: 0,
                 air: Air::default(),
                 air_shown: None,
-                lead_cells: LeadCells::default(),
+                air_cells: HeldCells::default(),
                 near_range: 256.0,
                 ptlas: Ptlas::new(device, desc)?,
                 lights: crate::lights::LightKinds::default(),
@@ -2689,6 +2952,7 @@ impl Scene {
                 skins_removed: Vec::new(),
                 skin_frame: None,
                 seen_by: Vec::new(),
+                seen_before: (0, Vec::new()),
                 decals: Vec::new(),
                 emission_decals: FxHashMap::default(),
                 light_ids: Ids::default(),
@@ -2706,6 +2970,7 @@ impl Scene {
                 domes_changed: false,
                 emissive_blocks: ClusterBlocks::new(device, 0, 0, "emissive cluster blocks")?,
                 last_update: 0,
+                update: None,
                 pages: Vec::new(),
                 pages_removed: Vec::new(),
                 skinned_pages: Vec::new(),
@@ -2853,9 +3118,10 @@ impl<'f> SceneWriter<'f> {
             count: desc.count,
             anchor: WorldPos::new(desc.anchor, self.cell_log2),
             buffers: vec![a?, b?],
-            current: 0,
-            previous_is_current: true,
+            order: BufferOrder::FIRST,
+            spins: None,
             created_frame: self.frame,
+            fresh: true,
             extent: None,
             written: false,
             still: Vec::new(),
@@ -3037,7 +3303,7 @@ impl<'f> SceneWriter<'f> {
             if without_motion && count > 0 {
                 g.still.push((first, count));
             }
-            let current = g.buffers[g.current]
+            let current = g.buffers[g.order.current]
                 .gpu()
                 .cast::<AffineRows>()
                 .offset(u64::from(first));
@@ -3052,6 +3318,58 @@ impl<'f> SceneWriter<'f> {
         } else {
             Ok(out)
         }
+    }
+
+    /// How fast the transforms `first..first + count` of `group` turn, where the transforms alone
+    /// can't say: motion blur takes a turn from one frame's to the next as the shorter way round, so
+    /// it needs this for what turns half a revolution or more in a frame. Each entry holds from this
+    /// frame until it is written again; a `rate` of 0, as all start, takes the turn from the
+    /// transforms. A [`GroupWriter::Gpu`] group's kernels may write them too, at
+    /// [`GroupGpu::spins`], from the frame after the first call.
+    pub fn spins(
+        &mut self,
+        group: TransformGroupId,
+        first: u32,
+        count: u32,
+    ) -> Result<&'f mut [SpinGpu]> {
+        let (src, out) = self.window.slice::<SpinGpu>(self.device, count)?;
+        let mut cpu = self.scene.cpu.lock().unwrap();
+        cpu.spins = true;
+        let g = cpu
+            .groups
+            .get_mut(group.0 as usize)
+            .and_then(Option::as_mut)
+            .unwrap_or_else(|| panic!("{group:?} does not exist"));
+        assert_ne!(g.writer, GroupWriter::Page, "{group:?} holds page records");
+        assert!(
+            u64::from(first) + u64::from(count) <= u64::from(g.count),
+            "spins {first}+{count} outside {group:?} of {}",
+            g.count
+        );
+        let (at, fresh) = match &g.spins {
+            Some(spins) => (spins.gpu(), false),
+            None => {
+                let n = u64::from(g.count.max(1));
+                let spins =
+                    self.device
+                        .gpu_malloc(MemoryKind::DeviceLocal, n, "transform spins")?;
+                let at = spins.gpu();
+                g.spins = Some(spins);
+                (at, true)
+            }
+        };
+        let words = words(g.count.max(1) as usize * size_of::<SpinGpu>());
+        drop(cpu);
+        if fresh {
+            self.push(Record::fill(self.next_seq(), at.address().0, words, 0));
+        }
+        self.push(Record::values(
+            self.next_seq(),
+            at.offset(u64::from(first)),
+            src,
+            count,
+        ));
+        Ok(out)
     }
 
     fn instance_word(&self, slot: u32, byte: usize) -> u64 {
@@ -3810,6 +4128,7 @@ impl<'f> SceneWriter<'f> {
         range: InstanceRange,
         records: &mut Vec<Record>,
     ) {
+        records.push(tables.wake(seq, range));
         let state = tables
             .slot_state
             .gpu()
@@ -4079,6 +4398,7 @@ impl<'f> SceneWriter<'f> {
                 mask: u32::from(InstanceFlags::CONSUMER) << shift | flagged,
             },
         });
+        self.push(self.scene.tables.wake(self.next_seq(), range));
     }
 
     /// Holds the copies of `range` at one DAG level or scales their errors, in raster and ray
@@ -4335,6 +4655,7 @@ impl<'f> SceneWriter<'f> {
                 0 => d.displacement_reach * cage.shape.stretch,
                 _ => d.displacement_reach * cage.shape.stretch.max(1.0),
             } + cage.shape.deviation,
+            displaced_by_place: false,
             displaced_words: false,
             opacity: Opacity::Sections,
             materials,

@@ -15,6 +15,8 @@ mod atmosphere;
 mod gpu;
 #[cfg(feature = "lighting")]
 mod lighting;
+#[cfg(feature = "ocean")]
+mod ocean;
 #[cfg(feature = "output")]
 mod output;
 #[cfg(feature = "pack")]
@@ -54,6 +56,11 @@ const AREAS: &[Area] = &[
     Area {
         name: "lighting",
         build: lighting::build,
+    },
+    #[cfg(feature = "ocean")]
+    Area {
+        name: "ocean",
+        build: ocean::build,
     },
     #[cfg(feature = "output")]
     Area {

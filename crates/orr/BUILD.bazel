@@ -13,6 +13,7 @@ orr_crate(
     slang_deps = [
         "orr_gpu",
         "orr_lighting",
+        "orr_oidn",
         "orr_output",
         "orr_pack",
         "orr_scene",

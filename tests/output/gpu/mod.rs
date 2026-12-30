@@ -6,6 +6,9 @@ mod camera_effects;
 mod exposure;
 mod gpui;
 mod hooks;
+mod offscreen;
+#[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+mod oidn;
 mod screenshot;
 mod tonemap;
 mod ui;

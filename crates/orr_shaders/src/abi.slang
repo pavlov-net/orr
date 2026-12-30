@@ -2,7 +2,9 @@
 /// acceleration-structure access goes through this module.
 ///
 /// Mesh-shader kernels: task (`amplification`), mesh and pixel entries live in one file and
-/// pass a groupshared payload to `DispatchMesh`. Mesh outputs are written as whole structs,
+/// pass a groupshared payload to `DispatchMesh`. On Metal every thread that calls it stores the
+/// whole payload, without the barrier it implies elsewhere, so there one thread calls it, after a
+/// barrier. Mesh outputs are written as whole structs,
 /// never field by field. Pixel entries read per-primitive data through `SV_PrimitiveID`
 /// lookups (the mesh entry writes it as a per-primitive output) or flat per-vertex
 /// attributes, not per-primitive inputs. Workgroup sizes are literals.
@@ -202,6 +204,17 @@ public struct Tlas
         t.triangle = triangle[1] & ~CLUSTER_TRIANGLE_OPAQUE;
         t.opaque = (triangle[1] & CLUSTER_TRIANGLE_OPAQUE) != 0;
         return t;
+    }
+
+    /// The PTLAS instance that instance `built` of the structure standing in for a PTLAS is, whose
+    /// header holds the address of their numbers at byte 56: 0 where they are the same, as for a TLAS.
+    [ForceInline]
+    uint ptlas_instance(uint built)
+    {
+        if (CLUSTER_STRUCTURES)
+            return built;
+        uint* numbers = *(uint**)(address + 56);
+        return numbers != nullptr ? numbers[built] : built;
     }
 
     /// The Metal resource ID of the structure. A classic BLAS's address is its resource ID tagged

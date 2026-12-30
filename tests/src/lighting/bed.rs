@@ -21,9 +21,9 @@ use orr_gpu::{
 };
 use orr_lighting::path_may::{MAY_BACKGROUND, MAY_PHOTON, MAY_UPDATE, MAY_VIEW};
 use orr_lighting::{
-    BsdfTables, DofBackgroundPass, ExtraGuides, LightingKernels, LightingView, ParticleDraw,
-    PathNeeds, ReferenceSettings, SceneLighting, SceneLightingSettings, ScenePass, ViewLighting,
-    ViewPass,
+    BsdfTables, CausticSettings, DofBackgroundPass, ExtraGuides, LightingKernels, LightingView,
+    ParticleDraw, PathNeeds, ReferenceSettings, SceneLighting, SceneLightingSettings, ScenePass,
+    ViewLighting, ViewPass,
 };
 use orr_math::{Affine3, DAffine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::AffineRows;
@@ -34,12 +34,13 @@ use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{mount_pending, renderer_desc};
 use orr_scene::{
     BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, Frame, FrameDesc, FrameTime,
-    GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstancesDesc, Lens,
-    LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy, MediumProxyId, ModelId,
-    MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate, Projection, RasterView,
-    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, SkinStateGpu,
-    SkinnedDesc, SlotStateGpu, SplatField, SplatsDesc, TextureFilter, TransformGroupDesc,
-    TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
+    GlowRange, GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstanceRange,
+    InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy,
+    MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate,
+    Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter,
+    Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu, SplatField, SplatsDesc, TextureFilter,
+    TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef,
+    material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
@@ -379,6 +380,9 @@ pub const RINGS_LEAF: &str = "rings leaf";
 /// coverage is a quarter everywhere.
 pub const VEIL: &str = "veil";
 pub const GLASS_SLAB: &str = "glass slab";
+/// A black 2 m square 1 m up, facing down, in one model with a slab of [`GLASS_SLAB`]'s glass as
+/// wide under it.
+pub const GLAZED_CEILING: &str = "glazed ceiling";
 pub const SKIN_SLAB: &str = "skin slab";
 /// An upright 2 m square perfect mirror (metal), facing +z.
 pub const MIRROR: &str = "mirror";
@@ -1720,6 +1724,14 @@ fn cook() -> Arc<[u8]> {
                 model(RINGS_LEAF, upright(1.0), vec![linked_leaf(2)]),
                 model(VEIL, upright(1.0), vec![linked_leaf(3)]),
                 model(GLASS_SLAB, slab(), vec![glass]),
+                model(
+                    GLAZED_CEILING,
+                    mesh(|b| {
+                        b.quad(0, square(1.0, 1.0), -y, 1);
+                        b.cuboid(1, Vec3::new(1.0, 0.1, 1.0));
+                    }),
+                    vec![diffuse([0.0; 3]), glass],
+                ),
                 model(SKIN_SLAB, slab(), vec![skin]),
                 AssetSpec {
                     name: "bumps".into(),
@@ -2297,6 +2309,7 @@ impl BedFrame<'_> {
             seed: self.seed,
             dof_background: None,
             frosted_glass: false,
+            glow: None,
             overlay_front: false,
             scene_features: self.view.features,
             particle_lighting: self.particles,
@@ -2564,6 +2577,7 @@ pub struct Bed {
     accumulate: ComputePipeline,
     exposure: ComputePipeline,
     pre_exposure: f32,
+    delta: f32,
     frame: u64,
     last_id: u64,
     /// The scene root of the last frame run.
@@ -2580,6 +2594,8 @@ pub struct Bed {
     /// Frames add the background layer instead of the radiance.
     background_layer: bool,
     kernels: &'static KernelSet,
+    /// Those of `Spec::copies`, in their order.
+    copies: Vec<InstanceRange>,
     particle_group: TransformGroupId,
     particles: Option<Particles>,
     _workers: Workers,
@@ -2748,22 +2764,25 @@ impl Bed {
                 anchor: DVec3::ZERO,
             })
             .unwrap();
+        let mut copies = Vec::new();
         for (i, (c, &model)) in spec.copies.iter().zip(&models).enumerate() {
             w.transforms(group, i as u32, 1).unwrap()[0] =
                 Affine3::from_mat3_translation(c.linear, c.at).into();
-            w.add_instances(&InstancesDesc {
-                model,
-                copies: 1,
-                transforms: group,
-                first: i as u32,
-                pose: None,
-                material_set: (c.model == TILED_FLOOR && tiled.is_some()).then_some(0),
-                flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-                rt_range,
-                animation_range: 0.0,
-                user_tag: i as u32,
-            })
-            .unwrap();
+            let range = w
+                .add_instances(&InstancesDesc {
+                    model,
+                    copies: 1,
+                    transforms: group,
+                    first: i as u32,
+                    pose: None,
+                    material_set: (c.model == TILED_FLOOR && tiled.is_some()).then_some(0),
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range,
+                    animation_range: 0.0,
+                    user_tag: i as u32,
+                })
+                .unwrap();
+            copies.push(range);
         }
         let particle_group = w
             .create_transform_group(&TransformGroupDesc {
@@ -2811,7 +2830,7 @@ impl Bed {
             history,
             mount,
             _environment: environment,
-            target: LightingView::new(d, &arena).unwrap(),
+            target: LightingView::new(d, &arena, true).unwrap(),
             arena,
             sum: buffer(MemoryKind::DeviceLocal, "bed sum"),
             out: buffer(MemoryKind::Readback, "bed readback"),
@@ -2824,6 +2843,7 @@ impl Bed {
             accumulate: pipeline(&accumulate::MODULE, "main"),
             exposure: pipeline(&exposure::MODULE, "main"),
             pre_exposure: 1.0,
+            delta: 0.0,
             frame,
             last_id: 0,
             last_root: GpuPtr::NULL,
@@ -2837,11 +2857,19 @@ impl Bed {
             hit_pipeline: None,
             background_layer: false,
             kernels,
+            copies,
             particle_group,
             particles: None,
             _workers: workers,
             _permit: permit,
         }
+    }
+
+    /// Lets copy `copy` of the bed's spec cast no shadow from the next frame on.
+    pub fn drop_shadow(&mut self, copy: usize) {
+        let range = self.copies[copy];
+        let flags = InstanceFlags::RASTER | InstanceFlags::RAY | InstanceFlags::NO_SHADOW;
+        self.write(|w| w.set_instance_flags(range, flags));
     }
 
     /// Adds a skinned copy of model `model` from the next frame on, placed by `place` and posed
@@ -3085,6 +3113,13 @@ impl Bed {
         self.particles = None;
     }
 
+    /// Changes the scene's caustics as `change` does.
+    pub fn set_caustics(&mut self, change: impl FnOnce(&mut CausticSettings)) {
+        let mut settings = *self.lighting.settings();
+        change(&mut settings.caustics);
+        self.lighting.set_settings(&settings).unwrap();
+    }
+
     /// Sets a producer beside the bed's own that emits nothing: it takes an entry of the
     /// producer table and of the emissive list all the same.
     pub fn set_idle_producer(&mut self) {
@@ -3095,8 +3130,9 @@ impl Bed {
         self.write(|s| s.set_producer(IDLE, Some(&idle)).unwrap());
     }
 
-    /// Places `item` for rays alone: no raster draws it, so the G-buffer never holds it.
-    pub fn add_traced(&mut self, item: Item) {
+    /// Places `item` for rays alone: no raster draws it, so the G-buffer never holds it. Returns the
+    /// group that places it.
+    pub fn add_traced(&mut self, item: Item) -> TransformGroupId {
         self.frame += 1;
         let model = self
             .scenes
@@ -3138,6 +3174,7 @@ impl Bed {
         drop(w);
         let point = f.end(&[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
+        group
     }
 
     /// The entries of the scene's producer table and of its emissive list at the last frame
@@ -3522,6 +3559,12 @@ impl Bed {
         self.background_layer = on;
     }
 
+    /// Sets how many seconds after the last each later frame comes for the scene pass; 0 until set,
+    /// at which every frame updates the world cache.
+    pub fn set_delta(&mut self, delta: f32) {
+        self.delta = delta;
+    }
+
     /// Renders later frames at pre-exposure `p`, as the output's meter would set it.
     pub fn set_pre_exposure(&mut self, p: f32) {
         self.pre_exposure = p;
@@ -3665,6 +3708,7 @@ impl Bed {
                 list,
                 &ScenePass {
                     frame: id,
+                    delta: self.delta,
                     scene: view.scene,
                     focus: eye.to_array(),
                     tables: view.light_tables,
@@ -4503,6 +4547,8 @@ pub struct Paths {
     pub dof_background: Option<DofBackgroundPass>,
     /// The depth-of-field guide every frame adds the frosted-glass term into.
     pub frost_guide: Option<FrostGuide>,
+    /// [`ViewPass::glow`] of every frame.
+    pub glow: Option<GlowRange>,
     /// Every frame keeps the view's front layer, which [`Self::overlay_front`] reads.
     pub overlay_front: bool,
     /// The kernels read a G-buffer without layer tiles, so the layer guides trace
@@ -4570,6 +4616,7 @@ impl Paths {
             specialize: std::env::var_os("ORR_TEST_SPECIALIZED").is_some(),
             dof_background: None,
             frost_guide: None,
+            glow: None,
             overlay_front: false,
             every_tile: false,
         }
@@ -4597,6 +4644,7 @@ impl Paths {
         let mut pass = ViewPass {
             dof_background: self.dof_background,
             frosted_glass: self.frost_guide.is_some(),
+            glow: self.glow,
             overlay_front: self.overlay_front,
             ..f.pass()
         };
@@ -4688,7 +4736,7 @@ impl Paths {
         let mut list = render().command_list().unwrap();
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
         self.kernels
-            .record_overlay_front(&mut list, &mut bed.target, overlay);
+            .record_overlay_front(&mut list, &mut bed.target, overlay, GpuPtr::NULL);
         let view = bed.view();
         let depth = view.overlay_depth().expect("the frame kept no front layer");
         let motion = view
@@ -4761,7 +4809,7 @@ impl SpareView {
         let point = render().submit(vec![list], &[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
         Self {
-            view: LightingView::new(d, &arena).unwrap(),
+            view: LightingView::new(d, &arena, true).unwrap(),
             arena,
         }
     }

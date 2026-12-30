@@ -29,7 +29,8 @@
 //!
 //! `--window` opens the forest in a window instead, with the wind blowing on a real clock and
 //! ray reconstruction where the device has it: WASD flies, Q and E sink and rise, shift flies
-//! faster, dragging with the right mouse button looks around, 1, 2 and 3 jump to the walk, canopy
+//! faster, dragging with the right mouse button looks around (on macOS a left click also locks the pointer to
+//! look around until Escape), 1, 2 and 3 jump to the walk, canopy
 //! and far scripts' middles, T switches between tracing and raster, C between the pixel chain and
 //! every copy as the tree, and L logs the view. The title shows the GPU frame time and the part
 //! instances.
@@ -40,11 +41,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Format, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage};
+use orr::gpu::{
+    Format, GpuBusy, MemoryKind, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage,
+};
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Quat, Vec2, Vec3};
-use orr::output::{Display, DisplayRequest, Screenshot, ScreenshotRequest, ViewOutput};
+use orr::output::{Display, DisplayRequest, Screenshot, ScreenshotRequest, Srgb8Image, ViewOutput};
 use orr::pack::instance::InstancePageInfo;
 use orr::pack::material::Material;
 use orr::pack::mesh::MeshInfo;
@@ -65,7 +68,7 @@ use orr_cook::{
 use orr_examples::fly::{Camera, note_view};
 use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
-use orr_examples::perf::{pass_times, percentile};
+use orr_examples::perf::{frame_gpu_ms, pass_times, percentile};
 use orr_examples::scene::{FOV_Y, sun};
 use orr_examples::vegetation::Rng;
 use orr_examples::window::{KeyCode, Window};
@@ -145,7 +148,7 @@ fn main() {
             if options.out.is_some()
                 && let Some(shot) = bench.last_display.take()
             {
-                orr_examples::Capture::from_screenshot(&shot).save_png(&stem.with_extension("png"));
+                orr_examples::save(&stem.with_extension("png"), |path| shot.save(path));
             }
         }
     }
@@ -556,7 +559,7 @@ impl Bench {
         };
         let window = args
             .window
-            .then(|| Window::new("orr forest", args.extent[0], args.extent[1]));
+            .then(|| Window::new("orr forest", args.extent[0], args.extent[1]).lock_on_click());
         let display = window
             .as_ref()
             .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
@@ -690,6 +693,15 @@ impl Bench {
         sky.set_lights(&[w.add_light(&Light::Directional(sun())).expect("sun")]);
         w.set_environment(sky.data());
         w.set_medium(sky.data());
+        // Trees start out as they stand in it.
+        w.set_wind(&Wind {
+            velocity: if args.compare.is_some() {
+                Vec2::ZERO
+            } else {
+                args.wind
+            },
+            ..Wind::default()
+        });
         drop(w);
         f.end().expect("end frame");
 
@@ -896,12 +908,11 @@ impl Bench {
                 let Pixels::Rgba8(rgba8) = &image.pixels else {
                     unreachable!()
                 };
-                orr_examples::Capture {
-                    width: image.width,
-                    height: image.height,
-                    rgba8: rgba8.clone(),
-                }
-                .save_png(&path);
+                let image = Srgb8Image {
+                    size: [image.width, image.height],
+                    rgba: rgba8.clone(),
+                };
+                orr_examples::save_png(&image, &path);
             }
             println!(
                 "{:>8}: FLIP of the chain against the tree {:.4} mean, {:.4} p99",
@@ -993,7 +1004,7 @@ impl Bench {
                     } else {
                         "tree only"
                     },
-                    frame_ms(stats),
+                    GpuBusy::default().add(&stats.gpu),
                     stats.rt.parts
                 );
                 if let Some(w) = self.window.as_mut() {
@@ -1072,10 +1083,6 @@ fn series(samples: &[FrameStats], f: impl Fn(&FrameStats) -> f64) -> Vec<f64> {
     samples.iter().map(f).collect()
 }
 
-fn frame_ms(s: &FrameStats) -> f64 {
-    s.gpu.iter().map(|p| p.gpu_ms).sum()
-}
-
 /// The PTLAS figures, by name, each a function of a frame's figures.
 type Figure = (&'static str, fn(&FrameStats) -> f64);
 const RT_FIGURES: [Figure; 8] = [
@@ -1090,7 +1097,7 @@ const RT_FIGURES: [Figure; 8] = [
 ];
 
 fn print_script(script: Script, samples: &[FrameStats]) {
-    let frames = series(samples, frame_ms);
+    let frames = frame_gpu_ms(samples.iter());
     println!(
         "\n{}: {} frames, GPU frame {:.3} ms median, {:.3} ms p90",
         script.name(),
@@ -1119,7 +1126,7 @@ fn print_script(script: Script, samples: &[FrameStats]) {
 }
 
 fn script_report(script: Script, samples: &[FrameStats]) -> Value {
-    let frames = series(samples, frame_ms);
+    let frames = frame_gpu_ms(samples.iter());
     let passes: Map<String, Value> = pass_times(samples.iter())
         .into_iter()
         .map(|(n, v)| (n.to_owned(), percentile(&v, 0.5).into()))

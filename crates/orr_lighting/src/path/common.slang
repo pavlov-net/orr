@@ -184,7 +184,10 @@ public uint2 item_pixel(PathRoot r, uint index)
     if (from_photon(r))
         return uint2(index % PHOTON_ROW, index / PHOTON_ROW);
     if (from_update(r))
-        return update_pixel(r, index);
+    {
+        uint columns = path_blocks(r).x;
+        return block_pixel(r, uint2(index % columns, index / columns), UPDATE_STREAM);
+    }
     uint y = uint((uint64_t(index) * r.width_multiplier) >> (31 + firstbithigh(r.width)));
     return strip_place(index, y, r.width, r.gbuffer.extent.y);
 }
@@ -218,29 +221,18 @@ public uint view_item(PathRoot r, uint2 pixel)
     return row * r.width + pixel.x * PATH_TILE + (pixel.y - row);
 }
 
-// The pixel of the update path of the view's `index`th block: one of the block's, rotating
-// through it over frames.
-uint2 update_pixel(PathRoot r, uint index)
-{
-    // The block's side is a power of two, so only the block row takes a divide.
-    uint n = r.block;
-    uint shift = firstbitlow(n);
-    uint columns = path_blocks(r).x;
-    uint2 block = uint2(index % columns, index / columns);
-    uint offset = (r.frame + pcg3d(uint3(block, r.seed)).x) & (n * n - 1);
-    return block * n + uint2(offset & (n - 1), offset >> shift);
-}
-
 // The stream of the sampler a path of the root's source draws from.
 public uint path_stream(PathRoot r)
 {
     return r.seed ^ (from_background(r) ? DOF_STREAM : from_update(r) ? UPDATE_STREAM : from_photon(r) ? PHOTON_STREAM : 0u);
 }
 
-// The sampler a path of `pixel` of the root's source starts with.
+// The sampler a path of `pixel` of the root's source starts with. The grid's photons number their
+// samples by the frames they run in, so the frames between leave no gaps in their sequences.
 public Sampler path_sampler(PathRoot r, uint2 pixel)
 {
-    return Sampler(pixel, r.frame, path_stream(r));
+    bool shots = from_photon(r) && !maps_photons(r.caustics);
+    return Sampler(pixel, shots ? r.caustics.source.shots : r.frame, path_stream(r));
 }
 
 // Whether `pixel` lies on a tile the view's layer guides traced.

@@ -528,9 +528,11 @@ mod lens_distortion {
             self.frame += 1;
             self.scene_root.as_mut_slice().unwrap()[0] = blur_scene::Root {
                 reference: orr_gpu::GpuPtr::NULL,
+                turning: orr_gpu::GpuPtr::NULL,
                 radiance: self.radiance.storage,
                 depth: self.depth.storage,
                 motion: self.motion.storage,
+                turns: StorageImageIndex::NONE,
                 overlay_depth: StorageImageIndex::NONE,
                 overlay_motion: StorageImageIndex::NONE,
                 overlay_weight: StorageImageIndex::NONE,
@@ -541,7 +543,11 @@ mod lens_distortion {
                 shutter: 0.0,
                 motion_scale: STEP,
                 time,
+                focal: 0.0,
                 _pad0: 0,
+                rate: [0.0; 4],
+                axle: [0.0; 4],
+                drift: [0.0; 4],
             };
             let mut c: ViewConstants = bytemuck::Zeroable::zeroed();
             c.exposure = self.exposure.gpu();
@@ -571,6 +577,7 @@ mod lens_distortion {
                     &ExposurePass {
                         source: self.radiance.sampled,
                         extent: OUT,
+                        denoised: None,
                         view: self.constants.gpu(),
                         sky: self.sky.gpu(),
                         frame: self.frame,

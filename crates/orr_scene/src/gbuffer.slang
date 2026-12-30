@@ -11,6 +11,7 @@ import orr_shaders.abi;
 import orr_color.transfer;
 import orr_shaders.math;
 import orr_shaders.packing;
+import orr_shaders.turn;
 import orr_pack.mesh;
 import orr_scene.material;
 import orr_scene.scene_may;
@@ -210,7 +211,65 @@ public struct GBufferGpu
     /// meet: its first visible clusters are its pixels', one each in rows of `extent.x`, and its
     /// raster's lists hold particle and smoke clusters alone.
     uint traced;
+    /// R16F: the linear depth in m that what a pixel shows had in the last frame's view, less its
+    /// depth now; 0 for the sky. IMAGE_NONE for a view that keeps none.
+    WImage2D<float> depth_change;
+    /// RGBA32_UINT: `pack_turn` of the path of what a pixel shows, in view space and in units of its
+    /// view depth, where `turning` says that path bends while the shutter is open; nothing elsewhere.
+    /// IMAGE_NONE for a view without motion blur.
+    WImage2D<uint4> turns;
     uint _pad;                ///< zero
+    /// The pixels of `turns` that hold a turn: a word above 0 where any does, then a bit for each in rows
+    /// of `extent.x` (`turning_word`). Null without `turns`.
+    uint* turning;
+}
+
+/// The word of `GBufferGpu.turning` that holds the bit of the pixel at `index`, its row times the
+/// extent's width plus its column, which is bit `index % 32`.
+public uint turning_word(uint index)
+{
+    return 1 + index / 32;
+}
+
+/// Whether the `GBufferGpu.turning` of a view `width` pixels wide says that `pixel` holds a turn.
+public bool holds_turn(uint* turning, uint width, uint2 pixel)
+{
+    uint index = pixel.y * width + pixel.x;
+    return (turning[turning_word(index)] & (1u << (index % 32))) != 0;
+}
+
+/// Says there that `pixel` holds a turn.
+public void mark_turn(uint* turning, uint width, uint2 pixel)
+{
+    uint index = pixel.y * width + pixel.x;
+    InterlockedOr(turning[turning_word(index)], 1u << (index % 32));
+    if (turning[0] == 0)
+        InterlockedOr(turning[0], 1u);
+}
+
+/// Says there that `pixel` holds none.
+public void drop_turn(uint* turning, uint width, uint2 pixel)
+{
+    uint index = pixel.y * width + pixel.x;
+    InterlockedAnd(turning[turning_word(index)], ~(1u << (index % 32)));
+}
+
+/// Stores `turn`, a packed turn or 0 for none, as `pixel`'s in `g.turns`, which held none.
+public void store_turn(GBufferGpu g, uint2 pixel, uint4 turn)
+{
+    if (!turns(turn))
+        return;
+    g.turns.store(pixel, turn);
+    mark_turn(g.turning, g.extent.x, pixel);
+}
+
+/// Stores `turn` in place of the one `pixel` may hold.
+public void replace_turn(GBufferGpu g, uint2 pixel, uint4 turn)
+{
+    if (turns(turn))
+        store_turn(g, pixel, turn);
+    else if (g.turning[0] != 0)
+        drop_turn(g.turning, g.extent.x, pixel);
 }
 
 /// Pixels per side of a `GBufferGpu.layer_tiles` tile.

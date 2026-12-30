@@ -21,6 +21,12 @@ use crate::{
 pub struct DenoisedInputs<'a> {
     /// Pre-exposed HDR radiance.
     pub color: &'a Texture,
+    /// $1 \times 1$, R16F: what brings [`Self::color`] to the brightness it is shown at. The output is
+    /// in the units of `color`, whatever this is.
+    pub exposure: &'a Texture,
+    /// What the effect divides [`Self::color`] by before it denoises. The output is in the units
+    /// of `color` all the same.
+    pub pre_exposure: f32,
     /// Reverse-Z device depth.
     pub depth: &'a Texture,
     /// Unjittered motion, previous UV minus current UV.
@@ -165,6 +171,7 @@ impl DenoisedScaler {
         check_usage(Input::Output, raw(inputs.output), need[3])?;
         let effect = Keep(s.clone());
         let (color, depth) = (held(inputs.color), held(inputs.depth));
+        let (exposure, pre_exposure) = (held(inputs.exposure), inputs.pre_exposure);
         let (motion, output) = (held(inputs.motion), held(inputs.output));
         let (diffuse, specular) = (held(inputs.diffuse_albedo), held(inputs.specular_albedo));
         let (normal, roughness) = (held(inputs.normal), held(inputs.roughness));
@@ -188,10 +195,11 @@ impl DenoisedScaler {
                 s.setSpecularHitDistanceTexture(hit_distance.as_ref().map(Keep::get));
                 s.setTransparencyOverlayTexture(transparency.as_ref().map(Keep::get));
                 s.setOutputTexture(Some(output.get()));
-                // The color is pre-exposed, and the history drops at each step of the
-                // pre-exposure.
-                s.setExposureTexture(None);
-                s.setPreExposure(1.0);
+                // The history drops at each step of the pre-exposure. MetalFX takes light off a
+                // picture that is too bright for it, so without the exposure a view would show as
+                // bright as its pre-exposure happened to leave it.
+                s.setExposureTexture(Some(exposure.get()));
+                s.setPreExposure(pre_exposure);
                 s.setJitterOffsetX(x);
                 s.setJitterOffsetY(y);
                 s.setMotionVectorScaleX(mx);

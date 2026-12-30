@@ -27,6 +27,8 @@ behind each area.
   textures that never show a repeat
 - Fields of grass on that terrain or your own: real blades that sway in the wind, cast shadows and
   bounce light, and a look for the ground to take on where they are too far to tell apart
+- An FFT ocean beside it: a wind sea with swell, in cascades, as displacement, filtered normals, sun
+  glitter and whitecaps on a path-traced dielectric, calmed by the depth of your land
 - Projected decals that every ray sees alike, runtime GPU mesh
   edits, and procedural geometry from your own GPU code
 - Large-world precision with automatic render-origin rebasing
@@ -78,9 +80,9 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
   evaluated on every path ray
 - Manifold next-event estimation (MNEE) for direct lighting from the sun and local lights through
   curved, normal-mapped, or rough refractive surfaces
-- Caustics through glass and mirrors from photons traced each frame into a world-space grid, and a
-  progressive photon map in the accumulation reference for specular paths that next-event
-  estimation doesn't find
+- Caustics through glass and mirrors from photons traced into a world-space grid that keeps their
+  light across frames, and a progressive photon map in the accumulation reference for specular
+  paths that next-event estimation doesn't find
 - Random-walk subsurface scattering
 - Froxel fog, smoke, volumes from cooked or runtime data, and lit, fogged transparent particles
 - Physically based spectral sky, sun, and moon in [`orr_atmosphere`](/rust/orr_atmosphere/)
@@ -101,6 +103,8 @@ See [Sky, atmosphere, and environments](/guides/sky-and-environment/) and
 - [Apple MetalFX](https://developer.apple.com/documentation/metalfx) ray reconstruction, temporal
   upscaling and anti-aliasing, and frame interpolation ([`orr_metalfx`](/rust/orr_metalfx/),
   enabled by default on Apple silicon)
+- [Open Image Denoise 3](https://github.com/RenderKit/oidn)'s temporal denoiser and upscaler in
+  orr's own kernels, for Vulkan GPUs without DLSS ([`orr_oidn`](/rust/orr_oidn/))
 - Auto exposure, auto white balance, local exposure, depth of field, motion blur, and glare, plus
   custom hooks before exposure and after tone mapping
 - Transparent UI layer composited over presented (including generated) frames, with

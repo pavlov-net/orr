@@ -26,10 +26,12 @@ pub struct GrassSettings {
     /// linearly to a quarter at `tuft_start`, each blade wider to hold the ground the dropped
     /// ones covered.
     pub full: f32,
-    /// Tiles whose center is farther draw tufts: seven arms around a root, standing for
-    /// several blades, as many as hold the blades' area at the widening cap here and thinning
-    /// linearly to `tuft_far` at `range`.
+    /// Past this tufts take the blades' place, one by one and each by its own distance: seven arms
+    /// around a root, standing for several blades, thinning linearly to `tuft_far` at `range`.
     pub tuft_start: f32,
+    /// Past this only tufts are drawn: at most `range`, as blades don't shrink toward it. The farther
+    /// it lies from `tuft_start`, the less the change shows as the eye moves.
+    pub tuft_full: f32,
     /// Past this tufts shrink in height, to none at `range`.
     pub height_fade: f32,
     /// No blade is drawn past this. The field's tiles reach this far from the eye.
@@ -37,7 +39,7 @@ pub struct GrassSettings {
     /// Tufts per m^2 at `range` where the site's cover is 1.
     pub tuft_far: f32,
     /// The blades rays trace as they are drawn, at most: the cells nearest the eye, as far as
-    /// this many reach among the tiles that draw blades.
+    /// this many reach short of `tuft_start`.
     pub exact_blades: u32,
     /// Past this the blades traced thin out at random, to none at `cast_range`.
     pub cast_fade: f32,
@@ -79,7 +81,8 @@ impl Default for GrassSettings {
         Self {
             density: 500.0,
             full: 40.0,
-            tuft_start: 55.0,
+            tuft_start: 50.0,
+            tuft_full: 60.0,
             height_fade: 55.0,
             range: 160.0,
             tuft_far: 3.0,
@@ -207,6 +210,8 @@ impl GrassSettings {
         let sized = s.density > 0.0
             && s.full > 0.0
             && s.full <= s.tuft_start
+            && s.tuft_start <= s.tuft_full
+            && s.tuft_full <= s.range
             && (0.0..s.range).contains(&s.height_fade)
             && s.tuft_far >= 0.0
             && s.cast_fade <= s.cast_range
@@ -223,6 +228,7 @@ impl GrassSettings {
                 s.density,
                 s.full,
                 s.tuft_start,
+                s.tuft_full,
                 s.height_fade,
                 s.range,
                 s.tuft_far,
@@ -244,7 +250,7 @@ impl GrassSettings {
         let fits = ((s.range + s.reach()) / TILE).ceil() <= 127.0;
         if !(sized && fits) {
             return Err(crate::Error::Input(
-                "the settings need a finite density, ranges and a cover height above 0, a full band no farther than the tufts' start, a height fade from 0 to short of the range, a cast fade no farther than the cast range, tufts and a sway of at least 0, a cast cone from 0 to short of a half turn, height and width from smaller to larger, tufts from 0 to 1 that wander over more than 0 m, and a range an item's 16 bits can name the tiles of",
+                "the settings need a finite density, ranges and a cover height above 0, a full band no farther than the tufts' start, a tufts' start no farther than where only tufts are drawn, that no farther than the range, a height fade from 0 to short of the range, a cast fade no farther than the cast range, tufts and a sway of at least 0, a cast cone from 0 to short of a half turn, height and width from smaller to larger, tufts from 0 to 1 that wander over more than 0 m, and a range an item's 16 bits can name the tiles of",
             ));
         }
         if s.strata().pow(2) * CELL_COUNT > 1 << 14 {
@@ -420,7 +426,8 @@ impl GrassSettings {
         blades
     }
 
-    /// `bands.slang` `band_keep`.
+    /// A bound on `bands.slang` `band_keep_most` from the nearest distance alone. It never grows with
+    /// that distance, so an eye on the ground lists the most.
     fn keep(&self, tufts: bool, distance: f32) -> f32 {
         if distance >= self.range {
             return 0.0;
@@ -432,7 +439,8 @@ impl GrassSettings {
             return lerp(near, self.tuft_far_share(), t);
         }
         let t = (distance - self.full) / (self.tuft_start - self.full).max(1e-3);
-        lerp(1.0, 1.0 / WIDEN_MAX, t)
+        let taken = (distance - self.tuft_start) / (self.tuft_full - self.tuft_start).max(1e-3);
+        lerp(1.0, 1.0 / WIDEN_MAX, t) * (1.0 - taken.clamp(0.0, 1.0))
     }
 }
 
@@ -470,32 +478,58 @@ pub(crate) fn capacity(s: &GrassSettings, t: &Traced) -> Option<Capacity> {
     // `cast_distance` counts the most looking along the ground where its cone is narrow, and
     // looking straight down, which leaves every direction a quarter turn off, where it is wide.
     let (along, down) = (listed(s, t, 1.0), listed(s, t, 0.0));
+    // Short bands leave most of the blades to the tiles that touch the eye: one, or four about a corner.
+    let half = 0.5 * TILE;
+    let drawn = [[0.0, 0.0], [half, 0.0], [half, half]].map(|eye| drawn_ranks(s, eye));
+    let drawn = drawn.into_iter().max().unwrap_or(0);
     // The eye off the center of a tile, and turned, shifts which tiles and squares count.
     let grow = |n: u64| match n {
         0 => Some(0),
         _ => u32::try_from(n + n / 8 + u64::from(s.tiles())).ok(),
     };
     Some(Capacity {
-        items: grow(along.items)?,
+        items: grow(drawn * u64::from(CELL_COUNT / SLICE))?,
         caster_items: grow(along.caster_items.max(down.caster_items))?,
         vertices: grow(along.vertices.max(down.vertices))?,
-        blades: along.blades,
+        blades: drawn * u64::from(CELL_COUNT),
     })
 }
 
-/// What a frame lists.
+/// The ranks of blades and of tufts that the kernels' draw items cover over all the tiles at full cover,
+/// from an eye at `eye` from the middle of the window.
+fn drawn_ranks(s: &GrassSettings, eye: [f32; 2]) -> u64 {
+    let ranks = s.ranks();
+    let kept = |tufts, d| ((s.keep(tufts, d) * ranks as f32).ceil() as u32).min(ranks);
+    (0..s.tiles().pow(2))
+        .map(|tile| {
+            let d = tile_distance(s, tile, eye);
+            u64::from(kept(false, d) + kept(true, d))
+        })
+        .sum()
+}
+
+/// How far tile `tile`, with what its blades reach past it, is from an eye at `eye` from the middle of
+/// the window on the ground plane.
+fn tile_distance(s: &GrassSettings, tile: u32, eye: [f32; 2]) -> f32 {
+    let (tiles, reach) = (s.tiles(), s.reach());
+    let gap = |place: u32, eye: f32| {
+        let lo = (place as f32 - tiles as f32 / 2.0) * TILE - eye;
+        (lo.max(-lo - TILE) - reach).max(0.0)
+    };
+    gap(tile % tiles, eye[0]).hypot(gap(tile / tiles, eye[1]))
+}
+
+/// What rays trace of a frame's grass.
 struct Listed {
-    items: u64,
     caster_items: u64,
     vertices: u64,
-    blades: u64,
 }
 
 /// The kernels' sums over the tiles at full cover, from the eye at the middle of the window, where the
 /// most tiles are near. `ahead` is the length of the view's direction on the ground plane: 1, or 0
 /// for an eye that looks straight down.
 fn listed(s: &GrassSettings, t: &Traced, ahead: f32) -> Listed {
-    let (tiles, ranks, reach) = (s.tiles(), s.ranks(), s.reach());
+    let (tiles, ranks) = (s.tiles(), s.ranks());
     let center = tiles as f32 * TILE / 2.0;
     // `cast_distance` of the point at (x, z) from the first tile's corner, looking along x.
     let cast = |x: f32, z: f32| {
@@ -504,30 +538,17 @@ fn listed(s: &GrassSettings, t: &Traced, ahead: f32) -> Listed {
         t.distance(d, if d > 0.0 { ahead * dx / d } else { 1.0 })
     };
     let cell = TILE / CELLS as f32;
-    let (mut items, mut caster_items, mut vertices, mut blades) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let (mut caster_items, mut vertices) = (0_u64, 0_u64);
     for tile in 0..tiles * tiles {
         let lo = [(tile % tiles) as f32 * TILE, (tile / tiles) as f32 * TILE];
-        let gap = |lo: f32| (lo - center).max(center - lo - TILE).max(0.0);
-        let d = (gap(lo[0]).hypot(gap(lo[1])) - reach).max(0.0);
-        // The eye anywhere in the middle tile: a tile draws tufts for certain only where its
-        // center lies past the start from every point of it, and may draw either nearer.
-        let mid = |lo: f32| lo + 0.5 * TILE - center;
-        let tufts =
-            mid(lo[0]).hypot(mid(lo[1])) - 0.5 * TILE * std::f32::consts::SQRT_2 >= s.tuft_start;
-        let keep = match tufts {
-            true => s.keep(true, d),
-            false => s.keep(false, d).max(s.keep(true, d)),
-        };
-        let kept = ((keep * ranks as f32).ceil() as u32).min(ranks);
-        blades += u64::from(kept * CELL_COUNT);
-        items += u64::from(kept * CELL_COUNT / SLICE);
+        let d = tile_distance(s, tile, [0.0; 2]);
         if d >= t.range {
             continue;
         }
         // Rays trace every rank the cover leaves, whatever the draw keeps. Per block of 4 x 4
         // cells, the cells that trace their blades as drawn.
         let mut exact = [0_u32; (CELL_COUNT / CHORD_BLOCK) as usize];
-        if !tufts && d < t.exact {
+        if d < t.exact {
             for i in 0..CELL_COUNT {
                 let (x, z) = (i % CELLS, i / CELLS);
                 let at = |lo: f32, k: u32| lo + (k as f32 + 0.5) * cell;
@@ -556,9 +577,7 @@ fn listed(s: &GrassSettings, t: &Traced, ahead: f32) -> Listed {
         }
     }
     Listed {
-        items,
         caster_items,
         vertices,
-        blades,
     }
 }

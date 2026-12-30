@@ -61,8 +61,8 @@ public uint path_cold_words()
 // (`orr_lighting.path.manifold`): the interior list a job's walk starts in, which the vertex that
 // left the job gives where it keeps one of its own (`MANIFOLD_LIST_WORD`); the surface point the
 // walk's first leg leaves, with where its list is (`MANIFOLD_FROM_WORD`, `MANIFOLD_LIST_*`); what
-// the walk let through, with the density of the light's direction at the vertex
-// (`MANIFOLD_THROUGH_WORD`), or for a check's walk the start of the chain it checks; that
+// the walk let through, with the density of the light's direction at the vertex times what its solve
+// counts for (`MANIFOLD_THROUGH_WORD`, `roulette_weight`), or for a check's walk the start of the chain it checks; that
 // direction, with the start of the walk its solve last accepted (`MANIFOLD_BEND_WORD`, WALK_ACCEPTED); what
 // weighs the job's light again at its bent direction, as the vertex that left the job keeps it
 // (`MANIFOLD_BENT_WORD`, four words, the last lane of the fourth the IOR of the interior a walk
@@ -121,6 +121,32 @@ public static const uint JOB_KEPT_LIGHT = 1u << 31;
 // The light word of a directional job that no manifold walk takes, of a path's first vertex that
 // draws with its pixel's local sampler, whose tiles count how many such jobs' light arrives.
 public static const uint JOB_FIRST_DIRECTIONAL = 0xfffffffbu;
+
+// Whether a view's first vertex on a G-buffer surface may take a directional light by a shadow job
+// of its own, beside its other lights' (`LightPick.apart`): on Metal, whose denoiser is MetalFX. It
+// averages neighbors on a scale that flattens toward bright light, so in sunlight the pixels that
+// drew a lamp or the sky, dark among bright ones, darken the picture along shadow edges. DLSS keeps
+// that light.
+public bool directional_apart()
+{
+    __target_switch
+    {
+    case metal:
+        return may(MAY_DIRECTIONAL) && may(MAY_LOCAL);
+    default:
+        return false;
+    }
+}
+
+// In the light word of a job toward a light that is no directional one, with its id: a
+// JOB_FIRST_DIRECTIONAL job waits in the same words (`PathWords` 2, 4 and 5, below).
+public static const uint JOB_BESIDE_DIRECTIONAL = 1u << 30;
+
+// Whether the job of light word `word` shares its words with a directional one.
+public bool beside_directional(uint word)
+{
+    return directional_apart() && word < JOB_FIRST_DIRECTIONAL && (word & JOB_BESIDE_DIRECTIONAL) != 0;
+}
 
 // Whether light word `word` of a job is JOB_FIRST_DIRECTIONAL.
 public bool first_directional_job(uint word)
@@ -196,7 +222,7 @@ public static const uint CALL_SKY = 16;
 public static const uint PHOTON_UNSHADOWED = 1;
 
 // `PathHot.flags`.
-public static const uint HOT_SHADOW = 1 << 0;       // a shadow job is pending: the raygen traces it before the path's ray
+public static const uint HOT_SHADOW = 1 << 0;       // a shadow job is pending, or two in the same words (JOB_BESIDE_DIRECTIONAL): the raygen traces them before the path's ray
 public static const uint HOT_SHADOW_FAR = 1 << 1;   // its target is a direction: the light lies at infinity
 public static const uint HOT_RAY = 1 << 2;          // the path has a ray to trace
 public static const uint HOT_CAMERA = 1 << 3;       // which is its camera ray: its vertex is the path's first
@@ -360,6 +386,9 @@ public bool ran_local(float run)
 //   3  radiance, pdf
 //   4  shadow origin, the red of the job's light
 //   5  shadow target, the green of the job's light
+// Under JOB_BESIDE_DIRECTIONAL the light of word 4's job is RGBE in that word's last lane, and the
+// directional job's in word 5's, with its direction as an octahedral code in the blue's lane and in
+// the spare word its origin's offset from the other's, as `pack_signed9e5` packs it.
 // A direction keeps 16 bits a component: under 4e-5 rad, which no scatter's lobe resolves.
 public PathHot load_hot(PathWords at)
 {
@@ -567,8 +596,9 @@ public static const uint PHOTON_SEEN = 1u << 31;
 // one of those that lit it, kept in proportion to what each added (`view_light`).
 [Host] public static const uint PATH_VIEW_RECORD_WORDS = 1;
 // An update path's: the key and `CacheCell.carry` of the cell it last added to in its first word's
-// first three lanes, 0 (no cell's key) before it adds to one, then the vertex its last hit left for
-// the raygen to record, two words (`UpdateVertex`).
+// first three lanes, 0 (no cell's key) before it adds to one, and in the last whether the vertex that
+// a launch of its own ran left a gather; then the vertex its last hit left for the raygen to record,
+// two words (`UpdateVertex`).
 [Host] public static const uint PATH_UPDATE_RECORD_WORDS = 3;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;

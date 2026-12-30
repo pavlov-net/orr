@@ -5,6 +5,7 @@
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_color.chromaticity;
+import orr_color.luminance;
 import orr_color.primaries;
 import orr_scene.view;
 import orr_output.exposure;
@@ -29,15 +30,28 @@ struct Root
     // Local exposure's grid, two words per bin (exposure.slang), its cells row by row, each
     // cell's bins in order; null without local exposure.
     uint* grid;
+    // What the source was denoised from, at the view's render extent, pre-exposed: the radiance, with
+    // alpha 0 where it holds no surface, and the overlay composited over it. NONE where the source
+    // is no denoiser's, and without an overlay.
+    TextureIndex noisy;
+    TextureIndex overlay;
+    // The denoiser's output, where a hook may have drawn over it since. NONE where the source is that
+    // output.
+    TextureIndex denoised;
     uint _pad0;
     uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(Root);
 
-static groupshared uint weights[HISTOGRAM_BINS];
-static groupshared uint offsets[HISTOGRAM_BINS];
-static groupshared uint xs[HISTOGRAM_BINS];
-static groupshared uint ys[HISTOGRAM_BINS];
+// Both sets of bins.
+static const uint METER_BINS = 2 * HISTOGRAM_BINS;
+static groupshared uint weights[METER_BINS];
+static groupshared uint offsets[METER_BINS];
+static groupshared uint xs[METER_BINS];
+static groupshared uint ys[METER_BINS];
+static groupshared uint left_weight;
+static groupshared uint left_sum;
 static groupshared uint grid_counts[LOCAL_BINS];
 static groupshared uint grid_sums[LOCAL_BINS];
 
@@ -54,16 +68,38 @@ void add_wide(uint* low, uint value)
         InterlockedAdd(*(low + 1), 1u);
 }
 
+// Whether the frame the source was denoised from has no surface, light or overlay color at `pixel` of
+// the source, as in a black sky. Such a pixel can still show light: an emitter that this frame's
+// samples missed, what a hook drew since, or the denoiser's own faint error. adapt tells which.
+// A surface may be black by chance, where a frame's few paths found no light.
+bool black_sky(uint2 pixel)
+{
+    if (root.noisy.index == IMAGE_NONE)
+        return false;
+    // Render pixel i samples at i + 0.5 - jitter.
+    ViewConstants* view = root.view;
+    float2 at = (float2(pixel) + 0.5) * float2(view.extent) / float2(root.width, root.height);
+    int3 texel = int3(clamp(int2(floor(at + view.jitter)), 0, int2(view.extent) - 1), 0);
+    if (any(root.noisy.get<Texture2D<float4>>().Load(texel) > 0.0))
+        return false;
+    return root.overlay.index == IMAGE_NONE || !any(root.overlay.get<Texture2D<float4>>().Load(texel).rgb > 0.0);
+}
+
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 {
-    if (lane < HISTOGRAM_BINS)
+    if (lane < METER_BINS)
     {
         weights[lane] = 0;
         offsets[lane] = 0;
         xs[lane] = 0;
         ys[lane] = 0;
+    }
+    if (lane == 0)
+    {
+        left_weight = 0;
+        left_sum = 0;
     }
     if (lane < LOCAL_BINS)
     {
@@ -102,6 +138,19 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint lane: SV_
             float x = clamp(above, 0.0, top);
             uint bin = uint(x);
             uint offset = min(uint((x - float(bin)) * BIN_OFFSET_STEPS), uint(BIN_OFFSET_STEPS) - 1);
+            if (black_sky(id.xy))
+            {
+                float left = y;
+                if (root.denoised.index != IMAGE_NONE)
+                    left = luminance_rec2020(root.denoised.get<Texture2D<float4>>().Load(int3(id.xy, 0)).rgb) / cur.pre_exposure;
+                if (left > 0.0)
+                {
+                    float at = clamp((ev100_from_luminance(left) - root.ev_min) * root.bins_per_ev, 0.0, top);
+                    InterlockedAdd(left_weight, weight);
+                    InterlockedAdd(left_sum, weight * uint(at * BIN_OFFSET_STEPS));
+                }
+                bin += HISTOGRAM_BINS;
+            }
             InterlockedAdd(weights[bin], weight);
             InterlockedAdd(offsets[bin], weight * offset);
             if (root.chroma != 0)
@@ -114,7 +163,7 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint lane: SV_
         }
     }
     GroupMemoryBarrierWithGroupSync();
-    if (lane < HISTOGRAM_BINS && weights[lane] != 0)
+    if (lane < METER_BINS && weights[lane] != 0)
     {
         uint* bin = root.histogram + HISTOGRAM_WORDS * lane;
         InterlockedAdd(*bin, weights[lane]);
@@ -124,6 +173,11 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint lane: SV_
             add_wide(bin + 3, xs[lane]);
             add_wide(bin + 5, ys[lane]);
         }
+    }
+    if (lane == 0 && left_weight != 0)
+    {
+        InterlockedAdd(*(root.histogram + HISTOGRAM_LEFT), left_weight);
+        add_wide(root.histogram + HISTOGRAM_LEFT + 1, left_sum);
     }
     if (root.grid != nullptr && lane < LOCAL_BINS && grid_counts[lane] != 0)
     {

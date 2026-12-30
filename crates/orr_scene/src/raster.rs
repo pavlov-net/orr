@@ -610,13 +610,44 @@ const GBUF_B: &str = "gbuf_b";
 const GBUF_X: &str = "gbuf_x";
 const GBUF_Y: &str = "gbuf_y";
 const OVERLAY: &str = "transparency overlay";
+/// The arena name of the R16F target a view's raster half writes
+/// [`GBufferGpu::depth_change`] to where the view asks for it.
+pub const DEPTH_CHANGE: &str = "depth change";
+const TURNS: &str = "turns";
+const TURNING: &str = "turning pixels";
+
+/// The targets a view that renders at `extent` asks for beside its own for its raster half to write
+/// [`GBufferGpu::turns`] and [`GBufferGpu::turning`], which motion blur reads.
+pub fn turn_requests(extent: [u32; 2]) -> [ArenaRequest; 2] {
+    let span = Span::new(ViewStep::Raster, ViewStep::Exposure);
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let turns = TextureDesc::d2(Format::Rgba32Uint, extent[0], extent[1], usage);
+    let pixels = u64::from(extent[0]) * u64::from(extent[1]);
+    [
+        ArenaRequest::texture(TURNS, turns, span),
+        ArenaRequest::buffer(TURNING, 4 * (1 + pixels.div_ceil(32)), span),
+    ]
+}
+
+/// Whether `requests` hold [`turn_requests`].
+pub(crate) fn asks_for_turns(requests: &[ArenaRequest]) -> bool {
+    requests.iter().any(|r| r.name() == TURNS)
+}
+
+/// The sampled view of [`GBufferGpu::turns`] in a view's `arena`, where it was asked for.
+pub fn turns_index(arena: &ViewArena) -> TextureIndex {
+    arena
+        .texture(TURNS)
+        .map_or(TextureIndex::NONE, ArenaTexture::sampled)
+}
 
 /// Raster's bins and the depth it resolves, which only the raster half reads.
 const CULL: Span = Span::new(ViewStep::Raster, ViewStep::Raster);
 /// The G-buffer and what `load_gsurface` and the transparency point read beside it.
 const GBUFFER: Span = Span::new(ViewStep::Raster, ViewStep::Transparency);
-/// Ray reconstruction may composite the overlay itself.
-const OVERLAY_SPAN: Span = Span::new(ViewStep::Transparency, ViewStep::Rr);
+/// Ray reconstruction may composite the overlay itself, and the exposure meter then reads where it is
+/// empty.
+const OVERLAY_SPAN: Span = Span::new(ViewStep::Transparency, ViewStep::Exposure);
 
 /// The raster's targets in the view's arena, taken at one layout.
 struct Transient {
@@ -633,6 +664,9 @@ struct Transient {
     x: Option<ArenaTexture>,
     y: Option<ArenaTexture>,
     overlay: ArenaTexture,
+    depth_change: Option<ArenaTexture>,
+    turns: Option<ArenaTexture>,
+    turning: Option<ArenaBuffer>,
 }
 
 impl Transient {
@@ -653,6 +687,9 @@ impl Transient {
             x: texture(GBUF_X),
             y: texture(GBUF_Y),
             overlay: texture(OVERLAY).expect("raster target"),
+            depth_change: texture(DEPTH_CHANGE),
+            turns: texture(TURNS),
+            turning: arena.buffer(TURNING).cloned(),
         }
     }
 }
@@ -834,7 +871,16 @@ impl ViewTargets {
             extent: self.sizes.extent,
             layer_tiles: t.layer_tiles.gpu(),
             traced: u32::from(traced),
+            depth_change: t
+                .depth_change
+                .as_ref()
+                .map_or(StorageImageIndex::NONE, |t| t.storage(0)),
+            turns: t
+                .turns
+                .as_ref()
+                .map_or(StorageImageIndex::NONE, |t| t.storage(0)),
             _pad: 0,
+            turning: t.turning.as_ref().map_or(GpuPtr::NULL, ArenaBuffer::gpu),
         }
     }
 
@@ -1004,6 +1050,7 @@ pub(crate) fn record(
     lists: &ViewLists,
     scene: GpuPtr<SceneRoot>,
     slots: u32,
+    awake: GpuPtr<DispatchArgs>,
     candidates: (GpuPtr<ClusterWork>, u32),
     producers: &[(u32, u32)],
     features: SceneFeatures,
@@ -1091,7 +1138,6 @@ pub(crate) fn record(
             Hazards::DRAW_ARGUMENTS,
         );
     };
-    let slot_groups = thread_grid(slots);
     let cleared = pixels
         .max(3 * s.bins + 1)
         .max(COUNTS as u32)
@@ -1168,7 +1214,7 @@ pub(crate) fn record(
         list.begin_pass("cull", false);
         list.dispatch(pipelines.get(p.clear), r0, thread_grid(cleared));
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(pipelines.get(p.instances), r0, slot_groups);
+        list.dispatch_indirect(pipelines.get(p.instances), r0, awake);
         cull_producers(list)?;
         culled(list, r0);
         list.end_pass();
@@ -1202,7 +1248,7 @@ pub(crate) fn record(
         if occlusion {
             list.begin_pass("occlusion", false);
             reduce_hzb(list, pipelines, p, targets, &root, Some(r0))?;
-            list.dispatch(pipelines.get(p.instances), r1, slot_groups);
+            list.dispatch_indirect(pipelines.get(p.instances), r1, awake);
             culled(list, r1);
             draw(list, true);
             list.end_pass();
@@ -1265,11 +1311,8 @@ pub(crate) fn record(
     reduce_hzb(list, pipelines, p, targets, &root, None)?;
     // The copies the rays may have met, against what they hit.
     if rays.is_some() {
-        list.dispatch(
-            pipelines.get(p.instances),
-            root(cull::SEEN_PASS)?,
-            slot_groups,
-        );
+        let seen = root(cull::SEEN_PASS)?;
+        list.dispatch_indirect(pipelines.get(p.instances), seen, awake);
     }
     list.end_pass();
 

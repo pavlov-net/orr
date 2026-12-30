@@ -6,8 +6,8 @@ use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bytemuck::Pod;
@@ -18,6 +18,7 @@ use orr_memory::{AllocationFlags, Allocator, AllocatorDesc, Arena, Pool, PoolDes
 use super::debug::name_object;
 use super::device::{Device, Shared};
 use super::garbage::{Item, RawBuffer};
+use crate::workspace::Progress;
 use crate::{
     Error, GpuAddress, GpuPtr, HeapReport, MemoryBreakdown, MemoryKind, MemoryPriority,
     MemoryReport, PoolUsage, TimelinePoint,
@@ -180,7 +181,7 @@ unsafe impl<T: Send> Send for Allocation<T> {}
 unsafe impl<T: Sync> Sync for Allocation<T> {}
 
 impl<T> Allocation<T> {
-    pub(super) fn kind(&self) -> MemoryKind {
+    pub(crate) fn kind(&self) -> MemoryKind {
         self.raw.kind
     }
 
@@ -192,6 +193,12 @@ impl<T> Allocation<T> {
     /// Bytes.
     pub fn size(&self) -> u64 {
         self.size
+    }
+
+    /// Frees it once the GPU has come to `after`.
+    pub(crate) fn free_at(self, after: Progress) {
+        let shared = Arc::clone(&self.shared);
+        shared.defer_at(after, Item::Buffer(self.into_raw()));
     }
 
     /// The mapped first value, for host-visible kinds, for what slices cannot express:
@@ -412,6 +419,12 @@ impl Shared {
         self.malloc(Place::Pool(MemoryPriority::Normal), kind, count, name)
     }
 
+    /// Whether, `e` being for want of memory, freeing what workspaces have given back made some.
+    fn reclaims(&self, e: &Error) -> bool {
+        matches!(e, Error::OutOfMemory { .. })
+            && (self.clusters.get().and_then(Weak::upgrade)).is_some_and(|c| c.blocks.reclaim(self))
+    }
+
     fn malloc<T>(
         self: &Arc<Self>,
         place: Place,
@@ -430,7 +443,9 @@ impl Shared {
             })?;
         let align = (align_of::<T>() as u64).max(MALLOC_ALIGN);
         let usage = self.buffer_usage;
-        let (raw, mapped) = self.create_buffer_in(place, kind, size, usage, align, name, name)?;
+        let create = || self.create_buffer_in(place, kind, size, usage, align, name, name);
+        let created = create().or_else(|e| if self.reclaims(&e) { create() } else { Err(e) });
+        let (raw, mapped) = created?;
         let cpu = mapped.map(NonNull::cast::<T>);
         if let Some(p) = cpu {
             assert!(
@@ -704,11 +719,14 @@ impl Device {
         self.shared.malloc(Place::Own(priority), kind, count, name)
     }
 
+    /// Memory for work that needs it only while the GPU runs it.
+    pub fn workspace(&self) -> crate::Workspace {
+        crate::Workspace::new(&self.shared, &self.clusters.blocks, None)
+    }
+
     /// Frees `a` once `after` has completed.
     pub fn gpu_free<T>(&self, a: Allocation<T>, after: TimelinePoint) {
-        let raw = a.into_raw();
-        self.shared
-            .defer(self.shared.after_point(after), Item::Buffer(raw));
+        a.free_at(Progress::at(after));
     }
 
     /// Live allocations per kind, and blocks and the OS budget per heap.
@@ -773,31 +791,30 @@ impl Ring {
                 "{name}: {count} transient arenas of {bytes} bytes"
             )));
         }
-        let blocks = (0..count)
-            .map(|i| {
-                let (raw, mapped) = shared.create_buffer_in(
-                    Place::Transient,
-                    kind,
-                    bytes,
-                    shared.buffer_usage,
-                    MALLOC_ALIGN,
-                    &format!("{name} {i}"),
-                    name,
-                )?;
-                Ok(Block {
-                    raw,
-                    mapped,
-                    done: None,
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
+        // From the first block on, so that dropping it frees those made before one that fails.
         let mut ring = Self {
-            blocks,
+            blocks: Vec::with_capacity(count as usize),
             current: 0,
             arena: RefCell::new(Arena::new(0, bytes)),
             name: name.into(),
             shared: Arc::clone(shared),
         };
+        for i in 0..count {
+            let (raw, mapped) = shared.create_buffer_in(
+                Place::Transient,
+                kind,
+                bytes,
+                shared.buffer_usage,
+                MALLOC_ALIGN,
+                &format!("{name} {i}"),
+                name,
+            )?;
+            ring.blocks.push(Block {
+                raw,
+                mapped,
+                done: None,
+            });
+        }
         if let Some(b) = ring.blocks.iter().find(|b| {
             !b.base()
                 .wrapping_sub(b.raw.address)

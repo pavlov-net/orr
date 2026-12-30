@@ -3,6 +3,8 @@
 
 #![allow(missing_docs, reason = "not an API")]
 
+use std::ffi::OsStr;
+use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "nsight-perf")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,29 +19,38 @@ use orr::math::Vec2;
 use orr::output::dlss::DlssSdk;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::Uuid;
-use orr::output::{Reconstruction, Screenshot, UpscaleMode, UpscaleQuality};
+use orr::output::{
+    Display, FrameGenerationMode, Reconstruction, Screenshot, Srgb8Image, UpscaleMode,
+    UpscaleQuality,
+};
 use orr::pack::{Archive, AssetId, Class, Entry};
 use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource, Wind};
 use orr::{FrameDesc, Renderer};
 use orr_terrain::grass::SiteData;
 use orr_terrain::ground::{LandData, Relief};
+#[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+use test_util::denoiser::oidn_weights;
 // Only an example uses it, and Cargo's unused_dependencies lint doesn't look at examples.
 #[cfg(feature = "jolt")]
 use orr_jolt as _;
 
+use crate::film::Record;
 use crate::shaders::types::{ForestLand, Meadow, Mountains};
 
 pub mod creature;
 pub mod fetch;
 pub mod field;
+pub mod film;
 pub mod fly;
 pub mod grade;
 pub mod made_up_tree;
 pub mod mesh;
 pub mod overlay;
+pub mod path;
 pub mod perf;
 pub mod quality;
 pub mod scene;
+pub mod sea;
 pub mod speedtree;
 pub mod sun_shade;
 pub mod town;
@@ -73,6 +84,12 @@ pub mod linked_terrain {
     include!(concat!(env!("OUT_DIR"), "/linked_terrain/orr_kernels.rs"));
 }
 
+/// [`linked`]'s kernels and orr_terrain's, with its ground and its ocean over the ocean example's
+/// land (`ocean/`) linked too.
+pub mod linked_ocean {
+    include!(concat!(env!("OUT_DIR"), "/linked_ocean/orr_kernels.rs"));
+}
+
 /// [`linked_terrain`]'s over the nvidia-forest example's land (`nvidia-forest/land/`).
 pub mod linked_forest {
     include!(concat!(env!("OUT_DIR"), "/linked_forest/orr_kernels.rs"));
@@ -88,6 +105,13 @@ impl SiteData for Mountains {
 
 impl LandData for Mountains {
     const TYPE: &'static str = "MountainLand";
+}
+
+/// The record the ocean example's land reads, an `int4`.
+pub struct Islet;
+
+impl LandData for Islet {
+    const TYPE: &'static str = "IsletLand";
 }
 
 impl SiteData for ForestLand {
@@ -129,6 +153,13 @@ fn shared_store(
         log::warn!("{} not trimmed: {e}", dir.display());
     }
     dir
+}
+
+/// The folder of the examples' USD stages.
+pub fn usd_dir() -> PathBuf {
+    // Bazel's CARGO_MANIFEST_DIR is relative.
+    let root = test_util::dirs::workspace().unwrap_or_default();
+    root.join(env!("CARGO_MANIFEST_DIR")).join("usd")
 }
 
 /// Logs info and above to stderr, with `RUST_LOG` adding to or overriding that. [`device`]
@@ -210,22 +241,89 @@ pub fn platform_backend() -> Option<PlatformBackend> {
     }
 }
 
-/// Gives `renderer` the platform's ray reconstruction; returns whether it does.
+/// Gives `renderer` ray reconstruction: the platform's, or Open Image Denoise's where the device
+/// has none or `ORR_DENOISER` asks for it. Returns whether it does.
 pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
-    cfg_select! {
-        any(
-            all(feature = "dlss", not(target_vendor = "apple")),
-            all(feature = "metalfx", target_vendor = "apple"),
-        ) => {
-            let on = platform_backend().is_some_and(|b| renderer.set_reconstruction(b));
-            if !on {
-                log::warn!("this device runs no ray reconstruction");
-            }
-            on
+    #[cfg(any(
+        all(feature = "dlss", not(target_vendor = "apple")),
+        all(feature = "metalfx", target_vendor = "apple"),
+    ))]
+    {
+        let oidn_first = cfg_select! {
+            all(feature = "oidn", not(target_vendor = "apple")) => test_util::denoiser::asks_for_oidn(),
+            _ => false,
+        };
+        if !oidn_first && platform_backend().is_some_and(|b| renderer.set_reconstruction(b)) {
+            return true;
         }
-        _ => {
-            let _ = renderer;
-            false
+    }
+    #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+    if let Some(weights) = oidn_weights() {
+        let oidn = orr::output::Oidn::new(device(), &weights).expect("Open Image Denoise");
+        return renderer.set_reconstruction(oidn);
+    }
+    let _ = renderer;
+    log::warn!("this device runs no ray reconstruction");
+    false
+}
+
+/// The platform's frame generation on a window's display, one generated image between rendered
+/// frames: `--frame-generation` turns it on from the start, the `F` key switches it while it runs.
+/// It keeps to one image because the recommended Dynamic mode generates none while a frame takes the
+/// GPU longer than its base interval.
+#[derive(Default)]
+pub struct FrameGenerationSwitch {
+    #[cfg(any(
+        all(feature = "dlss", not(target_vendor = "apple")),
+        all(feature = "metalfx", target_vendor = "apple")
+    ))]
+    backend: Option<PlatformBackend>,
+}
+
+impl FrameGenerationSwitch {
+    pub fn new(display: Option<&mut Display>, options: &Options) -> Self {
+        let mut switch = Self::default();
+        if let Some(display) = display
+            && options.has("--frame-generation")
+        {
+            switch.set(display, FrameGenerationMode::Fixed(1));
+        }
+        switch
+    }
+
+    /// Switches frame generation if `key` is `F`.
+    pub fn press(&mut self, display: &mut Display, key: window::KeyCode) {
+        if key == window::KeyCode::KeyF {
+            let mode = match display.frame_generation_mode() {
+                FrameGenerationMode::Off => FrameGenerationMode::Fixed(1),
+                _ => FrameGenerationMode::Off,
+            };
+            self.set(display, mode);
+        }
+    }
+
+    fn set(&mut self, display: &mut Display, mode: FrameGenerationMode) {
+        cfg_select! {
+            any(
+                all(feature = "dlss", not(target_vendor = "apple")),
+                all(feature = "metalfx", target_vendor = "apple"),
+            ) => {
+                if self.backend.is_none() {
+                    self.backend = platform_backend();
+                }
+                let Some(backend) = &self.backend else {
+                    log::warn!("this device generates no frames");
+                    return;
+                };
+                match display.set_frame_generation(backend.clone(), mode) {
+                    Ok(()) => log::info!("frame generation {mode:?}"),
+                    Err(e) => log::warn!("frame generation {mode:?}: {e}"),
+                }
+            }
+            _ => {
+                let _ = (display, mode);
+                log::warn!("this device generates no frames");
+            }
         }
     }
 }
@@ -299,25 +397,38 @@ pub fn report_dir() -> PathBuf {
 /// How an example runs.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Frames to render; `None` runs until the window closes.
+    /// Frames to render; `None` runs until the window closes, or its film is written.
     pub frames: Option<u64>,
     /// No window: render offscreen and capture the last frame.
     pub headless: bool,
     /// Where `main` writes the headless capture.
     pub out: Option<PathBuf>,
+    /// The window writes this film instead of opening.
+    pub record: Option<Record>,
     /// Arguments the example reads itself.
     pub rest: Vec<String>,
 }
 
 impl Options {
-    /// Reads `[--headless] [--frames N] [--out file.png] [other...]` from the command line.
+    /// Reads `[--headless] [--frames N] [--out file.png] [other...]` from the command line, for an
+    /// example that records no films.
     pub fn from_args() -> Self {
+        let options = Self::from_args_or_record();
+        assert!(options.record.is_none(), "this example has no --record");
+        options
+    }
+
+    /// [`Options::from_args`] with `[--record FILE]`, for an example whose window is
+    /// [`Window::for_run`](window::Window::for_run)'s.
+    pub fn from_args_or_record() -> Self {
         let mut o = Options {
             frames: None,
             headless: false,
             out: None,
+            record: None,
             rest: Vec::new(),
         };
+        let mut record = None;
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             match a.as_str() {
@@ -330,8 +441,18 @@ impl Options {
                     );
                 }
                 "--out" => o.out = Some(args.next().expect("--out takes a path").into()),
+                "--record" => {
+                    record = Some(args.next().expect("--record takes a path").into());
+                }
                 _ => o.rest.push(a),
             }
+        }
+        if let Some(file) = record {
+            o.record = Some(Record::new(&o, file));
+            // They are the film's.
+            o.frames = None;
+        } else {
+            assert!(!o.has("--path"), "--path is a film's, for --record");
         }
         o
     }
@@ -342,6 +463,7 @@ impl Options {
             frames: Some(frames),
             headless: true,
             out: None,
+            record: None,
             rest: rest.iter().map(|s| (*s).to_owned()).collect(),
         }
     }
@@ -349,9 +471,26 @@ impl Options {
     /// Waits for the path tracing kernels when the run counts or captures frames, so each is lit.
     /// A window left to run stays live while they compile.
     pub fn wait_for_paths(&self, renderer: &mut Renderer) {
-        if self.headless || self.frames.is_some() || self.out.is_some() {
+        let counts = self.frames.is_some() || self.record.is_some();
+        if self.headless || counts || self.out.is_some() {
             renderer.wait_paths().expect("path kernels");
         }
+    }
+
+    /// Seconds from the first frame of a run that `started` then to its frame `i`. Headless runs and
+    /// films step by a fixed amount, so they repeat exactly.
+    pub fn clock(&self, i: u64, started: Instant) -> f64 {
+        if self.headless || self.record.is_some() {
+            self.fixed_seconds(i)
+        } else {
+            started.elapsed().as_secs_f64()
+        }
+    }
+
+    /// Seconds that `frames` frames take at a film's rate, or at 60 Hz.
+    pub fn fixed_seconds(&self, frames: u64) -> f64 {
+        let rate = self.record.as_ref().map_or(60, Record::rate);
+        frames as f64 / f64::from(rate)
     }
 
     /// Whether `flag` is one of the example's own arguments.
@@ -371,8 +510,8 @@ impl Options {
         self.value("--extent").map_or(default, parse_extent)
     }
 
-    /// `--reconstruction`'s value. Without it a window upscales at the size that suits its extent
-    /// and a headless run has none.
+    /// `--reconstruction`'s value. Without it a window or a film upscales at the size that suits its
+    /// extent and a headless run has none.
     pub fn reconstruction(&self) -> Reconstruction {
         let fixed = |mode| Reconstruction::Upscale(UpscaleQuality::Fixed(mode));
         match self.value("--reconstruction") {
@@ -380,13 +519,21 @@ impl Options {
             Some("native") => Reconstruction::Dlaa,
             Some("upscale") => Reconstruction::default(),
             Some("quality") => fixed(UpscaleMode::Quality),
+            Some("balanced") => fixed(UpscaleMode::Balanced),
             Some("performance") => fixed(UpscaleMode::Performance),
+            Some("ultra-performance") => fixed(UpscaleMode::UltraPerformance),
             Some(other) => panic!(
-                "--reconstruction {other}: expected off, native, upscale, quality or performance"
+                "--reconstruction {other}: expected off, native, upscale, quality, balanced, \
+                 performance or ultra-performance"
             ),
             None if self.headless => Reconstruction::Off,
             None => Reconstruction::default(),
         }
+    }
+
+    /// Has `write` write the image to [`Options::out_path`].
+    pub fn save(&self, name: &str, write: impl FnOnce(&Path) -> io::Result<()>) {
+        save(&self.out_path(name), write);
     }
 
     /// `out`, or `<name>.png` beside the executable.
@@ -405,92 +552,46 @@ pub fn parse_extent(value: &str) -> [u32; 2] {
     [w, h].map(|n| n.parse().expect("an extent's pixels"))
 }
 
-/// An 8-bit sRGB RGBA image, rows top to bottom.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Capture {
-    pub width: u32,
-    pub height: u32,
-    pub rgba8: Vec<u8>,
-}
-
-impl Capture {
-    /// A capture of packed RGBA8 words read back from an image.
-    pub fn from_readback(extent: [u32; 2], words: &Allocation<u32>) -> Self {
-        Capture {
-            width: extent[0],
-            height: extent[1],
-            rgba8: bytemuck::cast_slice(words.as_slice().expect("readback")).to_vec(),
-        }
-    }
-
-    /// A display screenshot (linear, relative to paper white) encoded as sRGB.
-    pub fn from_screenshot(shot: &Screenshot) -> Self {
-        let rgba8 = shot
-            .pixels_in(orr_color::Primaries::Rec709)
-            .flat_map(|p| {
-                let [r, g, b] = p.map(|c| orr_color::srgb8_encode(c as f32));
-                [r, g, b, 255]
-            })
-            .collect();
-        Capture {
-            width: shot.size[0],
-            height: shot.size[1],
-            rgba8,
-        }
-    }
-
-    pub fn save_png(&self, path: &Path) {
-        let file = std::fs::File::create(path)
-            .unwrap_or_else(|e| panic!("creating {}: {e}", path.display()));
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), self.width, self.height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        enc.write_header()
-            .and_then(|mut w| w.write_image_data(&self.rgba8))
-            .unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+/// `texels` of Rgba16Float read back from an image `size` pixels large, as a display shows them:
+/// linear Rec.709 with 1.0 at paper white.
+pub fn linear_image(size: [u32; 2], texels: &Allocation<[u16; 4]>) -> Screenshot {
+    let texels = texels.as_slice().expect("readback").as_flattened();
+    Screenshot {
+        frame: 0,
+        size,
+        rgba: (texels.iter())
+            .map(|&h| half::f16::from_bits(h).to_f32())
+            .collect(),
+        scene_referred: false,
+        primaries: orr_color::Primaries::Rec709,
+        paper_white_nits: 250.0,
+        hdr: false,
     }
 }
 
-/// A display-linear Rec.709 RGBA image, 1.0 at paper white, rows top to bottom.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LinearCapture {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<[f32; 4]>,
+/// Packed sRGB RGBA8 words read back from an image `size` pixels large.
+pub fn srgb8_image(size: [u32; 2], words: &Allocation<u32>) -> Srgb8Image {
+    Srgb8Image {
+        size,
+        rgba: bytemuck::cast_slice(words.as_slice().expect("readback")).to_vec(),
+    }
 }
 
-impl LinearCapture {
-    /// A capture of tightly packed Rgba16Float texels read back from an image.
-    pub fn from_rgba16f(extent: [u32; 2], texels: &Allocation<[u16; 4]>) -> Self {
-        let rgba = texels
-            .as_slice()
-            .expect("readback")
-            .iter()
-            .map(|t| t.map(|h| half::f16::from_bits(h).to_f32()))
-            .collect();
-        LinearCapture {
-            width: extent[0],
-            height: extent[1],
-            rgba,
-        }
+/// Has `write` write an image to `path`, with `.png` added unless it ends in that or `.exr`, and logs
+/// that it did.
+pub fn save(path: &Path, write: impl FnOnce(&Path) -> io::Result<()>) {
+    let mut path = path.to_owned();
+    let image = |e: &OsStr| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("exr");
+    if !path.extension().is_some_and(image) {
+        path.as_mut_os_string().push(".png");
     }
+    write(&path).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+    log::info!("wrote {}", path.display());
+}
 
-    /// The image encoded as opaque 8-bit sRGB.
-    pub fn srgb8(&self) -> Capture {
-        let rgba8 = self
-            .rgba
-            .iter()
-            .flat_map(|p| {
-                let [r, g, b, _] = p.map(orr_color::srgb8_encode);
-                [r, g, b, 255]
-            })
-            .collect();
-        Capture {
-            width: self.width,
-            height: self.height,
-            rgba8,
-        }
-    }
+/// Writes `image` to the PNG `path`, and logs that it did.
+pub fn save_png(image: &Srgb8Image, path: &Path) {
+    save(path, |path| image.save_png(path));
 }
 
 /// Linear Rec.709 `c`, the space the examples state their colors in, as the linear Rec.2020 the
@@ -532,7 +633,7 @@ pub fn gray_png(path: &Path, n: u32, f: impl Fn(f32, f32) -> u8) {
         .collect();
     let file =
         std::fs::File::create(path).unwrap_or_else(|e| panic!("creating {}: {e}", path.display()));
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), n, n);
+    let mut enc = png::Encoder::new(io::BufWriter::new(file), n, n);
     enc.set_color(png::ColorType::Grayscale);
     enc.set_depth(png::BitDepth::Eight);
     enc.write_header()

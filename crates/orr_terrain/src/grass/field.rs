@@ -576,6 +576,7 @@ impl Grass {
             caster_capacity: self.capacity.caster_items,
             full: s.full,
             tuft_start: s.tuft_start,
+            tuft_full: s.tuft_full,
             height_fade: s.height_fade,
             range: s.range,
             tuft_far: s.tuft_far_share(),
@@ -621,7 +622,7 @@ impl Grass {
             height_mean: s.mean_height(),
             depth_per_height: s.depth_per_height(),
             soil: look.soil.map(|c| c.max(0.0)),
-            _pad0: [0; 3],
+            _pad0: [0; 2],
         };
         self.written = Some(field);
         Ok(field)

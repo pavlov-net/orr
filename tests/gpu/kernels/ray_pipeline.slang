@@ -67,6 +67,7 @@ struct CallData
 struct BoxAttributes
 {
     float entry;
+    uint instance; // as the intersection shader numbers it
 }
 
 uint index(uint3 launch)
@@ -96,9 +97,10 @@ void closest_hit(HitData rec, uint shader, inout Payload p, TriangleAttributes a
     o[4] = h.primitive_index();
     o[5] = h.geometry_index();
     o[6] = asuint(h.t());
+    float3 corners[3] = h.corners();
     for (uint v = 0; v < 3; v++)
     {
-        float3 c = h.corner(v);
+        float3 c = corners[v];
         o[10 + v * 3] = asuint(c.x);
         o[11 + v * 3] = asuint(c.y);
         o[12 + v * 3] = asuint(c.z);
@@ -167,9 +169,11 @@ void scale(uniform CallData rec, inout Payload p)
 [shader("intersection")]
 void box(uniform MissData rec)
 {
+    RayBuiltIns r = intersection_builtins(root.scene);
     BoxAttributes a;
     a.entry = asfloat(rec.value);
-    report_hit(a.entry - ray_builtins().object_origin().z, 0, a);
+    a.instance = r.instance_index();
+    report_hit(a.entry - r.object_origin().z, 0, a);
 }
 
 [shader("closesthit")]
@@ -186,6 +190,7 @@ void box_hit(inout Payload p, BoxAttributes a)
     o[6] = asuint(r.t());
     p.words.x = asuint(a.entry);
     p.words.y = SHADER_BOX;
+    p.words.z = a.instance;
 }
 
 RayDesc ray_at(uint3 launch)

@@ -1820,6 +1820,7 @@ fn grow_tables(in_flight: bool) -> (Vec<Passed>, LightTables, [[f64; 3]; 2]) {
         f.update_scenes(&mut |c| {
             pass = Some(ScenePass {
                 frame,
+                delta: 0.0,
                 scene: c.root,
                 focus: [0.0; 3],
                 tables: c.light_tables,
@@ -1858,6 +1859,7 @@ fn grow_tables(in_flight: bool) -> (Vec<Passed>, LightTables, [[f64; 3]; 2]) {
     let mut list = render().command_list().unwrap();
     let pass = ScenePass {
         frame: passed[4].frame + 1,
+        delta: 0.0,
         scene: scene.root,
         focus: [0.0; 3],
         tables,

@@ -61,6 +61,9 @@ impl Default for Exposure {
     }
 }
 
+/// 1 as a half float, for [`ExposureState::level`].
+const LEVEL_ONE: u32 = 0x3C00;
+
 impl Exposure {
     /// The exposure state a view starts with, on its first render and on a camera cut's
     /// frame: no exposure set, and the view lit and shown at the manual exposure or at
@@ -80,6 +83,7 @@ impl Exposure {
             adapted_ev100: ev100,
             target_ev100: ev100,
             long_term_ev100: ev100,
+            level: LEVEL_ONE,
             ..ExposureState::default()
         }
     }
@@ -97,19 +101,23 @@ impl Exposure {
 /// The first frame from there with light to meter takes the target as its exposure and is
 /// shown at it, and every later frame adapts. A frame with nothing to meter (all black, or
 /// masked out) holds the exposure, so a view waiting for its first frame with light stays lit
-/// and shown at the reference.
+/// and shown at the reference. Light in a sky that lighting left black counts from four
+/// stops above what a denoiser leaves there, whose faint light counts as black.
 ///
-/// The view is lit at the reference up to and including the frame that lets its pre-exposure
-/// step, and at its exposure from the next. The frame the view starts over lets it, and takes
-/// the step when it has light to meter; otherwise the first frame whose exposure pass has
-/// read back that an earlier frame set the exposure does
-/// ([`OutputView::pre_exposure_steps`](crate::OutputView::pre_exposure_steps)).
+/// What the view is lit with, its pre-exposure, keeps still while the exposure adapts, so that a
+/// denoiser's history keeps its unit. It steps to the exposure the start frame sets, when that has
+/// light to meter. Later it steps toward the target when both the exposure and its target have
+/// moved more than four stops away from it, and stays within four stops of the exposure, or more
+/// where metering a much darker scene takes it. On frames with nothing to meter it rises by eight
+/// stops at a time to look for light. [`OutputView::pre_exposure_steps`] tells of every step.
+///
+/// [`OutputView::pre_exposure_steps`]: crate::OutputView::pre_exposure_steps
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoExposure {
-    /// The exposure a view is lit with from its start until its pre-exposure steps to the
-    /// exposure it set. Lit at exposure `s`, RGBA16F holds luminance from $2^{-24} / s$ to the
-    /// HDR ceiling's `16384 / s`: at the default, scene EV100 from about -18 to 20. Light
-    /// above that meters as the top, and light below it is black.
+    /// The exposure a view is lit with from its start until its pre-exposure steps. Lit at exposure
+    /// `s`, RGBA16F holds luminance from $2^{-24} / s$ to the HDR ceiling's `16384 / s`: at the
+    /// default, scene EV100 from about -18 to 20. Light above that meters as the top, and light
+    /// below it is black.
     pub reference_ev100: f32,
     /// The histogram's range of scene EV100; luminance outside it counts in the end bins.
     pub range_ev100: RangeInclusive<f32>,

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use orr::gpu::GpuBusy;
 use orr::output::{ExposureTelemetry, ResolvedDisplay};
 use orr::scene::FrameStats;
 
@@ -20,6 +21,8 @@ pub struct Perf {
     stats_frame: u64,
     stats_frames: u32,
     cpu_ms: f64,
+    gpu_ms: f64,
+    busy: GpuBusy,
     passes: BTreeMap<&'static str, f64>,
     figures: String,
     /// What `figures` leaves out: the passes past `READOUT_PASSES`.
@@ -35,11 +38,8 @@ impl Perf {
         if stats.frame != self.stats_frame {
             self.stats_frame = stats.frame;
             self.stats_frames += 1;
-            self.cpu_ms += stats
-                .cpu
-                .iter()
-                .map(|(_, d)| d.as_secs_f64() * 1000.0)
-                .sum::<f64>();
+            self.cpu_ms += stats.cpu_work().as_secs_f64() * 1000.0;
+            self.gpu_ms += self.busy.add(&stats.gpu);
             for p in &stats.gpu {
                 *self.passes.entry(p.name).or_default() += p.gpu_ms;
             }
@@ -51,11 +51,11 @@ impl Perf {
         let mut passes: Vec<(&str, f64)> = self.passes.iter().map(|(k, v)| (*k, v / n)).collect();
         passes.sort_by(|a, b| b.1.total_cmp(&a.1));
         let mut figures = format!(
-            "{:.1} fps  {:.2} ms  worst {:.2} ms\nGPU passes {:.2} ms  CPU {:.2} ms",
+            "{:.1} fps  {:.2} ms  worst {:.2} ms\nGPU {:.2} ms  CPU {:.2} ms",
             f64::from(self.frames) / self.seconds,
             self.seconds * 1000.0 / f64::from(self.frames),
             self.worst * 1000.0,
-            passes.iter().map(|p| p.1).sum::<f64>(),
+            self.gpu_ms / n,
             self.cpu_ms / n,
         );
         let mut rest = String::new();
@@ -69,6 +69,7 @@ impl Perf {
         }
         *self = Self {
             stats_frame: self.stats_frame,
+            busy: std::mem::take(&mut self.busy),
             figures,
             rest,
             ..Self::default()
@@ -126,6 +127,12 @@ pub fn frame_to_frame_ms<'a>(frames: impl Iterator<Item = &'a FrameStats>) -> Ve
     ends.windows(2)
         .map(|w| (w[1].1 - w[0].1).as_secs_f64() * 1e3 / (w[1].0 - w[0].0) as f64)
         .collect()
+}
+
+/// Milliseconds the GPU was at work for each frame, passes that ran side by side counted once.
+pub fn frame_gpu_ms<'a>(frames: impl Iterator<Item = &'a FrameStats>) -> Vec<f64> {
+    let mut busy = GpuBusy::default();
+    frames.map(|f| busy.add(&f.gpu)).collect()
 }
 
 /// GPU ms per pass, one value per frame (0 where a frame ran none).

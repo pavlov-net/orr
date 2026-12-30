@@ -15,6 +15,12 @@ mod dielectrics;
 #[path = "../gpu-basics.rs"]
 mod gpu_basics;
 #[allow(dead_code)]
+#[path = "../night-scenes.rs"]
+mod night_scenes;
+#[allow(dead_code)]
+#[path = "../ocean.rs"]
+mod ocean;
+#[allow(dead_code)]
 #[cfg(feature = "jolt")]
 #[path = "../physics.rs"]
 mod physics;
@@ -52,7 +58,8 @@ use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Quat, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, Exposure, HookPass, OutputDebug, Reconstruction,
-    ReconstructionMode, Screenshot, ScreenshotRequest, UpscaleMode, UpscaleQuality, ViewOutput,
+    ReconstructionMode, Screenshot, ScreenshotRequest, Srgb8Image, UpscaleMode, UpscaleQuality,
+    ViewOutput,
 };
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
@@ -67,8 +74,7 @@ use orr_examples::linked::KERNELS;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
 use orr_examples::{
-    Capture, LinearCapture, Options, Workers, assert_clean, device, enable_reconstruction,
-    fixed_time, mount_at,
+    Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
 };
 use test_util::images::{Image, Pixels, flip};
 
@@ -79,11 +85,11 @@ fn serial() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn image(c: Capture) -> Image {
+fn image(c: Srgb8Image) -> Image {
     Image {
-        width: c.width,
-        height: c.height,
-        pixels: Pixels::Rgba8(c.rgba8),
+        width: c.size[0],
+        height: c.size[1],
+        pixels: Pixels::Rgba8(c.rgba),
     }
 }
 
@@ -91,15 +97,13 @@ fn image(c: Capture) -> Image {
 /// image: native's codes round as a capture's do, and upscaled's are native's plus 255 times the
 /// difference of their encodings, rounded. Two values under half a code apart then give the same
 /// code wherever they sit between codes, and wider differences survive.
-fn quantized_difference(native: &LinearCapture, upscaled: &LinearCapture) -> (Image, Image) {
-    assert_eq!(
-        (native.width, native.height),
-        (upscaled.width, upscaled.height)
-    );
+fn quantized_difference(native: &Screenshot, upscaled: &Screenshot) -> (Image, Image) {
+    assert_eq!(native.size, upscaled.size);
     // Clamped as `srgb8_encode` clamps, NaN to 0.
     let encode = |c: f32| orr_color::srgb_encode(f64::from(if c > 0.0 { c.min(1.0) } else { 0.0 }));
     let (mut a, mut b) = (Vec::new(), Vec::new());
-    for (n, u) in native.rgba.iter().zip(&upscaled.rgba) {
+    let texels = native.rgba.as_chunks::<4>().0.iter();
+    for (n, u) in texels.zip(upscaled.rgba.as_chunks::<4>().0) {
         for c in 0..3 {
             let code = orr_color::srgb8_encode(n[c]);
             let step = (255.0 * (encode(u[c]) - encode(n[c]))).round();
@@ -110,22 +114,22 @@ fn quantized_difference(native: &LinearCapture, upscaled: &LinearCapture) -> (Im
         b.push(255);
     }
     let image = |pixels| Image {
-        width: native.width,
-        height: native.height,
+        width: native.size[0],
+        height: native.size[1],
         pixels: Pixels::Rgba8(pixels),
     };
     (image(a), image(b))
 }
 
 /// `name`'s last frame shows something: not every pixel is the same color.
-fn smoke(name: &str, c: Capture) {
-    let mut pixels = c.rgba8.as_chunks::<4>().0.iter();
+fn smoke(name: &str, c: Srgb8Image) {
+    let mut pixels = c.rgba.as_chunks::<4>().0.iter();
     let first = pixels.next().expect("a pixel");
     assert!(
         pixels.any(|p| p != first),
         "{name}: every pixel of its {}x{} frame is {first:?}",
-        c.width,
-        c.height
+        c.size[0],
+        c.size[1]
     );
 }
 
@@ -183,17 +187,46 @@ fn skinned_runs() {
 #[test]
 fn physics_runs() {
     let _serial = serial();
-    smoke(
-        "physics --shapes",
-        physics::run(&headless(&["--shapes"])).expect("headless capture"),
-    );
+    for rest in [&["--shapes"][..], &["--setting", "smoke"]] {
+        let capture = physics::run(&headless(rest))
+            .expect("headless capture")
+            .srgb8();
+        smoke(&format!("physics {rest:?}"), capture);
+    }
     assert_clean();
 }
 
 #[test]
 fn sky_runs() {
     let _serial = serial();
-    smoke("sky", sky::run(&headless(&[])).expect("headless capture"));
+    smoke(
+        "sky",
+        sky::run(&headless(&[])).expect("headless capture").srgb8(),
+    );
+    assert_clean();
+}
+
+#[test]
+fn night_scenes_runs() {
+    let _serial = serial();
+    smoke(
+        "night-scenes",
+        night_scenes::run(&headless(&["--bare"]))
+            .expect("headless capture")
+            .srgb8(),
+    );
+    assert_clean();
+}
+
+#[test]
+fn ocean_runs() {
+    let _serial = serial();
+    smoke(
+        "ocean",
+        ocean::run(&headless(&[]))
+            .expect("headless capture")
+            .srgb8(),
+    );
     assert_clean();
 }
 
@@ -202,7 +235,9 @@ fn sky_runs() {
 fn dielectrics_runs() {
     let _serial = serial();
     for rest in [&[][..], &["--photons", "0"], &["--sea", "40"]] {
-        let capture = dielectrics::run(&headless(rest)).expect("headless capture");
+        let capture = dielectrics::run(&headless(rest))
+            .expect("headless capture")
+            .srgb8();
         smoke(&format!("dielectrics {rest:?}"), capture);
     }
     assert_clean();
@@ -287,7 +322,7 @@ const ORBIT_STEP: f64 = 0.01;
 
 /// What one run of the showcase's still camera rendered.
 struct StillRun {
-    capture: Capture,
+    capture: Srgb8Image,
     render_extent: [u32; 2],
     mode: Option<ReconstructionMode>,
 }
@@ -448,7 +483,7 @@ impl StillShowcase {
         }
         let shot = last_screenshot(&mut self.renderer, self.history, last);
         StillRun {
-            capture: Capture::from_screenshot(&shot),
+            capture: shot.srgb8(),
             render_extent,
             mode,
         }
@@ -763,9 +798,9 @@ fn render_view_runs_ray_reconstruction() {
         "noisy {noisy:?}, averaged {summed:?}"
     );
 
-    let red_share = |c: &Capture| {
+    let red_share = |c: &Srgb8Image| {
         let (mut red, mut all) = (0.0, 0.0);
-        for p in c.rgba8.as_chunks::<4>().0 {
+        for p in c.rgba.as_chunks::<4>().0 {
             red += f64::from(p[0]);
             all += f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2]);
         }

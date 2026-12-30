@@ -8,6 +8,7 @@ use orr_gpu::{
     Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
     ViewDesc,
 };
+use orr_math::Vec3;
 use orr_output::{
     ChainImages, MotionBlurPass, OutputKernels, OutputView, OverlayFront, ViewOutput,
 };
@@ -21,6 +22,19 @@ use tests::output::shaders::blur_scene;
 const OUT: [u32; 2] = [336, 190];
 const SHUTTER: f32 = 0.5;
 const SUBFRAMES: u32 = 64;
+/// Pixels per unit of view-space slope.
+const FOCAL: f32 = 700.0;
+
+/// A projection of `focal` pixels per unit of slope.
+fn clip_from_view(focal: f32) -> [[f32; 4]; 4] {
+    let [x, y] = OUT.map(|n| 2.0 * focal / n as f32);
+    [
+        [x, 0.0, 0.0, 0.0],
+        [0.0, -y, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.1],
+        [0.0, 0.0, -1.0, 0.0],
+    ]
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Scene {
@@ -28,6 +42,18 @@ enum Scene {
     Pan,
     /// Translucent particles crossing a still background.
     Particles = 3,
+    /// A spoked wheel seen through a perspective, under a still arch.
+    Spokes = 4,
+}
+
+/// How [`Scene::Spokes`]' wheel moves, in view space, per frame.
+#[derive(Clone, Copy, Debug, Default)]
+struct Wheel {
+    rate: Vec3,
+    axle: Vec3,
+    drift: Vec3,
+    /// Pixels.
+    ground: f32,
 }
 
 /// One view's chain, depth and motion at `OUT` (render extent equal to output, no jitter),
@@ -46,12 +72,16 @@ struct Blur {
     radiance_store: StorageImageIndex,
     depth_store: StorageImageIndex,
     motion_store: StorageImageIndex,
+    turns: TextureIndex,
+    turns_store: StorageImageIndex,
+    turning: Allocation<u32>,
+    wheel: Wheel,
     overlay: OverlayFront,
     overlay_store: [StorageImageIndex; 3],
     chain: ChainImages,
     reference_out: Allocation<f32>,
     frame: u64,
-    _targets: [Texture; 5],
+    _targets: [Texture; 6],
 }
 
 impl Blur {
@@ -67,6 +97,7 @@ impl Blur {
         let linear = texture(Format::Rgba16Float, "display linear");
         let depth = texture(Format::R32Float, "rr depth");
         let motion = texture(Format::Rg16Float, "rr motion");
+        let turns = texture(Format::Rgba32Uint, "turns");
         let overlay_depth = texture(Format::R32Float, "overlay depth");
         let overlay_motion = texture(Format::Rg16Float, "overlay motion");
         let overlay_weight = texture(Format::R16Float, "overlay weight");
@@ -83,9 +114,19 @@ impl Blur {
                 ShaderStage::new(gpu, &blur_scene::MODULE, entry, SpecData::default()).unwrap();
             gpu.create_compute_pipeline(&stage, name).unwrap()
         };
+        let turning = gpu
+            .gpu_malloc(
+                MemoryKind::DeviceLocal,
+                1 + u64::from(OUT[0] * OUT[1]).div_ceil(32),
+                "turning",
+            )
+            .unwrap();
         let mut constants = gpu.gpu_malloc(MemoryKind::Upload, 1, "view").unwrap();
         let mut c: ViewConstants = bytemuck::Zeroable::zeroed();
         c.extent = OUT;
+        let clip = clip_from_view(FOCAL);
+        c.clip_from_view = clip;
+        c.prev_clip_from_view = clip;
         constants.as_mut_slice().unwrap()[0] = c;
         let queue = gpu.queue(QueueKind::Render).unwrap();
         let mut list = queue.command_list().unwrap();
@@ -94,6 +135,7 @@ impl Blur {
             &linear,
             &depth,
             &motion,
+            &turns,
             &overlay_depth,
             &overlay_motion,
             &overlay_weight,
@@ -113,6 +155,10 @@ impl Blur {
             motion: gpu.write_sampled(slot(), &motion, &view),
             depth_store: gpu.write_storage(slot(), &depth, &view),
             motion_store: gpu.write_storage(slot(), &motion, &view),
+            turns: gpu.write_sampled(slot(), &turns, &view),
+            turns_store: gpu.write_storage(slot(), &turns, &view),
+            turning,
+            wheel: Wheel::default(),
             overlay: OverlayFront {
                 depth: gpu.write_sampled(slot(), &overlay_depth, &view),
                 motion: gpu.write_sampled(slot(), &overlay_motion, &view),
@@ -134,7 +180,14 @@ impl Blur {
             frame: 0,
             rr_output,
             linear,
-            _targets: [depth, motion, overlay_depth, overlay_motion, overlay_weight],
+            _targets: [
+                depth,
+                motion,
+                turns,
+                overlay_depth,
+                overlay_motion,
+                overlay_weight,
+            ],
         }
     }
 
@@ -144,6 +197,8 @@ impl Blur {
             radiance: self.radiance_store,
             depth: self.depth_store,
             motion: self.motion_store,
+            turns: self.turns_store,
+            turning: self.turning.gpu(),
             overlay_depth: self.overlay_store[0],
             overlay_motion: self.overlay_store[1],
             overlay_weight: self.overlay_store[2],
@@ -154,7 +209,11 @@ impl Blur {
             shutter: SHUTTER,
             motion_scale,
             time: 0.0,
+            focal: FOCAL,
             _pad0: 0,
+            rate: self.wheel.rate.extend(self.wheel.ground).to_array(),
+            axle: self.wheel.axle.extend(0.0).to_array(),
+            drift: self.wheel.drift.extend(0.0).to_array(),
         };
     }
 
@@ -179,6 +238,8 @@ impl Blur {
             rr_depth: self.depth,
             rr_motion: self.motion,
             overlay: Some(self.overlay),
+            turns: self.turns,
+            turning: self.turning.gpu(),
             extent: OUT,
             view: self.constants.gpu(),
             shutter: SHUTTER,
@@ -281,6 +342,42 @@ fn camera_pan_matches_shutter_reference() {
 #[test]
 fn particles_over_a_still_background_match_shutter_reference() {
     check_scene(Scene::Particles, 0.05);
+}
+
+/// A turning wheel under a still arch in front of it, by a ground that shows between its spokes: its
+/// outline and the arch's stay where they are, and its marks go round. Blurring along each pixel's
+/// chord is at least twice as far off.
+#[test]
+fn turning_wheels_match_shutter_reference() {
+    let mut b = Blur::new();
+    let face = Vec3::Z;
+    let tilted = Vec3::new(0.6, 0.0, 0.8);
+    for (rate, drift, mean) in [
+        // A quarter turn while the shutter is open, and more than half of one.
+        (-face * 2.137, Vec3::ZERO, 0.02),
+        (-face * 6.41, Vec3::ZERO, 0.02),
+        (-tilted * 2.137, Vec3::ZERO, 0.017),
+        // Rolling past.
+        (-face * 0.534, Vec3::X * 0.534 * 0.312, 0.028),
+    ] {
+        b.wheel = Wheel {
+            rate,
+            axle: Vec3::new(0.0, 0.0, -3.0),
+            drift,
+            ground: 0.0,
+        };
+        let reference = b.reference(Scene::Spokes);
+        let (chords, _) = b.render(Scene::Spokes, 1.0, |p| p.turns = TextureIndex::NONE);
+        let (arcs, _) = b.render(Scene::Spokes, 1.0, |_| {});
+        let [chords, arcs] = [chords, arcs].map(|i| flip_against(&reference, &i));
+        log::info!("{rate} {drift}: FLIP {arcs:?}, along chords {chords:?}");
+        assert!(arcs.mean <= mean, "{rate} {drift}: {arcs:?}");
+        assert!(
+            arcs.mean < 0.5 * chords.mean,
+            "{rate} {drift}: {arcs:?} against {chords:?}"
+        );
+    }
+    assert_clean();
 }
 
 /// A front layer no pixel holds changes nothing.
@@ -2226,6 +2323,7 @@ mod lens_distortion {
                     &ExposurePass {
                         source: self.source_index,
                         extent: OUT,
+                        denoised: None,
                         view: self.constants.gpu(),
                         sky: self.sky.gpu(),
                         frame: self.frame,

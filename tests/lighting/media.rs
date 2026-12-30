@@ -27,21 +27,23 @@ use orr_lighting::{
     AERIAL_SIZE, LightingDebugView, MediaSettings, ReferenceSettings, ViewLighting,
 };
 use orr_math::{DVec3, Mat3, Quat, Vec2, Vec3};
+use orr_pack::material::{Material, slot};
 use orr_pack::volume::GridSampler;
 use orr_scene::testing::renderer_desc;
-use orr_scene::{DirectionalLight, DiscProfile, Light};
 use orr_scene::{
-    MaterialId, MediumData, MediumProxy, MediumProxyId, Opacity, ProxyDensity, RendererDesc,
+    BoundTexture, MaterialGpu, MaterialId, MediumData, MediumProxy, MediumProxyId, Opacity,
+    ProxyDensity, RendererDesc,
 };
+use orr_scene::{DirectionalLight, DiscProfile, Light};
 use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use tests::lighting::bed::{
     Accumulated, BLACK_SPHERE, Bed, CANOPY, CLEAR_PRISM, COATED_EMITTER, CROWD, EMITTER, EXTENT,
-    FLOOR, GLASS_PANE, GLASS_SLAB, GLASS_SPHERE, Gate, Item, LEAF, MILK_SPHERE, MIRROR, NEAR,
-    PLUME, POOL_IOR, PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths, ROUGH_TURBID_WATER,
-    RT_RANGE, SKY, SUN, Spec, TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER, WATER_BOX,
-    WHITE_SPHERE, assert_gate, fresnel, look, pixel_of, plume_volume, prism_corners, rec2020,
-    reference, water_transmission,
+    FLOOR, GLASS_PANE, GLASS_SLAB, GLASS_SPHERE, GLAZED_CEILING, Gate, Item, LEAF, MILK_SPHERE,
+    MIRROR, NEAR, PLUME, POOL_IOR, PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths,
+    ROUGH_TURBID_WATER, RT_RANGE, SKY, SUN, Spec, TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER,
+    WATER_BOX, WHITE_SPHERE, assert_gate, fresnel, look, pixel_of, plume_volume, prism_corners,
+    rec2020, reference, water_transmission,
 };
 use tests::lighting::shaders::{froxel_lookup, froxel_probe, segment_probe};
 use tests::lighting::{assert_clean, finish, pipeline, readback, render, upload};
@@ -139,6 +141,7 @@ fn foggy(
 }
 
 /// The fog kernels' paths, compiled once for the whole binary.
+/// Taken only once the test's bed stands: a bed waits for others to go, which may wait for these.
 fn fog_paths() -> MutexGuard<'static, Paths> {
     static PATHS: OnceLock<Mutex<Paths>> = OnceLock::new();
     PATHS
@@ -1014,7 +1017,14 @@ fn extinction(fog: &Fog, y: f32) -> f64 {
 /// fill the froxels' history.
 fn middle(bed: &mut Bed) -> f64 {
     let mut paths = fog_paths();
-    paths.settings = ViewLighting::default();
+    // Froxels give a directional light they don't shadow no phase function.
+    paths.settings = ViewLighting {
+        media: MediaSettings {
+            froxel_shadowed_lights: 2,
+            ..MediaSettings::default()
+        },
+        ..ViewLighting::default()
+    };
     bed.accumulate(16, 3, &mut |list, f| paths.record(list, f));
     let a = bed.accumulate_on(16, 32, 3, &mut |list, f| paths.record(list, f));
     let [w, h] = EXTENT;
@@ -1079,17 +1089,121 @@ fn the_in_scatter_in_front_of_a_particle_passes_it() {
     assert_clean();
 }
 
-/// The view's middle through a clear glass slab, faces 1 m apart across the view, in haze under a
-/// sun to a black sphere 2, 20 and 60 m behind it: rays leaving the glass take the haze's
-/// in-scatter on their way, which grows with the way as a CPU integral says, each less that of the
-/// shortest way.
-#[test]
-fn rays_leaving_glass_take_the_in_scatter_behind_it() {
+/// The in-scatter of haze over three `ways` in m at 2 m height, in front of what the view's middle
+/// sees past `what`, grows with the way as a CPU integral says, each less that of the shortest way.
+/// The froxels reach to `near_range`. `scene` gives a way's copies and its suns, which nothing
+/// shadows the way from.
+fn assert_in_scatter_grows(
+    what: &str,
+    near_range: f32,
+    ways: [f32; 3],
+    scene: &dyn Fn(f32) -> (Vec<Item>, Vec<Light>),
+) {
     let eye = Vec3::new(0.0, 2.0, 0.0);
     let target = Vec3::new(0.0, 2.0, -10.0);
-    let glass = Vec3::new(0.0, 2.0, -4.0);
-    let ways = [2.0f32, 20.0, 60.0];
     let [short, mid, long] = ways.map(|way| {
+        let (copies, suns) = scene(way);
+        let (mut bed, _fog) = foggy(&HAZE, copies, suns, None, eye, target);
+        bed.set_near_range(near_range);
+        middle(&mut bed)
+    });
+    assert!(
+        mid > 1.02 * short,
+        "past {what}, froxels to {near_range} m, the in-scatter of {} m {mid:.4} hardly shows over that of {} m {short:.4}",
+        ways[1],
+        ways[0]
+    );
+    let sigma = extinction(&HAZE, eye.y);
+    let [near, middle, far] = ways.map(|way| (-sigma * f64::from(way)).exp());
+    let wanted = (near - far) / (near - middle);
+    let got = (long - short) / (mid - short);
+    assert!(
+        (got - wanted).abs() < 0.02 * wanted,
+        "in-scatter of {} m over that of {} m past {what}, froxels to {near_range} m, {got:.3}, a CPU integral's {wanted:.3}",
+        ways[2],
+        ways[1]
+    );
+    assert_clean();
+}
+
+/// A mirror 4 m in front of the eye that sends the view's middle along +x, and a black sphere of
+/// `radius` that it reflects `way` m away.
+fn mirrored_sphere(way: f32, radius: f32) -> Vec<Item> {
+    let mirror = Vec3::new(0.0, 2.0, -4.0);
+    vec![
+        Item {
+            model: MIRROR,
+            linear: Mat3::from_rotation_y(std::f32::consts::FRAC_PI_4),
+            at: mirror,
+        },
+        Item {
+            model: BLACK_SPHERE,
+            linear: Mat3::from_diagonal(Vec3::splat(radius)),
+            at: mirror + Vec3::new(way + radius, 0.0, 0.0),
+        },
+    ]
+}
+
+/// A mirror in haze under two suns shows the haze's in-scatter in front of a black sphere 2.5, 10 and
+/// 60 m away, in the froxels and past them. The haze takes under 1% of the light over the first way.
+#[test]
+fn a_mirror_shows_the_in_scatter_in_front_of_what_it_reflects() {
+    for near_range in [256.0, 2.0] {
+        assert_in_scatter_grows("the mirror", near_range, [2.5, 10.0, 60.0], &|way| {
+            let suns = vec![
+                directional(30.0, 180.0, 1_000.0),
+                directional(60.0, 180.0, 800.0),
+            ];
+            (mirrored_sphere(way, 0.2 * way), suns)
+        });
+    }
+}
+
+/// Dense fog in a mirror under a wide roof stays dark where its way leaves the view, and where it
+/// passes behind a sphere the camera sees, though no froxel there is lit. So it does where glass
+/// of the roof's own model lies under it.
+#[test]
+fn fog_in_a_mirror_under_a_roof_takes_no_sun() {
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let target = Vec3::new(0.0, 2.0, -10.0);
+    let roof = |model| Item {
+        model,
+        linear: Mat3::from_diagonal(Vec3::new(200.0, 0.5, 200.0)),
+        at: Vec3::new(0.0, 10.0, 0.0),
+    };
+    let screen = Item {
+        model: BLACK_SPHERE,
+        linear: Mat3::from_diagonal(Vec3::splat(0.5)),
+        at: Vec3::new(0.9, 2.0, -2.0),
+    };
+    for (what, way, before, roof) in [
+        ("out of the view", 40.0, None, roof(BLACK_SPHERE)),
+        ("behind a sphere", 2.5, Some(screen), roof(BLACK_SPHERE)),
+        ("under glass", 40.0, None, roof(GLAZED_CEILING)),
+    ] {
+        let [open, roofed] = [None, Some(roof)].map(|roof| {
+            let mut copies = mirrored_sphere(way, 1.0);
+            copies.extend(before);
+            copies.extend(roof);
+            let sun = vec![directional(30.0, 180.0, 1_000.0)];
+            let (mut bed, _fog) = foggy(&DENSE, copies, sun, None, eye, target);
+            middle(&mut bed)
+        });
+        assert!(
+            roofed < 0.02 * open,
+            "{what} the fog under the roof is {roofed:.4}, in the open {open:.4}"
+        );
+    }
+    assert_clean();
+}
+
+/// The view's middle through a clear glass slab, faces 1 m apart across the view, in haze under a
+/// sun to a black sphere 2, 20 and 60 m behind it: rays leaving the glass take the haze's
+/// in-scatter on their way.
+#[test]
+fn rays_leaving_glass_take_the_in_scatter_behind_it() {
+    let glass = Vec3::new(0.0, 2.0, -4.0);
+    assert_in_scatter_grows("the glass", 256.0, [2.0, 20.0, 60.0], &|way| {
         let copies = vec![
             Item {
                 model: GLASS_SLAB,
@@ -1102,24 +1216,8 @@ fn rays_leaving_glass_take_the_in_scatter_behind_it() {
                 at: glass - Vec3::new(0.0, 0.0, 0.5 + way + 10.0),
             },
         ];
-        // A sun with no z component: nothing shadows the ways.
-        let sun = vec![directional(30.0, 90.0, 1_000.0)];
-        let (mut bed, _fog) = foggy(&HAZE, copies, sun, None, eye, target);
-        middle(&mut bed)
+        (copies, vec![directional(30.0, 90.0, 1_000.0)])
     });
-    let sigma = extinction(&HAZE, glass.y);
-    let through = |d: f32| (-sigma * f64::from(d)).exp();
-    let wanted = (through(ways[0]) - through(ways[2])) / (through(ways[0]) - through(ways[1]));
-    assert!(
-        mid > 1.02 * short,
-        "behind the glass the in-scatter of 20 m {mid:.4} hardly shows over that of 2 m {short:.4}"
-    );
-    let got = (long - short) / (mid - short);
-    assert!(
-        (got - wanted).abs() < 0.02 * wanted,
-        "in-scatter of 60 m over that of 20 m behind the glass {got:.3}, a CPU integral's {wanted:.3}"
-    );
-    assert_clean();
 }
 
 /// Mean of each channel of each 8 x 8 block.
@@ -2043,6 +2141,55 @@ fn a_plume_on_the_camera_ray_matches_the_reference_march() {
     assert!(
         worst < 0.05,
         "a block's in-scatter is {worst:.3} off the reference (mean {mean:.3})"
+    );
+    assert_clean();
+}
+
+/// Fog whose scene gains its first glass and its first medium proxy at once, after frames without
+/// either: from the frame that does, it is lit as in a scene that held both from its first frame.
+#[test]
+fn fog_that_gains_glass_and_a_plume_is_lit_as_with_them_from_the_start() {
+    let glass = Material {
+        transmission_weight: 1.0,
+        specular_ior: 1.5,
+        double_sided: 1,
+        ..Material::default()
+    };
+    let glass = MaterialGpu::new(&glass, &[BoundTexture::NONE; slot::COUNT]);
+    let [gained, held] = [4, 0].map(|frames_without| {
+        let (mut bed, _fog) = foggy(
+            &HAZE,
+            vec![
+                at(FLOOR, Vec3::ZERO),
+                at(CLEAR_PRISM, Vec3::new(1.0, 1.5, 0.0)),
+            ],
+            vec![directional(40.0, 60.0, 1_000.0)],
+            None,
+            Vec3::new(0.0, 1.5, 5.0),
+            Vec3::new(0.0, 1.5, 0.0),
+        );
+        let mut paths = fog_paths();
+        paths.settings = settings(false, MediaSettings::default());
+        bed.keep_materials_of(&[FLOOR]);
+        if frames_without > 0 {
+            bed.accumulate(frames_without, 3, &mut |list, f| paths.record(list, f));
+            let stats = bed.view().media_stats(bed.last_frame()).unwrap();
+            // The prism's mesh, built as glass, is a layer whatever its material holds.
+            assert_eq!(stats.froxel_walks, 0);
+        }
+        let prism = bed.material(CLEAR_PRISM);
+        bed.write_materials(|w| w.update(prism, &glass).unwrap());
+        let plume = plume_proxy(&bed, 1.0);
+        bed.set_medium_proxy(MediumProxyId(0), Some(plume));
+        let lit = bed.accumulate(8, 3, &mut |list, f| paths.record(list, f));
+        let stats = bed.view().media_stats(bed.last_frame()).unwrap();
+        assert!(stats.froxel_flagged_rays > 0 && stats.froxel_walks > 0);
+        lit
+    });
+    let (worst, mean) = block_errors(&gained, &held);
+    assert!(
+        worst < 1e-3,
+        "a block's in-scatter is {worst:.4} off (mean {mean:.4})"
     );
     assert_clean();
 }

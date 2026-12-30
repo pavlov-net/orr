@@ -40,10 +40,14 @@ impl ViewOutput {
 }
 
 /// Quality settings of the camera effects that the view's lens turns on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostQuality {
     /// Samples per pixel along the blur, in symmetric pairs.
     pub motion_blur_samples: u32,
+    /// How far a straight streak reaches each way at most, as a fraction of the output width: what
+    /// moves farther blurs too little. Longer streaks spread the samples thinner, so they need more
+    /// of them to stay smooth. The arcs of what turns have no such limit.
+    pub motion_blur_radius: f32,
     /// Rings of the half-resolution depth-of-field gathers; ring k holds 8k samples.
     pub dof_rings: u32,
     /// Where depth of field runs.
@@ -76,6 +80,7 @@ impl Default for PostQuality {
     fn default() -> Self {
         Self {
             motion_blur_samples: 35,
+            motion_blur_radius: 0.03,
             dof_rings: 4,
             dof_path: DofPath::AfterRr,
             dof_ray_hole_fill: false,

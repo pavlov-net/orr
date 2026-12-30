@@ -19,7 +19,7 @@ bitflags::bitflags! {
         const ALLOW_OMM = 1 << 3;
         /// The result is rebuilt within a few frames. A device without cluster acceleration
         /// structures of its own builds a cluster BLAS so marked for a cheap build over a fast
-        /// trace; others ignore it.
+        /// trace, and keeps memory from build to build; others ignore it.
         const TRANSIENT = 1 << 4;
         /// [`CommandList::update_classic`](crate::CommandList::update_classic) can move a classic
         /// structure to new positions; cluster operations ignore it.
@@ -51,7 +51,8 @@ pub enum RtasOp {
     /// Cluster BLAS over CLAS addresses, from [`ClusterBlas`](crate::rtas::ClusterBlas) records.
     BuildClusterBlas,
     /// Copies CLAS, templates or cluster BLAS to new addresses, from
-    /// [`Move`](crate::rtas::Move) records.
+    /// [`Move`](crate::rtas::Move) records. What was built over the old addresses needs a new
+    /// build.
     Move,
     /// A partitioned TLAS build from [`PtlasCommand`](crate::rtas::PtlasCommand) records.
     Ptlas,
@@ -409,6 +410,27 @@ impl CommandList<'_> {
     /// whose commands exceed `max_ops`, repeat an op type or name an unknown op is rejected on
     /// the GPU: it builds nothing and counts in [`Device::validation_messages`].
     pub fn rtas_execute(&mut self, d: &RtasOpDesc, io: &RtasIo) {
+        self.rtas_execute_all(&[(*d, *io)]);
+    }
+
+    /// [`rtas_execute`](Self::rtas_execute) for each of `ops`, of which none reads another's results
+    /// or shares its scratch memory: they can run at the same time. Where builds of cluster BLAS have
+    /// the CPU wait for the GPU, as on Metal, all of `ops` share one wait.
+    pub fn rtas_execute_all(&mut self, ops: &[(RtasOpDesc, RtasIo)]) {
+        if ops.is_empty() {
+            return;
+        }
+        for (d, io) in ops {
+            self.check_rtas(d, io);
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        if self.native_rtas_execute(ops) {
+            return;
+        }
+        clusters::execute(self, ops);
+    }
+
+    fn check_rtas(&mut self, d: &RtasOpDesc, io: &RtasIo) {
         let caps = self.cluster_caps();
         d.check(&caps);
         let align = u64::from(caps.align_scratch);
@@ -431,10 +453,5 @@ impl CommandList<'_> {
         {
             clusters::check(self, limits, io);
         }
-        #[cfg(not(target_vendor = "apple"))]
-        if self.native_rtas_execute(d, io) {
-            return;
-        }
-        clusters::execute(self, d, io);
     }
 }

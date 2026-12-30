@@ -13,7 +13,8 @@
 //!
 //! 1. Ray reconstruction denoises and upscales path-traced radiance through a
 //!    [`ReconstructionBackend`]; non-path-traced views go through an [`UpscaleBackend`] instead.
-//!    [`Reconstruction`] selects what a view asks for.
+//!    [`Reconstruction`] selects what a view asks for. [`OutputKernels::relight`] before it tells
+//!    when its history should start over because the scene's light changed.
 //! 2. The application's [`HookPoint::SceneReferred`] hook runs with inputs from
 //!    [`OutputKernels::hook_inputs`].
 //! 3. [`ExposurePass`] meters and adapts [`Exposure`], with optional [`LocalExposure`] and
@@ -33,8 +34,15 @@
 //! [`DisplayFrame`] it opens; the present thread composes the UI layer, runs frame generation
 //! through a [`FrameGenerationBackend`] at [`FrameGenerationMode`], and presents. Combine a
 //! [`DisplayRequest`] with OS monitor metadata from [`window`] to obtain a [`ResolvedDisplay`].
-//! Use [`ScreenshotRequest`] to capture a [`Screenshot`], and [`Accumulator`] to average a still
-//! view across frames.
+//! Use [`Accumulator`] to average a still view across frames.
+//!
+//! # Exporting images and films
+//!
+//! A view's [`ScreenshotRequest`] captures one frame as a [`Screenshot`], of what the display shows
+//! or of the scene's own light, which [`Screenshot::save`] writes as PNG or EXR. A [`Recording`]
+//! writes frame after frame as a video or as numbered PNGs, with what each took to render, from a
+//! [`Display::offscreen`], which shows its frames to the application as [`DisplayImage`]s in place of
+//! a window.
 //!
 //! # Backends and feature flags
 //!
@@ -46,6 +54,10 @@
 //! - `metalfx` *(default feature `metalfx`)* —
 //!   [MetalFX](https://developer.apple.com/documentation/metalfx) on Apple targets, with
 //!   `MetalFx` as its backend (no-op off Apple targets).
+//! - `oidn` *(default feature `oidn`)* — the temporal denoiser of
+//!   [Open Image Denoise 3](https://www.openimagedenoise.org/) on Vulkan targets, with `Oidn` as
+//!   its backend, for GPUs without DLSS (no-op on Apple targets). The application brings the
+//!   network's weights.
 //! - `dlss-debug-overlay` — loads NGX development DLLs to draw the DLSS overlay.
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
 
@@ -54,6 +66,7 @@ mod display;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 mod dlss_backend;
 mod dof;
+mod export;
 mod exposure;
 mod fft_glare;
 mod frame_generation;
@@ -64,14 +77,21 @@ mod hooks;
 mod local_exposure;
 #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
 mod metalfx_backend;
+#[cfg(any(
+    all(feature = "metalfx", target_vendor = "apple"),
+    all(feature = "oidn", not(target_vendor = "apple"))
+))]
+mod modes;
 mod motion_blur;
+#[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+mod oidn_backend;
 mod overlay_front;
 mod passes;
 #[cfg(all(windows, feature = "pcl-stats"))]
 mod pcl_stats;
 mod present;
 mod reconstruction;
-mod screenshot;
+mod relight;
 mod ui;
 mod upscale;
 mod view;
@@ -84,6 +104,10 @@ mod shaders {
 pub use accumulate::{Accumulated, AccumulatedImage, Accumulator};
 pub use display::{CalibrationPattern, DisplayRequest, PatternLevels, ResolvedDisplay};
 pub use dof::{DepthOfFieldPass, DofHoleMask, DofPath};
+pub use export::{
+    DisplayImage, FrameTimes, Recorded, Recording, RecordingDesc, Screenshot, ScreenshotRequest,
+    Srgb8Image,
+};
 pub use exposure::{
     AutoExposure, CompensationCurve, Exposure, ExposureTelemetry, Grade, GradeCurve, LocalExposure,
     MID_GRAY, MeterWeights, Physiological, SkyTelemetry, ev100_from_exposure, ev100_from_luminance,
@@ -100,24 +124,28 @@ pub use hooks::{
 };
 #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
 pub use metalfx_backend::MetalFx;
-pub use motion_blur::{MOTION_BLUR_MAX_RADIUS, MotionBlurPass};
+pub use motion_blur::MotionBlurPass;
+#[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+pub use oidn_backend::Oidn;
 pub use orr_color::Primaries;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 pub use orr_dlss as dlss;
 #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
 pub use orr_metalfx as metalfx;
+#[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+pub use orr_oidn as oidn;
 pub use orr_window as window;
 pub use overlay_front::OverlayFront;
 pub use passes::{
-    CapturePass, ComposePass, ComposeRoot, ComposeSource, ExposurePass, HookInputsPass,
-    OutputKernels, OutputRoots, OutputView, SceneCapturePass, TonemapImages, TonemapPass,
+    CapturePass, ComposePass, ComposeRoot, ComposeSource, Denoised, ExposurePass, HookInputsPass,
+    OutputKernels, OutputRoots, OutputView, RelightPass, SceneCapturePass, TonemapImages,
+    TonemapPass,
 };
 pub use present::{Display, DisplayFrame, Presented, UI_PASS};
 pub use reconstruction::{
     GuideReads, Reconstruction, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
     ReconstructionMode, ReconstructionSupport, UpscaleMode, UpscaleQuality,
 };
-pub use screenshot::{Screenshot, ScreenshotRequest};
 pub use ui::{UiLayer, UiPass};
 pub use upscale::{UpscaleBackend, UpscaleFeature, UpscaleInputs};
 pub use view::{GlareMethod, OutputDebug, PostQuality, ViewOutput};
@@ -140,6 +168,18 @@ pub enum Error {
     #[cfg(all(feature = "metalfx", target_vendor = "apple"))]
     #[error(transparent)]
     MetalFx(#[from] orr_metalfx::Error),
+    /// From Open Image Denoise.
+    #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+    #[error(transparent)]
+    Oidn(#[from] orr_oidn::Error),
+    /// A [`Recording`] of the file can't be made or went wrong.
+    #[error("recording {}: {problem}", path.display())]
+    Recording {
+        /// The film's file.
+        path: std::path::PathBuf,
+        /// What is wrong.
+        problem: String,
+    },
     /// The device or system lacks something frame generation needs.
     #[error("frame generation needs {0}")]
     FrameGenerationUnavailable(&'static str),

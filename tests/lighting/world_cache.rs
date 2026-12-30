@@ -1,14 +1,14 @@
 //! The world cache: keys across render origins, probing and eviction against a CPU model,
-//! the sample guards, the reset, the global light rescale and the responsive class, then
-//! cache-terminated paths on the bed against the reference where rays are short, and through a
-//! fall of the light.
+//! the sample guards, the reset, how often it resolves, the global light rescale and how soon
+//! cells follow their light, then cache-terminated paths on the bed against the reference where
+//! rays are short, and through a fall of the light.
 
 use bytemuck::Zeroable;
 use orr_color::luminance;
 use orr_gpu::{ComputePipeline, GpuPtr, Hazards, KernelSet, Stages};
 use orr_lighting::{
-    LightingDebugView, LightingStats, SceneLighting, SceneLightingSettings, ViewLighting,
-    WorldCacheSettings,
+    LightingDebugView, LightingStats, SceneLighting, SceneLightingSettings, ScenePass,
+    ViewLighting, WorldCacheSettings,
 };
 use orr_math::{DVec3, Mat3, Vec3};
 use orr_scene::{DirectionalLight, DiscProfile, Light};
@@ -25,6 +25,8 @@ use tests::lighting::{TestScene, assert_clean, finish, pipeline, readback, rende
 const PROBE: usize = 8;
 /// `world_cache`'s `CACHE_TOMBSTONE`.
 const TOMBSTONE: u32 = !0;
+/// `world_cache/resolve`'s `SWEEP_TURNS`.
+const SWEEP_TURNS: u32 = 16;
 const STORE_SCALE: f32 = 1.0 / 256.0;
 
 fn rgb9e5(p: u32) -> [f32; 3] {
@@ -57,8 +59,13 @@ impl Cell {
 /// The key of render-space `p` under the render origin at `origin` (cells of 2^`cell_log2`
 /// m), from the world position in f64: `world_cache`'s packing.
 fn expected_key(world: [f64; 3], k: i32, level: u32, bucket: u64) -> u64 {
-    let mask = (1u64 << 19) - 1;
-    let c = world.map(|w| ((w / 2f64.powi(k)).floor() as i64 as u64) & mask);
+    // Cells deep in hair, of bucket 0, keep a bit of their octant above each coordinate.
+    let (bucket, octant) = (bucket & 7, bucket >> 3);
+    let bits = if bucket == 0 { 18 } else { 19 };
+    let c = [0, 1, 2].map(|a| {
+        let voxel = (world[a] / 2f64.powi(k)).floor() as i64 as u64;
+        (voxel & ((1 << bits) - 1)) | (((octant >> a) & 1) << bits)
+    });
     c[0] | (c[1] << 19) | (c[2] << 38) | (u64::from(level) << 57) | (bucket << 61)
 }
 
@@ -70,6 +77,8 @@ struct Cache {
     add: ComputePipeline,
     cells: ComputePipeline,
     capacity: u32,
+    /// Seconds from one frame to the next.
+    delta: f32,
 }
 
 impl Cache {
@@ -90,6 +99,7 @@ impl Cache {
             add: pipeline(&cache_probe::MODULE, "add"),
             cells: pipeline(&cache_probe::MODULE, "cells"),
             capacity: 1 << world_cache.capacity_log2,
+            delta: 0.0,
         }
     }
 
@@ -134,13 +144,24 @@ impl Cache {
         write: impl FnOnce(&mut SceneWriter<'_>),
         samples: &[(u64, [f32; 3])],
     ) -> Vec<Cell> {
+        self.frame_seen(write, samples, &[])
+    }
+
+    /// [`Self::frame`], with the samples `seen` of paths' first vertices added after `samples`.
+    fn frame_seen(
+        &mut self,
+        write: impl FnOnce(&mut SceneWriter<'_>),
+        samples: &[(u64, [f32; 3])],
+        seen: &[(u64, [f32; 3])],
+    ) -> Vec<Cell> {
         self.scene.write(|w, _| write(w));
-        let samples: Vec<_> = samples
-            .iter()
-            .map(|&(key, v)| cache_probe::CacheSample {
+        let bounces = samples.iter().map(|&s| (s, 0));
+        let samples: Vec<_> = bounces
+            .chain(seen.iter().map(|&s| (s, 1)))
+            .map(|((key, v), fills)| cache_probe::CacheSample {
                 key: [key as u32, (key >> 32) as u32],
+                fills,
                 _pad0: 0,
-                _pad1: 0,
                 value: [v[0], v[1], v[2], 0.0],
             })
             .collect();
@@ -157,9 +178,11 @@ impl Cache {
         let frame = self.scene.frame;
         let mut list = render().command_list().unwrap();
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-        self.lighting
-            .record(&mut list, &self.scene.pass([0.0; 3]))
-            .unwrap();
+        let pass = ScenePass {
+            delta: self.delta,
+            ..self.scene.pass([0.0; 3])
+        };
+        self.lighting.record(&mut list, &pass).unwrap();
         // The scene's first pass makes the cache.
         let root = upload(
             &[cache_probe::Root {
@@ -238,6 +261,10 @@ fn keys_hold_across_render_origins() {
         ([1.0, 0.0, 0.0], 1),
         ([0.0, 0.3, -0.9], 6),
         ([0.0, 0.0, 0.0], 7),
+        // `cache_deep_normal`
+        ([2.0, 2.0, 2.0], 0),
+        ([2.0, -2.0, 2.0], 2 << 3),
+        ([-2.0, 2.0, -2.0], 5 << 3),
     ];
     let mut cases = Vec::new();
     let mut expected = Vec::new();
@@ -463,6 +490,25 @@ fn probing_and_eviction_match_a_cpu_model() {
 }
 
 #[test]
+fn tombstones_go_within_the_sweeps_turns() {
+    let lifetime = 2;
+    let mut cache = Cache::new(settings(13, lifetime));
+    let samples: Vec<_> = spread_keys(&cache, 2000)
+        .iter()
+        .map(|k| (key64(k), [1.0; 3]))
+        .collect();
+    cache.frame(|_| {}, &samples);
+    let mut left = Vec::new();
+    for _ in 0..=lifetime + SWEEP_TURNS {
+        let cells = cache.frame(|_| {}, &[]);
+        left.push(cells.iter().filter(|c| c.check == TOMBSTONE).count());
+    }
+    assert!(left[lifetime as usize + 1] > 1000, "{left:?}");
+    assert_eq!(left.last(), Some(&0), "{left:?}");
+    assert_clean();
+}
+
+#[test]
 fn samples_that_are_not_finite_are_dropped() {
     let mut cache = Cache::new(settings(6, 10));
     let key = key64(&spread_keys(&cache, 1)[0]);
@@ -495,6 +541,43 @@ fn a_lighting_reset_clears_the_cache() {
     let cells = cache.frame(|_| {}, &[]);
     assert!(cells.iter().all(|c| c.check == 0 && c.history == 0.0));
     assert_eq!(cache.stats().world_cache.occupied, 0);
+    assert_clean();
+}
+
+#[test]
+fn the_cache_resolves_60_times_a_second_and_in_every_frame_after_lamps_change() {
+    // The frames of the 24 before and the 8 after the lamp changes that resolve the cache.
+    let resolves = |rate: f32| -> Vec<u32> {
+        let mut cache = Cache::new(settings(6, 10));
+        let key = key64(&spread_keys(&cache, 1)[0]);
+        let mut id = None;
+        cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
+        cache.delta = rate.recip();
+        let mut last = [0; 3];
+        (0..32)
+            .filter(|&f| {
+                let write = |w: &mut SceneWriter<'_>| {
+                    if f == 24 {
+                        w.set_light(id.unwrap(), &lamp(1.0)).unwrap();
+                    }
+                };
+                // No two frames add the same light.
+                let cells = cache.frame(write, &[(key, [1.0 + f as f32; 3])]);
+                let cell = cells.iter().find(|c| c.check != 0);
+                let now = cell.map_or([0; 3], |c| c.radiance.map(f32::to_bits));
+                std::mem::replace(&mut last, now) != now
+            })
+            .collect()
+    };
+    let after = 24..32;
+    let every = |frames: u32| (0..24).filter(move |f| f % frames == frames - 1);
+    assert_eq!(
+        resolves(240.0),
+        every(4).chain(after.clone()).collect::<Vec<_>>()
+    );
+    assert_eq!(resolves(120.0), every(2).chain(after).collect::<Vec<_>>());
+    // Nothing had been added before the first of these.
+    assert_eq!(resolves(60.0), (1..32).collect::<Vec<_>>());
     assert_clean();
 }
 
@@ -537,31 +620,30 @@ fn cells_scale_down_with_the_global_light_and_not_up() {
     assert_clean();
 }
 
+/// One sample a frame, by the default history.
 #[test]
-fn a_cell_whose_light_doubles_catches_up_within_a_second() {
-    let max_temporal_samples = 32.0;
-    let mut cache = Cache::new(WorldCacheSettings {
-        max_temporal_samples,
-        ..settings(6, 10)
-    });
-    let key = key64(&spread_keys(&cache, 1)[0]);
-    let mut cell = None;
-    for _ in 0..40 {
-        cell = cache
-            .frame(|_| {}, &[(key, [1.0; 3])])
-            .into_iter()
-            .find(|c| c.check != 0);
+fn cells_follow_their_light_within_half_a_second() {
+    let mut cache = Cache::new(settings(6, 10));
+    let steps = [(0.0, 1.0), (1.0, 1000.0), (1.0, 2.0), (1.0, 0.0)];
+    let keys = spread_keys(&cache, 4);
+    let mut run = |frames: u32, light: [f32; 4]| {
+        let batch: Vec<_> = (0..4).map(|i| (key64(&keys[i]), [light[i]; 3])).collect();
+        let mut cells = Vec::new();
+        for _ in 0..frames {
+            cells = cache.frame(|_| {}, &batch);
+        }
+        keys.iter()
+            .map(|k| cells.iter().find(|c| c.check == k.check).unwrap().radiance[1])
+            .collect::<Vec<_>>()
+    };
+    run(40, steps.map(|(from, _)| from));
+    let held = run(30, steps.map(|(_, to)| to));
+    for ((from, to), held) in steps.into_iter().zip(held) {
+        assert!(
+            (held - to).abs() < 0.05 * (to - from).abs(),
+            "{from} to {to} reached {held} in 30 frames"
+        );
     }
-    let steady = cell.unwrap();
-    assert_eq!(steady.history, max_temporal_samples, "{steady:?}");
-    for _ in 0..60 {
-        cell = cache
-            .frame(|_| {}, &[(key, [2.0; 3])])
-            .into_iter()
-            .find(|c| c.check != 0);
-    }
-    let r = cell.unwrap().radiance;
-    assert!(r[1] > 1.9, "{r:?} after 60 frames of twice the light");
     assert_clean();
 }
 
@@ -635,6 +717,26 @@ fn a_cell_settles_free_of_a_far_brighter_lamps_light() {
         cell = only_cell(cache.frame(|_| {}, &[(key, [0.05; 3])]));
     }
     assert!(cell.radiance[1] < 0.07, "{cell:?}");
+    assert_clean();
+}
+
+/// An emptied cache holds no old light, so its cells settle as they do without a change.
+#[test]
+fn a_cache_emptied_as_a_lamp_dims_settles_as_a_new_one_does() {
+    let mut cache = Cache::new(settings(6, 10));
+    let sample = [(key64(&spread_keys(&cache, 1)[0]), [1.0; 3])];
+    let mut id = None;
+    cache.frame(|w| id = Some(w.add_light(&lamp(100.0)).unwrap()), &[]);
+    let id = id.unwrap();
+    for _ in 0..70 {
+        cache.frame(|_| {}, &sample);
+    }
+    cache.lighting.reset_history();
+    cache.frame(|w| w.set_light(id, &lamp(25.0)).unwrap(), &sample);
+    for k in 1..12 {
+        let cell = only_cell(cache.frame(|_| {}, &sample));
+        assert_eq!(cell.settled, k >= 8, "{k} samples: {cell:?}");
+    }
     assert_clean();
 }
 
@@ -737,7 +839,7 @@ fn a_heavily_rescaled_cell_stays_readable_and_replaces_on_the_next_sample() {
 /// most of them short.
 #[test]
 fn a_cell_under_skewed_static_noise_stays_unbiased() {
-    let max_temporal_samples = 32.0;
+    let max_temporal_samples = WorldCacheSettings::default().max_temporal_samples;
     for (label, mod_n, hi, lo, per_frame) in [
         ("80/20", 5u32, 4.0f32, 0.25f32, 2usize),
         ("95/5", 20u32, 19.05f32, 0.05f32, 1usize),
@@ -749,10 +851,7 @@ fn a_cell_under_skewed_static_noise_stays_unbiased() {
             64usize,
         ),
     ] {
-        let mut cache = Cache::new(WorldCacheSettings {
-            max_temporal_samples,
-            ..settings(11, 10)
-        });
+        let mut cache = Cache::new(settings(11, 10));
         let keys = spread_keys(&cache, 512);
         let mut seed = 0x1357_9bdfu32;
         let mut next_u32 = || {
@@ -805,65 +904,36 @@ fn a_cell_under_skewed_static_noise_stays_unbiased() {
     assert_clean();
 }
 
-/// Real steps (`0 -> 1`, `1 -> 1000` past the 256x firefly guard, post-spike `1 -> 2` / `1 -> 0`,
-/// and moderate `1 -> 1.35`) all trigger responsive history within 30 frames, while a single 10x
-/// firefly spike does not.
+/// A cell that both bounces and the camera see holds the bounces' light, and one that only the
+/// camera sees stays in the cache and follows its light.
 #[test]
-fn a_dim_or_spiked_cell_stays_responsive_to_lighting_changes() {
-    let mut cache = Cache::new(WorldCacheSettings {
-        max_temporal_samples: 32.0,
-        ..settings(6, 10)
-    });
-    let keys = spread_keys(&cache, 5);
-    let batch = |v: [f32; 5]| -> Vec<(u64, [f32; 3])> {
-        keys.iter()
-            .zip(v)
-            .map(|(k, v)| (key64(k), [v; 3]))
-            .collect()
-    };
-    let find = |cells: &[Cell], i: usize| {
-        *cells
-            .iter()
-            .find(|c| c.check == keys[i].check)
-            .expect("cell present")
-    };
-    // Settle all 5 cells: cell 0 dark (0), cells 1..4 at 1.0.
-    let settled = batch([0.0, 1.0, 1.0, 1.0, 1.0]);
-    for _ in 0..40 {
-        cache.frame(|_| {}, &settled);
-    }
-    // Single 10x firefly spike on cells 2 and 3, then quiet frames at 1.0.
-    cache.frame(|_| {}, &batch([0.0, 1.0, 10.0, 10.0, 1.0]));
-    for frame in 0..100 {
-        let cells = cache.frame(|_| {}, &settled);
-        if frame < 10 {
-            assert_eq!(
-                find(&cells, 2).history,
-                32.0,
-                "single 10x spike triggered responsive mode on frame {frame}"
-            );
+fn the_camera_feeds_the_cells_no_bounce_reaches() {
+    let mut cache = Cache::new(settings(6, 10));
+    let keys: Vec<_> = spread_keys(&cache, 2)
+        .iter()
+        .map(|k| (key64(k), k.check))
+        .collect();
+    let run = |cache: &mut Cache, frames: u32, light: f32| {
+        let mut held = [0.0; 2];
+        for frame in 0..frames {
+            let camera: Vec<_> = (0..8).map(|i| (keys[i % 2].0, [3.0 * light; 3])).collect();
+            let cells = cache.frame_seen(|_| {}, &[(keys[0].0, [light; 3])], &camera);
+            if light > 1.0 || frame > 0 {
+                held = [0, 1].map(|i| {
+                    let cell = cells.iter().find(|c| c.check == keys[i].1);
+                    cell.unwrap_or_else(|| panic!("cell {i} is gone in frame {frame}"))
+                        .radiance[1]
+                });
+            }
         }
-    }
-    // Step all 5 cells for 31 frames. Each bound fails where the cell keeps its full history.
-    let step = batch([1.0, 1000.0, 2.0, 0.0, 1.35]);
-    let mut cells = Vec::new();
-    for _ in 0..31 {
-        cells = cache.frame(|_| {}, &step);
-    }
-    let v = |i: usize| find(&cells, i).radiance[1];
-    assert!(v(0) > 0.80, "0 -> 1 reached {} in 30 frames", v(0));
-    assert!(v(1) > 800.0, "1 -> 1000 reached {} in 30 frames", v(1));
-    assert!(
-        v(2) > 1.80,
-        "post-spike 1 -> 2 reached {} in 30 frames",
-        v(2)
-    );
-    assert!(
-        v(3) < 0.15,
-        "post-spike 1 -> 0 reached {} in 30 frames",
-        v(3)
-    );
-    assert!(v(4) > 1.25, "1 -> 1.35 reached {} in 30 frames", v(4));
+        held
+    };
+    let [both, camera] = run(&mut cache, 200, 1.0);
+    assert!((both - 1.0).abs() < 0.05, "holds {both} of the bounces' 1");
+    assert!((camera - 3.0).abs() < 0.05, "holds {camera} of 3");
+    let [both, camera] = run(&mut cache, 150, 2.0);
+    assert!((both - 2.0).abs() < 0.1, "reached {both} of 2");
+    assert!((camera - 6.0).abs() < 0.3, "reached {camera} of 6");
     assert_clean();
 }
 

@@ -56,7 +56,7 @@ impl Default for SceneLightingSettings {
 }
 
 /// The scene's world-space radiance cache: a hash grid of 2^[`capacity_log2`](Self::capacity_log2)
-/// cells of 36 B on voxels whose edge doubles with each level, from
+/// cells of 32 B on voxels whose edge doubles with each level, from
 /// 2^[`base_cell_log2`](Self::base_cell_log2) m within [`lod_scale`](Self::lod_scale) m of the
 /// nearest focus of the scene's set, and 24 B more a cell from the first scene pass after a view
 /// asks for [sparse paths](crate::ViewLighting::sparse_paths), which empties it. A scene holds it
@@ -70,14 +70,23 @@ pub struct WorldCacheSettings {
     pub base_cell_log2: i32,
     /// The level of a point is $\log_2$ of its distance to the nearest focus over this, in m.
     pub lod_scale: f32,
-    /// Frames without an update before a cell is evicted, at most 255.
+    /// Times a second that the cache blends in the samples since the last time, and that views run
+    /// update paths, above 0: at a higher frame rate the frames nearest to those times do, at least
+    /// every fourth, and at a lower one every frame does. So does every frame of the 60 or so after
+    /// [`brightness_changes`](LightTables::brightness_changes) rises, and every frame once a view
+    /// has run [sparse paths](crate::ViewLighting::sparse_paths), which feed the cache in each.
+    pub update_rate: f32,
+    /// Updates of the cache without a sample before a cell is evicted, at most 255.
     pub cell_lifetime: u32,
-    /// Samples of history a cell keeps; cells whose luminance is changing keep 8, and every cell keeps
-    /// 4 for about 60 frames after the sun, the moon or the environment dims fast. All start anew when
-    /// point, sphere or rect lights that matter to the view switch, dim or fade, but not for a flicker.
+    /// Samples of history a cell keeps, at least 8, but 4 for about 60 updates after the sun, the moon
+    /// or the environment dims fast. With more, light that a door or a moved lamp changes arrives
+    /// later, and still views are a little less noisy. All start anew when point, sphere or rect
+    /// lights that matter to the view switch, dim or fade, but not for a flicker.
     pub max_temporal_samples: f32,
     /// Pixels per side covered by one update path in the scene's first view of a frame, a power
-    /// of two no larger than 32768; later views of the scene cover twice as many per side.
+    /// of two no larger than 32768; later views of the scene cover twice as many per side. In a scene
+    /// with hair a view of few pixels covers fewer, since view paths end in light that only update
+    /// paths find there.
     pub update_block: u32,
 }
 
@@ -87,8 +96,9 @@ impl Default for WorldCacheSettings {
             capacity_log2: 22,
             base_cell_log2: -5,
             lod_scale: 3.75,
+            update_rate: 60.0,
             cell_lifetime: 10,
-            max_temporal_samples: 32.0,
+            max_temporal_samples: 8.0,
             update_block: 4,
         }
     }
@@ -99,6 +109,9 @@ impl Default for WorldCacheSettings {
 pub struct ScenePass {
     /// The frame the pass belongs to; [`SceneLighting::stats`] reads its statistics by it.
     pub frame: u64,
+    /// The frame's [`FrameTime::delta`](orr_scene::FrameTime::delta), which
+    /// [`WorldCacheSettings::update_rate`] counts by; at 0 the frame updates the world cache.
+    pub delta: f32,
     /// The scene's root after this frame's [`update_scenes`](orr_scene::Frame::update_scenes).
     pub scene: GpuPtr<SceneRoot>,
     /// The scene's first focus in render space, which the environment is baked at; before the
@@ -144,9 +157,9 @@ pub struct LightingStats {
     /// Deposits of reference views' photon maps in the frame before that found their map full;
     /// each dropped its photon.
     pub photon_overflows: u32,
-    /// The world cache after the frame's resolve.
+    /// The world cache after the frame's scene pass.
     pub world_cache: WorldCacheStats,
-    /// The caustics after the frame's resolve.
+    /// The caustics after the frame's photons.
     pub caustics: CausticStats,
 }
 
@@ -298,6 +311,8 @@ pub struct SceneLighting {
     /// `resets` as the last [`Self::record`] found it.
     resets_applied: u64,
     clear_feedback: bool,
+    /// The last scene pass cleared the feedback.
+    cleared_feedback: bool,
 }
 
 impl SceneLighting {
@@ -350,6 +365,7 @@ impl SceneLighting {
             resets: AtomicU64::new(0),
             resets_applied: 0,
             clear_feedback: true,
+            cleared_feedback: false,
         })
     }
 
@@ -388,14 +404,14 @@ impl SceneLighting {
     /// in the same or an earlier list: bakes the environment and builds its pyramid, derives every
     /// directional light's state, builds the light selection from emitted power and the light
     /// feedback of the views of earlier frames, builds the emissive cluster CDFs, presamples the
-    /// light tiles, writes [`SkyStats`], resolves the world cache at the first focus, and writes
-    /// the statistics [`Self::stats`] reads. Its outputs are visible to every later stage of the
-    /// list. A pass whose light tables have grown since the last makes what the scene holds per
-    /// light, per emissive list entry and per producer cluster anew, and takes the light feedback
-    /// so far by the ids the smaller tables gave. The scene's first pass makes its world cache, and
-    /// the first to find something a tile sample can name or a caster makes the light tiles or the
-    /// caustics' grid; each starts empty in that pass. Fails without device memory for any of it,
-    /// recording nothing and leaving the scene's lighting as it was.
+    /// light tiles, writes [`SkyStats`], resolves the world cache at the first focus where the
+    /// frame updates it, and writes the statistics [`Self::stats`] reads. Its outputs are visible
+    /// to every later stage of the list. A pass whose light tables have grown since the last makes
+    /// what the scene holds per light, per emissive list entry and per producer cluster anew, and
+    /// takes the light feedback so far by the ids the smaller tables gave. The scene's first pass
+    /// makes its world cache, and the first to find something a tile sample can name or a caster
+    /// makes the light tiles or the caustics' grid; each starts empty in that pass. Fails without
+    /// device memory for any of it, recording nothing and leaving the scene's lighting as it was.
     pub fn record(&mut self, list: &mut CommandList<'_>, pass: &ScenePass) -> Result<(), Error> {
         let _zone = orr_gpu::zone!("record scene lighting");
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
@@ -481,6 +497,7 @@ impl SceneLighting {
             self.caustics.clear();
             self.clear_feedback = true;
         }
+        self.cleared_feedback = std::mem::take(&mut self.clear_feedback);
         let focus = [pass.focus[0], pass.focus[1], pass.focus[2], 0.0];
         let bake_root = self
             .bake_roots
@@ -517,7 +534,7 @@ impl SceneLighting {
                 stats: self.readback.gpu().offset(slot as u64),
                 frame: pass.frame as u32,
                 feedback_share: self.settings.feedback_share,
-                clear_feedback: u32::from(std::mem::take(&mut self.clear_feedback)),
+                clear_feedback: u32::from(self.cleared_feedback),
                 lights_before: before.tables.lights,
                 entries_before: before.tables.entries,
                 _pad0: 0,
@@ -550,6 +567,7 @@ impl SceneLighting {
             list.dispatch(&self.presample, tile_root, [groups, 1, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         }
+        let turn = cache.record(list, &self.cache_pipelines, slot, pass);
         self.caustics.record(
             list,
             slot,
@@ -557,12 +575,12 @@ impl SceneLighting {
             pass.scene,
             self.set.gpu(),
             pass.focus,
+            turn,
         );
-        cache.record(list, &self.cache_pipelines, slot, pass);
         list.barrier(
             Stages::COMPUTE,
             Stages::ALL | Stages::HOST,
-            Hazards::empty(),
+            Hazards::DRAW_ARGUMENTS,
         );
         list.end_pass();
         Ok(())
@@ -575,6 +593,25 @@ impl SceneLighting {
     /// view's history.
     pub fn reset_history(&self) {
         self.resets.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Takes back the [`Self::record`] of `frame`, whose work was never submitted: the next clears
+    /// and carries over what that one did. Does nothing where it recorded none.
+    #[doc(hidden)]
+    pub fn lost(&mut self, frame: u64) {
+        let slot = (frame % FRAME_SLOTS as u64) as usize;
+        if self.frames[slot].take_if(|f| *f == frame).is_none() {
+            return;
+        }
+        if let Some((_, per)) = self.replaced.pop_if(|r| r.0 == frame) {
+            self.per = per;
+        }
+        self.clear_feedback |= self.cleared_feedback;
+        self.cache
+            .as_mut()
+            .expect("made by the frame's pass")
+            .lost();
+        self.caustics.lost(slot);
     }
 
     /// How many times [`Self::reset_history`] has been called. A view that remembers the count
@@ -655,6 +692,13 @@ impl SceneLighting {
     /// the scene's does not.
     pub(crate) fn ask_premultiplied_cache(&self) {
         self.premultiplied_asked.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the world cache was updated after frame `since`, or `since` is none: a view that
+    /// last fed it then runs update paths.
+    pub(crate) fn updates_cache(&self, since: Option<u64>) -> bool {
+        let updated = self.cache.as_ref().map(WorldCache::updated);
+        updated.is_some_and(|updated| since.is_none_or(|since| updated > since))
     }
 
     pub(crate) fn world_cache_settings(&self) -> &WorldCacheSettings {

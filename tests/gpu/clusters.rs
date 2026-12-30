@@ -1,7 +1,7 @@
 //! Cluster acceleration structures and partitioned TLAS on orr_gpu: the cluster ray-query
 //! probe's cases as regression tests, checked ray by ray against the CPU reference.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use orr_gpu::rtas::consts::{
@@ -12,7 +12,7 @@ use orr_gpu::{
     Allocation, BlasLimits, ClassicAs, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance,
     ClassicKind, ClusterVertexFormat, GpuAddress, Hazards, LssEndCaps, MemoryKind, MoveKind,
     MoveLimits, OmmFormat, PageBind, RtasFlags, RtasLimits, RtasMode, RtasOp, RtasOpDesc, Stages,
-    Tlas,
+    TimelinePoint, Tlas,
 };
 use orr_math::Vec2;
 use tests::gpu::clusters::*;
@@ -67,6 +67,34 @@ fn trace_base(b: &mut Builder, clas_at: Option<GpuAddress>, blas_at: Option<GpuA
 #[test]
 fn clas_tlas() {
     trace_base(&mut Builder::new(), None, None);
+    assert_clean();
+}
+
+/// A cluster BLAS of 512 CLAS in five geometries, two CLAS of each cluster ID.
+#[test]
+fn cluster_blas_of_hundreds_of_clas() {
+    let clusters = Vec::from_fn(512, |c| {
+        let c = c as u32;
+        let [x, y] = [c % 32, c / 32].map(|v| v as f32);
+        let rect = [x / 32.0, y / 16.0, (x + 1.0) / 32.0, (y + 1.0) / 16.0];
+        let mut cluster = grid(7000 - c / 2, 1, 1, rect, |x, y| 0.2 + 0.1 * x * y, 1);
+        cluster.base_geom = c % 5;
+        cluster
+    });
+    let mut b = Builder::new();
+    let clas = b.build_clas(&clusters, data_flags(), 0, None, None);
+    let blas = b.build_blas(clas.addrs.gpu(), &[(0..512).collect()], None);
+    let tlas = b.build_tlas(blas.addrs.gpu(), &[instance([0.0; 3], FRONT_CUSTOM, 0)]);
+    let out = b.trace(tlas, 0);
+    b.flush();
+    let clusters: Vec<_> = clusters.iter().collect();
+    let r = check(
+        out.as_slice().unwrap(),
+        &[ref_inst(FRONT_CUSTOM, 0, [0.0; 3], &clusters)],
+        0,
+    );
+    r.assert_ok("opaque");
+    assert_eq!(r.clusters.len(), 256, "every cluster ID is hit");
     assert_clean();
 }
 
@@ -576,8 +604,8 @@ fn clas_sparse() {
 }
 
 /// Implicit builds write each CLAS's built size; a GPU pool allocator takes them at
-/// 128-byte granularity and the CLAS move there, where they trace as before. A move also gives the
-/// size of a cluster BLAS.
+/// 128-byte granularity and the CLAS move there, where they trace as before. So do cluster BLAS moved
+/// into one block, whose sizes a move gives too.
 #[test]
 fn clas_pool_sizes_and_moves() {
     let clusters = base_clusters();
@@ -618,7 +646,12 @@ fn clas_pool_sizes_and_moves() {
         ..desc
     };
     let moves = b.cluster_op(&desc, root, 2, None, None);
-    let tlas = b.build_tlas(blas.addrs.gpu(), &two_instances(FRONT_Z));
+    let desc = RtasOpDesc {
+        mode: RtasMode::Implicit,
+        ..desc
+    };
+    let packed = b.cluster_op(&desc, root, 2, None, None);
+    let tlas = b.build_tlas(packed.addrs.gpu(), &two_instances(FRONT_Z));
     let out = b.trace(tlas, 0);
     b.flush();
 
@@ -643,7 +676,7 @@ fn clas_pool_sizes_and_moves() {
             .all(|&a| a >= start && a < end && a.is_multiple_of(128))
     );
     let insts = front_back(&clusters, [0.0, 0.0, FRONT_Z]);
-    check(out.as_slice().unwrap(), &insts, 0).assert_ok("moved CLAS");
+    check(out.as_slice().unwrap(), &insts, 0).assert_ok("moved CLAS and BLAS");
     assert_clean();
 }
 
@@ -687,6 +720,155 @@ fn ptlas_every_frame_two_in_flight() {
     for (f, &point) in points.iter().enumerate().skip(FRAMES - 2) {
         render().wait(point, Duration::from_secs(10)).unwrap();
         check_frame(f);
+    }
+    assert_clean();
+}
+
+/// Two BLAS built side by side at the same addresses every frame, with two frames in flight, while
+/// the first grows and shrinks: each frame's trace sees that frame's clusters.
+#[test]
+fn transient_blas_every_frame_two_in_flight() {
+    const FRONTS: [&[u32]; 8] = [
+        &[0],
+        &[1, 2],
+        &[0, 1, 2, 3],
+        &[3],
+        &[2, 3],
+        &[0],
+        &[0, 1],
+        &[0, 1, 2, 3],
+    ];
+    let clusters = base_clusters();
+    let mut b = Builder::new();
+    let clas = b.build_clas(&clusters, data_flags(), 0, None, None);
+    b.flush();
+    let bytes = 1 << 20;
+    let at = b.block(MemoryKind::DeviceLocal, bytes).address();
+    let back_at = GpuAddress(at.0 + bytes / 2);
+    let table = b.upload(&[at.0, back_at.0]);
+    let kept = RtasFlags::FAST_TRACE;
+    let mut frames = Vec::new();
+    for front in FRONTS {
+        let blas = b.together(|b| {
+            let clas = clas.addrs.gpu();
+            let transient = kept | RtasFlags::TRANSIENT;
+            [
+                b.build_blas_with(transient, clas, &[front.to_vec()], Some(at)),
+                b.build_blas_with(kept, clas, &[vec![4]], Some(back_at)),
+            ]
+        });
+        assert!(blas.iter().all(|b| b.reserved.result_max <= bytes / 2));
+        let tlas = b.build_tlas(table, &two_instances(FRONT_Z));
+        let out = b.trace(tlas, 0);
+        let earlier = frames.len().checked_sub(2);
+        frames.push((b.submit(), out, blas));
+        if let Some(e) = earlier {
+            render().wait(frames[e].0, Duration::from_secs(10)).unwrap();
+        }
+    }
+    render()
+        .wait(frames.last().unwrap().0, Duration::from_secs(10))
+        .unwrap();
+    for (f, (front, (_, out, _))) in FRONTS.iter().zip(&frames).enumerate() {
+        let front: Vec<&Cluster> = front.iter().map(|&c| &clusters[c as usize]).collect();
+        let insts = [
+            ref_inst(FRONT_CUSTOM, 0, [0.0, 0.0, FRONT_Z], &front),
+            ref_inst(BACK_CUSTOM, 1, [0.0; 3], &[&clusters[4]]),
+        ];
+        check(out.as_slice().unwrap(), &insts, 0).assert_ok(&format!("frame {f}"));
+    }
+    assert_clean();
+}
+
+/// A PTLAS whose instances come and go every frame, a few at most frames and most of them at some,
+/// to and from nowhere or a place far away: a ray through each place meets just the instance there.
+#[test]
+fn ptlas_instances_come_and_go() {
+    const SIDE: u32 = 32;
+    const PLACES: u32 = SIDE * SIDE;
+    // As many as it takes for the stand-in of a PTLAS to be updated in place.
+    const INSTANCES: u32 = 1 << 14;
+    const FRAMES: usize = 32;
+    const AWAY: f32 = 2000.0;
+    let step = 1.0 / SIDE as f32;
+    let tile = [0.1 * step, 0.1 * step, 0.9 * step, 0.9 * step];
+    let clusters = [grid(7, 1, 1, tile, |_, _| 0.2, 1)];
+    let mut b = Builder::new();
+    let clas = b.build_clas(&clusters, data_flags(), 0, None, None);
+    let blas = b.build_blas(clas.addrs.gpu(), &[vec![0]], None);
+    b.flush();
+    let limits = ptlas_limits(INSTANCES);
+    let (dst, scratch) = b.ptlas_blocks(limits);
+    let write = |i: u32, place: u32, x: f32, blas: u64| {
+        let [column, row] = [place % SIDE, place / SIDE].map(|c| c as f32 * step);
+        ptlas_write(i, i % 2, i, [column + x, row, 0.0], blas, false)
+    };
+
+    let slots = [0, 1].map(|_| readback::<u32>(u64::from(W * H) * REC as u64, "frame rays"));
+    let mut frames: Vec<(TimelinePoint, Vec<Option<u32>>)> = Vec::new();
+    let check_frame = |f: usize, frames: &[(TimelinePoint, Vec<Option<u32>>)]| {
+        let (point, places) = &frames[f];
+        render().wait(*point, Duration::from_secs(10)).unwrap();
+        let out = slots[f % 2].as_slice().unwrap();
+        for (p, want) in (0..PLACES).zip(places) {
+            // Off the diagonal its two triangles share.
+            let pixel = W / SIDE;
+            let (x, y) = (p % SIDE * pixel + pixel / 4, p / SIDE * pixel + pixel / 2);
+            let o = &out[(y * W + x) as usize * REC..][..REC];
+            let got = (o[0] == 1).then_some([o[1], o[2]]);
+            assert_eq!(got, want.map(|i| [i, i]), "frame {f}, place {p}");
+        }
+    };
+    let mut random = noise(11);
+    let mut places = vec![None; PLACES as usize];
+    let mut idle: VecDeque<u32> = (0..INSTANCES).collect();
+    for f in 0..FRAMES {
+        if f >= 2 {
+            check_frame(f - 2, &frames);
+        }
+        let share = match f {
+            0 | 12 => 0.7,
+            22 => 0.4,
+            _ => 0.01,
+        };
+        let mut ops = PtlasOps::default();
+        let mut left = Vec::new();
+        for (place, at) in places.iter_mut().zip(0..) {
+            if random() >= share {
+                continue;
+            }
+            *place = match place.take() {
+                Some(i) => {
+                    if random() < 0.5 {
+                        ops.writes.push(write(i, at, AWAY, 0));
+                    } else {
+                        ops.updates.push(PtlasUpdate {
+                            blas: NO_BLAS,
+                            instance_index: i,
+                            hit_group: 0,
+                        });
+                    }
+                    left.push(i);
+                    None
+                }
+                None => {
+                    let i = idle.pop_front().unwrap();
+                    ops.writes.push(write(i, at, 0.0, 0));
+                    Some(i)
+                }
+            };
+        }
+        if f == 0 {
+            let blas = |i: u32| if i % 2 == 0 { 0 } else { NO_BLAS };
+            (ops.writes).extend(idle.iter().map(|&i| write(i, i % PLACES, AWAY, blas(i))));
+        }
+        idle.extend(left);
+        b.build_ptlas(limits, blas.addrs.gpu(), &ops, dst, scratch, f > 0);
+        b.trace_into(Tlas(dst.0), 0, slots[f % 2].gpu());
+        frames.push((b.submit(), places.clone()));
+    }
+    for f in FRAMES - 2..FRAMES {
+        check_frame(f, &frames);
     }
     assert_clean();
 }

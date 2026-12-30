@@ -31,7 +31,7 @@ use crate::accel::{
 };
 use crate::loading::{BlobSource, Loading, Msg, Queue, landed, read_decoded};
 use crate::memory::{Block, UploadWindow};
-use crate::mount::{StagedCopy, page_infos, submit_copies};
+use crate::mount::{Staged, StagedCopy, page_infos, submit_copies};
 use crate::producer::scratch_align;
 use crate::scene::ModelId;
 use crate::shaders::accel::{AccelRoot, AddressJob};
@@ -465,7 +465,7 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<EditTask>) {
 
 /// The edit's block, twice the bytes of `pages` laid out 256-aligned so that their state
 /// before a frame's kernels follows them, the staging holding them, and each page's address.
-fn stage(device: &Device, pages: &[Vec<u8>]) -> Result<(Allocation<u8>, Allocation<u8>, Vec<u64>)> {
+fn stage(device: &Device, pages: &[Vec<u8>]) -> Result<(Allocation<u8>, Staged, Vec<u64>)> {
     let mut at = 0u64;
     let places: Vec<u64> = pages
         .iter()
@@ -477,11 +477,9 @@ fn stage(device: &Device, pages: &[Vec<u8>]) -> Result<(Allocation<u8>, Allocati
         .collect();
     let bytes = at.max(16);
     let block = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, 2 * bytes, "mesh edit pages")?;
-    let staging = device.gpu_malloc::<u8>(MemoryKind::Upload, bytes, "mesh edit staging")?;
-    let mapped = Block::of(&staging);
+    let staging = Staged::new(device, MemoryKind::Upload, bytes)?;
     for (p, &o) in pages.iter().zip(&places) {
-        let wrote = mapped.write_mapped(o, p);
-        assert!(wrote, "staging is mapped");
+        staging.write(o, p);
     }
     let base = block.gpu().address().0;
     Ok((block, staging, places.iter().map(|o| base + o).collect()))
@@ -539,7 +537,7 @@ pub(crate) struct RestMask {
     memory: Option<RestMemory>,
     slots: Option<Allocation<u64>>,
     /// Its BLAS are built, or it has none.
-    built: bool,
+    pub(crate) built: bool,
 }
 
 impl RestMask {
@@ -895,7 +893,7 @@ impl EditRecorder<'_> {
     pub(crate) fn record(
         &self,
         list: &mut CommandList<'_>,
-        edits: &mut [(&mut EditClas, bool)],
+        edits: &[(&EditClas, bool)],
         scratch: &mut Option<Allocation<u8>>,
     ) -> Result<()> {
         struct Regions {
@@ -964,9 +962,6 @@ impl EditRecorder<'_> {
             }
         }
         if todo.is_empty() && refits.is_empty() && rests.is_empty() {
-            for (e, rebuild) in edits.iter_mut() {
-                e.built |= *rebuild;
-            }
             return Ok(());
         }
         for jobs in refits {
@@ -1083,12 +1078,6 @@ impl EditRecorder<'_> {
         if !rests.is_empty() {
             self.record_rest(list, &rests, base)?;
         }
-        for (e, rebuild) in edits.iter_mut() {
-            e.built |= *rebuild;
-            for m in &mut e.rest.masks {
-                m.built = true;
-            }
-        }
         Ok(())
     }
 
@@ -1146,11 +1135,10 @@ impl EditRecorder<'_> {
             list.dispatch(&self.kernels.records, recorded, [k.div_ceil(64), 1, 1]);
         }
         list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
-        for (&(m, at), &(.., records, count, addresses)) in rests.iter().zip(&builds) {
-            let block = &m.memory.as_ref().expect("only masks with BLAS build").block;
-            list.rtas_execute(
-                &m.desc(),
-                &RtasIo {
+        let blas: Vec<_> = (rests.iter().zip(&builds))
+            .map(|(&(m, at), &(.., records, count, addresses))| {
+                let block = &m.memory.as_ref().expect("only masks with BLAS build").block;
+                let io = RtasIo {
                     args: records.address(),
                     count,
                     dst_implicit: block.gpu().address(),
@@ -1158,9 +1146,11 @@ impl EditRecorder<'_> {
                     dst_sizes: GpuPtr::NULL,
                     scratch: GpuAddress(base + at),
                     src: GpuAddress(0),
-                },
-            );
-        }
+                };
+                (m.desc(), io)
+            })
+            .collect();
+        list.rtas_execute_all(&blas);
         list.barrier(Stages::AS_BUILD, Stages::TRANSFER, Hazards::empty());
         for (&(m, _), &(.., addresses)) in rests.iter().zip(&builds) {
             for (j, (_, slots)) in (0u64..).zip(&m.blas) {

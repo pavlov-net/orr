@@ -43,6 +43,7 @@ orr_test(
         "//crates/orr_math:manifest",
         "//crates/orr_memory:manifest",
         "//crates/orr_metalfx:manifest",
+        "//crates/orr_oidn:manifest",
         "//crates/orr_output:manifest",
         "//crates/orr_pack:manifest",
         "//crates/orr_scene:manifest",

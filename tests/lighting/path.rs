@@ -8,8 +8,8 @@ use orr_gpu::{Hazards, KernelSet, Stages, TextureIndex};
 use orr_lighting::LocalLights;
 use orr_lighting::path_may::MAY_VIEW;
 use orr_lighting::{
-    CausticSettings, DofBackgroundPass, LightReuse, LightSetGpu, LightingDebugView, OriginProbes,
-    ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting,
+    DofBackgroundPass, LightReuse, LightSetGpu, LightingDebugView, OriginProbes, ReferenceSettings,
+    SceneLightingSettings, ThinLens, ViewLighting,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_scene::testing::renderer_desc;
@@ -61,6 +61,25 @@ fn directional(direction: Vec3, illuminance: f32, angular_radius: f32) -> Light 
 
 fn at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
     Item { model, linear, at }
+}
+
+/// A medium proxy whose id takes a PTLAS so large that lavapipe updates the structure that stands in
+/// for it in place, which then numbers the instances otherwise.
+const RENUMBERING: MediumProxyId = MediumProxyId(1 << 11);
+
+/// A medium proxy that no ray meets.
+fn unmet_proxy() -> MediumProxy {
+    MediumProxy {
+        position: DVec3::new(0.0, 500.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: 1.0,
+        density: ProxyDensity::Uniform {
+            half_extent: Vec3::ONE,
+        },
+        extinction: Vec3::ZERO,
+        albedo: Vec3::ZERO,
+        anisotropy: 0.0,
+    }
 }
 
 fn sphere_on_ground(lights: Vec<Light>, environment: Option<[f32; 3]>) -> Spec {
@@ -265,14 +284,7 @@ fn glass_cases(run: std::ops::Range<usize>) {
         let mut bed = Bed::with(spec);
         bed.set_pre_exposure(1.0 / 64.0);
         if !photons {
-            let no_photons = SceneLightingSettings {
-                caustics: CausticSettings {
-                    photons: 0,
-                    ..bed.lighting.settings().caustics
-                },
-                ..*bed.lighting.settings()
-            };
-            bed.lighting.set_settings(&no_photons).unwrap();
+            bed.set_caustics(|c| c.photons = 0);
         }
         let camera_medium = under_water.then(|| bed.material(WATER_BOX));
         let truth = render_paths(
@@ -348,14 +360,7 @@ fn mean_and_worst_block(a: &Accumulated, truth: &Accumulated) -> (f64, f64) {
 fn real_time_paths_converge_through_scattering_interiors() {
     let mut bed = Bed::with(glass_scene("milk"));
     bed.set_pre_exposure(1.0 / 64.0);
-    let no_photons = SceneLightingSettings {
-        caustics: CausticSettings {
-            photons: 0,
-            ..bed.lighting.settings().caustics
-        },
-        ..*bed.lighting.settings()
-    };
-    bed.lighting.set_settings(&no_photons).unwrap();
+    bed.set_caustics(|c| c.photons = 0);
     let truth = render_paths(&mut bed, &paths(reference(3)), 1024, 7);
     let real_time = paths(ViewLighting::default());
     render_paths(&mut bed, &real_time, 32, 3);
@@ -1334,51 +1339,109 @@ fn direct_only() -> ViewLighting {
 /// A vertex weighs the directional light it draws against its other candidates by how much of
 /// that light reached its screen tile in the last frame: tiles in the sun and in the shadow the
 /// sphere casts learn as much, and the direct light of the sun and lamps together is the sum of
-/// what each gives alone, where a vertex has nothing to weigh.
+/// what each gives alone, where a vertex has nothing to weigh. So too where solid glass may lie on
+/// the way to the sun, whose light through the glass only some of the paths look for.
 #[test]
 fn the_sun_and_lamps_add_up_as_tiles_learn_where_the_sun_reaches() {
     let sun = directional(Vec3::new(1.0, 0.8, 0.3), 40.0, 0.01);
-    let lamps = many_lights();
-    let mut both = many_lights();
-    both.lights.push(sun);
-    let sun = Spec {
+    // Every ray to the sun meets the box around both, which are small and leave hardly a shadow.
+    let glass = [Vec3::new(3.0, 4.0, -4.0), Vec3::new(12.0, 8.0, 10.0)]
+        .map(|p| at(GLASS_SPHERE, Mat3::from_diagonal(Vec3::splat(0.1)), p));
+    for (scene, glass) in [("open", &[][..]), ("glass above", &glass)] {
+        let lamps = || {
+            let mut spec = many_lights();
+            spec.copies.extend_from_slice(glass);
+            spec
+        };
+        let mut both = lamps();
+        both.lights.push(sun);
+        let sun = Spec {
+            environment: None,
+            lights: vec![sun],
+            ..lamps()
+        };
+        let direct = paths(direct_only());
+        let render = |spec: Spec| {
+            let mut bed = Bed::with(spec);
+            let image = render_paths(&mut bed, &direct, 192, 1);
+            (bed, image)
+        };
+        let (bed, together) = render(both);
+        let tiles = local_samplers(&bed);
+        for (what, learned) in [
+            (
+                "in the sun",
+                tiles.iter().any(|t| t.directional_seen > 0.97),
+            ),
+            ("in shadow", tiles.iter().any(|t| t.directional_seen < 0.1)),
+            ("at an edge", tiles.iter().any(|t| t.directional_parts != 0)),
+        ] {
+            assert!(learned, "{scene}: no tile learned it lies {what}");
+        }
+        let (_, sun) = render(sun);
+        let (_, lamps) = render(lamps());
+        let sum = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+        assert_close(
+            &format!("{scene}: image"),
+            image_mean(&together),
+            sum(image_mean(&sun), image_mean(&lamps)),
+            0.015,
+        );
+        for (t, (a, (s, l))) in tile_means(&together, 4)
+            .into_iter()
+            .zip(tile_means(&sun, 4).into_iter().zip(tile_means(&lamps, 4)))
+            .enumerate()
+        {
+            assert_close(&format!("{scene}: tile {t}"), a, sum(s, l), 0.04);
+        }
+    }
+    assert_clean();
+}
+
+/// Beside the edge of the sun's shadow, sunlit pixels show the sun in nearly every frame: a vertex
+/// takes the sun beside its lamp there and not in its place. MetalFX, which only Metal has, darkens
+/// a picture where bright pixels turn dark from frame to frame.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn sunlit_pixels_beside_a_shadow_keep_the_sun() {
+    const NEAR: usize = 4;
+    const FRAMES: u32 = 32;
+    let sun = directional(Vec3::new(1.0, 0.8, 0.3), 4000.0, 0.01);
+    let direct = paths(direct_only());
+    let alone = Spec {
         environment: None,
         lights: vec![sun],
         ..many_lights()
     };
-    let direct = paths(direct_only());
-    let render = |spec: Spec| {
-        let mut bed = Bed::with(spec);
-        let image = render_paths(&mut bed, &direct, 192, 1);
-        (bed, image)
+    let sunlight = render_paths(&mut Bed::with(alone), &direct, 32, 1);
+    let mut spec = many_lights();
+    spec.lights.push(sun);
+    let mut bed = Bed::with(spec);
+    render_paths(&mut bed, &direct, 16, 1);
+
+    let [w, h] = EXTENT.map(|e| e as usize);
+    let peak = sunlight.mean.iter().fold(0.0f32, |m, p| m.max(p[1]));
+    let near_shadow = |at: usize| {
+        let (x, y) = (at % w, at / w);
+        (y.saturating_sub(NEAR)..(y + NEAR + 1).min(h)).any(|y| {
+            (x.saturating_sub(NEAR)..(x + NEAR + 1).min(w))
+                .any(|x| sunlight.mean[y * w + x][1] < 0.01 * peak)
+        })
     };
-    let (bed, together) = render(both);
-    let tiles = local_samplers(&bed);
-    for (what, learned) in [
-        (
-            "in the sun",
-            tiles.iter().any(|t| t.directional_seen > 0.97),
-        ),
-        ("in shadow", tiles.iter().any(|t| t.directional_seen < 0.1)),
-    ] {
-        assert!(learned, "no tile learned it lies {what}");
+    let lit: Vec<usize> = (0..w * h)
+        .filter(|&at| sunlight.mean[at][1] > 0.3 * peak && near_shadow(at))
+        .collect();
+    assert!(lit.len() > 50, "{} sunlit pixels by a shadow", lit.len());
+    let mut dark = 0;
+    for k in 0..FRAMES {
+        let frame = bed.accumulate_on(16 + k, 1, 1, &mut |list, f| direct.record(list, f));
+        dark += lit
+            .iter()
+            .filter(|&&at| frame.mean[at][1] < 0.5 * sunlight.mean[at][1])
+            .count();
     }
-    let (_, sun) = render(sun);
-    let (_, lamps) = render(lamps);
-    let sum = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-    assert_close(
-        "image",
-        image_mean(&together),
-        sum(image_mean(&sun), image_mean(&lamps)),
-        0.015,
-    );
-    for (t, (a, (s, l))) in tile_means(&together, 4)
-        .into_iter()
-        .zip(tile_means(&sun, 4).into_iter().zip(tile_means(&lamps, 4)))
-        .enumerate()
-    {
-        assert_close(&format!("tile {t}"), a, sum(s, l), 0.04);
-    }
+    let share = dark as f64 / (lit.len() as f64 * f64::from(FRAMES));
+    assert!(share < 0.1, "{share:.3} of the sunlit pixels lack the sun");
     assert_clean();
 }
 
@@ -1819,6 +1882,16 @@ fn an_emissive_point_lights_as_a_sphere_of_its_radius() {
     let want = lit(&render_paths(&mut Bed::with(sphere), &full, 32, 1));
     assert!(want[0][0] > 0.1, "the sphere light: {want:?}");
     let mut bed = Bed::with(spec);
+    bed.set_medium_proxy(RENUMBERING, Some(unmet_proxy()));
+    // With three copies the table of copies has room for four, so the point's number comes after
+    // one that no instance has.
+    for _ in 0..2 {
+        bed.add_traced(at(
+            FLOOR,
+            Mat3::IDENTITY,
+            Vec3::new(0.0, -4.0 * RT_RANGE, 0.0),
+        ));
+    }
     let look = ParticleLook {
         albedo: [0.0; 3],
         emission: [2000.0; 3],
@@ -1849,6 +1922,8 @@ fn an_emissive_point_lights_as_a_sphere_of_its_radius() {
             assert_close(&format!("{what} under the point"), below, want[1], 0.04);
         }
     }
+    let first = bed.scene_root().producer_base;
+    assert!(first > 3, "no number is free before the point's {first}");
     assert_clean();
 }
 
@@ -2820,20 +2895,7 @@ fn sphere_and_rect_lights_reach_bsdf_rays_through_their_proxies() {
         bed.add_light_at(from, LightId(to), spec.lights[from]);
     }
     render_paths(&mut bed, &paths(reference(1)), 1, 0);
-    bed.set_medium_proxy(
-        MediumProxyId(6),
-        Some(MediumProxy {
-            position: DVec3::new(0.0, 500.0, 0.0),
-            rotation: Quat::IDENTITY,
-            scale: 1.0,
-            density: ProxyDensity::Uniform {
-                half_extent: Vec3::ONE,
-            },
-            extinction: Vec3::ZERO,
-            albedo: Vec3::ZERO,
-            anisotropy: 0.0,
-        }),
-    );
+    bed.set_medium_proxy(RENUMBERING, Some(unmet_proxy()));
     lit(&mut bed, "after the tables grew");
     assert_clean();
 }

@@ -260,6 +260,7 @@ public struct HeldPoseGpu
 {
     float3x4 pose;           ///< mesh space from the part's
     float3x4 previous;       ///< the one before it, traced in the frame before `frame`
+    float3x4 before;         ///< the one traced two frames before `frame`; all zero where unknown
     uint frame;              ///< SceneRoot.frame_index of the frame that wrote it
 }
 
@@ -278,13 +279,36 @@ public static const uint RUN_STATE_TOP = 1;      ///< the free stack's height
 public static const uint RUN_STATE_RELEASED = 2; ///< how many `SceneRoot.run_state_released` holds
 public static const uint RUN_STATE_STACK = 4;    ///< the free stack's first word
 
+/// Frames without a transform change after which a copy counts as at rest and returns to its cell's
+/// PTLAS partition.
+public static const uint MOVER_FRAMES = 30;
+
+/// `SceneRoot.blocks`: the instance slots in blocks of SLOT_BLOCK, of which the kernels over the slots
+/// walk those that are awake (`awake_slot`). A block sleeps while each of its slots is empty or holds a
+/// copy that stands aside for its page's aggregate, and nothing is left to do for it.
+[Host] public static const uint SLOT_BLOCK = 64;
+public static const uint BLOCK_COUNT = 0;         ///< blocks listed so far this frame
+public static const uint BLOCK_LISTED = 1;        ///< blocks the frame's kernels walk
+[Host] public static const uint BLOCK_ARGS = 4;   ///< the indirect dispatch over them, a workgroup each
+/// Two words per block from here: the BLOCK_* state of block $i$, and the $i$th listed block.
+[Host] public static const uint BLOCK_FIRST = 8;
+public static const uint BLOCK_AWAKE = 0;  ///< has work next frame too
+public static const uint BLOCK_IDLE = 1;   ///< listed this frame, and none of its slots found work yet
+[Host] public static const uint BLOCK_ASLEEP = 2; ///< not listed unless one of its pages wakes it
+
+/// The state of block `b`. BLOCK_AWAKE has the next frame walk it.
+public uint* block_state(SceneRoot* s, uint b)
+{
+    return s.blocks + BLOCK_FIRST + 2 * b;
+}
+
 /// Per-slot state written only by the GPU. Handing out a slot zeroes every field before `runs`,
 /// whose run state outlives its slot until the PTLAS kernels release its runs. The `rt_` fields
 /// describe what the slot's PTLAS instance holds.
 public struct SlotStateGpu
 {
     uint8_t rt_lod;          ///< the mesh cut it was written or updated with, RT_CUT_BUILT for a BLAS built that frame
-    uint8_t stable_frames;   ///< frames since its transform last moved, saturating
+    uint8_t stable_frames;   ///< frames since its transform last moved, saturating; from MOVER_FRAMES on for one new to rays
     uint8_t chain_step;      ///< CHAIN_*
     uint8_t fade;            ///< frames into a chain fade, 1 to CHAIN_FADE_FRAMES - 1; 0: none
     uint last_visible_frame; ///< the last frame a view drew one of its clusters
@@ -358,6 +382,29 @@ public RunStateGpu* take_run_state(SceneRoot* s, SlotStateGpu* st)
     return s.run_states + entry;
 }
 
+/// How fast what a transform places turns, for motion blur. Two transforms leave a turn past half a
+/// revolution between them, or none of a whole one, untold.
+public struct SpinGpu
+{
+    /// A point on the axis, in the space the transform takes.
+    float3 pivot;
+    /// rad/s about the axis along it, right-handed, in the space the transform gives; 0 takes the
+    /// turn from the transforms.
+    float3 rate;
+}
+
+/// The transforms a group holds: this frame's, last frame's and those of the frame before it. A bool
+/// that asks for the previous ones is one of the first two.
+public static const uint FRAME_NOW = 0;
+public static const uint FRAME_LAST = 1;   ///< last frame's
+public static const uint FRAME_BEFORE = 2; ///< of the frame before last, where kept
+
+/// The transforms of `group` that `frame` names; null where it keeps none.
+public uint8_t* frame_transforms(GroupGpu* group, uint frame)
+{
+    return frame == FRAME_NOW ? group.current : frame == FRAME_LAST ? group.previous : group.before;
+}
+
 /// A transform group: `count` transforms relative to the group's anchor. A null `current`
 /// or an all-zero transform hides the instances that use it.
 public struct GroupGpu
@@ -365,7 +412,13 @@ public struct GroupGpu
     uint8_t* current;   ///< this frame's transforms
     uint8_t* previous;  ///< last frame's transforms; equals `current` when unchanged,
                                /// though `frame` can still move them
-    uint count;
+    /// The transforms of the frame before last, relative to the anchor now; null where the group
+    /// keeps none (`ViewConstants.open_half`).
+    uint8_t* before;
+    /// Per transform, how fast it turns where its transforms alone don't say; null where nothing
+    /// said so.
+    SpinGpu* spins;
+    uint count;         ///< its transforms
     uint format;        ///< GROUP_*
     int3 anchor_cell;      ///< the anchor's world cell
     float3 anchor_offset;  ///< m, the anchor's offset in its cell
@@ -926,7 +979,7 @@ public struct SceneRoot
     HeldPoseGpu* part_poses;  ///< per pool instance a part moves: the part's pose as rays meet it
     int4 origin_cell;         ///< render origin cell, w = cell_log2
     float delta_time;         ///< s since the last frame
-    uint frame_index;         ///< the scene's frame
+    uint frame_index;         ///< the scene's frame, by a count of those submitted
     uint skinned_capacity;    ///< entries of `skinned`
     uint light_capacity;      ///< entries of `lights`
     uint producer_capacity;   ///< entries of `producers`
@@ -966,11 +1019,13 @@ public struct SceneRoot
     uint* run_state_free;     ///< RUN_STATE_*, then the free stack of `run_states` entries
     uint* run_state_released; ///< `run_states` entries given back this frame
     uint run_state_capacity;  ///< entries of `run_states`
-    uint _pad0;               ///< zero
+    uint spins;               ///< 1 where some group has `GroupGpu.spins`
     /// m, by instance slot: of a copy in the scene's zone tree, the largest component of the
     /// translation the PTLAS holds it at from its partition's anchor; 0 for any other copy. Null
     /// where the PTLAS has no zone tree.
     float* zone_frames;
+    uint* blocks;             ///< BLOCK_*
+    uint2 _pad1;              ///< zero
 }
 
 /// A focus of the scene's set: a point the scene chooses geometry for, and the detail of the
@@ -1664,15 +1719,15 @@ float3x4 stored_entry(GroupGpu* group, uint8_t* transforms, uint index)
     return ((float3x4*)transforms)[index];
 }
 
-/// Entry `index` of the group's current or previous transforms, as `stored_entry`, posed by the
+/// Entry `index` of the group's transforms of `frame` (FRAME_*), as `stored_entry`, posed by the
 /// joint it hangs from. A joint without a pose hides it, as an all-zero entry does.
-public float3x4 group_entry(GroupGpu* group, bool previous, uint index)
+public float3x4 group_entry(GroupGpu* group, uint frame, uint index)
 {
-    float3x4 m = stored_entry(group, previous ? group.previous : group.current, index);
+    float3x4 m = stored_entry(group, frame_transforms(group, frame), index);
     if (!may2(MAY2_SKINNING) || group.frame == 0 || palette_unset(m))
         return m;
     GroupGpu* palette = (GroupGpu*)((uint64_t)group + (uint64_t)group.frame);
-    uint8_t* joints = previous ? palette.previous : palette.current;
+    uint8_t* joints = frame_transforms(palette, frame);
     float3x4 zero = float3x4(float4(0.0), float4(0.0), float4(0.0));
     if (joints == nullptr || group.frame_index >= palette.count)
         return zero;
@@ -1688,13 +1743,13 @@ public float3x4 group_entry(GroupGpu* group, bool previous, uint index)
 /// This frame's transform `index` of group `group`, as `group_entry` gives it.
 public float3x4 group_transform(GroupGpu* group, uint index)
 {
-    return group_entry(group, false, index);
+    return group_entry(group, FRAME_NOW, index);
 }
 
 /// Last frame's transform `index` of group `group`, as `group_entry` gives it.
 public float3x4 previous_group_transform(GroupGpu* group, uint index)
 {
-    return group_entry(group, true, index);
+    return group_entry(group, FRAME_LAST, index);
 }
 
 /// An order-free hash of a set of mesh clusters: the sum of two hashes of each.

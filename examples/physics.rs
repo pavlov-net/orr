@@ -10,10 +10,14 @@
 //! loading jobs also build the collision shapes and help with the steps. A world as small as this
 //! one would do without the help.
 //!
-//! `physics [--shapes] [--photons N] [--frames N] [--headless] [--out file.png]`: `--shapes` starts
-//! with what Jolt collides and its joints drawn over the view, and `--photons` sets the caustic
-//! photons each frame. Headless runs throw a ball at the character, render 480 x 270 for 90 frames
-//! unless told otherwise and write the last frame as a PNG.
+//! `physics [--setting yard|fog|dusk|smoke] [--shapes] [--photons N] [--extent WxH] [--frames N]
+//! [--headless] [--out file.png]`: `--setting` picks the air, the light and where the camera starts: a
+//! clear `yard`, dense `fog` with a low sun behind it, fog at `dusk` under a lamp, or `smoke` and
+//! sparks around the character. `--shapes` starts with what Jolt collides and its joints drawn over
+//! the view, and `--photons` sets the caustic photons each frame. Headless runs render 480 x 270 for
+//! 90 frames unless told otherwise and write the last frame as a PNG. `--record FILE` writes a film
+//! (`orr_examples::film` describes its flags), `--extent WxH` in size. In the clear yard both throw a
+//! ball at the character from the first frame.
 //!
 //! In a windowed run Space throws a ball at the middle of the view, dragging with the left mouse
 //! button pulls what it picks up along on a spring, C draws or hides the collision shapes, R starts
@@ -28,13 +32,13 @@ use orr::gpu::{
 };
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Vec2, Vec3};
-use orr::output::{DisplayRequest, HookPass, ScreenshotRequest, UiPass, ViewOutput};
+use orr::output::{DisplayRequest, HookPass, Screenshot, ScreenshotRequest, UiPass, ViewOutput};
 use orr::pack::names::{self, ModelName};
 use orr::pack::{Archive, AssetId, Target};
 use orr::scene::{
     FrameTime, InstanceFlags, JobResult, Lens, Light, Loading, MaterialId, MountId, Opacity,
     PackSource, PartitionRef, ProducerId, Projection, RendererDesc, SceneCompute, SceneDesc,
-    SceneWriter, TextureFilter, Urgency,
+    SceneWriter, Shaping, TextureFilter, TransparencyPass, Urgency,
 };
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_animation::PoseKernels;
@@ -48,7 +52,7 @@ use orr_examples::overlay::Overlay;
 use orr_examples::scene::direction;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at,
+    Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at, usd_dir,
 };
 use orr_jolt::jolt::{
     self, Bend, BodyId, BodySettings, DebugDrawSettings, Joint, JointAxis, Motion, MotionQuality,
@@ -63,10 +67,13 @@ use orr_jolt::{
 
 #[path = "physics/clothes.rs"]
 mod clothes;
+#[path = "physics/smoke.rs"]
+mod smoke;
 #[path = "physics/walker.rs"]
 mod walker;
 
 use clothes::Clothes;
+use smoke::Smoke;
 use walker::{Walker, WalkerRig};
 
 const STAGE: &str = "playground";
@@ -81,16 +88,9 @@ const HEADLESS_FRAMES: u64 = 90;
 const FIRST_FRAME: u64 = 60;
 /// The color of the stage's ground, which the atmosphere's ground carries on to the horizon.
 const GROUND_COLOR: [f32; 3] = [0.24, 0.22, 0.12];
-/// The elevation and azimuth of the sun in degrees, low on the right.
-const SUN: [f32; 2] = [24.0, 108.0];
-/// The haze over the fields.
-const HAZE: HeightFog = HeightFog {
-    density: 5e-4,
-    falloff_height: 150.0,
-    base_height: 0.0,
-    albedo: Vec3::splat(0.98),
-    droplet_diameter: 10.0,
-};
+/// Over the walker's circle, and its candela.
+const LAMP: DVec3 = DVec3::new(0.1, 3.4, 3.0);
+const LAMP_INTENSITY: f32 = 20_000.0;
 /// m/s the keys move at, and balls fly at.
 const WALK_SPEED: f32 = 3.0;
 const THROW_SPEED: f32 = 14.0;
@@ -128,20 +128,101 @@ const CLOTH_DAMPING: f32 = 0.5;
 /// The most loading workers that help with a step.
 const MOST_HELPERS: u16 = 4;
 
+/// The air, the light and where the camera starts.
+struct Setting {
+    eye: Camera,
+    /// The elevation and azimuth of the sun in degrees.
+    sun: [f32; 2],
+    fog: HeightFog,
+    /// Whether a lamp hangs over the walker.
+    lamp: bool,
+    /// Whether there are smoke and sparks.
+    smoke: bool,
+    /// Whether headless runs throw a ball at the walker.
+    throw: bool,
+}
+
+impl Setting {
+    fn named(name: &str) -> Self {
+        let yard = Self {
+            eye: Camera::looking(
+                "yard",
+                Vec3::new(1.2, 3.0, 9.5),
+                Vec3::new(0.6, 1.3, 0.0),
+                45.0,
+            ),
+            // Low on the right.
+            sun: [24.0, 108.0],
+            // The haze over the fields.
+            fog: HeightFog {
+                density: 5e-4,
+                falloff_height: 150.0,
+                base_height: 0.0,
+                albedo: Vec3::splat(0.98),
+                droplet_diameter: 10.0,
+            },
+            lamp: false,
+            smoke: false,
+            throw: false,
+        };
+        let (near, walker) = (Vec3::new(1.2, 1.8, 7.6), Vec3::new(0.3, 1.0, 3.0));
+        match name {
+            "yard" => Self {
+                throw: true,
+                ..yard
+            },
+            // Toward the sun, which the trees and the crates cut into shafts.
+            "fog" => Self {
+                eye: Camera::looking(
+                    "fog",
+                    Vec3::new(-4.5, 1.7, 6.5),
+                    Vec3::new(2.0, 1.6, 1.0),
+                    50.0,
+                ),
+                sun: [14.0, 60.0],
+                fog: HeightFog {
+                    density: 0.05,
+                    falloff_height: 6.0,
+                    ..yard.fog
+                },
+                ..yard
+            },
+            "dusk" => Self {
+                eye: Camera::looking("dusk", near, walker, 40.0),
+                sun: [3.0, 60.0],
+                fog: HeightFog {
+                    density: 0.08,
+                    falloff_height: 6.0,
+                    ..yard.fog
+                },
+                lamp: true,
+                ..yard
+            },
+            "smoke" => Self {
+                eye: Camera::looking("smoke", near, walker, 40.0),
+                lamp: true,
+                smoke: true,
+                ..yard
+            },
+            _ => panic!("--setting {name}: expected yard, fog, dusk or smoke"),
+        }
+    }
+}
+
 fn main() {
-    let options = Options::from_args();
+    let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        let path = options.out_path("physics");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save("physics", |path| c.save(path));
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
-    let mut window = (!options.headless).then(|| Window::new("orr physics", 1920, 1080));
+    let setting = Setting::named(options.value("--setting").unwrap_or("yard"));
+    let mut window = (!options.headless)
+        .then(|| Window::for_run(options, "orr physics", options.extent([1920, 1080])));
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
@@ -171,6 +252,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     let hair_kernels = HairKernels::new(&mut renderer).expect("hair kernels");
     let soft_bodies = SoftBodyKernel::new(&mut renderer).expect("soft body kernel");
     let kernels = PoseKernels::new(&mut renderer).expect("pose kernels");
+    let mut smoke = setting.smoke.then(|| Smoke::new(gpu, &mut renderer));
     let [stage, character] = stages.map(|job| loaded(&loading, job));
     let balls = balls.map(|job| loaded(&loading, job));
     let hair = (loaded(&loading, hair), hair_kernels);
@@ -182,7 +264,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     options.wait_for_paths(&mut renderer);
     let atmosphere = Atmosphere {
         ground_albedo: orr_examples::rec2020(GROUND_COLOR),
-        height_fog: Some(HAZE),
+        height_fog: Some(setting.fog),
         ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
     };
     let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
@@ -205,6 +287,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             display: None,
         })
         .expect("begin frame");
+    let smoke_materials = setting.smoke.then(|| Smoke::materials(&mut f.materials()));
     let mut w = f.scene(scene).expect("scene writer");
     let walker = Walker::new(gpu, &mut w, scene, rig, character, clothes, hair);
     let mut playground = Playground::new(mount, stage, balls, cloth, walker, loading);
@@ -222,17 +305,42 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     playground.start_over(&mut w);
     sky.set_lights(&[w
-        .add_light(&Light::Directional(solar_disc(direction(SUN))))
+        .add_light(&Light::Directional(solar_disc(direction(setting.sun))))
         .expect("sun")]);
+    if setting.lamp {
+        w.add_light(&Light::Sphere {
+            position: LAMP,
+            radius: 0.05,
+            intensity: orr_examples::rec2020([1.0, 0.78, 0.5]) * LAMP_INTENSITY,
+            shaping: Some(Shaping {
+                axis: Vec3::NEG_Y,
+                cone_angle: 0.6,
+                cone_softness: 0.3,
+                focus: 0.0,
+                focus_tint: Vec3::ZERO,
+            }),
+            shadows: true,
+        })
+        .expect("lamp");
+    }
+    if let Some(materials) = smoke_materials {
+        Smoke::show(&mut w, materials);
+    }
     w.set_environment(sky.data());
     w.set_medium(sky.data());
     drop(w);
-    f.update_scenes(&mut |c| playground.record(c, soft_bodies, &kernels))
-        .expect("update scenes");
+    f.update_scenes(&mut |c| {
+        playground.record(c, soft_bodies, &kernels);
+        if let Some(smoke) = &mut smoke {
+            smoke.record(c, 0.0);
+        }
+    })
+    .expect("update scenes");
     f.end().expect("end frame");
 
+    let headless_extent = options.extent(HEADLESS_EXTENT);
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = headless_extent;
         let usage = TextureUsage::STORAGE | TextureUsage::SAMPLED;
         gpu.create_texture(
             &TextureDesc::d2(Format::Rgba8Unorm, w, h, usage),
@@ -241,15 +349,10 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         )
         .expect("headless target")
     });
-    let mut overlay = Overlay::new(desc.frames_in_flight);
+    let mut overlay = Overlay::for_run(options, desc.frames_in_flight);
     let mut painter = DebugPainter::new(gpu).expect("debug painter");
     let mut show_shapes = options.has("--shapes");
-    let mut eye = Camera::looking(
-        "eye",
-        Vec3::new(1.2, 3.0, 9.5),
-        Vec3::new(0.6, 1.3, 0.0),
-        45.0,
-    );
+    let mut eye = setting.eye;
     let capture = options.headless || options.out.is_some();
     let frames = options
         .frames
@@ -268,12 +371,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
-            fixed_time(i + 1).absolute
-        } else {
-            started.elapsed().as_secs_f64()
-        };
+        let t = options.clock(i + 1, started);
         let time = FrameTime {
             absolute: fixed_time(frame + 1).absolute + t,
             delta: (t - previous) as f32,
@@ -321,7 +419,11 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             let way = playground.aim(&eye);
             playground.throw(&mut w, &eye, way);
         }
-        if options.headless && i == 0 {
+        let opens = match &window {
+            Some(w) => w.starts_film(),
+            None => i == 0,
+        };
+        if opens && setting.throw {
             let way = playground.walker.middle(&playground.simulation) - eye.position;
             playground.throw(&mut w, &eye, way.as_vec3());
         }
@@ -330,7 +432,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
 
         let id = f.id();
         let (extent, target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (headless_extent, ViewTarget::Texture(t)),
             (None, Some((_, extent))) => (extent, ViewTarget::Display),
             (None, None) => {
                 last = Some((id, f.end().expect("end frame")));
@@ -364,6 +466,9 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
         f.update_scenes(&mut |c| {
             sky.record(c, &[]).expect("sky passes");
             playground.record(c, soft_bodies, &kernels);
+            if let Some(smoke) = &mut smoke {
+                smoke.record(c, t as f32);
+            }
         })
         .expect("update scenes");
         if show_shapes {
@@ -386,7 +491,13 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
                 overlay.paint_line(pass, id, ends);
             }
         };
+        let mut draw_sparks = |pass: &mut TransparencyPass<'_, '_>, lighting| {
+            if let Some(smoke) = &smoke {
+                smoke.draw(pass, lighting);
+            }
+        };
         let mut hooks = ViewHooks {
+            transparency: setting.smoke.then_some(&mut draw_sparks as _),
             display_linear: show_shapes.then_some(&mut draw_shapes as _),
             ui: Some(&mut ui),
             ..ViewHooks::default()
@@ -407,8 +518,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(playground);
     drop(painter);
     drop(overlay);
@@ -829,9 +939,7 @@ fn real(v: DVec3) -> [Real; 3] {
 
 /// The stage, the walker and its clothes, cooked into an in-memory pack.
 fn cook() -> Arc<[u8]> {
-    // Bazel's CARGO_MANIFEST_DIR is relative.
-    let root = test_util::dirs::workspace().unwrap_or_default();
-    let folder = root.join(env!("CARGO_MANIFEST_DIR")).join("usd");
+    let folder = usd_dir();
     // The cloth is made of the cages of the clothes.
     let assets = [
         (STAGE, Subdivision::Hull),

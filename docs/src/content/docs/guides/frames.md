@@ -1,6 +1,6 @@
 ---
 title: The frame loop and camera
-description: Drive orr's fixed frame order, configure cameras and view history, handle compiling kernels, and render screenshots.
+description: Drive orr's fixed frame order, configure cameras and view history, handle compiling kernels, and export screenshots and films.
 sidebar:
   order: 5
 ---
@@ -174,17 +174,56 @@ let reference_lighting = ViewLighting {
 See `examples/viewer.rs` (with `--reference --still`) for a complete example of averaging frames
 with [`Accumulator`](/rust/orr_output/accumulator/).
 
-## Offscreen rendering and screenshots
+## Rendering into a texture
 
 To render without a window (or into a texture of your own), pass `display: None` to `begin_frame`
 and set `target: `[`ViewTarget::Texture`](/rust/orr/viewtarget/)`(&texture)` on [`LitView`](/rust/orr/litview/) (created with
 [`TextureUsage::STORAGE`](/rust/orr_gpu/textureusage/)` | TextureUsage::SAMPLED`).
 
-To capture a frame to CPU memory (either headless or from a live window), set
+## Exporting images and films
+
+To save one frame, from a window or not, set
 `screenshot: Some(`[`ScreenshotRequest::Display`](/rust/orr_output/screenshotrequest/)` { include_ui: true })` on that frame's `LitView`. Once
-that frame's [`TimelinePoint`](/rust/orr_gpu/timelinepoint/) completes on [`QueueKind::Render`](/rust/orr_gpu/queuekind/), retrieve the captured image with
-`renderer.screenshots(history, frame_id)` and convert pixels via
-`shot.pixels_in(`[`orr_color::Primaries::Rec709`](/rust/orr_color/primaries/)`)`.
+that frame's [`TimelinePoint`](/rust/orr_gpu/timelinepoint/) completes on [`QueueKind::Render`](/rust/orr_gpu/queuekind/), take the
+[`Screenshot`](/rust/orr_output/screenshot/) with `renderer.screenshots(history, frame_id)` and write it with
+`shot.save("frame.png")`: 8-bit sRGB, or 16-bit PQ from an HDR display. `frame.exr` keeps the floats,
+which with `ScreenshotRequest::SceneReferred` are the scene's own light in cd/m².
+
+To save every frame, make a [`Recording`](/rust/orr_output/recording/) and render into the display it opens, with
+`ViewTarget::Display` and your UI as in a window. It writes a video through `ffmpeg`, or numbered PNGs,
+and what each frame took to render beside it:
+
+```rust
+use orr::output::{Recording, RecordingDesc};
+
+let mut recording = Recording::new(RecordingDesc {
+    path: "film.mp4".into(),
+    rate: 60,
+    frames: 600,
+    settle: 120, // Rendered first and left out.
+    hdr: false,
+    ffmpeg: "ffmpeg".into(), // The one on PATH.
+})?;
+let mut display = recording.open_display(&gpu, [1920, 1080], frames_in_flight)?;
+
+for i in 0.. {
+    recording.update(renderer.completed_stats())?;
+    if recording.done() {
+        break;
+    }
+    let mut f = renderer.begin_frame(FrameDesc {
+        time: recording.time(i), // Steps by exactly 1/60 s, however long a frame takes.
+        scenes: &[scene],
+        display: Some(&mut display),
+    })?;
+    // Update the scene and render the view, then `f.end()`.
+}
+let film = recording.finish()?;
+```
+
+`examples/src/film.rs` is a complete use of it. To take the images yourself, for an encoder of your own
+or a stream, open a [`Display::offscreen`](/rust/orr_output/display/), which hands you each
+[`DisplayImage`](/rust/orr_output/displayimage/) in order.
 
 ## Next step
 

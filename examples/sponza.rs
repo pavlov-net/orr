@@ -9,35 +9,41 @@
 //! pass times.
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
-//! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH] [--reconstruction off|native|upscale]
+//! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH]
+//! [--reconstruction off|native|upscale|quality|balanced|performance|ultra-performance]
+//! [--frame-generation]
 //! [--light-reuse] [--candidates N] [--sparse-paths] [--raster]
 //! [--stage-passes] [--no-vsync] [--sdr] [--grade FILE] [--frames N] [--update-block N] [--ev100 V]
-//! [--headless] [--out file.png] [--out-hdr file.png]`: `DIR` holds the sample's `glTF` directory;
-//! without it the files download from the sample's repository into a directory under the OS temp
-//! directory, where later runs find them. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
+//! [--headless] [--out file.png]`: `DIR` holds the sample's `glTF` directory; without it the files
+//! download from the sample's repository into a directory under the OS temp directory, where later
+//! runs find them. `--fabric` cooks the cloth as fabric, which the sample's opaque materials leave
 //! out: translucent and with sheen, both colored by the cloth's own base color, and seen from both
 //! sides. `NAME` is the view to start from, `--view` one logged by L. The sun's angles are in
 //! degrees, its azimuth from -Z toward +X. `--reference` renders the accumulation reference at 64
 //! bounces and 64 dielectric vertices. Keys 1 to 3 jump between the views, WASD moves, Q and E sink
-//! and rise, shift moves faster and dragging with the right mouse button looks around. The arrow
+//! and rise, shift moves faster and dragging with the right mouse button looks around; on macOS a left
+//! click also locks the pointer to look around until Escape. The arrow
 //! keys move the sun. L logs the view as a `--view` value and appends it to `sponza-views.txt`
 //! beside the executable. `--sdr` presents SDR even with the OS's HDR on, and H switches between
 //! SDR and HDR. `--extent` sizes the window or the headless image, and `--reconstruction` turns ray
 //! reconstruction off, has it denoise at the output size, or has it upscale too, the default in a
-//! window; headless runs default to off. `--light-reuse` has the first vertices reuse light samples
+//! window, from a size that suits the output or the one named; headless runs default to off.
+//! `--frame-generation` presents a generated image between rendered frames, and F switches it. `--light-reuse` has the first vertices reuse light samples
 //! across pixels and frames, and `--candidates N` sets how many candidates they draw, afresh or
 //! into their reservoirs. `--stage-passes` times
 //! each light reuse kernel in a pass of its own. `--grade FILE` grades the view from a text file
 //! (`orr_examples::grade` describes it), reread whenever it changes and written with a starter
 //! grade if it doesn't exist; C shows the view with or without it. Headless runs render 960 x 540
 //! unless `--extent` says, for 120 frames without `--frames`, and write the last frame as a PNG; a
-//! windowed run needs `--frames` to write one. `--out-hdr` also writes it as a 16-bit Rec.2100 PQ
-//! PNG, as the display showed it: HDR from a window on an HDR display. `--sparse-paths` and
+//! windowed run needs `--frames` to write one. From a window on an HDR display that is a 16-bit
+//! Rec.2100 PQ PNG. `--sparse-paths` and
 //! `--stage-passes` turn on `ViewLighting::sparse_paths` and `ViewLighting::stage_passes`, and
 //! `--update-block` is `WorldCacheSettings::update_block`. `--raster` rasters the view in place of
 //! tracing its camera rays.
 //! `--ev100` fixes the exposure and drops local exposure, so images of two runs compare like with
-//! like; a headless run's last frame logs the adapted exposure to pick it from.
+//! like; a headless run's last frame logs the adapted exposure to pick it from. `--record FILE` writes a
+//! film instead of opening a window (`orr_examples::film` describes its flags), of a walk ahead from
+//! the view or along the path in `--path FILE` (`orr_examples::path`).
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -51,7 +57,7 @@ use orr::lighting::{
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, Gt7Params, HookPass,
-    LocalExposure, MeterWeights, Reconstruction, ScreenshotRequest, UiPass, ViewOutput,
+    LocalExposure, MeterWeights, Reconstruction, Screenshot, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -67,12 +73,13 @@ use orr_examples::fly::{Camera, note_view};
 use orr_examples::grade::GradeFile;
 use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
+use orr_examples::path::CameraPath;
 use orr_examples::perf::Perf;
 use orr_examples::scene::direction;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
-    init_logging, mount_at,
+    FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
+    fixed_time, init_logging, mount_at,
 };
 use serde_json::{Value, json};
 
@@ -160,11 +167,9 @@ fn views() -> [Camera; 3] {
 
 fn main() {
     init_logging();
-    let options = Options::from_args();
+    let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        let path = options.out_path("sponza");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save("sponza", |path| c.save(path));
     }
     assert_clean();
 }
@@ -287,7 +292,7 @@ fn cook(gltf: PathBuf) -> Arc<[u8]> {
 
 /// Runs the example; headless runs and windowed runs with `--out` and `--frames` return their
 /// last frame.
-fn run(options: &Options) -> Option<Capture> {
+fn run(options: &Options) -> Option<Screenshot> {
     let views = views();
     let mut camera = match (options.value("--view"), options.value("--camera")) {
         (Some(view), _) => Camera::parse(view),
@@ -314,13 +319,10 @@ fn run(options: &Options) -> Option<Capture> {
         WINDOW_EXTENT
     });
     let asked = options.value("--reconstruction");
-    let reconstruction = match asked {
-        Some("off") => Reconstruction::Off,
-        Some("native") => Reconstruction::Dlaa,
-        Some("upscale") => Reconstruction::default(),
-        Some(other) => panic!("--reconstruction {other}: expected off, native or upscale"),
-        None if options.headless || reference => Reconstruction::Off,
-        None => Reconstruction::default(),
+    let reconstruction = if reference && asked.is_none() {
+        Reconstruction::Off
+    } else {
+        options.reconstruction()
     };
     assert!(
         !reference || reconstruction == Reconstruction::Off,
@@ -330,8 +332,9 @@ fn run(options: &Options) -> Option<Capture> {
     let (gltf, copied) = fetch(options);
 
     let gpu = device();
-    let mut window =
-        (!options.headless).then(|| Window::new(&title(&camera), extent[0], extent[1]));
+    let path = CameraPath::for_film(options, &camera);
+    let mut window = (!options.headless)
+        .then(|| Window::for_run_along(options, &title(&camera), extent, path).lock_on_click());
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
@@ -348,6 +351,7 @@ fn run(options: &Options) -> Option<Capture> {
     let mut display = window
         .as_ref()
         .map(|w| w.open_display(gpu, &request(hdr), desc.frames_in_flight));
+    let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     if reconstruction != Reconstruction::Off {
         let on = enable_reconstruction(&mut renderer);
@@ -469,8 +473,7 @@ fn run(options: &Options) -> Option<Capture> {
             ..defaults
         }
     };
-    let out_hdr = options.value("--out-hdr").map(PathBuf::from);
-    let capture = options.headless || options.out.is_some() || out_hdr.is_some();
+    let capture = options.headless || options.out.is_some();
     let mut average = Accumulator::new(
         gpu,
         desc.frames_in_flight,
@@ -478,7 +481,7 @@ fn run(options: &Options) -> Option<Capture> {
         AccumulatedImage::Mean,
     )
     .expect("accumulator");
-    let mut overlay = Overlay::new(desc.frames_in_flight);
+    let mut overlay = Overlay::for_run(options, desc.frames_in_flight);
     let mut perf = Perf::default();
     let frames = options
         .frames
@@ -491,12 +494,7 @@ fn run(options: &Options) -> Option<Capture> {
         if frames.is_some_and(|n| i >= n) {
             break;
         }
-        // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
-            fixed_time(i).absolute
-        } else {
-            started.elapsed().as_secs_f64()
-        };
+        let t = options.clock(i, started);
         let dt = t - previous;
         previous = t;
         if let Some(w) = window.as_mut() {
@@ -520,6 +518,9 @@ fn run(options: &Options) -> Option<Capture> {
                     hdr = !hdr;
                     log::info!("HDR requested: {hdr}");
                     d.set_request(&request(hdr));
+                }
+                if let Some(d) = display.as_mut() {
+                    frame_generation.press(d, key);
                 }
                 if let Some(g) = grade.as_mut() {
                     g.key(key);
@@ -632,7 +633,10 @@ fn run(options: &Options) -> Option<Capture> {
             .expect("accumulate hook");
         let mut ui = |pass: &mut UiPass<'_, '_>| overlay.paint(pass, id);
         let mut hooks = ViewHooks {
-            scene_referred: Some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
+            scene_referred: options
+                .record
+                .is_none()
+                .then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ui: Some(&mut ui),
             ..ViewHooks::default()
         };
@@ -665,15 +669,9 @@ fn run(options: &Options) -> Option<Capture> {
             .wait(point, Duration::from_secs(10))
             .expect("wait");
     }
-    let shot = last
+    let captured = last
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop());
-    if let (Some(shot), Some(path)) = (&shot, &out_hdr) {
-        shot.save_png_pq(path)
-            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        log::info!("wrote {}", path.display());
-    }
-    let captured = shot.map(|shot| Capture::from_screenshot(&shot));
     drop(average);
     drop(overlay);
     drop(headless_target);

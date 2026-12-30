@@ -10,10 +10,11 @@ use std::time::Duration;
 use lye::vk;
 use lye::vk::TaggedStructure as _;
 
+use super::coopmat;
 use super::coopvec::component;
 use super::debug::{MessageCount, messenger_info, name_object};
 use super::diagnostics::{Breadcrumbs, Diagnostics, FaultFns, Trail};
-use super::features::{self, SURFACE_INSTANCE_EXTENSIONS, Selection, has};
+use super::features::{self, SURFACE_INSTANCE_EXTENSIONS, SURFACE_MAINTENANCE, Selection, has};
 use super::garbage::{Garbage, Item, MAX_TIMELINES};
 use super::heap::Heaps;
 use super::host_memory;
@@ -145,8 +146,8 @@ pub(crate) struct Shared {
 /// Surface and swapchain entry points of a device that presents.
 pub(super) struct PresentFns {
     pub(super) surface: lye::khr::surface::Instance,
-    /// Those of [`surface::EXTENSIONS`] the instance has.
-    pub(super) window_systems: Vec<&'static CStr>,
+    /// Those of [`surface::EXTENSIONS`] and [`SURFACE_MAINTENANCE`] the instance has.
+    pub(super) surface_extensions: Vec<&'static CStr>,
     pub(super) caps2: lye::khr::get_surface_capabilities2::Instance,
     pub(super) swapchain: lye::khr::swapchain::Device,
     pub(super) wait2: Option<lye::khr::present_wait2::Device>,
@@ -222,7 +223,7 @@ impl Drop for Shared {
 pub struct Device {
     pub(crate) shared: Arc<Shared>,
     queues: Arc<[Option<Queue>; MAX_TIMELINES]>,
-    clusters: Arc<Clusters>,
+    pub(super) clusters: Arc<Clusters>,
     /// `None` only while [`Device::new`] builds it.
     empty_tlas: Option<Arc<EmptyTlas>>,
     /// Added to the flags of pipelines created through this handle.
@@ -329,7 +330,7 @@ impl Device {
             .perf_counters
             .and_then(|c| perf::Library::load(&c, &entry))
             .unzip();
-        let (instance, window_systems) = create_instance(
+        let (instance, surface_extensions) = create_instance(
             &entry,
             desc,
             #[cfg(feature = "nsight-perf")]
@@ -351,7 +352,7 @@ impl Device {
             unsafe { d.destroy_debug_utils_messenger(m, None) }
         });
         let mut requested = desc.requested_kernels()?;
-        let (physical, selection) = pick_device(&instance, desc, requested)?;
+        let (physical, selection) = pick_device(&instance, &surface_extensions, desc, requested)?;
         #[cfg(feature = "nsight-perf")]
         let (perf_library, perf_device) = perf_library
             .and_then(|l| l.device_extensions(&entry, &instance, physical, |e| selection.offers(e)))
@@ -384,9 +385,11 @@ impl Device {
         let mut indirect_copy_props = vk::PhysicalDeviceCopyMemoryIndirectPropertiesKHR::default();
         let mut host_memory_props = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
         let mut v11_props = vk::PhysicalDeviceVulkan11Properties::default();
+        let mut v13_props = vk::PhysicalDeviceVulkan13Properties::default();
         let mut mesh_props = vk::PhysicalDeviceMeshShaderPropertiesEXT::default();
         let mut props2 = vk::PhysicalDeviceProperties2::default()
             .push(&mut v11_props)
+            .push(&mut v13_props)
             .push(&mut mesh_props)
             .push(&mut heap_props)
             .push(&mut as_props)
@@ -421,6 +424,11 @@ impl Device {
         rt_props.p_next = std::ptr::null_mut();
         let device_name = c_string(&props.device_name);
 
+        let matrices = if optional.cooperative_matrix {
+            coopmat::combinations(&entry, &instance, physical)
+        } else {
+            Vec::new()
+        };
         let coop = if optional.cooperative_vector {
             let f = lye::nv::cooperative_vector::Instance::load(&entry, &instance);
             // SAFETY: the extension is enabled on this physical device.
@@ -521,6 +529,7 @@ impl Device {
             breadcrumbs: optional.buffer_marker,
             aftermath: optional.aftermath,
             cooperative_vector: coop,
+            cooperative_matrix: matrices,
             shader_float8: optional.shader_float8,
             pass_statistics: true,
             calibrated_timestamps: optional.calibrated_timestamps,
@@ -551,6 +560,9 @@ impl Device {
                 max_sampler_slots: ((p.max_sampler_heap_size - p.min_sampler_heap_reserved_range)
                     / p.sampler_descriptor_size) as u32,
                 timestamp_period_ns: props.limits.timestamp_period,
+                max_shared_bytes: props.limits.max_compute_shared_memory_size,
+                min_subgroup_size: v13_props.min_subgroup_size,
+                max_subgroup_size: v13_props.max_subgroup_size,
                 max_image_extent_2d: props.limits.max_image_dimension2_d,
                 max_image_extent_cube: props.limits.max_image_dimension_cube,
                 max_image_layers: props.limits.max_image_array_layers,
@@ -725,7 +737,7 @@ impl Device {
             }),
             present_fn: optional.surface.then(|| PresentFns {
                 surface: lye::khr::surface::Instance::load(&entry, &instance),
-                window_systems,
+                surface_extensions,
                 caps2: lye::khr::get_surface_capabilities2::Instance::load(&entry, &instance),
                 swapchain: lye::khr::swapchain::Device::load(&instance, &device),
                 wait2: optional
@@ -841,7 +853,7 @@ impl Device {
             hooks.device_created(&device.shared.raw_device());
         }
         log::info!(
-            "device {} ({}): rebar {}, staging device-local {}, ray dispatch {} (reorder {}), omm {}, lss {}, address commands {}, indirect copy {}, cooperative vector combinations {}, host image copy {}, decompression {}, occupancy priority {}, memory priority {} (pageable {}), generated commands {}, ray tracing validation {}, diagnostics {:?} (breadcrumbs {}, checkpoints {}, aftermath {}, device fault {})",
+            "device {} ({}): rebar {}, staging device-local {}, ray dispatch {} (reorder {}), omm {}, lss {}, address commands {}, indirect copy {}, cooperative vector combinations {}, cooperative matrix combinations {}, host image copy {}, decompression {}, occupancy priority {}, memory priority {} (pageable {}), generated commands {}, ray tracing validation {}, diagnostics {:?} (breadcrumbs {}, checkpoints {}, aftermath {}, device fault {})",
             device.shared.caps.device_name,
             device.shared.caps.driver,
             device.shared.caps.rebar,
@@ -853,6 +865,7 @@ impl Device {
             optional.device_address_commands,
             device.shared.caps.indirect_copy,
             device.shared.caps.cooperative_vector.len(),
+            device.shared.caps.cooperative_matrix.len(),
             device.shared.caps.host_image_copy,
             optional.memory_decompression,
             optional.occupancy_priority,
@@ -916,7 +929,7 @@ impl Device {
     }
 }
 
-/// The instance, and the extensions of [`surface::EXTENSIONS`] it has.
+/// The instance, and the extensions of [`surface::EXTENSIONS`] and [`SURFACE_MAINTENANCE`] it has.
 fn create_instance(
     entry: &lye::Entry,
     desc: &DeviceDesc<'_>,
@@ -933,7 +946,7 @@ fn create_instance(
         });
     }
     let mut ext_names = vec![lye::ext::debug_utils::NAME.as_ptr()];
-    let mut window_systems = Vec::new();
+    let mut surface_extensions = Vec::new();
     if desc.queues.present {
         for name in SURFACE_INSTANCE_EXTENSIONS {
             if has(&exts, name).is_none() {
@@ -944,12 +957,14 @@ fn create_instance(
             }
             ext_names.push(name.as_ptr());
         }
-        window_systems.extend(
-            surface::EXTENSIONS
+        surface_extensions.extend(
+            SURFACE_MAINTENANCE
                 .into_iter()
+                .map(|(of_instance, _)| of_instance)
+                .chain(surface::EXTENSIONS)
                 .filter(|name| has(&exts, name).is_some()),
         );
-        ext_names.extend(window_systems.iter().map(|name| name.as_ptr()));
+        ext_names.extend(surface_extensions.iter().map(|name| name.as_ptr()));
     }
     let hooked = desc.hooks.map_or_default(|h| h.instance_extensions(entry));
     #[cfg(feature = "nsight-perf")]
@@ -1006,7 +1021,7 @@ fn create_instance(
     // SAFETY: valid create info; the messenger's count outlives the instance.
     let instance =
         unsafe { entry.create_instance(&info, None) }.map_err(Error::vk("vkCreateInstance"))?;
-    Ok((instance, window_systems))
+    Ok((instance, surface_extensions))
 }
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
@@ -1045,6 +1060,7 @@ fn require_validation_layer(entry: &lye::Entry) -> Result<(), Error> {
 
 fn pick_device(
     instance: &lye::Instance,
+    surface_extensions: &[&CStr],
     desc: &DeviceDesc<'_>,
     requested: Variant,
 ) -> Result<(vk::PhysicalDevice, Selection), Error> {
@@ -1057,7 +1073,7 @@ fn pick_device(
     devices.sort_by_key(|&p| props(p).device_type != vk::PhysicalDeviceType::DISCRETE_GPU);
     let mut first_failure = None;
     for p in devices {
-        match features::select(instance, p, desc, requested) {
+        match features::select(instance, surface_extensions, p, desc, requested) {
             Ok(selection) => return Ok((p, selection)),
             Err(missing) => {
                 first_failure.get_or_insert_with(|| {

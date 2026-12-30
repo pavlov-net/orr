@@ -108,7 +108,7 @@ The rest of the guides walk through building a complete base application, step b
 3. [Scenes, transforms, and lights](/guides/scenes/): create a scene, place and animate
    instances, and add physical lights.
 4. [The frame loop and camera](/guides/frames/): drive the frame loop, control the camera, handle
-   resizes/minimizing, and capture screenshots.
+   resizes/minimizing, and export screenshots and films.
 5. [Sky, atmosphere, and environments](/guides/sky-and-environment/): add a physical sky with
    [`orr_atmosphere`](/rust/orr_atmosphere/) or an HDR environment dome.
 6. [DLSS, MetalFX, display output, and UI](/guides/output-and-ui/): wire up ray reconstruction,
