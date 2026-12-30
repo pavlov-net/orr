@@ -1935,6 +1935,51 @@ fn a_body_beside_a_branch_turns_it_across_its_push_and_leaves_the_far_side_still
     assert_clean();
 }
 
+/// m per pixel past which each farther step of the tree stands in.
+fn tree_switches() -> [f32; 2] {
+    let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
+    ["tree/cards/mesh", "tree/proxy/mesh"].map(|name| {
+        let e = a.find(AssetId::from_name(name)).unwrap();
+        let m = MeshInfo::parse(&blob(&a, e, 0)).unwrap();
+        let motion = m.motion_levels.first().map_or(0.0, |l| l.error);
+        m.levels[0].error.max(motion / MOTION_PIXELS)
+    })
+}
+
+/// A pixel chain's copy behind the camera leaves the step it took before any view was drawn, by
+/// which none is out of view, for the step of a copy out of view.
+#[test]
+fn a_copy_behind_the_camera_leaves_the_step_of_the_first_frame() {
+    let _serial = serial();
+    let pack = forest_pack();
+    let mut w = World::with_pack(&renderer_desc(), pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let t = place_tree(&mut w, 1e4, &steady(Vec2::ZERO));
+    let m = model_record(&w, w.model("tree"));
+    // As far off as the tree itself is traced in view, and its next step out of view.
+    let [next, last] = tree_switches();
+    let away = f64::from((next * last).sqrt() / 8.0 * PIXELS_PER_RADIAN);
+    let eye = DVec3::new(0.0, 2.0, f64::from(m.bounds_max[2]) + away);
+    let mut step = |target: DVec3, frame: u32| {
+        let shot = Shot::at(eye, target, frame);
+        let copies = t.placed.ranges[0];
+        let g = shoot_computed(
+            &mut w,
+            &t.placed,
+            &shot,
+            |_| {},
+            |c| t.sway(c, &[t.others, copies], None),
+        );
+        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+        let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(t.placed.count));
+        states[copies.first as usize].chain_step & 3
+    };
+    let behind = eye + DVec3::Z;
+    let steps = [1, 2, 3].map(|frame| step(behind, frame));
+    assert_eq!([steps[0], steps[2]], [0, 1], "{steps:?}");
+    assert_clean();
+}
+
 /// A pixel chain's copy takes each farther step as soon as that step's cooked error, its
 /// geometry over a pixel or its lost swing over the motion budget, spans no more than the
 /// copy's nearest point does per pixel at the focus, and switches without a fade.
@@ -1945,17 +1990,7 @@ fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets()
     let mut w = World::with_pack(&renderer_desc(), pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let t = place_tree(&mut w, 1e4, &steady(Vec2::ZERO));
-    let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
-    // m per pixel past which each farther step stands in.
-    let switches: Vec<f32> = ["tree/cards/mesh", "tree/proxy/mesh"]
-        .iter()
-        .map(|name| {
-            let e = a.find(AssetId::from_name(name)).unwrap();
-            let m = MeshInfo::parse(&blob(&a, e, 0)).unwrap();
-            let motion = m.motion_levels.first().map_or(0.0, |l| l.error);
-            m.levels[0].error.max(motion / MOTION_PIXELS)
-        })
-        .collect();
+    let switches = tree_switches();
     assert!(switches[0] < switches[1], "{switches:?}");
     let (mut frame, mut z) = (0, 4.0f64);
     let mut taken = BTreeSet::new();

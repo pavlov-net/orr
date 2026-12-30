@@ -1317,8 +1317,8 @@ uint chain_step_at(ModelGpu* model, uint current, float distance)
 
 // The step the copy takes this frame and its fade, from what it held. A pixel chain's copy that
 // the views met in `pixels` last frame, fewer than the fresh step asks (`COVERAGE_PIXELS`),
-// takes the step one past it, but none farther than it held, unless the fresh step is the last,
-// as the paper refines a plant's LOD by its screen coverage last frame. ~0 never holds.
+// keeps a coarser step it held, up to the one past the fresh step, unless the fresh step is the
+// last, as the paper refines a plant's LOD by its screen coverage last frame. ~0 never holds.
 void decide_step(ModelGpu* model, float distance, uint pixels, inout uint step, inout uint fade)
 {
     if ((model.chain_flags & (CHAIN_PIXELS | CHAIN_POSED)) != 0)
@@ -1328,7 +1328,7 @@ void decide_step(ModelGpu* model, float distance, uint pixels, inout uint step, 
         bool lost = (step & CHAIN_SEEN) == 0 || held > chain_last(model);
         uint next = lost || (model.chain_flags & CHAIN_PIXELS) != 0 ? fresh_step(model, distance) : chain_step_at(model, held, distance);
         if (!lost && next < chain_last(model) && pixels < (next == 0 ? SOURCE_COVERAGE_PIXELS : COVERAGE_PIXELS))
-            next = min(next + 1, held);
+            next = clamp(held, next, next + 1);
         step = next | CHAIN_SEEN;
         fade = 0;
         return;
