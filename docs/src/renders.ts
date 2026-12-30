@@ -164,8 +164,31 @@ const ridges = [
   { distance: 24_000, azimuth: 6, top: 8.5 },
 ];
 
-/** The open plain: a chrome and a plaster sphere near the camera and the ridges beyond. */
-function plain() {
+/** A row of stone pillars under a beam, `distance` meters from the camera toward `azimuth`, which a
+ * low sun behind it shines through. */
+function colonnade(distance: number, azimuth: number) {
+  const across = direction(azimuth + 90, 0);
+  const toward = direction(azimuth, 0);
+  const [half, pitch, height] = [6, 3.2, 9];
+  const stone = matte([0.5, 0.47, 0.43], 0.8);
+  /** A block `size` meters across, up and along the view, `x` meters along the row and `y` up. */
+  const block = (name: string, x: number, y: number, size: Vec3) => {
+    const place = (p: Vec3): Vec3 => [
+      across[0] * (x + p[0]) + toward[0] * (distance + p[2]),
+      y + p[1],
+      across[2] * (x + p[0]) + toward[2] * (distance + p[2]),
+    ];
+    const { points, faces } = box([0, 0, 0], size);
+    return usdMesh(name, stone, outward({ points: points.map(place), faces }, place([0, 0, 0])));
+  };
+  const pillars = Array.from({ length: 2 * half + 1 }, (_, i) =>
+    block(`Pillar${i}`, (i - half) * pitch, height / 2, [1.1, height, 1.1]),
+  );
+  return [...pillars, block("Beam", 0, height + 0.6, [2 * half * pitch + 2, 1.2, 1.5])];
+}
+
+/** The open plain: a chrome and a plaster sphere near the camera, the ridges beyond, and `more`. */
+function plain(more: string[] = []) {
   const blocks = ridges.map(({ distance: d, azimuth, top }, i) => {
     const h = d * Math.tan(rad(top));
     return usdMesh(
@@ -202,7 +225,7 @@ def Xform "World" (prepend apiSchemas = ["ColorSpaceAPI"])
 ${usdMesh("Ground", matte([0.16, 0.15, 0.12], 0.9), ground())}
 ${usdMesh("Chrome", chrome, sphere([-1.4, 0.7, -9], 0.7))}
 ${usdMesh("Plaster", matte([0.8, 0.8, 0.78], 0.5), sphere([0.6, 0.7, -10], 0.7))}
-${blocks.join("\n")}
+${[...blocks, ...more].join("\n")}
 }
 `;
 }
@@ -222,8 +245,12 @@ const scenes: { name: string; usd: string; shots: Shot[] }[] = [
       { name: "sky-afternoon", sun: [20, 60] },
       { name: "sky-golden", sun: [5, 42] },
       { name: "sky-sunset", sun: [0.5, 42] },
-      { name: "sky-fog", sun: [5, 42], fog: [0.01, 40] },
     ],
+  },
+  {
+    name: "colonnade",
+    usd: plain(colonnade(24, 18)),
+    shots: [{ name: "sky-fog", sun: [14, 22], fog: [0.01, 40] }],
   },
 ];
 
@@ -268,7 +295,7 @@ try {
         stage,
         "--headless",
         "--width",
-        "1600",
+        "3200",
         "--shots",
         list,
         ...(frames ? ["--frames", frames] : []),
@@ -277,6 +304,9 @@ try {
     );
     for (const s of shots) {
       await sharp(join(work, `${s.name}.png`))
+        // Twice the size it is shown at, for smooth edges, less a rim that ray reconstruction blurs.
+        .extract({ left: 16, top: 9, width: 3168, height: 1782 })
+        .resize(1600, 900)
         .webp({ quality: 86 })
         .toFile(join(out, `${s.name}.webp`));
       console.log(`${s.name}.webp`);

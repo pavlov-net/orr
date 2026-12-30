@@ -5,6 +5,8 @@ sidebar:
   order: 2
 ---
 
+import Renders from "../../../components/Renders.astro";
+
 orr is built from the ground up for modern Vulkan and Metal 4 GPUs without keeping older raster
 fallbacks alongside. Here is what the renderer does, along with the guides and crates
 behind each area.
@@ -35,6 +37,14 @@ behind each area.
 
 See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/orr_scene/).
 
+<Renders
+  shots={[
+    { name: "terrain", label: "Terrain and grass", alt: "A grassy slope below a dark rocky hill, with green land stepping away to a pale ridge." },
+    { name: "ocean", label: "Ocean", alt: "A blue sea with small whitecaps under a clear sky, a red buoy in front and a sandy islet with a rocky top behind it." },
+  ]}
+  caption="orr_terrain in the terrain and ocean examples. The ground's textures are photographs by Poly Haven (CC0)."
+/>
+
 ## Physics
 
 - Rigid bodies, collision shapes, joints, motors, and physics materials authored with
@@ -49,6 +59,14 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
 - Hair simulated on the GPU by Jolt's compute shaders, which lies on the head and flies when it
   moves
 - Collision shapes, joints, and contacts drawn over the render for debugging
+
+<Renders
+  shots={[
+    { name: "physics-yard", label: "The physics example", alt: "A stone yard with a pyramid of crates, balls of glass, metal and rubber, a broken plank bridge, a large mirror and a person walking." },
+    { name: "physics-shapes", label: "With --shapes", alt: "The same yard with crates, balls and planks drawn as collision shapes in flat colors, and lines for the joints of the person and the lamp's chain." },
+  ]}
+  caption="A yard whose bodies, colliders and joints come from a USD stage. The person's hair and clothes are simulated too."
+/>
 
 ## Streaming
 
@@ -86,6 +104,16 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
 - Random-walk subsurface scattering
 - Froxel fog, smoke, volumes from cooked or runtime data, and lit, fogged transparent particles
 - Physically based spectral sky, sun, and moon in [`orr_atmosphere`](/rust/orr_atmosphere/)
+
+<Renders
+  shots={[
+    { name: "glass-counter", label: "Glass", alt: "Clear and frosted tumblers around a green bottle on a brushed steel counter, with sunlight shining through onto the metal." },
+    { name: "pool-under-water", label: "Water", alt: "Under water in a pool: a large glass ball half sunk through the surface, a white ball behind it, and sunlight on the floor with a bright spot focused by the glass." },
+    { name: "physics-person", label: "Skin and hair", alt: "A person with short brown hair and an orange shirt in a sunny yard, in front of stacked crates, an olive tree and a lamp on a chain." },
+    { name: "physics-fog", label: "Fog", alt: "A person standing among puddles in a foggy yard, with trees and hills fading toward a low sun." },
+  ]}
+  caption="Glass from scene-viewer (examples/usd/glass_bar.usda, camera Counter), the pool of dielectrics from under water, the person of physics up close, and dense fog in physics --setting fog."
+/>
 
 See [Sky, atmosphere, and environments](/guides/sky-and-environment/) and
 [`orr_lighting`](/rust/orr_lighting/).

@@ -5,6 +5,8 @@ sidebar:
   order: 4
 ---
 
+import Renders from "../../../components/Renders.astro";
+
 A scene holds everything that exists in one world: model instances, transform groups, lights,
 decals, domes, and an optional sky/environment and medium. You can have multiple scenes in one
 [`Renderer`](/rust/orr/renderer/) (for example, a main world and an inset preview), and every frame
@@ -286,6 +288,13 @@ meshes and HDR environment domes:
 | `Light::Point` | `intensity` in candela (lm/sr) | 60 W bulb: ~65 cd; bright streetlamp: ~1,000–3,000 cd |
 | `Light::Sphere` | `intensity` in candela + `radius` in meters | Soft shadows and visible specular reflections |
 | `Light::Rect` | `luminance` in nits (cd/m²) + `edge_x`, `edge_y` | Softbox / ceiling panel: ~500–5,000 nits |
+
+<Renders
+  shots={[
+    { name: "night-market-later", alt: "A cobbled market street at night, its stalls, brick walls and passers-by lit by strings of bulbs, lamps and neon signs." },
+  ]}
+  caption="The market of the night-scenes example, where some 260 lamps light the street. Models and textures by Poly Haven (CC0)."
+/>
 
 Remember that light colors are linear Rec.2020. Convert a linear Rec.709 / sRGB-primaries tint
 with [`orr_color`](/rust/orr_color/):

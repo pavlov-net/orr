@@ -1,0 +1,5 @@
+{
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/58255972207336e356c962e7dd554d31d508fd5408554961ca7c91d0453e69bd/docs/glass-bar.3852a6ad08126e95.webp",
+  "sha256": "3852a6ad08126e9560f09cd6616ab68b1183ba7c56bb01ccfab6f535b2bee7ea",
+  "note": "scene-viewer examples/usd/glass_bar.usda --camera Bar --ev100 9 --headless --width 1920, orr 4f7e644a, RTX 5090, DLSS ray reconstruction; scaled to 1600 x 900"
+}

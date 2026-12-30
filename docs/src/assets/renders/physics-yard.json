@@ -1,0 +1,5 @@
+{
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/58255972207336e356c962e7dd554d31d508fd5408554961ca7c91d0453e69bd/docs/physics-yard.4ba7900471af8954.webp",
+  "sha256": "4ba7900471af895418a724482f6050115b83cf5985ead698799caf0e80fce3d8",
+  "note": "physics --frames 200, orr 4f7e644a, RTX 5090, DLSS ray reconstruction; a 1920x1080 window under Xvfb, cropped to 1782x1003 from (138, 77) and scaled to 1600 x 900"
+}
