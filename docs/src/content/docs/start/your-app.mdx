@@ -5,6 +5,8 @@ sidebar:
   order: 4
 ---
 
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
 Most people use orr as a library inside their own application. This page walks through creating a
 new Cargo project, adding orr as a dependency, pointing Cargo at the SDKs you installed in
 [Setup](/start/setup/), and configuring dev builds so asset cooking stays fast.
@@ -18,21 +20,29 @@ cd my-orr-app
 
 ## 2. Add orr to `Cargo.toml`
 
-orr isn't published to crates.io yet, so depend on it from Git pinned to a specific commit (`rev`):
+Depend on a release from [crates.io](https://crates.io/crates/orr), or on orr's `main` branch from
+Git for crates and APIs that no release has yet. Each has its own docs, because their APIs and the
+Slang version they need can differ. Pick the one you use in the version menu at the top of the
+page, and follow its [Setup](/start/setup/) page too.
 
-```toml
-[package]
-name = "my-orr-app"
-version = "0.1.0"
-edition = "2024"
+<Tabs syncKey="orr-source">
+  <TabItem label="A release">
+    ```sh
+    cargo add orr orr_cook orr_color
+    ```
 
-[dependencies]
-orr = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
-orr_cook = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
-orr_color = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
+    orr's crates are released together, so keep them all at the same version.
+  </TabItem>
+  <TabItem label="The main branch">
+    Use the same commit for every orr crate:
 
-# Windowing is up to you; add a crate such as `winit` that exposes `raw-window-handle`.
-```
+    ```sh
+    cargo add --git https://github.com/pavlov-net/orr --rev <commit> orr orr_cook orr_color
+    ```
+  </TabItem>
+</Tabs>
+
+Windowing is up to you. Add a crate such as `winit` that exposes `raw-window-handle`.
 
 :::tip[Which crates do you actually need?]
 - **[`orr`](/rust/orr/)** is always required and exposes its sub-crates as modules ([`orr::gpu`](/rust/orr_gpu/), [`orr::scene`](/rust/orr_scene/),
@@ -75,9 +85,8 @@ rustflags = ["-C", "target-cpu=<same as orr's .cargo/config.toml>"]
 # DLSS_SDK = "C:/path/to/DLSS"
 ```
 
-:::caution[Updating your pinned `rev`]
-When you bump `rev = "<commit>"` to a newer orr commit, install the Slang version it needs if that
-changed. The build says which.
+:::caution[Updating orr]
+A newer orr can need a newer Slang. If it does, the build says which version to install.
 :::
 
 ## 4. Speed up dev builds
