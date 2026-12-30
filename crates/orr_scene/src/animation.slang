@@ -29,7 +29,9 @@
 // and no view's frustum holds it: a pass of its own decides before this one, so the aggregate and
 // its copies take one decision, and the side that stands aside takes RT_STOOD_IN, which the raster
 // and ray tracing leave out.
+#include "orr_debug.h"
 #include "orr_root.h"
+import orr_shaders.debug;
 import orr_scene.scene_may;
 import orr_scene.tables;
 import orr_scene.hit;
@@ -43,7 +45,10 @@ struct AnimationRoot
     uint slots;            // slots to walk
     uint view_count;
     uint last;             // `size_blocks`: 1 once the frame's blocks are all listed
-    uint _pad;
+    uint room;             // blocks the frame may list, which the tables of the awake blocks hold
+    uint open;             // of them, those listed up to which pages may have their copies come in
+    uint _pad0;
+    uint64_t _pad1;
 }
 ORR_ROOT(AnimationRoot);
 
@@ -56,21 +61,29 @@ bool aggregated(GroupGpu* g)
     return g.format == GROUP_QUANTIZED_PAGE && g.aggregate_start > 0.0;
 }
 
-// The slot state of the aggregate of the page whose record `inst` is in `slot`.
-SlotStateGpu* aggregate_state(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g)
+// The slot state of the aggregate of the page whose record `record` is in `slot`.
+SlotStateGpu* aggregate_state(SceneRoot* s, uint slot, uint record, GroupGpu* g)
 {
-    return s.slot_state + (slot - inst.group_index + g.count - 1);
+    return s.slot_state + (slot - record + g.count - 1);
 }
 
-// Whether the copy in `slot` with record `inst` of group `g` stands aside for its page's aggregate,
+// Whether the copy in `slot`, record `record` of group `g`, stands aside for its page's aggregate,
 // or, as that aggregate, for its copies, as `aggregates` decided this frame.
-bool stood_in(SceneRoot* s, uint slot, InstanceGpu inst, GroupGpu* g)
+bool stood_in(SceneRoot* s, uint slot, uint record, uint page_flags, GroupGpu* g)
 {
     if (!aggregated(g))
         return false;
-    if (inst.group_index + 1 == g.count)
+    if (record + 1 == g.count)
         return (s.slot_state[slot].marks & MARK_STANDS) == 0;
-    return (inst.page_flags & PAGE_COPY_AGGREGATED) != 0 && (aggregate_state(s, slot, inst, g).marks & MARK_STANDS) != 0;
+    return (page_flags & PAGE_COPY_AGGREGATED) != 0 && (aggregate_state(s, slot, record, g).marks & MARK_STANDS) != 0;
+}
+
+// Whether a slot with flags `flags` and `page_flags` keeps its block awake while it does not stand aside: one that
+// holds a copy, unless its page's aggregate would stand in for it and it is hidden.
+bool keeps_awake(uint flags, uint page_flags)
+{
+    uint hides = flags == 0 ? PAGE_COPY_AGGREGATED : 0;
+    return (page_flags & (COPY_PLACED | hides)) == COPY_PLACED;
 }
 
 // Lists block `b` among those the frame's kernels walk.
@@ -78,8 +91,12 @@ void list_block(SceneRoot* s, uint b)
 {
     uint at;
     InterlockedAdd(s.blocks[BLOCK_COUNT], 1, at);
+    orr_assert(at < root.room, "block %u is number %u of %u awake", b, at, root.room);
+    // Past the end of the tables the kernels would write over other memory.
+    if (at >= root.room)
+        return;
     s.blocks[BLOCK_FIRST + 2 * at + 1] = b;
-    *block_state(s, b) = BLOCK_IDLE;
+    *block_state(s, b) = BLOCK_IDLE | (at << BLOCK_PLACE_SHIFT);
 }
 
 // One thread per block: lists those that had work last frame or that a write woke.
@@ -91,36 +108,56 @@ void awake_blocks(uint3 id: SV_DispatchThreadID)
     if (b * SLOT_BLOCK >= root.slots)
         return;
     uint* state = block_state(root.scene, b);
-    if (*state == BLOCK_AWAKE)
+    uint was = *state & BLOCK_STATE;
+    if (was == BLOCK_AWAKE)
+    {
         list_block(root.scene, b);
-    else
-        *state = BLOCK_ASLEEP;
+        return;
+    }
+    // Until `wake_blocks` has looked at it, a block new to sleep may hold hidden copies.
+    if (was == BLOCK_IDLE)
+        InterlockedAdd(root.scene.blocks[BLOCK_HELD], 1);
+    *state = BLOCK_ASLEEP;
 }
 
 // One thread per block, after `aggregates`: lists the sleeping blocks that hold a copy whose page's
-// aggregate does not stand this frame. The aggregates' own blocks never sleep.
+// aggregate does not stand this frame, and counts those whose copies are all hidden. The aggregates'
+// own blocks never sleep.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void wake_blocks(uint3 id: SV_DispatchThreadID)
 {
     uint b = grid_thread(id);
     SceneRoot* s = root.scene;
-    if (b * SLOT_BLOCK >= root.slots || *block_state(s, b) != BLOCK_ASLEEP)
+    if (b * SLOT_BLOCK >= root.slots || (*block_state(s, b) & BLOCK_STATE) != BLOCK_ASLEEP)
         return;
     uint end = min((b + 1) * SLOT_BLOCK, root.slots);
+    bool held = false;
     for (uint slot = b * SLOT_BLOCK; slot < end;)
     {
-        InstanceGpu inst = s.instances[slot];
-        GroupGpu* g = s.groups + inst.group;
-        bool empty = inst.flags == 0;
-        if (!empty && !stood_in(s, slot, inst, g))
+        CopyGpu c = s.copies[slot];
+        if ((c.page_flags & COPY_PLACED) == 0)
+        {
+            slot++;
+            continue;
+        }
+        GroupGpu* g = s.groups + s.placed[c.placed].group;
+        if (stood_in(s, slot, c.group_index, c.page_flags, g))
+        {
+            // The page's other copies in the block slept under the same aggregate.
+            slot += g.count - c.group_index;
+            continue;
+        }
+        if (keeps_awake(c.flags, c.page_flags))
         {
             list_block(s, b);
             return;
         }
-        // The page's other copies in the block slept under the same aggregate.
-        slot += empty ? 1 : g.count - inst.group_index;
+        held = true;
+        slot++;
     }
+    if (held)
+        InterlockedAdd(s.blocks[BLOCK_HELD], 1);
 }
 
 // One thread: sizes the kernels over the blocks listed so far.
@@ -130,14 +167,52 @@ void size_blocks()
 {
     uint* blocks = root.scene.blocks;
     uint n = blocks[BLOCK_COUNT];
-    blocks[BLOCK_LISTED] = n;
-    write_grid(blocks + BLOCK_ARGS, n);
-    if (root.last != 0)
-        blocks[BLOCK_COUNT] = 0;
+    uint listed = min(n, root.room);
+    blocks[BLOCK_LISTED] = listed;
+    write_grid(blocks + BLOCK_ARGS, listed);
+    uint taken = listed + blocks[BLOCK_HELD];
+    blocks[BLOCK_TAKEN] = taken;
+    blocks[BLOCK_ASKED] = root.last != 0 ? max(blocks[BLOCK_ASKED], taken) : taken;
+    // The last pass keeps what the next frame starts from.
+    blocks[root.last != 0 ? BLOCK_COUNT : BLOCK_HELD] = 0;
 }
 
-// Decides per page aggregate whether it stands in this frame (MARK_STANDS). An aggregate holds no
-// run, whose marks hits set.
+// Whether the `count` copies from slot `first` may come in for their page's aggregate: the blocks of
+// theirs that sleep fit in what the frame opens to pages.
+bool copies_fit(SceneRoot* s, uint first, uint count)
+{
+    if (count == 0)
+        return true;
+    uint asleep = 0;
+    uint asked = 0;
+    for (uint b = first / SLOT_BLOCK; b <= (first + count - 1) / SLOT_BLOCK; b++)
+    {
+        uint* state = block_state(s, b);
+        if ((*state & BLOCK_STATE) != BLOCK_ASLEEP)
+            continue;
+        asleep++;
+        // Pages may share a block.
+        uint was;
+        InterlockedOr(*state, BLOCK_WANTED, was);
+        asked += (was & BLOCK_WANTED) == 0 ? 1 : 0;
+    }
+    if (asleep == 0)
+        return true;
+    InterlockedAdd(s.blocks[BLOCK_ASKED], asked);
+    if (root.open * SLOT_BLOCK >= root.slots)
+        return true;
+    uint before;
+    InterlockedAdd(s.blocks[BLOCK_TAKEN], asleep, before);
+    if (before + asleep <= root.open)
+        return true;
+    // Smaller pages may still fit.
+    InterlockedAdd(s.blocks[BLOCK_TAKEN], 0 - asleep);
+    return false;
+}
+
+// Decides per page aggregate whether it stands in this frame (MARK_STANDS): past its start, while
+// the page's records are not resident, and where its copies find no room to come in. An aggregate
+// holds no run, whose marks hits set.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void aggregates(uint3 id: SV_DispatchThreadID)
@@ -146,23 +221,31 @@ void aggregates(uint3 id: SV_DispatchThreadID)
     uint slot;
     if (!awake_slot(s, id, root.slots, slot))
         return;
-    InstanceGpu inst = s.instances[slot];
+    InstanceGpu inst = slot_record(s, slot);
     GroupGpu* g = s.groups + inst.group;
-    if (inst.flags == 0 || !aggregated(g) || inst.group_index + 1 != g.count)
+    if ((inst.page_flags & COPY_PLACED) == 0 || !aggregated(g) || inst.group_index + 1 != g.count)
         return;
     ModelGpu* model = s.models + inst.model;
     Placement pl;
     bool stands = false;
-    if (s.focus_count != 0 && focus_placement(s, g, inst.group_index, 0, pl))
+    if (s.focus_count != 0)
     {
-        float3 center, half;
-        placed_box(pl, model.bounds_min, model.bounds_max, center, half);
-        float d = foliage_measure(s, center, half) / s.part_throttle;
-        // The frustum test runs only where it can change the decision.
-        stands = d > g.aggregate_start
-            || (d * CHAIN_UNSEEN_SCALE > g.aggregate_start && !box_in_views(s, root.views, root.view_count, center, half));
+        if (focus_placement(s, g, inst.group_index, 0, pl))
+        {
+            float3 center, half;
+            placed_box(pl, model.bounds_min, model.bounds_max, center, half);
+            float d = foliage_measure(s, center, half) / s.part_throttle;
+            // The frustum test runs only where it can change the decision.
+            stands = d > g.aggregate_start
+                || (d * CHAIN_UNSEEN_SCALE > g.aggregate_start && !box_in_views(s, root.views, root.view_count, center, half));
+        }
+        else
+            stands = true;
     }
-    s.slot_state[slot].marks = stands ? MARK_STANDS : 0;
+    SlotStateGpu* st = s.slot_state + slot;
+    if (!stands && (st.rt_flags & RT_STOOD_IN) == 0)
+        stands = !copies_fit(s, slot - inst.group_index, inst.group_index);
+    st.marks = stands ? MARK_STANDS : 0;
 }
 
 [shader("compute")]
@@ -173,7 +256,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     uint slot;
     if (!awake_slot(s, id, root.slots, slot))
         return;
-    InstanceGpu inst = s.instances[slot];
+    InstanceGpu inst = slot_record(s, slot);
     SlotStateGpu* st = s.slot_state + slot;
     uint flags = st.rt_flags;
     bool was = (flags & RT_ANIMATED) != 0;
@@ -188,7 +271,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     float distance = 0.0;
     // A pixel chain's measure: m off per pixel at one pixel per radian, in mesh space.
     float reach = 0.0;
-    bool aside = stood_in(s, slot, inst, g);
+    bool aside = stood_in(s, slot, inst.group_index, inst.page_flags, g);
     if (placed)
         reach = copy_reach(s, root.views, root.view_count, model, pl, joint_exceed(*st, s.frame_index), distance);
 
@@ -243,9 +326,9 @@ void animate(uint3 id: SV_DispatchThreadID)
 
     // A copy that stood aside last frame too has had the kernels after this one see it so.
     bool aggregate = aggregated(g) && inst.group_index + 1 == g.count;
-    bool idle = inst.flags == 0 || (aside && !aggregate && (flags & RT_STOOD_IN) != 0);
+    bool idle = !keeps_awake(inst.flags, inst.page_flags) || (aside && !aggregate && (flags & RT_STOOD_IN) != 0);
     if (!idle || was || (flags & RT_WRITTEN) != 0 || st.runs != 0 || found.pixels != 0 || fade != 0 || st.marks != 0)
-        *block_state(s, slot / SLOT_BLOCK) = BLOCK_AWAKE;
+        *block_state(s, slot / SLOT_BLOCK) = BLOCK_AWAKE | ((grid_thread(id) / SLOT_BLOCK) << BLOCK_PLACE_SHIFT);
 }
 
 // One workgroup, after `animate`: puts the run states given back this frame on the free stack,

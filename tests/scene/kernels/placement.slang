@@ -20,7 +20,7 @@ void main(uint3 id: SV_DispatchThreadID)
 {
     if (id.x >= root.count)
         return;
-    InstanceGpu inst = root.scene.instances[id.x];
+    InstanceGpu inst = slot_record(root.scene, id.x);
     GroupGpu* g = root.scene.groups + inst.group;
     float3x4 m = group_transform(g, inst.group_index);
     float3x4 p = previous_group_transform(g, inst.group_index);

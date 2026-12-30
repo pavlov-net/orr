@@ -674,7 +674,7 @@ public float traced_error(SceneRoot* s, uint copy)
         error = mesh.skin != nullptr && k < mesh.skin.cut_count ? mesh.skin.cut_error[k] : 0.0;
     }
     else
-        error = asfloat(s.cut.slots[s.cut.slots[slot].owner].rt_error);
+        error = asfloat(s.cut.slots[slot_cut(s, slot).owner].rt_error);
     Placement pl;
     if (!copy_placement(s, copy, inst, false, s.origin_cell.xyz, float3(0.0), uint(s.origin_cell.w), pl))
         return 0.0;
@@ -1752,8 +1752,10 @@ public bool surface_chains(PathRoot r, GSurface g, bool drawn)
     if ((g.instance & COPY_FAR) != 0)
         return false;
     // The entries list the clusters of the model rays trace, which is not always the drawn one.
-    InstanceGpu inst = traced_record(s, g.instance);
-    if (drawn && r.gbuffer.traced == 0 && copy_record(s, g.instance).model != inst.model)
+    InstanceGpu base = slot_record(s, copy_slot(g.instance));
+    uint step = copy_step(s, g.instance);
+    InstanceGpu inst = traced_step_record(s, base, step);
+    if (drawn && r.gbuffer.traced == 0 && step_record(s, base, step).model != inst.model)
         return false;
     ModelGpu* model = s.models + inst.model;
     // A shape mesh's sections are never ranked as casters: copies that cast keep their own

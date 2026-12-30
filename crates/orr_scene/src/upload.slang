@@ -1,6 +1,7 @@
 // Applies a frame's upload records: each record writes a run of 32-bit words from the
 // upload window (or a constant) into a scene table. Thread t handles word t - first of the
-// record whose run holds it; records are sorted by `first` and do not overlap.
+// record whose run holds it; records are sorted by `first`, and two write one word only where
+// they are masked and share no bit.
 #include "orr_root.h"
 
 static const uint SCATTER_COPY = 0;
@@ -57,7 +58,8 @@ void scatter(uint3 id: SV_DispatchThreadID)
             r.dst[at] = r.value;
             break;
         default:
-            r.dst[at] = (r.dst[at] & ~r.mask) | (r.value & r.mask);
+            // Another record may write other bits of the word, but none these.
+            InterlockedXor(r.dst[at], (r.dst[at] ^ r.value) & r.mask);
             break;
         }
     }

@@ -32,11 +32,18 @@ public static const uint INSTANCE_CAST_ONLY = 4;
 public static const uint INSTANCE_NO_SCATTER = 16;
 public static const uint INSTANCE_NO_SHADOW = 32; ///< hidden from shadow rays
 public static const uint INSTANCE_NO_CAMERA = 64; ///< hidden from camera rays
-/// `InstanceGpu.page_flags`: the page's aggregate stands in for the copy far off
+/// `CopyGpu.page_flags`: the page's aggregate stands in for the copy far off
 /// (`GroupGpu.aggregate_start`).
 [Host] public static const uint PAGE_COPY_AGGREGATED = 1;
-/// `InstanceGpu.page_flags`: its flags were set since it was placed, so a page's records leave them
+/// `CopyGpu.page_flags`: its flags were set since it was placed, so a page's records leave them
 [Host] public static const uint PAGE_COPY_FLAGGED = 2;
+/// `CopyGpu.page_flags`: the slot holds a copy, which its flags may hide
+[Host] public static const uint COPY_PLACED = 4;
+/// `CopyGpu.page_flags`: a cooked page placed it, and `CopyGpu.own` is its rank among the records of
+/// its prototype
+[Host] public static const uint COPY_PAGED = 8;
+/// `CopyGpu.page_flags`: it shows the model a kernel chose, whose ModelId `CopyGpu.own` is
+[Host] public static const uint COPY_CHOSEN = 16;
 
 /// The kinds of ray the opaque clusters of a copy or producer entry with instance flags `flags`
 /// meet, as their instance mask's bits (MASK_OPAQUE_KINDS).
@@ -92,7 +99,39 @@ public static const uint GROUP_AFFINE3X4_F32 = 0;
 /// a page of quantized instance records (`orr_pack.instance`)
 public static const uint GROUP_QUANTIZED_PAGE = 1;
 
-/// One copy of a model in an instance slot. A slot whose flags are 0 is empty.
+/// What an instance slot holds of its copy alone; `slot_record` adds what the copy shares with others.
+/// A slot whose flags are 0 is empty.
+public struct CopyGpu
+{
+    uint placed;        ///< its entry of `SceneRoot.placed`; 0 for an empty slot
+    uint group_index;   ///< the copy's transform in its group
+    uint8_t flags;      ///< INSTANCE_*
+    uint8_t page_flags; ///< PAGE_COPY_* and COPY_*
+    uint16_t debug_lod; ///< 0 none; DEBUG_LOD_LEVEL | level; else the f16 bits of an error threshold scale
+    uint own;           ///< its rank with COPY_PAGED, its ModelId with COPY_CHOSEN, else its variant (`InstanceGpu.variant`)
+}
+
+/// What copies placed alike share: those of one call, or of one prototype of a cooked page.
+public struct PlacedGpu
+{
+    uint group;         ///< transform group; 0 is the null group
+    uint model;         ///< their ModelId; with COPY_CHOSEN the first in `SceneRoot.choices` of the models a kernel chooses from
+    uint material_base; ///< `InstanceGpu.material_base`
+    uint pose_group;    ///< `InstanceGpu.pose_group`
+    uint pose_index;    ///< `InstanceGpu.pose_index`, for a skinned copy past its slot, modulo $2^{32}$
+    uint16_t rt_range;  ///< f16 bits, m
+    uint16_t animation_range; ///< f16 bits, m
+    uint16_t pose_variants;   ///< `InstanceGpu.pose_variants`
+    uint16_t pose_stride;     ///< `InstanceGpu.pose_stride`
+    uint user_tag;      ///< never read by orr
+    /// Where the emissive list entries of slot 0 would start, or with COPY_PAGED those of rank 0, modulo $2^{32}$.
+    uint first_emissive;
+    uint emissive_count; ///< entries per copy
+    uint run;           ///< `InstanceGpu.run`
+    uint shared;        ///< with COPY_PAGED the copies' variant, with COPY_CHOSEN how many models a kernel chooses from
+}
+
+/// One copy of a model in an instance slot (`slot_record`).
 public struct InstanceGpu
 {
     uint group;         ///< transform group; 0 is the null group
@@ -104,7 +143,7 @@ public struct InstanceGpu
     uint16_t rt_range;  ///< f16 bits, m from the nearest focus (`instance_rt_range`)
     uint16_t animation_range; ///< f16 bits, m (`instance_animation_range`)
     uint8_t flags;      ///< INSTANCE_*
-    uint8_t page_flags; ///< PAGE_COPY_*: what orr sets on a page's copies
+    uint8_t page_flags; ///< PAGE_COPY_* and COPY_*
     uint16_t pose_variants;   ///< pose variants per pose block (`part_pose`)
     uint16_t pose_stride;  ///< pose blocks between consecutive transforms of its group (`part_pose`)
     uint16_t debug_lod; ///< 0 none; DEBUG_LOD_LEVEL | level; else the f16 bits of an error threshold scale
@@ -114,8 +153,57 @@ public struct InstanceGpu
     /// Entries from it: one per emissive section rank of its model, then one per caster rank.
     uint emissive_count;
     uint run;           ///< with a material set, the first run of the row its set shows (`orr_scene.runs`)
-    uint choices;       ///< the first in `SceneRoot.choices` of the models a kernel chooses from
-    uint choice_count;  ///< how many it chooses from (`choose_model`); 0 for a copy of one model
+}
+
+/// Writes the emissive list entries of the copy in slot `slot` as new.
+public void write_entries(SceneRoot* s, uint slot)
+{
+    InstanceGpu inst = slot_record(s, slot);
+    for (uint k = 0; k < inst.emissive_count; k++)
+    {
+        EmissiveGpu e = EmissiveGpu();
+        e.kind = EMISSIVE_INSTANCE;
+        e.source = slot;
+        e.rank = k;
+        e.set = NO_SET;
+        s.emissive[inst.first_emissive + k] = e;
+    }
+}
+
+/// The model the copy in slot `slot` shows at chain step 0.
+public uint slot_model(SceneRoot* s, uint slot)
+{
+    CopyGpu* c = s.copies + slot;
+    return (c.page_flags & COPY_CHOSEN) != 0 ? c.own : s.placed[c.placed].model;
+}
+
+/// The copy in slot `slot`, at chain step 0.
+public InstanceGpu slot_record(SceneRoot* s, uint slot)
+{
+    CopyGpu c = s.copies[slot];
+    PlacedGpu p = s.placed[c.placed];
+    bool paged = (c.page_flags & COPY_PAGED) != 0;
+    bool chosen = (c.page_flags & COPY_CHOSEN) != 0;
+    InstanceGpu r;
+    r.group = p.group;
+    r.group_index = c.group_index;
+    r.model = chosen ? c.own : p.model;
+    r.material_base = p.material_base;
+    r.pose_group = p.pose_group;
+    r.pose_index = p.pose_index + ((c.flags & INSTANCE_SKINNED) != 0 ? slot : 0);
+    r.rt_range = p.rt_range;
+    r.animation_range = p.animation_range;
+    r.flags = c.flags;
+    r.page_flags = c.page_flags;
+    r.pose_variants = p.pose_variants;
+    r.pose_stride = p.pose_stride;
+    r.debug_lod = c.debug_lod;
+    r.user_tag = p.user_tag;
+    r.variant = paged ? p.shared : chosen ? 0 : c.own;
+    r.first_emissive = p.emissive_count != 0 ? p.first_emissive + (paged ? c.own : slot) * p.emissive_count : NO_EMISSIVE;
+    r.emissive_count = p.emissive_count;
+    r.run = p.run;
+    return r;
 }
 
 /// The distance, m from the nearest focus, within which rays other than the camera's meet instance
@@ -299,27 +387,57 @@ public static const uint RUN_STATE_RELEASED = 2; ///< how many `SceneRoot.run_st
 public static const uint MOVER_FRAMES = 30;
 
 /// `SceneRoot.blocks`: the instance slots in blocks of SLOT_BLOCK, of which the kernels over the slots
-/// walk those that are awake (`awake_slot`). A block sleeps while each of its slots is empty or holds a
-/// copy that stands aside for its page's aggregate, and nothing is left to do for it.
+/// walk those that are awake (`awake_slot`). A block sleeps while each of its slots is empty, or holds
+/// a PAGE_COPY_AGGREGATED copy that is hidden or stands aside for its page's aggregate, and nothing is
+/// left to do for it. The tables that hold what a frame finds for each slot (`CutGpu.slots`) have room
+/// for the awake blocks alone, and for those that hidden copies may wake.
 [Host] public static const uint SLOT_BLOCK = 64;
 public static const uint BLOCK_COUNT = 0;         ///< blocks listed so far this frame
 public static const uint BLOCK_LISTED = 1;        ///< blocks the frame's kernels walk
+public static const uint BLOCK_ASKED = 2;         ///< blocks the frame would walk with room for all
+public static const uint BLOCK_TAKEN = 3;         ///< blocks with room: those listed and BLOCK_HELD
 [Host] public static const uint BLOCK_ARGS = 4;   ///< the indirect dispatch over them, a workgroup each
+/// sleeping blocks of pages whose copies are in, for the hidden ones among them
+public static const uint BLOCK_HELD = 7;
 /// Two words per block from here: the BLOCK_* state of block $i$, and the $i$th listed block.
 [Host] public static const uint BLOCK_FIRST = 8;
-public static const uint BLOCK_AWAKE = 0;  ///< has work next frame too
-public static const uint BLOCK_IDLE = 1;   ///< listed this frame, and none of its slots found work yet
-[Host] public static const uint BLOCK_ASLEEP = 2; ///< not listed unless one of its pages wakes it
+/// The low bits of a block's state word.
+[Host] public static const uint BLOCK_STATE = 3;
+[Host] public static const uint BLOCK_ASLEEP = 0; ///< not listed unless one of its copies wakes it
+public static const uint BLOCK_AWAKE = 1;  ///< has work next frame too
+public static const uint BLOCK_IDLE = 2;   ///< listed this frame, and none of its slots found work yet
+/// Beside the state of a sleeping block: BLOCK_ASKED counts it this frame.
+public static const uint BLOCK_WANTED = 4;
+/// From this bit up, a listed block's place in the frame's list.
+[Host] public static const uint BLOCK_PLACE_SHIFT = 3;
 
-/// The state of block `b`. BLOCK_AWAKE has the next frame walk it.
+/// The state word of block `b`. BLOCK_AWAKE has the next frame walk it.
 public uint* block_state(SceneRoot* s, uint b)
 {
     return s.blocks + BLOCK_FIRST + 2 * b;
 }
 
+/// Where the tables of the awake blocks hold slot `slot`, whose block the frame walks.
+public uint awake_place(SceneRoot* s, uint slot)
+{
+    return (*block_state(s, slot / SLOT_BLOCK) >> BLOCK_PLACE_SHIFT) * SLOT_BLOCK + slot % SLOT_BLOCK;
+}
+
+/// The slot whose entry is number `place` of the tables of the awake blocks.
+public uint placed_slot(SceneRoot* s, uint place)
+{
+    return s.blocks[BLOCK_FIRST + 2 * (place / SLOT_BLOCK) + 1] * SLOT_BLOCK + place % SLOT_BLOCK;
+}
+
+/// This frame's cut of slot `slot`, whose block the frame walks.
+public SlotCutGpu* slot_cut(SceneRoot* s, uint slot)
+{
+    return s.cut.slots + awake_place(s, slot);
+}
+
 /// Per-slot state written only by the GPU. Handing out a slot zeroes every field before `runs`,
 /// whose run state outlives its slot until the PTLAS kernels release its runs. The `rt_` fields
-/// describe what the slot's PTLAS instance holds.
+/// describe what the slot's PTLAS instance holds, with `SlotPtlasGpu`.
 public struct SlotStateGpu
 {
     uint8_t rt_lod;          ///< the mesh cut it was written or updated with, RT_CUT_BUILT for a BLAS built that frame
@@ -327,19 +445,25 @@ public struct SlotStateGpu
     uint8_t chain_step;      ///< CHAIN_*
     uint8_t fade;            ///< frames into a chain fade, 1 to CHAIN_FADE_FRAMES - 1; 0: none
     uint last_visible_frame; ///< the last frame a view drew one of its clusters
-    uint64_t rt_blas;        ///< 0 while null-written
-    uint rt_partition;       ///< cell partition, or the partition count for the global one
     uint rt_flags;           ///< RT_*
-    uint2 rt_key;            ///< hash of the transform, model and shown sections it was written with
     uint16_t rt_age;         ///< frames its pending PTLAS work has waited
     uint16_t rt_mask;        ///< the section mask of the BLAS it holds while RT_WRITTEN (`section_mask`)
     uint rt_model;           ///< the model it holds while RT_WRITTEN
-    uint rt_run;             ///< the first run of the hit records it was written with (`copy_run`)
     /// A pixel chain's copy: the views' camera rays and first bounces met it in this many pixels
     /// (`count_traced_pixel`, `count_drawn_pixel`), with PIXELS_DRAWN, last frame's in the high 16 bits, this frame's in the low.
     uint pixels;
     uint marks;              ///< MARK_*
     uint runs;               ///< 1 + its entry of `SceneRoot.run_states`; 0: none
+}
+
+/// What only the PTLAS kernels read of what a slot's PTLAS instance holds, zeroed as a slot is handed
+/// out.
+public struct SlotPtlasGpu
+{
+    uint64_t blas;           ///< 0 while null-written
+    uint2 key;               ///< hash of the transform, model and shown sections it was written with
+    uint partition;          ///< cell partition, or the partition count for the global one
+    uint run;                ///< the first run of the hit records it was written with (`copy_run`)
 }
 
 /// How far the joints of the copy of slot state `st` turn past their bounds in frame `frame_index`
@@ -960,8 +1084,10 @@ public struct RunGpu
 /// A scene's tables, as kernels read it.
 public struct SceneRoot
 {
-    InstanceGpu* instances;           ///< by instance slot
+    CopyGpu* copies;          ///< by instance slot (`slot_record`)
+    PlacedGpu* placed;        ///< what copies share, by `CopyGpu.placed`
     SlotStateGpu* slot_state;         ///< by instance slot
+    SlotPtlasGpu* slot_ptlas;         ///< by instance slot
     GroupGpu* groups;                 ///< by transform group; 0 is the null group
     ModelGpu* models;         ///< global, by ModelId
     MeshGpu* meshes;          ///< global
@@ -975,7 +1101,7 @@ public struct SceneRoot
     CardSetGpu* card_sets;    ///< global, each mesh's card sets from MeshGpu.card_sets
     uint* material_sets;      ///< the consumer's: MaterialId per model section per set
     uint* page_material_sets; ///< the placed pages': MaterialId per model section
-    uint* choices;            ///< the ModelIds kernels choose from (`InstanceGpu.choices`)
+    uint* choices;            ///< the ModelIds kernels choose from (`PlacedGpu.model`)
     LightGpu* lights;                 ///< by LightId, `light_capacity` entries
     EmissiveGpu* emissive;    ///< `emissive_capacity` entries
     ProducerGpu* producers;   ///< `producer_capacity` entries
@@ -1051,7 +1177,7 @@ public struct SceneRoot
     /// where the PTLAS has no zone tree.
     float* zone_frames;
     uint* blocks;             ///< BLOCK_*
-    uint2 _pad1;              ///< zero
+    uint64_t _pad1;           ///< zero
 }
 
 /// A focus of the scene's set: a point the scene chooses geometry for, and the detail of the
@@ -1393,18 +1519,19 @@ void to_model(inout InstanceGpu inst, uint model)
 /// `previous` too (`GroupGpu`).
 public void choose_model(SceneRoot* s, uint slot, uint choice)
 {
-    InstanceGpu* inst = s.instances + slot;
-    if (choice >= inst.choice_count)
+    CopyGpu* c = s.copies + slot;
+    PlacedGpu* p = s.placed + c.placed;
+    uint count = (c.page_flags & COPY_CHOSEN) != 0 ? p.shared : 0;
+    if (choice >= count)
     {
         // A slot that an unmount emptied has nothing to choose from.
-        orr_assert(inst.flags == 0, "slot %u has %u models to choose from, not number %u", slot,
-            inst.choice_count, choice);
+        orr_assert(c.flags == 0, "slot %u has %u models to choose from, not number %u", slot, count, choice);
         return;
     }
-    uint model = s.choices[inst.choices + choice];
-    if (inst.model == model)
+    uint model = s.choices[p.model + choice];
+    if (c.own == model)
         return;
-    inst.model = model;
+    c.own = model;
     // The step it was at is one of the other model's chain.
     s.slot_state[slot].chain_step = uint8_t(0);
     s.slot_state[slot].fade = uint8_t(0);
@@ -1662,7 +1789,7 @@ public InstanceGpu traced_step_record(SceneRoot* s, InstanceGpu inst, uint step)
 public InstanceGpu traced_record(SceneRoot* s, uint copy)
 {
     uint slot = copy_slot(copy);
-    InstanceGpu inst = traced_step_record(s, s.instances[slot], copy_step(s, copy));
+    InstanceGpu inst = traced_step_record(s, slot_record(s, slot), copy_step(s, copy));
     // A fading copy's farther step is on its far run.
     if (!may2(MAY2_ELEMENTS) || (copy & COPY_FAR) != 0)
         return inst;
@@ -1672,7 +1799,7 @@ public InstanceGpu traced_record(SceneRoot* s, uint copy)
 /// The record slot copy `copy` draws and traces.
 public InstanceGpu copy_record(SceneRoot* s, uint copy)
 {
-    InstanceGpu inst = s.instances[copy_slot(copy)];
+    InstanceGpu inst = slot_record(s, copy_slot(copy));
     to_step(s, inst, copy_step(s, copy));
     return inst;
 }

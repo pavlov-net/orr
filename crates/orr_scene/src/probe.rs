@@ -1023,11 +1023,11 @@ impl PixelProbe {
         let held = if st.rt_flags & RT_WRITTEN == 0 {
             "nothing (not written)".to_owned()
         } else if u32::from(st.rt_lod) == RT_CUT_BUILT {
-            format!("a BLAS{of} built that frame ({:#x})", st.rt_blas)
+            format!("a BLAS{of} built that frame ({:#x})", g.held_blas)
         } else {
             format!(
                 "cut {}{of} (error {:.6} m, BLAS {:#x})",
-                st.rt_lod, g.held_cut_error, st.rt_blas
+                st.rt_lod, g.held_cut_error, g.held_blas
             )
         };
         writeln!(

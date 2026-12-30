@@ -67,7 +67,9 @@ public static const uint CUT_HIDDEN_TESTS = 29;      ///< group spheres tested a
 public static const uint CUT_HIDDEN_LEAVES = 30;      ///< leaves the hidden threshold left out of a cut
 public static const uint CUT_RASTER_QUEUE_PEAK = 31;  ///< the most items a pass of the raster candidates' walk was to hold, past capacity too
 public static const uint CUT_LISTED = 32;            ///< slots in `CutGpu.listed`
-public static const uint CUT_COUNTERS = 33;          ///< counters
+public static const uint CUT_BLOCKS = 33;            ///< blocks of the scene's slots with room, BLOCK_TAKEN
+public static const uint CUT_BLOCKS_ASKED = 34;      ///< blocks that would be with room for all
+public static const uint CUT_COUNTERS = 35;          ///< counters
 
 /// The cuts' admission takes their keys a digit of ADMIT_BITS bits at a time, each digit's
 /// values its buckets. The first digit is the top bits of a distance's f32 bits, which order
@@ -96,18 +98,16 @@ public struct SlotCutGpu
     uint2 rt_hash; ///< order-free hash of those clusters
     uint rt_first; ///< CUT_OWNER: its first entry in `CutGpu.entries` and CLAS address in `clas`
     uint rt_fill;  ///< CUT_OWNER: entries written so far
-    uint owner;    ///< the slot whose BLAS it traces
+    uint owner;    ///< where `CutGpu.slots` holds the cut whose BLAS it traces
     uint far_cut;  ///< while its copy fades: the cached cut of its far step
     uint rt_parts;          ///< CUT_PARTS with RT_CUT_BUILT: its body's entry in `part_lists`, each animated part's after it, then the whole cut's
     /// A gathering slot's: its cut's first entry in `keys` or NO_KEY; how far its model's bounds
     /// lie from the nearest focus, which orders admission; and the detail distance
-    /// (`focus_distances`), error scale and cached-cut threshold `want_cut` takes should it
-    /// trace a cached cut.
+    /// (`focus_distances`) and error scale `want_cut` takes should it trace a cached cut.
     uint rt_key;
     float rt_distance; ///< m from the nearest focus to its model's bounds
     float rt_detail;   ///< the detail distance of a cached cut
     float rt_scale;    ///< the error scale of a cached cut
-    float rt_limit;    ///< the cached-cut threshold
     uint rt_error;          ///< CUT_OWNER with RT_CUT_BUILT: f32 bits of the largest self_error among its cut's clusters, m, mesh space
 }
 
@@ -179,9 +179,9 @@ public struct ResidentCut
 /// The scene's cut tables, written by the traversal each frame it updates the scene.
 public struct CutGpu
 {
-    SlotCutGpu* slots;       ///< per instance slot
+    SlotCutGpu* slots;       ///< per slot of the frame's awake blocks (`slot_cut`)
     uint* listed;            ///< the slots that gather a cut or trace their model's merged one, in no order
-    uint3* entries;          ///< clusters of the cuts built this frame, `clas_capacity`: slot, the cluster's place in the cook's order, cluster id
+    uint3* entries;          ///< clusters of the cuts built this frame, `clas_capacity`: their cut's place in `slots`, the cluster's place in the cook's order, cluster id
     uint64_t* clas;          ///< CLAS addresses of the BLAS built this frame, `clas_capacity`
     /// Per CLAS address: the first of its BLAS, then its cluster's place in the cook's order and
     /// cluster id. `gather` writes the first list, and `sorted_list` is the one in order.
