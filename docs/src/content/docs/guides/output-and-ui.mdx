@@ -131,6 +131,8 @@ if let Ok(anr) = Anr::new(&gpu) {
 
 For a device that also runs DLSS, list both libraries' hooks.
 
+Behind a lens with distortion, its generated frames can ghost at the edges of fast objects.
+
 orr's examples use ANR with `ORR_DENOISER=anr` where they are built with it: with Bazel, `--anr`
 downloads the SDK.
 

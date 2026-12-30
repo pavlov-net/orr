@@ -338,6 +338,27 @@ fn run(
     errors
 }
 
+fn mean(errors: &[f32]) -> f32 {
+    errors.iter().sum::<f32>() / errors.len() as f32
+}
+
+/// Checks that `backend`, generating `count` images of the pan through [`LENS`], does markedly
+/// worse without the distortion field than with it. Returns [`run`]'s mean error with the field.
+pub fn check_field(gpu: &Device, backend: &impl FrameGenerationBackend, count: u32) -> f32 {
+    let distorted = mean(&run(gpu, backend, count, Some(LENS), true));
+    let unaligned = mean(&run(gpu, backend, count, Some(LENS), false));
+    log::info!(
+        "{}x relative FLIP: lens with field {distorted:.4}, without {unaligned:.4}",
+        count + 1
+    );
+    assert!(
+        unaligned > 1.3 * distorted,
+        "{}x: the field does not align the lens: {unaligned:.4} without it, {distorted:.4} with",
+        count + 1
+    );
+    distorted
+}
+
 /// Checks `backend`, which generates up to `most` images, on a lens-distorted pan: tonemap writes
 /// the lens into the distortion field, and with the field passed the generated images keep their
 /// FLIP to the pan rendered at their own time, relative to the FLIP of showing the previous frame,
@@ -349,24 +370,12 @@ pub fn check_lens(gpu: &Device, backend: &impl FrameGenerationBackend, most: u32
         counts.push(3);
     }
     for count in counts {
-        let mean = |e: &[f32]| e.iter().sum::<f32>() / e.len() as f32;
         let plain = mean(&run(gpu, backend, count, None, false));
-        let distorted = mean(&run(gpu, backend, count, Some(LENS), true));
-        let unaligned = mean(&run(gpu, backend, count, Some(LENS), false));
-        log::info!(
-            "{}x relative FLIP: no lens {plain:.4}, lens with field {distorted:.4}, \
-             lens without field {unaligned:.4}",
-            count + 1
-        );
+        log::info!("{}x relative FLIP: no lens {plain:.4}", count + 1);
+        let distorted = check_field(gpu, backend, count);
         assert!(
             distorted <= 1.1 * plain,
             "{}x: relative FLIP {distorted:.4} with the lens, {plain:.4} without",
-            count + 1
-        );
-        assert!(
-            unaligned > 1.3 * distorted,
-            "{}x: the field does not align the lens: {unaligned:.4} without it, \
-             {distorted:.4} with",
             count + 1
         );
     }
