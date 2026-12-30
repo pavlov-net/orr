@@ -35,7 +35,7 @@ use crate::scene::Scene;
 use crate::{Result, cook, stop};
 
 /// The frame id the scene is created after, so that renders repeat.
-const FIRST_FRAME: u64 = 8;
+const FIRST_FRAME: u64 = 60;
 const DOME: &str = "dome";
 /// How long loading may take before the log says why.
 const LONG_LOAD: Duration = Duration::from_secs(5);
@@ -178,6 +178,14 @@ impl Session {
             }
             stop::check().map_err(|e| e.to_string())
         };
+        // Before the mount, which would take a different number of frames each time beside them.
+        if !window {
+            while renderer.paths_outstanding() > 0 {
+                waiting()?;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            renderer.wait_paths()?;
+        }
         let (mounts, frame) = try_mount_all_at(&mut renderer, sources, FIRST_FRAME, &mut waiting)?;
         let denoises = denoiser.is_some_and(|d| d.enable(&mut renderer));
         let mut cast = Cast::new(&renderer, mounts[0], scene, &look.motion, picture.size)?;
@@ -190,13 +198,6 @@ impl Session {
         }
         let stage =
             renderer.create_scene(&SceneDesc::default(), &SceneLightingSettings::default())?;
-        if !window {
-            while renderer.paths_outstanding() > 0 {
-                waiting()?;
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            renderer.wait_paths()?;
-        }
         let skies = !(light.no_sky || dome.is_some() || cast.has_domes());
         let atmosphere = Atmosphere {
             height_fog: light.fog,

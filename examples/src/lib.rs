@@ -766,6 +766,7 @@ pub fn try_mount_all_at(
             .any(|&m| matches!(r.mount_state(m), LoadState::Pending))
     };
     let mut frame = 0;
+    let start = Instant::now();
     while pending(renderer) || frame < first_frame {
         frame += 1;
         let f = renderer
@@ -778,7 +779,12 @@ pub fn try_mount_all_at(
         f.end().map_err(|e| e.to_string())?;
         waiting()?;
         if pending(renderer) {
-            std::thread::sleep(Duration::from_millis(1));
+            // Longer the longer it takes, or a mount behind compiles would outlast `first_frame`.
+            let (short, long) = (Duration::from_millis(1), Duration::from_secs(1));
+            std::thread::sleep(match frame < first_frame {
+                true => (start.elapsed() / 5).clamp(short, long),
+                false => short,
+            });
         }
     }
     if frame > first_frame {
