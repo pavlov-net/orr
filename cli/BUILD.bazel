@@ -12,6 +12,7 @@ orr_binary(
     # For the weights of Open Image Denoise, which the examples' denoiser takes.
     dev = True,
     kernels = [
+        "//crates/orr_egui",
         "//crates/orr_jolt",
         "//examples",
     ],
