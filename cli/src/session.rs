@@ -25,7 +25,7 @@ use orr_examples::linked::KERNELS;
 use orr_examples::scene::{direction, sun};
 use orr_examples::{Workers, enable_reconstruction, entries, fixed_time, read_blob, try_device};
 
-use crate::args::{Level, Look};
+use crate::args::Look;
 use crate::look::Picture;
 use crate::play::{Cast, Clock, Player};
 use crate::scene::Scene;
@@ -54,6 +54,8 @@ pub(crate) struct Session {
     pub(crate) stage: SceneId,
     pub(crate) history: ViewHistoryId,
     pub(crate) clock: Clock,
+    /// Whether anything in the scene may move.
+    pub(crate) moves: bool,
     /// Whether frames can be denoised.
     pub(crate) denoises: bool,
     pub(crate) frames_in_flight: u32,
@@ -145,8 +147,8 @@ impl Session {
             desc.cell_log2 = page.header.cell_log2;
         }
         let mut renderer = Renderer::new(gpu, desc)?;
-        let denoises = look.quality.quality != Level::Reference
-            && picture.output.reconstruction != Reconstruction::Off
+        // A window can turn it on later.
+        let denoises = (!waits || picture.output.reconstruction != Reconstruction::Off)
             && enable_reconstruction(&mut renderer);
         let workers = Workers::machine(renderer.loading());
         let dome = dome.map(PackSource::Memory);
@@ -154,11 +156,14 @@ impl Session {
             &mut renderer,
             std::iter::once(scene.source.clone()).chain(dome),
         )?;
-        let cast = Cast::new(&renderer, mounts[0], scene, &look.motion, picture.size)?;
+        let mut cast = Cast::new(&renderer, mounts[0], scene, &look.motion, picture.size)?;
         let dome = match mounts.get(1) {
             Some(&mount) => Some(renderer.dome(mount, AssetId::from_name(DOME))?),
             None => None,
         };
+        if dome.is_some() {
+            cast.remove_domes();
+        }
         let stage =
             renderer.create_scene(&SceneDesc::default(), &SceneLightingSettings::default())?;
         let history = renderer.create_view_history()?;
@@ -215,16 +220,17 @@ impl Session {
             log::warn!("the sky shows {MAX_SKY_LIGHTS} of {} suns", suns.len());
             suns.truncate(MAX_SKY_LIGHTS);
         }
-        if skies {
-            sky.set_lights(&sun_ids(&suns));
-        }
+        // Without a sky they still light its fog.
+        sky.set_lights(&sun_ids(&suns));
         w.set_environment(sky.data());
         w.set_medium(sky.data());
         drop(w);
         f.end()?;
 
         let frames_in_flight = desc.frames_in_flight;
+        let length = scene.seconds()?;
         Ok(Self {
+            moves: length > 0.0 || player.moves(),
             player,
             skies,
             sky,
@@ -237,7 +243,7 @@ impl Session {
             stage,
             history,
             clock: Clock {
-                length: scene.seconds()?,
+                length,
                 looping: look.motion.looping,
             },
             denoises,
@@ -343,6 +349,8 @@ impl Session {
         shot: impl Fn(u32) -> Shot<'a>,
         mut after: impl FnMut(&mut Self) -> Result<()>,
     ) -> Result<()> {
+        // One at least, which asks for what it shows.
+        let frames = frames.max(1);
         for i in 0..frames + LOADING_FRAMES {
             if i >= frames && !self.renderer.residency().busy() {
                 return Ok(());

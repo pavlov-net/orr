@@ -275,10 +275,12 @@ impl Job<'_> {
         for (r, run) in self.runs.iter().enumerate() {
             for n in run.clone() {
                 if n == run.start {
+                    // Frame `n` moves on from the one before it, as in a render that starts sooner.
+                    let before = n.saturating_sub(1);
                     let unseen = |i| Shot {
                         cut: r > 0 && i == 0,
                         target: Some(&image),
-                        ..self.shot(n, 0.0, 1.0 / 60.0)
+                        ..self.shot(before, 0.0, 1.0 / 60.0)
                     };
                     session.settle(settle, unseen, |session| sink.update(session))?;
                 }

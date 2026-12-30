@@ -25,6 +25,9 @@ use crate::scene::Scene;
 
 /// The clusters that a scene's subdivision cages may take for each 1920 by 960 pixels.
 const CAGE_CLUSTERS: u32 = 16_384;
+/// The most copies of models with hair or cages.
+const MOST_COPIES: usize = 4096;
+const LEFT_OUT: &str = "the hair and the subdivision cages";
 
 /// The camera and every other ray see everything.
 fn seen() -> InstanceFlags {
@@ -38,9 +41,9 @@ pub(crate) struct Cast {
     actors: Vec<Actor>,
     models: Vec<Posed>,
     pages: Vec<PosedPage>,
-    grooms: Vec<(ModelId, u32)>,
-    /// The scene's own model if it has a subdivision cage, and the most clusters it may take.
-    cage: Option<(ModelId, u32)>,
+    stills: Vec<Still>,
+    /// The most clusters that all cages may take.
+    cage_clusters: u32,
     physics: Option<Arc<PhysicsAsset>>,
     step_seconds: f32,
 }
@@ -77,6 +80,17 @@ struct Posed {
     joints: Vec<u16>,
     /// The sections of its groom.
     grooms: u32,
+}
+
+/// The hair and the subdivision cage of a model without a skeleton, which nothing but this places.
+struct Still {
+    model: ModelId,
+    /// The sections of its groom.
+    grooms: u32,
+    cage: bool,
+    origin: DVec3,
+    /// Its copies, from `origin`.
+    copies: Vec<Affine3>,
 }
 
 struct PosedPage {
@@ -156,20 +170,50 @@ impl Cast {
                 models,
             });
         }
-        // The rest of the scene has hair only on its own model.
-        let mut grooms = Vec::new();
-        let mut cage = None;
-        let whole = AssetId::from_name(&names::ModelName::WHOLE.entry(&scene.name));
-        if scene.archive.find(whole).is_some() {
-            let model = renderer.model(mount, whole)?;
-            if renderer.model_skeleton(model)?.is_none() {
-                grooms.push((model, sections(renderer, scene, model, whole)?));
+        let views = u64::from(width) * u64::from(height);
+        let views = u32::try_from(views.div_ceil(1920 * 960))?;
+        let mut stills = Vec::new();
+        let own: Vec<AssetId> = scene.own_models().collect();
+        for &id in &own {
+            stills.extend(still(renderer, mount, scene, id)?);
+        }
+        for still in &mut stills {
+            still.copies.push(Affine3::IDENTITY);
+        }
+        let carried = physics.as_deref().map(PhysicsAsset::info);
+        for page in scene.pages()? {
+            let header = &page.info.header;
+            if carried.is_some_and(|p| p.rest_sources.contains(&header.source)) {
+                continue;
             }
-            let id = AssetId::from_name(&names::ModelName::WHOLE.subd(&scene.name));
-            let views = u64::from(width) * u64::from(height);
-            let views = u32::try_from(views.div_ceil(1920 * 960))?;
-            if scene.archive.find(id).is_some() {
-                cage = Some((model, CAGE_CLUSTERS.saturating_mul(views)));
+            let prototypes = page.info.prototypes.iter();
+            let mut placed = prototypes
+                .map(|p| match own.contains(&p.model) {
+                    true => Ok(None),
+                    false => still(renderer, mount, scene, p.model),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if placed.iter().all(Option::is_none) {
+                continue;
+            }
+            if header.frame_skeleton != AssetId::NONE || !page.info.motion_times.is_empty() {
+                log::warn!("{LEFT_OUT} of instances that move are left out");
+                continue;
+            }
+            let (origin, records) = scene.records(&page)?;
+            for (prototype, at) in records {
+                if let Some(still) = &mut placed[usize::from(prototype)] {
+                    still.origin = origin.as_dvec3();
+                    still.copies.push(at);
+                }
+            }
+            stills.extend(placed.into_iter().flatten());
+        }
+        for body in carried.iter().flat_map(|p| &p.bodies) {
+            for carried in &body.models {
+                if still(renderer, mount, scene, carried.model)?.is_some() {
+                    log::warn!("{LEFT_OUT} of rigid bodies are left out");
+                }
             }
         }
         Ok(Self {
@@ -178,11 +222,18 @@ impl Cast {
             actors,
             models,
             pages,
-            grooms,
-            cage,
+            stills,
+            cage_clusters: CAGE_CLUSTERS.saturating_mul(views),
             physics,
             step_seconds: motion.physics_rate.recip(),
         })
+    }
+
+    /// Takes the scene's own domes away.
+    pub(crate) fn remove_domes(&mut self) {
+        for partition in &mut self.layout.partitions {
+            partition.domes.clear();
+        }
     }
 
     pub(crate) fn has_domes(&self) -> bool {
@@ -197,8 +248,8 @@ impl Cast {
             mut actors,
             models,
             pages,
-            grooms,
-            cage,
+            stills,
+            cage_clusters,
             physics,
             step_seconds,
         } = self;
@@ -239,20 +290,46 @@ impl Cast {
             })?);
         }
         let mut producers = (0..).map(ProducerId);
-        for (model, sections) in grooms {
-            let at = (at(w, DVec3::ZERO)?, 0);
-            hair(w, &mut producers, model, sections, at, GroomPose::Rest)?;
+        let mut copies = 0;
+        let cages: usize = (stills.iter().filter(|s| s.cage).map(|s| s.copies.len())).sum();
+        let clusters = (cage_clusters / cages.clamp(1, MOST_COPIES) as u32).max(1);
+        for still in stills {
+            let group = w.create_transform_group(&TransformGroupDesc {
+                count: still.copies.len().max(1) as u32,
+                writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
+                anchor: still.origin,
+            })?;
+            for (i, copy) in (0..).zip(&still.copies) {
+                copies += 1;
+                if copies > MOST_COPIES {
+                    break;
+                }
+                w.transforms(group, i, 1)?[0] = (*copy).into();
+                let at = (group, i);
+                hair(
+                    w,
+                    &mut producers,
+                    still.model,
+                    still.grooms,
+                    at,
+                    GroomPose::Rest,
+                )?;
+                if still.cage {
+                    let cage = SubdDesc {
+                        model: still.model,
+                        transform: at,
+                        max_clusters: clusters,
+                        max_vertices: clusters.saturating_mul(tessellation::MAX_VERTICES),
+                        ..SubdDesc::default()
+                    };
+                    let producer = producers.next().ok_or("too much hair")?;
+                    w.set_subd(producer, Some(&cage))?;
+                }
+            }
         }
-        if let Some((model, clusters)) = cage {
-            let cage = SubdDesc {
-                model,
-                transform: (at(w, DVec3::ZERO)?, 0),
-                max_clusters: clusters,
-                max_vertices: clusters.saturating_mul(tessellation::MAX_VERTICES),
-                ..SubdDesc::default()
-            };
-            let producer = producers.next().ok_or("too much hair")?;
-            w.set_subd(producer, Some(&cage))?;
+        if copies > MOST_COPIES {
+            log::warn!("{LEFT_OUT} are on the first {MOST_COPIES} copies only");
         }
         for model in models {
             let actor = &mut actors[model.actor];
@@ -341,7 +418,7 @@ impl Cast {
             })?;
         }
         if let Some(asset) = physics {
-            player.physics = Some(Physics::new(w, mount, asset, step_seconds, &actors)?);
+            player.physics = Some(Physics::new(w, mount, asset, step_seconds, &mut actors)?);
         }
         player.actors = actors;
         player.show(w, 0.0)?;
@@ -400,6 +477,11 @@ impl Actor {
 }
 
 impl Player {
+    /// Whether anything may differ from one time to another.
+    pub(crate) fn moves(&self) -> bool {
+        self.physics.is_some() || self.actors.iter().any(|a| a.clip.is_some())
+    }
+
     /// Shows the scene as it is `seconds` after its start. Going back starts the bodies over, as they
     /// only step forward.
     pub(crate) fn play(
@@ -410,7 +492,7 @@ impl Player {
     ) -> Result<()> {
         if let Some(physics) = &mut self.physics {
             if seconds < physics.seconds {
-                physics.restart(w, &self.actors)?;
+                physics.restart(w, &mut self.actors)?;
             }
             physics.advance(&mut self.actors, seconds, clock)?;
             physics.simulation.write(w)?;
@@ -463,7 +545,7 @@ impl Physics {
         mount: MountId,
         asset: Arc<PhysicsAsset>,
         step_seconds: f32,
-        actors: &[Actor],
+        actors: &mut [Actor],
     ) -> Result<Self> {
         let mut world = World::new();
         if let Some(first) = asset.info().worlds.first() {
@@ -475,9 +557,11 @@ impl Physics {
         };
         let mut simulation = Simulation::new(world, desc);
         let assembly = simulation.spawn(&asset, &SpawnDesc::default())?;
-        for actor in actors.iter().filter(|a| a.clip.is_some()) {
+        for actor in actors.iter_mut().filter(|a| a.clip.is_some()) {
             // Its animation moves its bodies.
             assembly.set_ragdoll(simulation.world_mut(), actor.id, false)?;
+            actor.sample(0.0);
+            simulation.place(&assembly, actor.id, &actor.pose)?;
         }
         simulation.world_mut().optimize_broad_phase();
         let show = ShowDesc {
@@ -500,7 +584,7 @@ impl Physics {
         })
     }
 
-    fn restart(&mut self, w: &mut SceneWriter<'_>, actors: &[Actor]) -> Result<()> {
+    fn restart(&mut self, w: &mut SceneWriter<'_>, actors: &mut [Actor]) -> Result<()> {
         let asset = Arc::clone(&self.asset);
         let mut old = std::mem::replace(
             self,
@@ -525,10 +609,13 @@ impl Physics {
             let steps = &mut self.steps;
             let stepped = self.simulation.advance(part as f32, |jolt| {
                 *steps += 1;
-                let ends = clock.at(*steps as f64 * step);
+                let [began, ends] = [*steps - 1, *steps].map(|s| clock.at(s as f64 * step));
                 for actor in actors.iter_mut().filter(|a| a.clip.is_some()) {
                     actor.sample(ends);
-                    let animated = assembly.animate(jolt, actor.id, &actor.pose);
+                    let animated = match ends < began {
+                        true => assembly.place(jolt, actor.id, &actor.pose),
+                        false => assembly.animate(jolt, actor.id, &actor.pose),
+                    };
                     moved = std::mem::replace(&mut moved, Ok(())).and(animated);
                 }
             });
@@ -576,6 +663,23 @@ fn hair(
     Ok(())
 }
 
+/// The hair and the cage of model `id`, if it has either and no skeleton.
+fn still(renderer: &Renderer, mount: MountId, scene: &Scene, id: AssetId) -> Result<Option<Still>> {
+    let header = scene.model(id)?.header;
+    let cage = header.subd != AssetId::NONE;
+    if header.skeleton != AssetId::NONE || !(cage || header.groom != AssetId::NONE) {
+        return Ok(None);
+    }
+    let model = renderer.model(mount, id)?;
+    Ok(Some(Still {
+        model,
+        grooms: sections(renderer, scene, model, id)?,
+        cage,
+        origin: DVec3::ZERO,
+        copies: Vec::new(),
+    }))
+}
+
 /// The actor of skeleton `id`.
 fn actor(scene: &Scene, actors: &mut Vec<Actor>, id: AssetId) -> Result<usize> {
     if let Some(at) = actors.iter().position(|a| a.id == id) {
@@ -606,6 +710,9 @@ fn posed(
     let header = scene.model(id)?.header;
     if header.skeleton == AssetId::NONE {
         return Ok(None);
+    }
+    if header.subd != AssetId::NONE {
+        log::warn!("the subdivision cages of what a skeleton moves are left out");
     }
     let model = renderer.model(mount, id)?;
     let mesh = match entry_head(&scene.archive, header.mesh) {

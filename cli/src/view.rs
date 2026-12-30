@@ -25,7 +25,7 @@ pub(crate) fn view(args: &View) -> Result<()> {
     let look = &args.look;
     let scene = Scene::open(&args.source, look.motion.clip.as_deref())?;
     // What the panel switches between.
-    let mut picture = Picture::new(&scene, look, None, false)?;
+    let mut picture = Picture::real_time(&scene, look, false)?;
     let mut reference = picture.reference(look);
     let [w, h] = picture.size;
     let mut window = open([w, h])
@@ -70,7 +70,9 @@ pub(crate) fn view(args: &View) -> Result<()> {
     while window.pump_showing_paths(&session.renderer) {
         let delta = panel.count_frame(session.renderer.stats());
         let (telemetry, gathered) = (session.exposure, session.mean.frames());
-        let was = (picture.eye, playback.seconds);
+        // Time changes nothing in a scene that holds still.
+        let shown = |eye, playback: &Playback| (eye, session.moves.then_some(playback.seconds));
+        let was = shown(picture.eye, &playback);
         window.run_egui(|input| {
             panel.show(
                 input,
@@ -94,7 +96,7 @@ pub(crate) fn view(args: &View) -> Result<()> {
             playback.seconds += f64::from(delta * playback.speed);
         }
         let changed = settings != applied;
-        if was != (picture.eye, playback.seconds) || changed {
+        if was != shown(picture.eye, &playback) || changed {
             session.mean.restart(REFERENCE_SETTLE);
         }
         picture.output.exposure = settings.exposure.clone();
@@ -111,7 +113,6 @@ pub(crate) fn view(args: &View) -> Result<()> {
         shot.cut = settings.reference != applied.reference;
         let mut ui = |pass: &mut UiPass<'_, '_>, id| panel.overlay.paint(pass, id);
         shot.ui = Some(&mut ui);
-        let skies = session.skies;
         session.frame(Some(&mut display), shot, |w, sky| {
             if settings.atmosphere != applied.atmosphere {
                 sky.set(&settings.atmosphere);
@@ -133,9 +134,7 @@ pub(crate) fn view(args: &View) -> Result<()> {
                     Some(id) => w.set_light(id, &light)?,
                 }
             }
-            if skies {
-                sky.set_lights(&sun_ids(&settings.suns));
-            }
+            sky.set_lights(&sun_ids(&settings.suns));
             Ok(())
         })?;
         if changed {

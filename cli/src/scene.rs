@@ -1,15 +1,18 @@
 //! Opens a scene: cooks a source file, or takes a cooked one, and reads what it holds.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use orr::math::{BVec3, IVec3, Vec3};
+use orr::math::{Affine3, BVec3, IVec3, Vec3};
 use orr::pack::clip::{Clip, ClipHeader};
 use orr::pack::instance::{self, InstancePageInfo};
 use orr::pack::layout::LayoutInfo;
 use orr::pack::model::ModelInfo;
+use orr::pack::names::{self, ModelBase, ModelName};
 use orr::pack::physics::PhysicsInfo;
 use orr::pack::skeleton::SkeletonInfo;
-use orr::pack::{Aabb, Archive, AssetId, Class, names};
+use orr::pack::splats::SplatsHeader;
+use orr::pack::{Aabb, Archive, AssetId, Class, Entry};
 use orr::scene::PackSource;
 use orr_examples::{entries, entry_head, read_blob};
 use serde_json::json;
@@ -59,13 +62,31 @@ impl Scene {
         };
         let head = entry_head(&archive, AssetId::from_name(&names::layout(&name)));
         let layout = LayoutInfo::parse(&head.ok_or_else(|| failed(&"it holds no scene"))?)?;
-        Ok(Self {
+        let mut scene = Self {
             source,
-            clips: pick_clips(&archive, clip).map_err(|e| failed(&e))?,
             archive,
             name,
             layout,
-        })
+            clips: Vec::new(),
+        };
+        let skeletons = scene.skeletons()?;
+        scene.clips = pick_clips(&scene.archive, &skeletons, clip).map_err(|e| failed(&e))?;
+        Ok(scene)
+    }
+
+    /// The skeletons of what the scene places.
+    fn skeletons(&self) -> Result<HashSet<AssetId>> {
+        let mut models: Vec<AssetId> = self.own_models().collect();
+        models.extend(self.layout.partitions.iter().flat_map(|p| &p.posed));
+        let mut skeletons = HashSet::new();
+        for page in self.pages()? {
+            models.extend(page.info.prototypes.iter().map(|p| p.model));
+            skeletons.insert(page.info.header.frame_skeleton);
+        }
+        for id in models {
+            skeletons.insert(self.model(id)?.header.skeleton);
+        }
+        Ok(skeletons)
     }
 
     pub(crate) fn model(&self, id: AssetId) -> Result<ModelInfo> {
@@ -85,12 +106,50 @@ impl Scene {
 
     /// Seconds until everything that moves by itself has played: 0 if nothing does.
     pub(crate) fn seconds(&self) -> Result<f64> {
-        let mut seconds = self.clips.iter().map(|c| c.seconds).fold(0.0, f64::max);
+        let clips = self.clips.iter().map(|c| c.seconds);
+        let pages = self.pages()?;
+        let pages = pages
+            .iter()
+            .filter_map(|p| p.info.motion_times.last().copied());
+        Ok(clips.chain(pages).fold(0.0, f64::max))
+    }
+
+    /// The pages of instances that the scene places. The pack can hold those of other scenes.
+    pub(crate) fn pages(&self) -> Result<Vec<Page<'_>>> {
+        let mut pages = Vec::new();
         for entry in entries(&self.archive, Class::InstancePage) {
-            let page = InstancePageInfo::parse(&read_blob(&self.archive, entry, 0))?;
-            seconds = seconds.max(page.motion_times.last().copied().unwrap_or(0.0));
+            let head = read_blob(&self.archive, entry, 0);
+            let info = InstancePageInfo::parse(&head)?;
+            let source = info.header.source;
+            let mut partitions = self.layout.partitions.iter();
+            if partitions.any(|p| p.sources.contains(&source) || p.posed_sources.contains(&source))
+            {
+                pages.push(Page { entry, head, info });
+            }
         }
-        Ok(seconds)
+        Ok(pages)
+    }
+
+    /// Where the records of `page` are placed from, and each one's prototype and transform there.
+    pub(crate) fn records(
+        &self,
+        page: &Page<'_>,
+    ) -> Result<(Vec3, impl Iterator<Item = (u16, Affine3)> + use<>)> {
+        let records = read_blob(&self.archive, page.entry, 1);
+        let (cell, records) = instance::decode(&page.head, &records)?;
+        let origin = IVec3::from(cell).as_vec3() * (page.info.header.cell_log2 as f32).exp2();
+        Ok((origin, records))
+    }
+
+    /// The models of what the scene holds outside of any instances and skeletons.
+    pub(crate) fn own_models(&self) -> impl Iterator<Item = AssetId> {
+        let partitions = 0..self.layout.partitions.len() as u32;
+        let partitions = partitions.map(|p| ModelName::new(ModelBase::Partition(p)));
+        std::iter::once(ModelName::WHOLE)
+            .chain(partitions)
+            .map(|name| AssetId::from_name(&name.entry(&self.name)))
+            .filter(|id| self.archive.find(*id).is_some())
+            .filter(|id| !self.layout.partitions.iter().any(|p| p.posed.contains(id)))
     }
 
     /// The box around everything the scene places, at rest.
@@ -106,26 +165,28 @@ impl Scene {
                 bounds.extend(to_scene(p).to_array());
             }
         };
-        let partitions = &self.layout.partitions;
-        for &id in partitions.iter().flat_map(|p| &p.posed) {
-            let model = self.model(id)?.header;
-            let origin = self.skeleton(model.skeleton)?.origin.as_vec3();
-            add(model.bounds, &|p| origin + p);
+        for id in self.own_models() {
+            add(self.model(id)?.header.bounds, &|p| p);
         }
-        for entry in entries(&self.archive, Class::InstancePage) {
-            let page = read_blob(&self.archive, entry, 0);
-            let info = InstancePageInfo::parse(&page)?;
-            let placed = |p: &orr::pack::layout::Partition| {
-                let mut sources = p.sources.iter().chain(&p.posed_sources);
-                sources.any(|s| *s == info.header.source)
-            };
-            if !partitions.iter().any(placed) {
-                continue;
+        for partition in &self.layout.partitions {
+            for &id in &partition.posed {
+                let model = self.model(id)?.header;
+                let origin = self.skeleton(model.skeleton)?.origin.as_vec3();
+                add(model.bounds, &|p| origin + p);
             }
-            let (cell, records) = instance::decode(&page, &read_blob(&self.archive, entry, 1))?;
-            let models = info.prototypes.iter().map(|p| self.model(p.model));
+            for splats in &partition.splats {
+                let head = entry_head(&self.archive, splats.field);
+                let field = SplatsHeader::parse(&head.ok_or("the pack lacks its splats")?)?;
+                if field.count > 0 {
+                    let origin = splats.position.as_vec3();
+                    add(field.bounds, &|p| origin + splats.linear * p);
+                }
+            }
+        }
+        for page in self.pages()? {
+            let models = page.info.prototypes.iter().map(|p| self.model(p.model));
             let models = models.collect::<Result<Vec<_>>>()?;
-            let origin = IVec3::from(cell).as_vec3() * (info.header.cell_log2 as f32).exp2();
+            let (origin, records) = self.records(&page)?;
             for (prototype, at) in records {
                 let model = models[usize::from(prototype)].header.bounds;
                 add(model, &|p| origin + at.transform_point3(p));
@@ -138,6 +199,13 @@ impl Scene {
         let head = entry_head(&self.archive, id).ok_or("the pack lacks one of its skeletons")?;
         Ok(SkeletonInfo::parse(&head)?)
     }
+}
+
+/// A page of instances.
+pub(crate) struct Page<'a> {
+    entry: &'a Entry,
+    head: Vec<u8>,
+    pub(crate) info: InstancePageInfo,
 }
 
 fn header(head: &[u8]) -> Result<ClipHeader> {
@@ -160,15 +228,18 @@ fn pick(archive: &Archive, name: Option<&str>) -> Result<String, String> {
     }
 }
 
-/// The clip of each skeleton whose name has `wanted` in it, or else its first by name.
-fn pick_clips(archive: &Archive, wanted: Option<&str>) -> Result<Vec<Picked>> {
+/// The clip of each of `skeletons` whose name has `wanted` in it, or else its first by name.
+fn pick_clips(
+    archive: &Archive,
+    skeletons: &HashSet<AssetId>,
+    wanted: Option<&str>,
+) -> Result<Vec<Picked>> {
     let mut clips = Vec::new();
     for entry in entries(archive, Class::Clip) {
-        clips.push((
-            archive.name(entry),
-            entry.id,
-            header(&read_blob(archive, entry, 0))?,
-        ));
+        let clip = header(&read_blob(archive, entry, 0))?;
+        if skeletons.contains(&clip.skeleton) {
+            clips.push((archive.name(entry), entry.id, clip));
+        }
     }
     clips.sort_by_key(|&(name, ..)| name);
     let named = |name: &str| wanted.is_some_and(|w| name.contains(w));

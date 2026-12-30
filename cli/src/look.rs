@@ -46,13 +46,29 @@ pub(crate) struct Picture {
 }
 
 impl Picture {
-    /// `framing` looks at the whole scene, whatever cameras it has.
+    /// The picture that the options ask for. `framing` looks at the whole scene, whatever cameras it
+    /// has.
     pub(crate) fn new(
         scene: &Scene,
         look: &Look,
         pass: Option<Pass>,
         framing: bool,
     ) -> Result<Self> {
+        let mut picture = Self::real_time(scene, look, framing)?;
+        if look.quality.quality == Level::Reference {
+            picture = picture.reference(look);
+        }
+        if let Some(pass) = pass {
+            picture.lighting.debug_view = pass.into();
+            if matches!(picture.lighting.debug_view, LightingDebugView::Guide(_)) {
+                picture.show_values();
+            }
+        }
+        Ok(picture)
+    }
+
+    /// The same in real time, whatever quality the options ask for.
+    pub(crate) fn real_time(scene: &Scene, look: &Look, framing: bool) -> Result<Self> {
         let quality = &look.quality;
         if quality.quality != Level::Reference && quality.photons.is_some() {
             return Err("--photons is for --quality reference".into());
@@ -89,7 +105,7 @@ impl Picture {
         // A video's sides are even.
         let height = ((WIDTH as f32 / aspect).round() as u32).next_multiple_of(2);
         let default = ViewLighting::default();
-        let mut picture = Self {
+        Ok(Self {
             eye,
             near,
             center,
@@ -101,17 +117,7 @@ impl Picture {
                 ..default
             },
             output: output(look),
-        };
-        if quality.quality == Level::Reference {
-            picture = picture.reference(look);
-        }
-        if let Some(pass) = pass {
-            picture.lighting.debug_view = pass.into();
-            if matches!(picture.lighting.debug_view, LightingDebugView::Guide(_)) {
-                picture.show_values();
-            }
-        }
-        Ok(picture)
+        })
     }
 
     /// Shows values of the surfaces, which nothing should light, expose or blur.
@@ -261,9 +267,8 @@ fn output(look: &Look) -> ViewOutput {
     let draft = Reconstruction::Upscale(UpscaleQuality::Fixed(UpscaleMode::Performance));
     let mut output = ViewOutput {
         reconstruction: match look.quality.quality {
-            Level::Reference => Reconstruction::Off,
             Level::Draft => look.quality.reconstruction.unwrap_or(draft),
-            Level::Realtime => look.quality.reconstruction.unwrap_or_default(),
+            Level::Realtime | Level::Reference => look.quality.reconstruction.unwrap_or_default(),
         },
         exposure: look
             .light

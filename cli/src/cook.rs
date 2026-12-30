@@ -125,7 +125,7 @@ fn scene(
     if !others {
         return Ok(cooked);
     }
-    log::info!("some subdivision surfaces move, so they cook as refined meshes");
+    log::info!("some subdivision surfaces move or repeat, so they cook as refined meshes");
     Ok(cook(Subdivision::Refined)?)
 }
 
@@ -151,11 +151,24 @@ pub(crate) fn cook(args: &Cook) -> Result<()> {
         quality: args.quality.into(),
         ..options()
     };
+    // Each file takes its name when everything is whole.
+    let mut files: Vec<[PathBuf; 2]> = Vec::new();
+    let mut unfinished = |out: &Path| {
+        let partial = out.with_extension("partial.orr");
+        files.push([partial.clone(), out.to_owned()]);
+        partial
+    };
     let cooked = if has_extension(&args.file, &["toml"]) {
         if args.out.is_some() || args.usd.given() {
             return Err("a manifest says itself what to cook, and into which files".into());
         }
-        orr_cook::cook(&Manifest::load(&args.file)?, &options)?
+        let mut manifest = Manifest::load(&args.file)?;
+        for archive in &mut manifest.archives {
+            if let Target::File(file) = &mut archive.output {
+                *file = unfinished(file);
+            }
+        }
+        orr_cook::cook(&manifest, &options).map_err(Into::into)
     } else {
         let out = (args.out.clone()).unwrap_or_else(|| args.file.with_extension("orr"));
         if !is_pack(&out) {
@@ -165,22 +178,24 @@ pub(crate) fn cook(args: &Cook) -> Result<()> {
             return Err(format!("{} is cooked already", args.file.display()).into());
         }
         let name = args.file.file_stem().unwrap_or_default().to_string_lossy();
-        scene(&args.file, &name, &args.usd, &Target::File(out), &options)?
+        let target = Target::File(unfinished(&out));
+        scene(&args.file, &name, &args.usd, &target, &options)
     };
-    warn(&cooked, args.strict)?;
+    let cooked = cooked.and_then(|cooked| warn(&cooked, args.strict).map(|()| cooked));
+    let cooked = match cooked {
+        Ok(cooked) => cooked,
+        Err(e) => {
+            for [partial, _] in files.iter().filter(|[partial, _]| partial.exists()) {
+                std::fs::remove_file(partial)?;
+            }
+            return Err(e);
+        }
+    };
     let mut lines = Vec::new();
-    for archive in &cooked.report.archives {
-        let output = archive
-            .output
-            .as_deref()
-            .unwrap_or_else(|| Path::new("memory"));
-        lines.push(format!(
-            "{}: {} entries, {:.1} MB{}",
-            output.display(),
-            archive.entries,
-            archive.bytes as f64 * 1e-6,
-            if archive.written { "" } else { ", unchanged" }
-        ));
+    for ([partial, out], archive) in files.iter().zip(&cooked.report.archives) {
+        std::fs::rename(partial, out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let (entries, mb) = (archive.entries, archive.bytes as f64 * 1e-6);
+        lines.push(format!("{}: {entries} entries, {mb:.1} MB", out.display()));
     }
     print(&lines.join("\n"))
 }
