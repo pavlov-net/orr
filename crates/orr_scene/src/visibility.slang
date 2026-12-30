@@ -143,14 +143,18 @@ public uint grid_thread(uint3 id)
     return id.y * (64 * GRID_X) + id.x;
 }
 
-/// The instance slot that dispatched thread `id` takes of the scene's awake blocks, in a kernel over
-/// them (BLOCK_ARGS); false past the last of the scene's `slots`. The thread's index is the slot's
-/// `awake_place`.
+/// The instance slot that dispatched thread `id` takes of the scene's awake blocks and lone slots, in a
+/// kernel over them (BLOCK_ARGS); false past the last of the scene's `slots`. The thread's index is
+/// the slot's `awake_place`.
 public bool awake_slot(SceneRoot* s, uint3 id, uint slots, out uint slot)
 {
     uint t = grid_thread(id);
-    bool any = t / SLOT_BLOCK < s.blocks[BLOCK_LISTED];
+    uint walked = s.blocks[BLOCK_LISTED] * SLOT_BLOCK;
+    bool any = t < walked + s.blocks[BLOCK_LONE_LISTED];
     slot = any ? placed_slot(s, t) : 0;
+    // The block of a lone slot may have woken since, and lists the slot itself.
+    if (t >= walked)
+        any = any && (*block_state(s, slot / SLOT_BLOCK) & BLOCK_STATE) == BLOCK_LONE;
     return any && slot < slots;
 }
 

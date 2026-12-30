@@ -489,15 +489,19 @@ fn aggregate_stands_in(posed: bool) {
             drawn.iter().all(|&slot| slot == aggregate || !stands),
             "frame {frame}: copies drawn beside the aggregate: {drawn:?}"
         );
-        let blocks: Vec<u32> = read_buffer(
-            root.blocks,
-            u64::from(BLOCK_FIRST + 2 * (placed.count / SLOT_BLOCK)),
-        );
-        let middle = (range.first + range.count / 2) / SLOT_BLOCK;
-        let asleep = blocks[(BLOCK_FIRST + 2 * middle) as usize] & BLOCK_STATE == BLOCK_ASLEEP;
-        slept |= asleep;
+        let blocks = Blocks::read(&root, placed.count);
+        let walked = |slot: u32| blocks.place(slot).is_some();
+        assert!(walked(aggregate), "frame {frame}: the aggregate sleeps");
+        if !copies.clone().any(walked) {
+            slept = true;
+            let taken = cut_tables(&g.view).1[33];
+            assert_eq!(
+                taken, 1,
+                "frame {frame}: the aggregate takes a block's room alone"
+            );
+        }
         assert!(
-            stands || !asleep,
+            stands || copies.clone().all(walked),
             "frame {frame}: copies asleep beside no aggregate"
         );
         // Two frames on one side settle the PTLAS.
@@ -514,7 +518,7 @@ fn aggregate_stands_in(posed: bool) {
             }
         }
     }
-    assert!(slept, "a block of the copies sleeps under the aggregate");
+    assert!(slept, "every copy sleeps under the aggregate");
     assert_clean();
 }
 
@@ -523,12 +527,10 @@ fn aggregate_stands_in(posed: bool) {
 fn stood_aside(g: &Frame, placed: &Placed) -> Vec<bool> {
     let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
     let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
-    let words = BLOCK_FIRST + 2 * placed.count.div_ceil(SLOT_BLOCK);
-    let words: Vec<u32> = read_buffer(root.blocks, u64::from(words));
+    let blocks = Blocks::read(&root, placed.count);
     (0..placed.count)
         .map(|slot| {
-            let block = words[(BLOCK_FIRST + 2 * (slot / SLOT_BLOCK)) as usize];
-            block & BLOCK_STATE == BLOCK_ASLEEP || states[slot as usize].rt_flags & RT_STOOD_IN != 0
+            blocks.place(slot).is_none() || states[slot as usize].rt_flags & RT_STOOD_IN != 0
         })
         .collect()
 }
