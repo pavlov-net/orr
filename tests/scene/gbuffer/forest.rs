@@ -2251,6 +2251,76 @@ fn a_part_pool_shrinks_once_when_copies_leave() {
     assert_clean();
 }
 
+/// Pool instances that runs of one size held take runs of another, larger or smaller, though the
+/// pool has room for no more.
+#[test]
+fn runs_of_another_size_take_the_room_runs_leave() {
+    const SMALL: usize = 8;
+    const LARGE: usize = 24;
+    const COPIES: usize = 12;
+    /// Frames the pool takes at most to pass from the runs of some copies to those of others.
+    const SETTLE: u32 = 32;
+    let _serial = serial();
+    let leaf = Material::default;
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![
+                sprigged("small", &[1.0; SMALL], None, leaf()),
+                sprigged("large", &[1.0; LARGE], None, leaf()),
+            ],
+        )],
+    };
+    let pack = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory
+        .remove(0);
+    let mut w = World::with_pack(&renderer_desc(), &pack);
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let small = COPIES * LARGE / SMALL;
+    let mut models = vec![w.model("small"); small];
+    models.extend([w.model("large"); COPIES]);
+    let desc = SceneDesc {
+        part_instances: Some((COPIES * LARGE) as u32),
+        ..SceneDesc::default()
+    };
+    let placed = place_models_in(&mut w, &desc, &models);
+    let mut frame = 0;
+    for shown in [0..small, small..models.len(), 0..small] {
+        let (start, first) = (Instant::now(), frame);
+        loop {
+            frame += 1;
+            let eye = DVec3::new(0.0, 1.5, 3.0);
+            let mut shot = Shot::at(eye, DVec3::new(0.0, 1.45, 0.0), frame);
+            shot.focus = Some(DVec3::ZERO);
+            shot.moved = (0..placed.count).map(|k| (k, Affine3::IDENTITY)).collect();
+            shoot_with(&mut w, &placed, &shot, |s| {
+                for (k, &r) in placed.ranges.iter().enumerate() {
+                    let flags = if shown.contains(&k) {
+                        InstanceFlags::RASTER | InstanceFlags::RAY
+                    } else {
+                        InstanceFlags(0)
+                    };
+                    s.set_instance_flags(r, flags);
+                }
+            });
+            let rt = last_rt(&mut w, frame);
+            if rt.parts as usize == COPIES * LARGE && rt.parts_refused == 0 {
+                break;
+            }
+            assert!(
+                if first == 0 {
+                    start.elapsed() < tests::gpu::load_patience()
+                } else {
+                    frame - first < SETTLE
+                },
+                "copies {shown:?}: {rt:?}"
+            );
+        }
+    }
+    assert_clean();
+}
+
 /// Where a few of a scene's many copies take runs, all in one leaf of the zone grid, the PTLAS of its
 /// first frame has room for them.
 #[test]

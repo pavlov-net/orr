@@ -1,6 +1,6 @@
 // A scene's PTLAS work for one frame. `clear` resets the frame's marks, and on a new PTLAS the pool
-// of run instances and the zone tree; `recycle` returns the runs released last frame to their free
-// lists; `want` decides each slot's operation (a write, a null write, a BLAS update, taking,
+// of run instances and the zone tree; `find_free` lists the stretches of the pool that no run holds;
+// `want` decides each slot's operation (a write, a null write, a BLAS update, taking,
 // rewriting or releasing runs, or nothing) from its record, its transform, its pose, its distance
 // from the nearest focus, the cut the traversal gave it and what its PTLAS instances hold, charges
 // a copy of a cell partition to the distance bucket of its partition, counts a copy of the zone
@@ -61,8 +61,8 @@
 // first level that holds them in its clusters (`MeshGpu.whole_cut`).
 //
 // Runs come in the size classes the CPU derives from the scene's meshes, each the smallest class
-// that holds what the copy's current cut traces, from a free list per class filled from a bump
-// pointer; a run released in a frame is reused from the next. A copy whose run's class no longer
+// that holds what the copy's current cut traces, wherever the pool has as many free instances in a
+// row (`grant`); those a run frees are free from the next frame. A copy whose run's class no longer
 // fits what it traces asks for one of the class that does, and keeps its run, where that still
 // holds what it traces, until the pool grants it.
 //
@@ -158,7 +158,7 @@ static const uint COUNTER_BELOW = 11;      // budget the buckets before the cuto
 static const uint COUNTER_GLOBAL_CLAIMS = 12;
 [Host] static const uint COUNTER_RUNS_REFUSED = 13; // runs not taken: no grant
 [Host] static const uint COUNTER_POOL_REFUSED = 14; // pool instances the runs refused would have taken
-[Host] static const uint COUNTER_POOL_BUMP = 15;  // pool instances the bump pointer has handed out
+[Host] static const uint COUNTER_POOL_BUMP = 15;  // pool instances before the first that no run has held yet
 [Host] static const uint COUNTER_ZONE_SPILLED = 16; // zone instances in the spill partition
 [Host] static const uint COUNTER_ZONES_FAILED = 17; // nodes the probe found no zone partition for
 [Host] static const uint COUNTER_STATES_REFUSED = 18; // copies that found no run state: the table was full
@@ -195,13 +195,23 @@ static const uint COUNTER_MOVERS_LAST = 40;
 // share.
 [Host] static const uint PTLAS_ZONES_REGRID = 16;
 
-// `PtlasGpu.pool_state`.
-static const uint POOL_BUMP = 0;           // pool instances handed out from the bump pointer
-static const uint POOL_RELEASED = 1;       // runs in `part_released`
-static const uint POOL_TRANSLATES = 2;     // zone partition translations this frame writes
-static const uint POOL_TOPS = 3;           // one free-list size per class
+// `PtlasGpu.pool_state`: the first pool instance that no run has held yet, then what counts for one
+// frame.
+static const uint POOL_BUMP = 0;
+static const uint POOL_TRANSLATES = 1;     // zone partition translations this frame writes
 [Host] static const uint MAX_CLASSES = 32;
-[Host] static const uint POOL_STATE = POOL_TOPS + MAX_CLASSES;
+// Per class: the free stretches `find_free` found, those of them `grant` has its own runs take,
+// the cuts it makes for it in others, and the runs taken.
+static const uint POOL_FOUND = 2;
+static const uint POOL_OWN = POOL_FOUND + MAX_CLASSES;
+static const uint POOL_CUTS = POOL_OWN + MAX_CLASSES;
+static const uint POOL_TAKEN = POOL_CUTS + MAX_CLASSES;
+[Host] static const uint POOL_STATE = POOL_TAKEN + MAX_CLASSES;
+// Free stretches of a class a frame lists at most, and cuts it makes for one.
+[Host] static const uint FREE_RUNS = 1 << 14;
+[Host] static const uint RUN_CUTS = 128;
+// Words of `PtlasGpu.part_free` a thread of `find_free` reads at most, about, for a free stretch.
+static const uint FREE_SPAN = 1024;
 // A run's class where no class holds it.
 static const uint NO_CLASS = 0xff;
 
@@ -319,11 +329,28 @@ struct ZoneAnchorGpu
     uint _pad1;
 }
 
-// A size class of runs, and the first entry of its free list in `part_free`.
+// A size class of runs, and the entries of `free_runs` for the free stretches that hold one of its
+// runs and none of the next class.
 struct PoolClassGpu
 {
     uint size;
     uint free;
+    uint room;
+}
+
+// `count` pool instances that no run holds, from `start` on.
+struct FreeRunGpu
+{
+    uint start;
+    uint count;
+}
+
+// Pool instances from `start` on that one class takes, a run after the other; its first is the
+// class's `before`-th of the frame's cuts.
+struct RunCutGpu
+{
+    uint start;
+    uint before;
 }
 
 // A partition translation to write this frame.
@@ -406,8 +433,9 @@ struct PtlasGpu
     uint* command_count;
     uint* pool_state;      // POOL_*
     PoolClassGpu* classes; // `class_count` entries, smallest first
-    uint* part_free;       // per class, from its `free` entry: free run starts
-    uint* part_released;   // runs released this frame: first pool instance | class << 24
+    uint* part_free;       // a bit per pool instance: no run holds it
+    FreeRunGpu* free_runs; // per class, from its `free` entry: the free stretches found this frame
+    RunCutGpu* run_cuts;   // RUN_CUTS per class
     uint* demand;          // per class and row (GRANT_ROWS): the runs this frame asks for
     uint* granted;         // the runs `grant` grants of those
     uint* claimed;         // the runs copies have taken of those
@@ -772,8 +800,8 @@ void clear(uint3 id: SV_DispatchThreadID)
         s.part_pixels[i] = 0;
     if (i < root.grid.nodes)
         root.zone_counts[i] = 0;
-    if (i == 0)
-        t.pool_state[POOL_TRANSLATES] = 0;
+    if (i < POOL_STATE && (anew || i != POOL_BUMP))
+        t.pool_state[i] = 0;
     if (i < 6)
         s.interior[i < 3 ? i : i + 1] = ordered(asfloat(i < 3 ? 0x7f800000u : 0xff800000u));
     // A new grid starts with no node in the cut and every zone partition free; one that replaces
@@ -787,8 +815,8 @@ void clear(uint3 id: SV_DispatchThreadID)
     if (!anew)
         return;
     // A new PTLAS starts with the pool empty and no run seen.
-    if (i < POOL_STATE && i != POOL_TRANSLATES)
-        t.pool_state[i] = 0;
+    if (i < (s.part_capacity + 31) / 32)
+        t.part_free[i] = ~0u;
     if (i < s.part_capacity)
         root.last_pixels[i] = 0;
     if (s.zone_frames != nullptr && i < s.part_base)
@@ -868,26 +896,88 @@ uint run_capacity(HeldRun r)
     return root.ptlas.classes[run_class(r)].size;
 }
 
-// One workgroup: puts the runs released last frame on their free lists.
+// Marks the `n` pool instances from `start` on as free, or with `free` false as held.
+void mark_free(PtlasGpu* t, uint start, uint n, bool free)
+{
+    uint end = start + n;
+    for (uint at = start; at < end;)
+    {
+        uint bit = at % 32;
+        uint bits = min(32 - bit, end - at);
+        if (bits == 32)
+            t.part_free[at / 32] = free ? ~0u : 0;
+        else if (free)
+            InterlockedOr(t.part_free[at / 32], ((1u << bits) - 1) << bit);
+        else
+            InterlockedAnd(t.part_free[at / 32], ~(((1u << bits) - 1) << bit));
+        at += bits;
+    }
+}
+
+// The class of the largest runs `n` free instances hold, or NO_CLASS.
+uint free_class(PtlasGpu* t, uint n)
+{
+    uint c = 0;
+    while (c < t.class_count && t.classes[c].size <= n)
+        c++;
+    return c == 0 ? NO_CLASS : c - 1;
+}
+
+// The bits of word `w` of `part_free` before the first pool instance that no run has held yet,
+// `bump`.
+uint free_word(PtlasGpu* t, uint w, uint bump)
+{
+    uint free = t.part_free[w];
+    return bump >= 32 * (w + 1) ? free : free & ((1u << (bump % 32)) - 1);
+}
+
+// Per word of `part_free`: lists the free stretches of the pool that start in it by the largest
+// class they hold, for `grant`. A stretch ends every `span` words of the pool where all of them
+// before are free, so none takes a thread long and each piece still holds a run of any class.
 [shader("compute")]
-[numthreads(256, 1, 1)]
-void recycle(uint i: SV_GroupThreadID)
+[numthreads(64, 1, 1)]
+void find_free(uint3 id: SV_DispatchThreadID)
 {
     PtlasGpu* t = root.ptlas;
-    if ((root.flags & (PTLAS_FIRST | PTLAS_REBUILD)) != 0)
+    uint w = grid_thread(id);
+    uint bump = t.pool_state[POOL_BUMP];
+    uint words = (bump + 31) / 32;
+    if (w >= words)
         return;
-    uint n = t.pool_state[POOL_RELEASED];
-    for (uint k = i; k < n; k += 256)
+    uint span = max(FREE_SPAN, (t.classes[t.class_count - 1].size + 31) / 32);
+    uint free = free_word(t, w, bump);
+    bool follows = w > 0 && (t.part_free[w - 1] >> 31) != 0;
+    uint starts = free & ~((free << 1) | uint(follows));
+    if (follows && w % span == 0 && (free & 1) != 0)
     {
-        uint e = t.part_released[k];
-        uint c = e >> RUN_CLASS_SHIFT;
-        uint at;
-        InterlockedAdd(t.pool_state[POOL_TOPS + c], 1, at);
-        t.part_free[t.classes[c].free + at] = e & RUN_START;
+        uint v = w;
+        while (v > w - span && t.part_free[v - 1] == ~0u)
+            v--;
+        if (v == w - span)
+            starts |= 1;
     }
-    AllMemoryBarrierWithGroupSync();
-    if (i == 0)
-        t.pool_state[POOL_RELEASED] = 0;
+    while (starts != 0)
+    {
+        uint bit = firstbitlow(starts);
+        starts &= starts - 1;
+        uint start = 32 * w + bit;
+        uint held = ~(free >> bit);
+        uint count = held == 0 ? 32 : firstbitlow(held);
+        for (uint v = w + 1; 32 * v == start + count && v < words; v++)
+        {
+            if (v % span == 0 && count >= 32 * span)
+                break;
+            uint next = free_word(t, v, bump);
+            count += next == ~0u ? 32 : firstbitlow(~next);
+        }
+        uint c = free_class(t, count);
+        if (c == NO_CLASS)
+            continue;
+        uint at;
+        InterlockedAdd(t.pool_state[POOL_FOUND + c], 1, at);
+        if (at < t.classes[c].room)
+            t.free_runs[t.classes[c].free + at] = { start, count };
+    }
 }
 
 // The row of run demand a zone copy of record `base` asks in: KEPT_ROW for one that held a run of
@@ -1486,17 +1576,27 @@ void settle(uint3 id: SV_DispatchThreadID)
 }
 
 // One thread: grants the runs `want` asked for, those held before a rebuild first and then the
-// nearest bucket first, each class from its free list and then from what the bump pointer has
-// left, and counts what the pool refuses.
+// nearest bucket first, and counts what the pool refuses. A class's runs take the free stretches
+// that hold none of the next, one each; then they are cut from others, from the smallest that holds
+// all a row still asks for or else the largest; then from the pool no run has held yet.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void grant(uint3 id: SV_DispatchThreadID)
 {
     PtlasGpu* t = root.ptlas;
-    uint space = root.scene.part_capacity - t.pool_state[POOL_BUMP];
+    uint capacity = root.scene.part_capacity;
+    uint bump = t.pool_state[POOL_BUMP];
     uint listed[MAX_CLASSES];
+    uint own[MAX_CLASSES];
+    uint cuts[MAX_CLASSES];
+    uint cut_runs[MAX_CLASSES];
     for (uint c = 0; c < t.class_count; c++)
-        listed[c] = t.pool_state[POOL_TOPS + c];
+    {
+        listed[c] = min(t.pool_state[POOL_FOUND + c], t.classes[c].room);
+        own[c] = 0;
+        cuts[c] = 0;
+        cut_runs[c] = 0;
+    }
     uint refused = 0;
     for (uint k = 0; k < GRANT_ROWS; k++)
     {
@@ -1504,16 +1604,57 @@ void grant(uint3 id: SV_DispatchThreadID)
         for (uint c = 0; c < t.class_count; c++)
         {
             uint at = c * GRANT_ROWS + b;
-            uint asked = t.demand[at];
             uint size = t.classes[c].size;
-            uint listed_runs = min(asked, listed[c]);
-            listed[c] -= listed_runs;
-            uint bumped = min(asked - listed_runs, space / size);
-            space -= bumped * size;
-            t.granted[at] = listed_runs + bumped;
-            refused += (asked - listed_runs - bumped) * size;
+            uint left = t.demand[at];
+            uint owned = min(left, listed[c] - own[c]);
+            own[c] += owned;
+            left -= owned;
+            while (left > 0 && cuts[c] < RUN_CUTS)
+            {
+                uint asked = min(left, capacity / size) * size;
+                uint from = NO_CLASS;
+                for (uint o = c + 1; o < t.class_count && (from == NO_CLASS || t.classes[from].size < asked); o++)
+                {
+                    if (listed[o] > own[o])
+                        from = o;
+                }
+                FreeRunGpu f = { bump, capacity - bump };
+                if (from != NO_CLASS)
+                {
+                    listed[from]--;
+                    f = t.free_runs[t.classes[from].free + listed[from]];
+                }
+                uint runs = min(left, f.count / size);
+                if (runs == 0)
+                    break;
+                t.run_cuts[c * RUN_CUTS + cuts[c]] = { f.start, cut_runs[c] };
+                cuts[c]++;
+                cut_runs[c] += runs;
+                left -= runs;
+                f.start += runs * size;
+                f.count -= runs * size;
+                if (from == NO_CLASS)
+                {
+                    bump = f.start;
+                    continue;
+                }
+                uint rest = free_class(t, f.count);
+                if (rest != NO_CLASS && listed[rest] < t.classes[rest].room)
+                {
+                    t.free_runs[t.classes[rest].free + listed[rest]] = f;
+                    listed[rest]++;
+                }
+            }
+            t.granted[at] = t.demand[at] - left;
+            refused += left * size;
         }
     }
+    for (uint c = 0; c < t.class_count; c++)
+    {
+        t.pool_state[POOL_OWN + c] = own[c];
+        t.pool_state[POOL_CUTS + c] = cuts[c];
+    }
+    t.pool_state[POOL_BUMP] = bump;
     t.counters[COUNTER_POOL_REFUSED] += refused;
 }
 
@@ -1700,14 +1841,11 @@ bool null_parts(PtlasGpu* t, uint start, uint n, uint partition)
     return true;
 }
 
-// Null-writes run `r` and releases its pool instances to the free list of its class from the next
-// frame.
+// Null-writes run `r` and frees its pool instances for the runs of the next frame.
 void release_run(PtlasGpu* t, HeldRun r)
 {
     null_parts(t, r.start & RUN_START, r.count, r.partition);
-    uint at;
-    InterlockedAdd(t.pool_state[POOL_RELEASED], 1, at);
-    t.part_released[at] = r.start;
+    mark_free(t, r.start & RUN_START, run_capacity(r), true);
     InterlockedAdd(t.counters[COUNTER_PARTS], uint(-int(r.count)));
     InterlockedAdd(t.counters[COUNTER_POOL_HELD], uint(-int(run_capacity(r))));
 }
@@ -1720,8 +1858,9 @@ void drop_run(PtlasGpu* t, RunStateGpu* rs, uint which)
 }
 
 // Takes a run of class `c` in `r` for slot copy `copy` to trace `n` instances in `partition`, as
-// the copy asked in row `row`: where `grant` granted one, from the class's free list or else the
-// bump pointer. False when refused, or where `c` is NO_CLASS: a copy that found no run state.
+// the copy asked in row `row`: where `grant` granted one, in a free stretch of the class's own or
+// else in the frame's cuts for it. False when refused, or where `c` is NO_CLASS: a copy that found
+// no run state.
 bool take_run(PtlasGpu* t, uint copy, uint row, uint c, uint n, uint partition, out HeldRun r)
 {
     r = HeldRun();
@@ -1735,14 +1874,29 @@ bool take_run(PtlasGpu* t, uint copy, uint row, uint c, uint n, uint partition, 
         return false;
     }
     uint size = t.classes[c].size;
-    // The grants leave each class no more runs than its free list and the bump pointer's room.
-    uint top;
-    InterlockedAdd(t.pool_state[POOL_TOPS + c], uint(-1), top);
+    uint taken;
+    InterlockedAdd(t.pool_state[POOL_TAKEN + c], 1, taken);
+    uint own = t.pool_state[POOL_OWN + c];
     uint start;
-    if (int(top) > 0)
-        start = t.part_free[t.classes[c].free + top - 1];
+    if (taken < own)
+        start = t.free_runs[t.classes[c].free + taken].start;
     else
-        InterlockedAdd(t.pool_state[POOL_BUMP], size, start);
+    {
+        taken -= own;
+        // The last cut whose first run comes no later.
+        uint lo = c * RUN_CUTS;
+        uint hi = lo + t.pool_state[POOL_CUTS + c];
+        while (hi - lo > 1)
+        {
+            uint mid = (lo + hi) / 2;
+            if (t.run_cuts[mid].before <= taken)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        start = t.run_cuts[lo].start + (taken - t.run_cuts[lo].before) * size;
+    }
+    mark_free(t, start, size, false);
     push_run(t, JOB_NAME, copy, start, size, 0);
     r.start = start | (c << RUN_CLASS_SHIFT);
     r.count = n;
@@ -2514,12 +2668,6 @@ void commands(uint3 id: SV_DispatchThreadID)
     PtlasGpu* t = root.ptlas;
     uint* c = t.counters;
     uint n = 0;
-    // Pops past an empty free list took from the bump pointer.
-    for (uint k = 0; k < t.class_count; k++)
-    {
-        if (int(t.pool_state[POOL_TOPS + k]) < 0)
-            t.pool_state[POOL_TOPS + k] = 0;
-    }
     c[COUNTER_POOL_BUMP] = t.pool_state[POOL_BUMP];
     uint* free = root.scene.run_state_free;
     c[COUNTER_STATES] = free[RUN_STATE_BUMP] - uint(max(int(free[RUN_STATE_TOP]), 0));

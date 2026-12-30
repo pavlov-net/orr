@@ -40,9 +40,9 @@ use crate::pipelines::{PipelineId, Pipelines};
 use crate::raster::thread_grid;
 use crate::scene::SceneDesc;
 use crate::shaders::ptlas::{
-    self as kernels, COUNTERS, DISTANCE_BUCKETS, GRANT_ROWS, LIGHT_JOB, MAX_CLASSES, PartitionGpu,
-    PendingGpu, PoolClassGpu, PtlasGpu, PtlasRoot, RunJobGpu, TranslateJob, ZONE_INSTANCES,
-    ZoneAnchorGpu, ZoneGpu, ZoneGridGpu,
+    self as kernels, COUNTERS, DISTANCE_BUCKETS, FreeRunGpu, GRANT_ROWS, LIGHT_JOB, MAX_CLASSES,
+    PartitionGpu, PendingGpu, PoolClassGpu, PtlasGpu, PtlasRoot, RunCutGpu, RunJobGpu,
+    TranslateJob, ZONE_INSTANCES, ZoneAnchorGpu, ZoneGpu, ZoneGridGpu,
 };
 use crate::shaders::tables::RUN_STATE_STACK;
 use crate::shares::scene_malloc;
@@ -159,7 +159,7 @@ impl RtStats {
 /// ([`SceneFeatures::SECTION_MASKS`]).
 pub(crate) struct PtlasPipelines {
     clear: PipelineId,
-    recycle: PipelineId,
+    find_free: PipelineId,
     want: [[PipelineId; 2]; 2],
     zone_allocate: PipelineId,
     zone_regrid: PipelineId,
@@ -218,7 +218,7 @@ impl PtlasPipelines {
         let mut c = |entry| p.create(device, kernels, m, entry, SpecData::default());
         Ok(Self {
             clear: c("clear")?,
-            recycle: c("recycle")?,
+            find_free: c("find_free")?,
             want,
             zone_allocate: c("zone_allocate")?,
             zone_regrid: c("zone_regrid")?,
@@ -1963,14 +1963,15 @@ impl Ptlas {
         let buckets = words(&mut block, u64::from(DISTANCE_BUCKETS), "PTLAS buckets")?;
         let counters = words(&mut block, u64::from(COUNTERS), "PTLAS counters")?;
         let pool_state = words(&mut block, u64::from(kernels::POOL_STATE), "pool state")?;
-        // Each class's free list holds as many runs as the pool has room for.
+        // A stretch listed for a class holds one of its runs, so the pool bounds how many there are.
         let mut free = 0;
         let classes: Vec<PoolClassGpu> = self
             .classes
             .iter()
             .map(|&size| {
-                let c = PoolClassGpu { size, free };
-                free += layout.parts / size;
+                let room = (layout.parts / size).min(kernels::FREE_RUNS);
+                let c = PoolClassGpu { size, free, room };
+                free += room;
                 c
             })
             .collect();
@@ -1981,8 +1982,11 @@ impl Ptlas {
         )?;
         class_table.as_mut_slice().expect("upload is mapped")[..classes.len()]
             .copy_from_slice(&classes);
-        let part_free = words(&mut block, u64::from(free), "pool free lists")?;
-        let part_released = words(&mut block, parts, "released runs")?;
+        let part_free = words(&mut block, parts.div_ceil(32), "pool free marks")?;
+        let free_runs = size_of::<FreeRunGpu>() as u64 * u64::from(free);
+        let free_runs = block(free_runs, "pool free runs")?.cast();
+        let cuts = classes.len() as u64 * u64::from(kernels::RUN_CUTS);
+        let run_cuts = block(size_of::<RunCutGpu>() as u64 * cuts, "pool cuts")?.cast();
         let per_bucket = self.classes.len() as u64 * u64::from(GRANT_ROWS);
         let demand = words(&mut block, per_bucket, "run demand")?;
         let granted = words(&mut block, per_bucket, "runs granted")?;
@@ -2024,7 +2028,8 @@ impl Ptlas {
             pool_state,
             classes: class_table.gpu(),
             part_free,
-            part_released,
+            free_runs,
+            run_cuts,
             demand,
             granted,
             claimed,
@@ -2373,7 +2378,6 @@ impl Ptlas {
             list.clear_ptlas(&desc(limits), tlas);
         }
         list.dispatch(p.get(k.clear), root, groups(cleared));
-        list.dispatch(p.get(k.recycle), root, [1, 1, 1]);
         step(list);
         if before.is_some() {
             list.dispatch(p.get(k.zone_regrid), root, groups(nodes));
@@ -2387,6 +2391,10 @@ impl Ptlas {
         }
         if !proxies.is_empty() {
             list.dispatch(p.get(k.proxy_write), root, groups(proxies.len() as u32));
+        }
+        if classes > 0 {
+            let words = layout.parts.div_ceil(32);
+            list.dispatch(p.get(k.find_free), root, groups(words));
         }
         step(list);
         if classes > 0 {
