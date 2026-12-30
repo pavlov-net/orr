@@ -33,6 +33,8 @@ fn anr() -> (MutexGuard<'static, ()>, Device, Anr) {
         hooks: Some(&hooks),
         queues: QueueRequest {
             render_compute: true,
+            // Which turns on what frame generation presents with.
+            present: true,
             ..QueueRequest::default()
         },
         ..DeviceDesc::from_env().expect("device settings")

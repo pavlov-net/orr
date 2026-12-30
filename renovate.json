@@ -164,6 +164,10 @@
       "prBodyNotes": ["Update the DLSS SDK version that `crates/orr_dlss/README.md` names for orr_dlss."]
     },
     {
+      "matchPackageNames": ["apex-compute/ANR"],
+      "prBodyNotes": ["Update the ANR SDK version that `crates/orr_anr/README.md` names, and run `bazelisk test --anr //tests/output:anr_test` on Windows."]
+    },
+    {
       "matchDepNames": ["shader-slang/slang"],
       "versioning": "loose",
       "prBodyNotes": ["Read the release notes in between for regressions."]

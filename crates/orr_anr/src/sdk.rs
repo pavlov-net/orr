@@ -24,8 +24,7 @@ fn lock() -> MutexGuard<'static, ()> {
 /// How long feature creation waits for its setup commands.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Those of ANR's extensions that orr doesn't enable itself and that need no feature turned on, or
-/// one that is on already.
+/// Those of ANR's extensions that orr doesn't enable itself and whose features are part of Vulkan.
 const PLAIN_EXTENSIONS: [&CStr; 2] = [
     lye::khr::push_descriptor::NAME,
     lye::khr::_8bit_storage::NAME,
@@ -70,6 +69,7 @@ impl DeviceHooks for AnrDeviceHooks {
     }
 
     fn device_features(&self, _adapter: vk::PhysicalDevice, features: &mut Features<'_>) {
+        features.vulkan_1_4.push_descriptor = vk::TRUE;
         if self.cuda.get() {
             features.push(
                 vk::PhysicalDeviceCudaKernelLaunchFeaturesNV::default()
