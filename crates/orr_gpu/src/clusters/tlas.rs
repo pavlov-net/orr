@@ -29,6 +29,8 @@ use crate::{ClassicKind, Error, GpuAddress, GpuPtr, Hazards, MemoryKind, RtasFla
 const LEAST_ROOM: u32 = 1 << 18;
 /// Frames whose reports tell how many entries a PTLAS needs.
 const WATCHED: u32 = 64;
+/// Frames whose instances may not have come to more before a PTLAS gives up the room it has for all.
+const STEADY: u32 = 4;
 /// Reports kept, more than frames can be in flight.
 const REPORTS: u32 = 8;
 /// Frames between two builds at most: updates that only move instances slow rays down too.
@@ -91,6 +93,9 @@ pub(super) struct Updated {
     /// The most instances with a BLAS that reports tell of from the frame `watched` on.
     most: u32,
     watched: u32,
+    /// The frames in a row, while there is one structure, whose reports tell of no more such instances
+    /// than the one before, but for an eighth.
+    steady: u32,
     cell_log2: i32,
     share_log2: u32,
     /// The list that brings it up to the last frame ended without running.
@@ -110,6 +115,7 @@ impl Updated {
             since: 1,
             most: 0,
             watched: 1,
+            steady: 0,
             cell_log2: FIRST_CELL,
             share_log2: FIRST_SHARE,
             lost: Arc::default(),
@@ -132,7 +138,13 @@ impl Updated {
         let live = r.live + r.lost;
         let both = self.room.as_ref().is_some_and(Room::both);
         if !both {
-            // The first frames of a scene can hold many more than those after them.
+            // The first frames of a scene can hold many more than those after them, and the very
+            // first of them many fewer.
+            self.steady = if live > self.most + self.most / 8 {
+                0
+            } else {
+                self.steady + 1
+            };
             self.most = live;
             return true;
         }
@@ -177,7 +189,7 @@ impl Updated {
         let changes = if both {
             wanted > room.entries / 4 * 5 || (watched && wanted < room.entries / 2)
         } else {
-            watched || wanted <= all / 4
+            watched || (self.steady > STEADY && wanted <= all / 4)
         };
         changes.then_some((wanted, true))
     }
@@ -234,6 +246,7 @@ impl Recorder<'_, '_> {
         if let Some((count, both)) = u.next_room(report.as_ref()) {
             u.room = Some(self.room(u.instances, count, both)?);
             (u.since, u.watched, u.current) = (u.frame, u.frame, 1);
+            (u.most, u.steady) = (0, 0);
             forced = true;
         }
         let Some(room) = &u.room else {
