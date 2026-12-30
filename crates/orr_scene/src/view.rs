@@ -150,10 +150,9 @@ pub enum Projection {
         /// Near plane distance, m.
         near: f32,
     },
-    /// The image's edges are where the caller puts them, as for one eye of a headset, a lens
-    /// shift or a tile of a larger image. The image shows what lies between them whatever its
-    /// aspect ratio. Its pixels should be about square: detail and the camera's blurs go by its
-    /// height.
+    /// The image's edges are where the caller puts them, as for one eye of a headset or a lens
+    /// shift. The image shows what lies between them whatever its aspect ratio. Its pixels should
+    /// be about square: detail and the camera's blurs go by its height.
     ///
     /// Each edge is given by its slope from the direction the camera looks: how far to the right
     /// or up it lies at a distance of 1. An angle's slope is its tangent, so a headset whose
@@ -209,9 +208,17 @@ impl Projection {
     /// Fails with [`Error::InvalidProjection`] for a projection that shows nothing.
     #[doc(hidden)]
     pub fn check(self) -> Result<()> {
-        let clip = self.clip_from_view(UVec2::ONE);
-        let sizes = [clip.x_axis.x, -clip.y_axis.y, self.near()];
-        if clip.is_finite() && sizes.iter().all(|&s| s > 0.0) {
+        let shows = match self {
+            Self::Centered { fov_y, .. } => fov_y > 0.0 && fov_y < std::f32::consts::PI,
+            Self::OffCenter {
+                left,
+                right,
+                bottom,
+                top,
+                ..
+            } => left < right && bottom < top,
+        };
+        if shows && self.near() > 0.0 && self.clip_from_view(UVec2::ONE).is_finite() {
             Ok(())
         } else {
             Err(Error::InvalidProjection(self))
@@ -749,6 +756,7 @@ mod tests {
         for nothing in [
             Projection::Centered { fov_y: 0.0, near },
             Projection::Centered { fov_y: 3.2, near },
+            Projection::Centered { fov_y: 90.0, near },
             Projection::Centered {
                 fov_y: 0.9,
                 near: 0.0,

@@ -51,20 +51,18 @@ public bool box_in_views(SceneRoot* s, SeenView* views, uint count, float3 cente
         float3 c = center + view_relative(f.cell.xyz, f.offset.xyz, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w));
         if (all(abs(c) <= half))
             return true;
-        float2 lo = float2(1e30);
-        float2 hi = float2(-1e30);
+        // Whether every corner is past the left, right, top or bottom side, and behind the eye.
+        bool4 past = true;
+        bool behind = true;
         for (uint j = 0; j < 8; j++)
         {
             float3 corner = c + half * float3((j & 1) != 0 ? 1.0 : -1.0, (j & 2) != 0 ? 1.0 : -1.0, (j & 4) != 0 ? 1.0 : -1.0);
             float4 clip = mul(v.clip_from_view, float4(view_from_relative(v, corner), 1.0));
-            // Corners behind the eye drop out.
-            if (clip.w <= 1e-4)
-                continue;
-            float2 ndc = clip.xy / clip.w;
-            lo = min(lo, ndc);
-            hi = max(hi, ndc);
+            float side = FRUSTUM_OVERSCAN * clip.w;
+            past &= bool4(clip.x < -side, clip.x > side, clip.y < -side, clip.y > side);
+            behind &= clip.w <= 0.0;
         }
-        if (all(hi >= -FRUSTUM_OVERSCAN) && all(lo <= FRUSTUM_OVERSCAN))
+        if (!any(past) && !behind)
             return true;
     }
     return false;
