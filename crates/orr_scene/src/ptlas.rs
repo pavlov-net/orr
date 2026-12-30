@@ -1059,9 +1059,11 @@ impl Ptlas {
         })
     }
 
-    /// Follows the scene's zone copies in `frame`, whose spill partitions go with the last of them,
-    /// and gives the run state table the room the frames ask for ([`Self::steer`]), or
-    /// before that room for a quarter more than its `run_copies` copies that can hold runs,
+    /// Follows the scene's zone copies in `frame`, whose spill partitions go with the last of them.
+    /// Before its first PTLAS, has the pool start with an instance for each of its `run_copies`
+    /// copies that can hold runs, so that the runs of a large scene's first frames need no second
+    /// PTLAS beside the first. Gives the run state table the room the frames ask for
+    /// ([`Self::steer`]), or before that room for a quarter more than its `run_copies`,
     /// [`FIRST_RUN_STATES`] at most. A copy that finds none traces at rest until the table has
     /// room. Fails without device memory, leaving the table as it was for `period` frames.
     pub(crate) fn follow_copies(
@@ -1076,6 +1078,9 @@ impl Ptlas {
         }
         self.zones.follow(self.zoned.used > 0, frame);
         self.runs.follow(run_copies > 0, frame);
+        if self.storage.is_none() {
+            self.pool = run_copies.min(self.part_cap);
+        }
         let held = self.run_states.capacity();
         let first = with_quarter(run_copies).min(FIRST_RUN_STATES);
         let first = if first > held {
