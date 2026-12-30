@@ -265,6 +265,9 @@ public void gather_body(FillRoot r, uint2 block)
 static const float4 LEVEL = float4(1.0, 0.0, 0.0, 0.0);
 // How far a sample may be over what is known of its surface, in standard deviations.
 static const float BEYOND = 10.0;
+// How much brighter one sample may make its own pixel. Where few frames are behind a pixel, or many
+// samples are rare and bright, the deviations alone let one leave a spot that takes frames to fade.
+static const float LIFT = 0.5;
 
 public uint2 tiles_of(FillRoot r)
 {
@@ -322,10 +325,13 @@ public void tile_body(FillRoot r, uint2 tile)
                 }
                 uint2 pixel = block_turn(r.frame, r.seed, r.side, uint2(x, y));
                 Recalled last = recall_at(r, pixel, surface_at(r, pixel), LEVEL);
-                if (last.known)
+                float level = max(luminance_rec2020(last.light), around / max(number, 1.0));
+                if (level > 0.0)
                 {
-                    float level = max(luminance_rec2020(last.light), around / max(number, 1.0));
-                    float3 within = limited(light, level * (1.0 + BEYOND * sqrt(last.past.spread)));
+                    // As `finish` weighs it, beside neighbors that mostly agree.
+                    float turns = last.past.frames / float(r.side * r.side);
+                    float share = 1.0 / (1.0 + 6.0 / (1.0 + turns) + min(turns, 16.0));
+                    float3 within = limited(light, level * (1.0 + min(BEYOND * sqrt(last.past.spread), LIFT / share)));
                     t.cut += light - within;
                     light = within;
                     r.limited[index] = pack_rgb9e5(light);
