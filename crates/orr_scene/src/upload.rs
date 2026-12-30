@@ -156,22 +156,25 @@ fn subtract(ranges: Vec<(u64, u64)>, lo: u64, hi: u64) -> Vec<(u64, u64)> {
 }
 
 /// Splits `records` into three passes run in order (contiguous writes, strided writes,
-/// masked writes), trimmed so that no two records of a pass write the same word and each
+/// masked writes), trimmed so that no two records of a pass write the same bits and each
 /// word ends as if the records had applied in `seq` order. Strided records into one table
-/// use one stride and masked records into one word one mask.
+/// use one stride, and masked records into one word masks that are equal or share no bit.
 fn trim(mut records: Vec<Record>) -> [Vec<Record>; 3] {
     records.sort_by_key(|r| std::cmp::Reverse(r.seq));
     let mut words = Intervals::default();
     // Strided coverage per lattice (stride, first word mod stride), in lattice indices
-    // (word / stride): full writes and masked writes.
+    // (word / stride): full writes, and masked writes by their mask.
     let mut full: FxHashMap<(u32, u64), Intervals> = FxHashMap::default();
-    let mut masked: FxHashMap<(u32, u64), Intervals> = FxHashMap::default();
+    let mut masked: FxHashMap<((u32, u64), u32), Intervals> = FxHashMap::default();
     let mut passes = [Vec::new(), Vec::new(), Vec::new()];
     for r in records.into_iter().filter(|r| r.count > 0) {
         let a = r.dst / 4;
         let n = u64::from(r.count);
-        let is_masked = matches!(r.op, Op::Masked { .. });
-        if r.stride == 1 && !is_masked {
+        let mask = match r.op {
+            Op::Masked { mask, .. } => Some(mask),
+            _ => None,
+        };
+        if r.stride == 1 && mask.is_none() {
             for (s, e) in words.uncovered(a, a + n) {
                 passes[0].push(r.part(s - a, e - a));
             }
@@ -183,12 +186,8 @@ fn trim(mut records: Vec<Record>) -> [Vec<Record>; 3] {
         let g0 = a / stride;
         // Elements of this record in lattice indices: g0..g0 + n.
         let mut free = vec![(g0, g0 + n)];
-        let later = if is_masked {
-            vec![full.get(&key), masked.get(&key)]
-        } else {
-            vec![full.get(&key)]
-        };
-        for set in later.into_iter().flatten() {
+        let same_bits = mask.and_then(|m| masked.get(&(key, m)));
+        for set in full.get(&key).into_iter().chain(same_bits) {
             let mut at = g0;
             for (us, ue) in set.uncovered(g0, g0 + n) {
                 free = subtract(free, at, us);
@@ -209,10 +208,13 @@ fn trim(mut records: Vec<Record>) -> [Vec<Record>; 3] {
             at = ue;
         }
         free = subtract(free, g0 + (at - a).div_ceil(stride), g0 + n);
-        let pass = if is_masked { 2 } else { 1 };
+        let pass = if mask.is_some() { 2 } else { 1 };
         passes[pass].extend(free.into_iter().map(|(s, e)| r.part(s - g0, e - g0)));
-        let coverage = if is_masked { &mut masked } else { &mut full };
-        coverage.entry(key).or_default().insert(g0, g0 + n);
+        let coverage = match mask {
+            Some(m) => masked.entry((key, m)).or_default(),
+            None => full.entry(key).or_default(),
+        };
+        coverage.insert(g0, g0 + n);
     }
     passes
 }
@@ -396,7 +398,7 @@ mod tests {
                     k if k == 1 || stride == 1 => Op::Fill(rng(&mut state) as u32),
                     _ => Op::Masked {
                         value: rng(&mut state) as u32,
-                        mask: 0xff,
+                        mask: [0xff, 0xff00][(rng(&mut state) % 2) as usize],
                     },
                 };
                 records.push(Record {
@@ -414,14 +416,16 @@ mod tests {
             for pass in &passes {
                 let mut writes = vec![0u32; WORDS as usize];
                 for r in pass {
+                    let bits = match r.op {
+                        Op::Masked { mask, .. } => mask,
+                        _ => u32::MAX,
+                    };
                     for i in 0..r.count as usize {
-                        writes[r.dst as usize / 4 + i * r.stride as usize] += 1;
+                        let word = &mut writes[r.dst as usize / 4 + i * r.stride as usize];
+                        assert_eq!(*word & bits, 0, "case {case}: a pass writes bits twice");
+                        *word |= bits;
                     }
                 }
-                assert!(
-                    writes.iter().all(|&w| w <= 1),
-                    "case {case}: a pass writes a word twice"
-                );
             }
             let mut got = vec![7u32; WORDS as usize];
             for pass in &passes {

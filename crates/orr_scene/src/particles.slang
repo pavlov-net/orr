@@ -41,7 +41,7 @@ public bool smoke_draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint3 group
 bool listed_draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint visible, inout ParticleDraw d)
 {
     d.visible = visible;
-    d.vc = r.gbuffer.clusters[visible];
+    d.vc = load_visible(s, r.gbuffer, visible);
     uint entry;
     if (!visible_producer(s, d.vc, entry))
         return false;

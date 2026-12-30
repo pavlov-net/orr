@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use orr_gpu::{Diagnostics, DiagnosticsReport, Hazards, QueueKind, QueueProgress, Stages};
-use tests::gpu::shaders::{gate, hang};
+use tests::gpu::shaders::gate;
 use tests::gpu::{assert_clean, device_with, pipeline, readback, render, upload};
 
 /// Polls the render queue's progress until `want` holds or a second passes.
@@ -35,7 +35,6 @@ fn breadcrumbs_track_running_passes_and_labels() {
     let open = upload(&[1u32], "open gate");
     let mut shut = upload(&[0u32], "shut gate");
     let out = readback::<u32>(2, "gate out");
-    // The hang kernel shares the gate's root layout.
     let roots = upload(
         &[
             gate::Root {
@@ -49,17 +48,17 @@ fn breadcrumbs_track_running_passes_and_labels() {
         ],
         "gate roots",
     );
-    let first = pipeline(&gate::MODULE, "main");
-    // Spins until released, however long the report takes.
-    let held = pipeline(&hang::MODULE, "main");
+    // On the shut gate it runs until released, or until its polls run out, a few tenths of a second
+    // later: a running dispatch may never see what the host writes.
+    let pass = pipeline(&gate::MODULE, "main");
     let queue = render();
     let mut list = queue.command_list().unwrap();
     list.begin_pass("first", false);
-    list.dispatch(&first, roots.gpu(), [1, 1, 1]);
+    list.dispatch(&pass, roots.gpu(), [1, 1, 1]);
     list.end_pass();
     list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
     list.label("held");
-    list.dispatch(&held, roots.gpu().offset(1), [1, 1, 1]);
+    list.dispatch(&pass, roots.gpu().offset(1), [1, 1, 1]);
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     // However much another queue submits meanwhile, the held one's names stay.
     let loading = d.queue(QueueKind::Loading).map(|loading| {

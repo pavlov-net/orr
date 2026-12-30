@@ -3567,6 +3567,7 @@ dependencies = [
  "bytemuck",
  "cc",
  "exr",
+ "half",
  "log",
  "moxcms 0.9.3",
  "orr_color",

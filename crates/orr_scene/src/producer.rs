@@ -39,6 +39,7 @@ use crate::shaders::producer::{STRANDS_NONE, STRANDS_SWEPT, STRANDS_TUBES};
 use crate::shaders::producer_build::{self, BuildRoot, ProducerBuildGpu};
 use crate::shaders::producer_figures::{self, FiguresRoot, ProducerFigures};
 use crate::shaders::types::{GeneratedClusterGpu, ProducerStateGpu, SubdCopyGpu, TessGpu};
+use crate::shares::scene_malloc;
 use crate::splats::SplatField;
 use crate::subd::{CageShape, ModelCage};
 use crate::tessellate::{EntryTess, Layout, PATTERNS, Patterns, TessellationStats};
@@ -357,8 +358,8 @@ impl Op {
         let sizes = device.rtas_sizes(&desc);
         Ok(Self {
             desc,
-            results: device.gpu_malloc_with_priority(
-                MemoryKind::DeviceLocal,
+            results: scene_malloc(
+                device,
                 MemoryPriority::High,
                 sizes.result_max.max(256),
                 name,
@@ -374,18 +375,19 @@ impl Op {
     }
 
     pub(crate) fn record(&self, list: &mut CommandList<'_>, scratch: GpuAddress) {
-        list.rtas_execute(
-            &self.desc,
-            &RtasIo {
-                args: self.records,
-                count: self.count,
-                dst_implicit: self.results.gpu().address(),
-                dst_addresses: self.addresses,
-                dst_sizes: GpuPtr::NULL,
-                scratch,
-                src: GpuAddress(0),
-            },
-        );
+        list.rtas_execute(&self.desc, &self.io(scratch));
+    }
+
+    fn io(&self, scratch: GpuAddress) -> RtasIo {
+        RtasIo {
+            args: self.records,
+            count: self.count,
+            dst_implicit: self.results.gpu().address(),
+            dst_addresses: self.addresses,
+            dst_sizes: GpuPtr::NULL,
+            scratch,
+            src: GpuAddress(0),
+        }
     }
 }
 
@@ -407,8 +409,8 @@ struct Classic {
 impl Classic {
     fn new(device: &Device, desc: ClassicDesc) -> Result<Self> {
         let sizes = device.classic_sizes(&desc);
-        let storage = device.gpu_malloc_with_priority(
-            MemoryKind::DeviceLocal,
+        let storage = scene_malloc(
+            device,
             MemoryPriority::High,
             sizes.result_max.max(256),
             "producer classic BLAS",
@@ -462,8 +464,8 @@ pub(crate) struct Producer {
     /// Those where rays meet its clusters at opaque vertices: none where its clusters are
     /// dielectric or presence layers.
     pub(crate) opaque_materials: Vec<MaterialId>,
-    /// Updates of its scene since it was set.
-    pub(crate) updates: u64,
+    /// A submitted frame has updated its scene since it was set.
+    pub(crate) updated: bool,
     /// Cluster, vertex, segment and direct cluster count of its batch.
     pub(crate) counts: GpuPtr<[u32; 4]>,
     /// The counts its kernel emits against: the patch batch's for a tessellated entry.
@@ -497,9 +499,7 @@ impl Producer {
     /// build every frame.
     pub(crate) fn due(&self) -> bool {
         self.accel.is_some()
-            && (self.update == ProducerUpdate::EveryFrame
-                || self.updates == 0
-                || self.tess.is_some())
+            && (self.update == ProducerUpdate::EveryFrame || !self.updated || self.tess.is_some())
     }
 }
 
@@ -908,7 +908,7 @@ pub(crate) fn build(
     let blas_at = take(only(traced, 8));
     let len = take(0);
 
-    let memory = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, len.max(16), "producer")?;
+    let memory = scene_malloc::<u8>(device, MemoryPriority::Normal, len.max(16), "producer")?;
     let base = memory.gpu();
     let at = |offset: u64| base.offset(offset);
     let order = [order_at, merged_at].map(|o| at(o).cast());
@@ -1285,7 +1285,7 @@ pub(crate) fn build(
             } else {
                 Vec::new()
             },
-            updates: 0,
+            updated: false,
             counts: counts.cast(),
             emit_counts,
             tess: tess_layout.map(|l| EntryTess {
@@ -1372,7 +1372,7 @@ impl Job<'_> {
         self.accel()
             .templates
             .as_ref()
-            .filter(|_| self.producer.updates == 0)
+            .filter(|_| !self.producer.updated)
     }
 }
 
@@ -1458,6 +1458,12 @@ pub(crate) fn record(
             Hazards::ACCEL_STRUCT,
         );
     };
+    let execute = |list: &mut CommandList<'_>, s: &mut Scratch, ops: Vec<&Op>| {
+        let ops: Vec<_> = (ops.iter())
+            .map(|op| (op.desc, op.io(s.take(op.scratch(device)))))
+            .collect();
+        list.rtas_execute_all(&ops);
+    };
     list.begin_pass("producers", false);
     if jobs.iter().any(|j| j.templates().is_some()) {
         for (j, &r) in jobs.iter().zip(&roots) {
@@ -1466,10 +1472,8 @@ pub(crate) fn record(
             }
         }
         to_build(list);
-        let mut s = scratch();
-        for op in jobs.iter().filter_map(Job::templates) {
-            op.record(list, s.take(op.scratch(device)));
-        }
+        let templates = jobs.iter().filter_map(Job::templates).collect();
+        execute(list, &mut scratch(), templates);
         to_compute(list);
     }
     for &r in &roots {
@@ -1499,13 +1503,10 @@ pub(crate) fn record(
         list.dispatch_indirect(p.get(k.records), r, j.accel().grid);
     }
     to_build(list);
-    let mut s = scratch();
-    for j in jobs {
-        let a = j.accel();
-        for op in a.instantiate.iter().chain(&a.direct) {
-            op.record(list, s.take(op.scratch(device)));
-        }
-    }
+    let clas = (jobs.iter().map(Job::accel))
+        .flat_map(|a| a.instantiate.iter().chain(&a.direct))
+        .collect();
+    execute(list, &mut scratch(), clas);
     to_compute(list);
     let step = |list: &mut CommandList<'_>| {
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
@@ -1527,18 +1528,19 @@ pub(crate) fn record(
     }
     to_build(list);
     let mut s = scratch();
+    let blas = (jobs.iter())
+        .filter_map(|j| j.accel().blas.as_ref())
+        .collect();
+    execute(list, &mut s, blas);
     for j in jobs {
         let a = j.accel();
-        if let Some(op) = &a.blas {
-            op.record(list, s.take(op.scratch(device)));
-        }
         if let Some(w) = &a.classic {
             let build = ClassicBuild {
                 desc: &w.desc,
                 dst: &w.blas,
                 scratch: s.take(w.scratch),
             };
-            if w.desc.flags.contains(RtasFlags::ALLOW_UPDATE) && j.producer.updates != 0 {
+            if w.desc.flags.contains(RtasFlags::ALLOW_UPDATE) && j.producer.updated {
                 list.update_classic(&build);
             } else {
                 list.build_classic(&build);

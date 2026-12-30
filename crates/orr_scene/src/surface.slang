@@ -163,7 +163,7 @@ public struct SurfaceInput
     uint3 vertex_user;       ///< producer vertex words per corner; 0 on cooked clusters
     uint material;             ///< its MaterialId
     uint surface;            ///< linked surface id; 0 = StandardSurface
-    UvFootprint uv[2];       ///< per uv set; producer and patch geometry give both its one uv, but for a subdivision copy holding uv set 1
+    UvFootprint uv[2];       ///< per uv set; producer and patch geometry give both its one uv, but for a subdivision copy holding uv set 1, and so does every hit without MAY3_SECOND_UVS
     float3 geometric_normal; ///< the triangle's, turned toward the ray on a back face but for a dielectric's
     float3 normal;           ///< interpolated vertex normal, unit
     float3 frame_normal;     ///< `normal` before normalizing, not always unit

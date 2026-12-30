@@ -32,7 +32,7 @@ use crate::features::SceneFeatures;
 use crate::groom::{self, GroomKernels};
 use crate::hits::HitGroups;
 use crate::lights::LightTables;
-use crate::loading::{self, Loading, Msg};
+use crate::loading::{self, Loading, Msg, failure};
 use crate::material::{MaterialId, MaterialTable, MaterialWriter};
 use crate::medium_proxy::{ProxyBlas, VolumeRef};
 use crate::memory::{PreprocessArenas, SceneMemory, UploadWindow};
@@ -49,7 +49,7 @@ use crate::producer::{
 use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{FrameInputs, PtlasPipelines, RtStats};
 use crate::raster::{
-    self, ListSizes, RasterPipelines, TargetSizes, VISIBLE_CLUSTER_LIMIT, ViewLists, ViewTargets,
+    self, ListSizes, RasterPipelines, TargetSizes, ViewLists, ViewTargets, asks_for_turns,
     dispatch_grid, thread_grid,
 };
 #[cfg(feature = "hot-reload")]
@@ -57,7 +57,7 @@ use crate::reload::Reloader;
 use crate::residency::{HOLD_FRAMES, RequestSource, ResidencyStats, response_period};
 use crate::scene::{
     GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId,
-    SceneWriter, Tables,
+    SceneWriter, Tables, page_records,
 };
 use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED, SLOT_BLOCK};
@@ -91,7 +91,7 @@ use crate::{
 
 /// How long `d` may complete nothing before what it runs counts as stuck.
 pub(crate) fn patience(d: &Device) -> Duration {
-    Duration::from_secs(if d.caps().cpu { 3600 } else { 10 })
+    d.caps().patience()
 }
 
 /// The size of a pool: bytes, or a share of the device-local heap its memory is on, which
@@ -144,7 +144,7 @@ impl PoolBytes {
 /// back what it grew by after a long run of frames that want far less. The estimate takes a
 /// cluster to cover the square of the error it is drawn at,
 /// [`RendererDesc::raster_error_pixels`] on a side: a view's visible clusters over the pixels
-/// of its render extent, $2^{25}$ at most, the clusters a visibility buffer word can name; a
+/// of its render extent, `VISIBLE_DRAWN_MAX` at most, the clusters a visibility buffer word can name; a
 /// scene's traversal over the pixels of the spheres of directions around its foci, each at its
 /// own detail, since it chooses geometry whatever the views face, beside the roots
 /// and the one candidate item every copy asks however coarse it draws; texture feedback a
@@ -353,7 +353,7 @@ pub struct RendererDesc {
     /// turns the software raster off; values above 128 act as 128.
     pub software_raster_pixels: f32,
     /// A view's transient targets whose spans in the frame order do not overlap share
-    /// memory ([`ViewArena`]).
+    /// memory ([`ViewArena`]), as do the records of its lighting passes.
     pub alias_view_targets: bool,
     /// The material resolve runs its surface bins as one device-generated command that
     /// skips empty bins, on devices with `Caps::generated_commands`; off, or without them,
@@ -421,7 +421,8 @@ pub struct FrameStats {
     /// GPU passes of the frame's submits in order, consumer passes included; exactly timed in
     /// a frame begun with [`Scenes::set_exact_timing`] on.
     pub gpu: Vec<PassResult>,
-    /// Render-thread time per step: [`begin_frame`](Scenes::begin_frame), `write` (the consumer's
+    /// Render-thread time per step: `wait` (for the oldest frame in flight, the low latency sleep
+    /// and the display), the rest of [`begin_frame`](Scenes::begin_frame), `write` (the consumer's
     /// write phase), [`update_scenes`](Frame::update_scenes), [`raster_view`](Frame::raster_view),
     /// [`end`](Frame::end).
     pub cpu: Vec<(&'static str, Duration)>,
@@ -449,6 +450,14 @@ pub struct FrameStats {
     pub tessellation: TessellationStats,
     /// The detail the frame ran at.
     pub detail: DetailStats,
+}
+
+impl FrameStats {
+    /// Render-thread time the frame's steps worked, without what it waited.
+    pub fn cpu_work(&self) -> Duration {
+        let work = self.cpu.iter().filter(|(step, _)| *step != "wait");
+        work.map(|(_, d)| *d).sum()
+    }
 }
 
 /// The detail a frame ran at: the scales of the error thresholds geometry is chosen by
@@ -524,15 +533,16 @@ pub(crate) fn focus_rank(view: bool, after_update: bool) -> u8 {
 }
 
 /// The focus set of the update of frame `frame` from `pending`: the foci that frame added
-/// before it and the last frame after its own, older ones dropped, in rank order. One focus
+/// before it and the last frame after its own, older ones left out, in rank order. One focus
 /// per position, at the most pixels per radian asked there, where its first stands: one at
 /// less adds nothing to what the set chooses.
-fn take_foci(pending: &mut Vec<(u8, u64, FocusPoint)>, frame: u64) -> Vec<FocusPoint> {
-    let mut pending = std::mem::take(pending);
-    pending.retain(|&(_, added, _)| added + 1 >= frame);
-    pending.sort_by_key(|&(rank, ..)| rank);
+fn focus_set(pending: &[(u8, u64, FocusPoint)], clock: u64) -> Vec<FocusPoint> {
+    let mut pending: Vec<_> = (pending.iter())
+        .filter(|&&(_, added, _)| added + 1 >= clock)
+        .collect();
+    pending.sort_by_key(|&&(rank, ..)| rank);
     let mut foci: Vec<FocusPoint> = Vec::new();
-    for (.., f) in pending {
+    for &(.., f) in pending {
         match foci.iter_mut().find(|g| g.position == f.position) {
             Some(g) => {
                 g.pixels_per_radian = g.pixels_per_radian.max(f.pixels_per_radian);
@@ -700,11 +710,14 @@ struct Animated {
     runs: bool,
 }
 
+/// A frame that has submitted work, from its first submit on.
 struct InFlight {
     id: u64,
     /// The frame's submits in order; the last completes after the others.
     points: Vec<TimelinePoint>,
-    stats: FrameStats,
+    /// None until its last list is submitted, and for good in a frame lost before that, whose
+    /// views and feedback the GPU never saw.
+    stats: Option<FrameStats>,
     /// Scenes whose PTLAS the frame built.
     traced: Vec<SceneId>,
     /// Scenes the frame updated.
@@ -760,6 +773,11 @@ struct Core {
     /// No frame has submitted what `window` holds. One that was dropped leaves it to the next,
     /// which goes on in the same window.
     window_open: bool,
+    /// The frames that have submitted work, and one: which of them the next is. Unlike frame ids,
+    /// it goes on by one from a frame to the next where one between them was lost.
+    clock: u64,
+    /// The last frame that submitted all its work.
+    ended_frame: u64,
     /// Work of the loading side that the next submit waits for.
     loading: Vec<TimelinePoint>,
     preprocess: PreprocessArenas,
@@ -767,11 +785,13 @@ struct Core {
     next_frame: u64,
     completed_frame: u64,
     in_flight: VecDeque<InFlight>,
-    /// The last two output lists submitted on the Compute queue, newest first.
-    outputs: [Option<TimelinePoint>; 2],
-    /// The newest of [`Self::outputs`] times its passes exactly.
+    /// The last output list submitted on the Compute queue.
+    output: Option<TimelinePoint>,
+    /// It times its passes exactly.
     exact_output: bool,
     stats: FrameStats,
+    /// Of the frames the last `begin_frame` found completed.
+    completed_stats: Vec<FrameStats>,
     high_water: u64,
     /// Frames begun now time their passes exactly.
     exact_timing: bool,
@@ -946,15 +966,18 @@ impl Scenes {
                     .collect(),
                 window: 0,
                 window_open: false,
+                clock: 1,
+                ended_frame: 0,
                 loading: Vec::new(),
                 preprocess: PreprocessArenas::new(desc.frames_in_flight),
                 seq: AtomicU64::new(1),
                 next_frame: 1,
                 completed_frame: 0,
                 in_flight: VecDeque::new(),
-                outputs: [None; 2],
+                output: None,
                 exact_output: false,
                 stats: FrameStats::default(),
+                completed_stats: Vec::new(),
                 high_water: 0,
                 exact_timing: false,
                 mounts,
@@ -1327,11 +1350,11 @@ impl Scenes {
             // Every scene's ranges first, so a scene without room changes none.
             let mut growths = Vec::new();
             for scene in core.scenes.iter().flatten() {
-                match scene.reserve_entries(&self.device, model, stride, page_strides) {
+                match scene.reserve_entries(&self.device, model, stride, page_strides, frame) {
                     Ok(g) => growths.push((scene, g)),
                     Err(e) => {
                         for (scene, g) in growths {
-                            scene.release_entries(g);
+                            scene.release_entries(g, frame);
                         }
                         return Err(e);
                     }
@@ -1676,7 +1699,7 @@ impl Scenes {
     pub(crate) fn table_entries(&self, scene: SceneId) -> Result<crate::testing::TableEntries> {
         let t = &self.core.scene(scene)?.tables;
         Ok(crate::testing::TableEntries {
-            slots: t.instances.capacity(),
+            slots: t.copies.capacity(),
             groups: t.groups.capacity(),
             material_sets: t.material_sets.capacity(),
             page_material_sets: t.page_sets.capacity(),
@@ -1806,6 +1829,12 @@ impl Scenes {
         &self.core.stats
     }
 
+    /// Figures of every frame the last [`begin_frame`](Self::begin_frame) found completed, oldest
+    /// first: none, one or several, and over all calls each frame once.
+    pub fn completed_stats(&self) -> &[FrameStats] {
+        &self.core.completed_stats
+    }
+
     /// Times every pass of the frames begun from now on exactly while `exact`, on every queue
     /// they use ([`orr_gpu::CommandList::set_exact_timing`]): their passes stop overlapping
     /// one another and the frames before and after, so such a frame takes longer, and each
@@ -1818,10 +1847,12 @@ impl Scenes {
     /// Step 1: waits until frame N - frames_in_flight has completed, for as long as the render
     /// queue goes on completing work (an error once it completes nothing for 10 s), sleeps on
     /// the low latency handle when one is given, recycles the upload window and the slots
-    /// freed before it, swaps in hot-reloaded pipelines, and opens frame N. Raises a panic of
-    /// the loading thread.
+    /// freed before it, swaps in hot-reloaded pipelines, and opens frame N. Fails without opening
+    /// it when an earlier frame turns out not to have run whole
+    /// ([`orr_gpu::Device::failure`]), once for each time. Raises a panic of the loading thread.
     pub fn begin_frame(&mut self, desc: &FrameDesc<'_>) -> Result<Frame<'_>> {
         let started = Instant::now();
+        let mut waited = Duration::ZERO;
         // The loading thread ends only at `Msg::Stop`, so one that has ended panicked, and
         // nothing would load again.
         if self
@@ -1839,8 +1870,10 @@ impl Scenes {
             core.scene(*id)?;
             assert!(!desc.scenes[..i].contains(id), "{id:?} listed twice");
         }
+        core.completed_stats.clear();
         let frame = core.next_frame;
         let render = self.device.queue(QueueKind::Render).expect("render queue");
+        let mut failed = None;
         while let Some(f) = core.in_flight.front() {
             let due = f.id + u64::from(core.fif) <= frame;
             let last = *f.points.last().expect("a frame submits");
@@ -1848,15 +1881,29 @@ impl Scenes {
                 break;
             }
             let wait = orr_gpu::zone!("wait for frame");
-            render.wait_while_completing(last, patience(&self.device))?;
+            let from = Instant::now();
+            match render.wait_while_completing(last, patience(&self.device)) {
+                // The frame did not run whole, which its points tell below.
+                Err(_) if self.device.is_complete(last) => {}
+                done => done?,
+            }
+            waited += from.elapsed();
             drop(wait);
             let _zone = orr_gpu::zone!("read frame results");
-            let mut f = core.in_flight.pop_front().unwrap();
-            f.stats.gpu = f
+            let f = core.in_flight.pop_front().unwrap();
+            let failure = failure(&self.device, &f.points);
+            let whole = failure.is_none();
+            failed = failed.or(failure);
+            let gpu = f
                 .points
                 .iter()
                 .flat_map(|p| self.device.pass_results(*p).unwrap_or_default())
                 .collect();
+            let ended = f.stats.is_some();
+            let mut stats = FrameStats {
+                gpu,
+                ..f.stats.unwrap_or_default()
+            };
             let slot = (f.id % u64::from(core.fif)) as usize;
             // A scene's readers may have been made, or its id taken by a new scene, after `f`
             // recorded: each answers only for the frames that wrote its readback.
@@ -1865,7 +1912,7 @@ impl Scenes {
                 let mut cpu = scene.cpu.lock().unwrap();
                 if let Some(figures) = cpu.ptlas.figures(f.id) {
                     cpu.ptlas.steer(&figures);
-                    f.stats.rt.add(&figures);
+                    stats.rt.add(&figures);
                 }
             }
             let mut feedback = PageFeedback::default();
@@ -1878,19 +1925,29 @@ impl Scenes {
                 if let Some((producers, tessellation)) =
                     cpu.producer_readback.as_ref().and_then(|r| r.figures(f.id))
                 {
-                    f.stats.producers.add(&producers);
-                    f.stats.tessellation.add(&tessellation);
+                    stats.producers.add(&producers);
+                    stats.tessellation.add(&tessellation);
                 }
-                if let Some(cuts) = &mut cpu.cuts
-                    && let Some(scale) = cuts.read(f.id, &mut f.stats.cuts, &mut feedback)
+                if ended
+                    && let Some(cuts) = &mut cpu.cuts
+                    && let Some(scale) = cuts.read(f.id, &mut stats.cuts, &mut feedback)
                 {
                     sampled = true;
-                    let rt = &mut f.stats.detail.rt_scale;
+                    let rt = &mut stats.detail.rt_scale;
                     *rt = rt.max(scale);
+                    // A frame that did not run whole may not have written its count, and the
+                    // tables need room for every awake block.
+                    if whole && let Some((awake, asked)) = cuts.awake(f.id) {
+                        cpu.awake.read(f.id, awake, asked);
+                    }
                 }
                 if let Some(skin) = cpu.skin_frame.as_mut().and_then(|s| s.figures(f.id)) {
-                    f.stats.skin.add(&skin);
+                    stats.skin.add(&skin);
                 }
+            }
+            core.completed_frame = f.id;
+            if !ended {
+                continue;
             }
             for h in core.histories.iter_mut().flatten() {
                 if let Some(slot) = h.rendered.get(f.id) {
@@ -1906,24 +1963,33 @@ impl Scenes {
             if sampled {
                 let mesh = core.mounts.streaming.end_sample();
                 core.memory.step(Sample {
-                    scale: f.stats.detail.memory_scale,
+                    scale: stats.detail.memory_scale,
                     demand: mesh.bytes,
                     capacity: mesh.budget,
                     sheddable: mesh.streamed > 0,
                     whole: mesh.absent == 0,
                 });
-                f.stats.detail.mesh_demand = mesh.bytes;
-                f.stats.detail.mesh_budget = mesh.budget;
-                f.stats.detail.mesh_held = mesh.held;
-                f.stats.detail.mesh_shortfall =
+                stats.detail.mesh_demand = mesh.bytes;
+                stats.detail.mesh_budget = mesh.budget;
+                stats.detail.mesh_held = mesh.held;
+                stats.detail.mesh_shortfall =
                     (mesh.bytes - mesh.streamed).saturating_sub(mesh.budget);
             }
-            core.completed_frame = f.id;
-            core.stats = f.stats;
+            core.completed_stats.push(stats);
+        }
+        if let Some(newest) = core.completed_stats.last() {
+            core.stats.clone_from(newest);
+        }
+        if let Some(e) = failed {
+            core.mounts.streaming.out_of_memory(&e);
+            core.remake();
+            return Err(e);
         }
         if let Some(latency) = desc.low_latency {
             let _zone = orr_gpu::zone!("low latency sleep");
+            let from = Instant::now();
             latency.sleep();
+            waited += from.elapsed();
         }
         core.next_frame += 1;
         let completed = core.completed_frame;
@@ -1958,6 +2024,7 @@ impl Scenes {
             cpu.retired.retain(|(frame, _)| *frame > completed);
             cpu.groups_removed.retain(|(frame, _)| *frame > completed);
             cpu.retire_choices(&scene.tables.choices, core.next_frame - 1, completed);
+            cpu.placed.retire(&scene.tables.placed, completed);
             let sets = &scene.tables.page_sets;
             cpu.pages_removed.retain(|(frame, p)| {
                 let done = *frame <= completed;
@@ -1985,20 +2052,9 @@ impl Scenes {
                 scene.free_skinned(cpu, first, count);
             }
             cpu.ptlas.retire(completed);
-            // The last frame was dropped.
-            if core.window_open
-                && let Some((_, air, shown)) = cpu.air_before.take_if(|b| b.0 == frame - 1)
-            {
-                let wind = cpu.air.wind;
-                cpu.air = air;
-                cpu.air.wind = wind;
-                cpu.air_shown = shown;
-            }
             cpu.air.wait(desc.time.delta);
-            scene.retire(cpu, completed);
         }
         core.mounts.retire(completed, &core.materials);
-        core.materials.table.retire(completed);
         core.mounts.streaming.retire(completed);
         drop(retire);
         self.device.collect_garbage();
@@ -2019,8 +2075,8 @@ impl Scenes {
             })
             .min()
             .unwrap_or(frame);
-        // The views of the frame before, whose pixels report texture feedback.
-        let last = frame - 1;
+        // The views of the last frame that ended, whose pixels report texture feedback.
+        let last = core.ended_frame;
         let pixels = core
             .histories
             .iter()
@@ -2040,12 +2096,12 @@ impl Scenes {
         };
         let landing = orr_gpu::zone!("land loading batches");
         for batch in self.loading.take_batches(&self.device) {
-            core.loading.extend(batch.point);
+            core.loading.extend(batch.points.iter().copied());
             core.mounts.apply(batch, &mut apply);
         }
         for batch in self.loading.take_edits(&self.device) {
-            core.loading.extend(batch.point);
-            core.mounts.land_edit(batch);
+            core.loading.extend(batch.points.iter().copied());
+            core.mounts.land_edit(&self.device, batch);
         }
         core.mounts.step_edits(&mut apply);
         drop(landing);
@@ -2055,7 +2111,7 @@ impl Scenes {
             settled,
             core.memory.scale() > 1.0,
             pixels,
-            core.outputs[0],
+            core.output,
             &self.loading,
             &mut apply,
         )?);
@@ -2119,6 +2175,7 @@ impl Scenes {
         }
         drop(moves);
         let now = Instant::now();
+        let clock = core.clock;
         Ok(Frame {
             device: &self.device,
             kernels: self.kernels,
@@ -2135,11 +2192,12 @@ impl Scenes {
                 .collect(),
             list: Some(list),
             output: None,
-            submits: Vec::new(),
+            clock,
             after_output: None,
+            copies: Vec::new(),
             exclusive: false,
             updated: false,
-            cpu: vec![("begin_frame", now - started)],
+            cpu: vec![("wait", waited), ("begin_frame", now - started - waited)],
             step_start: now,
             scatter: Default::default(),
             latency: desc.low_latency.cloned(),
@@ -2150,21 +2208,93 @@ impl Scenes {
 }
 
 impl Core {
-    /// Submits `list` of frame `frame` after `waits` and the loading work it reads. That stays for
-    /// the next submit where this one fails.
-    fn submit_render(
+    /// Has the next frame build again what is built once, after one that did not run whole, whose
+    /// builds may have left nothing to trace.
+    fn remake(&mut self) {
+        self.mounts.remake();
+        for scene in self.scenes.iter().flatten() {
+            let cpu = &mut *scene.cpu.lock().unwrap();
+            for p in cpu.producers.iter_mut().flatten() {
+                p.updated = false;
+            }
+        }
+    }
+
+    /// Takes the update of `frame`, of the scenes `updated`, as done: `point` signals its list,
+    /// which built the PTLAS of the scenes `traced`. Until then a dropped frame leaves the GPU's
+    /// scenes as they were, and [`Self::lost`] the CPU's.
+    fn submitted(
         &mut self,
-        queue: &orr_gpu::Queue,
-        list: CommandList<'_>,
-        mut waits: Vec<TimelinePoint>,
         frame: u64,
-    ) -> Result<TimelinePoint> {
-        waits.extend(&self.loading);
-        let point = queue.submit(vec![list], &waits)?;
+        point: TimelinePoint,
+        updated: &[SceneId],
+        traced: Vec<SceneId>,
+    ) {
+        self.window_open = false;
+        self.clock += 1;
+        self.in_flight.push_back(InFlight {
+            id: frame,
+            points: vec![point],
+            stats: None,
+            traced,
+            updated: updated.to_vec(),
+        });
         self.loading.clear();
+        *self.global.get_mut().unwrap() = Vec::new();
+        self.materials.table.submitted();
         self.mounts.submitted(frame);
         self.patterns.submitted();
-        Ok(point)
+        if let Some(blas) = &mut self.proxy_blas {
+            blas.submitted();
+        }
+        for &id in updated {
+            let scene = self.scenes[id.0 as usize].as_mut().expect("listed scene");
+            scene.submitted(frame);
+        }
+    }
+
+    /// Takes back what `frame`, the `clock`th, dropped before its last submit, did past its writes.
+    /// The next frame does the update of one that submitted nothing again, and what a view had
+    /// rendered goes.
+    fn lost(&mut self, frame: u64, clock: u64) {
+        let submitted = !self.window_open;
+        for scene in self.scenes.iter_mut().flatten() {
+            // A consumer's panic may have left it locked.
+            if let Ok(cpu) = scene.cpu.get_mut() {
+                cpu.lost(frame, clock);
+            }
+        }
+        for history in self.histories.iter_mut().flatten() {
+            history.lost(frame, submitted);
+        }
+        if !submitted {
+            self.patterns.lost();
+            // One whose build was lost is made again.
+            self.proxy_blas.take_if(|b| !b.built());
+        }
+    }
+
+    /// Puts the transforms and partitions of the CPU groups that a frame of the scenes `listed` has
+    /// written in the window.
+    fn finish_placements(
+        &mut self,
+        device: &Device,
+        listed: &[SceneId],
+        placements: &mut [InitialPlacements],
+    ) {
+        for (id, placements) in listed.iter().zip(placements) {
+            let scene = self.scenes[id.0 as usize].as_ref().expect("listed scene");
+            // A consumer's panic may have left it locked.
+            if !scene.cpu.is_poisoned() {
+                let window = &mut self.windows[self.window];
+                placements.finish(scene, &self.mounts, device, window, &self.seq);
+            }
+        }
+    }
+
+    /// The last frame that submitted work.
+    fn last_in_flight(&mut self) -> &mut InFlight {
+        self.in_flight.back_mut().expect("the frame has submitted")
     }
 
     fn next_seq(&self) -> u64 {
@@ -2484,8 +2614,11 @@ enum ViewKind {
 
 /// One frame, from [`begin_frame`](Scenes::begin_frame) to [`end`](Frame::end). Steps run in the
 /// fixed order: writes, then [`update_scenes`](Frame::update_scenes), then views, then
-/// [`end`](Frame::end). One dropped before anything is written leaves what it began to the next;
-/// later, what it wrote is lost.
+/// [`end`](Frame::end). One that fails or is dropped leaves its writes to the next frame, which
+/// updates the scenes with them as if it had not been, unless it had submitted its update already.
+/// What its views rendered is lost: each goes on from its last render where nothing of the frame
+/// was submitted, and else starts over, as at a camera cut. What the consumer's own passes and
+/// kernels recorded into it never runs.
 pub struct Frame<'a> {
     device: &'a Device,
     kernels: &'static KernelSet,
@@ -2500,11 +2633,14 @@ pub struct Frame<'a> {
     list: Option<CommandList<'a>>,
     /// The output list on the Compute queue, once the frame records into it.
     output: Option<CommandList<'a>>,
-    /// Render submits made before [`end`](Frame::end).
-    submits: Vec<TimelinePoint>,
+    /// [`Core::clock`] as it began.
+    clock: u64,
     /// The previous frame's output submit, which the frame's render work after
     /// [`update_scenes`](Frame::update_scenes) waits for.
     after_output: Option<TimelinePoint>,
+    /// The output submits that last read the copies of targets the frame's overlapping views
+    /// write.
+    copies: Vec<TimelinePoint>,
     /// The list holds work that must wait for [`Self::after_output`].
     exclusive: bool,
     updated: bool,
@@ -2609,7 +2745,7 @@ impl<'a> Frame<'a> {
             .lock()
             .unwrap()
             .pending_foci
-            .push((rank, self.id, focus));
+            .push((rank, self.clock, focus));
         Ok(())
     }
 
@@ -2671,6 +2807,12 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// Counts `waited`, which ended now, as waiting instead of as the step that is under way.
+    pub fn count_wait(&mut self, waited: Duration) {
+        self.cpu[0].1 += waited;
+        self.step_start += waited;
+    }
+
     fn step(&mut self, name: &'static str) {
         let now = Instant::now();
         self.cpu.push((name, now - self.step_start));
@@ -2692,19 +2834,10 @@ impl<'a> Frame<'a> {
         let device = self.device;
         let core = &mut *self.core;
         core.follow_run_classes();
-        for (&id, placements) in self.listed.iter().zip(&mut self.placements) {
-            let scene = core.scenes[id.0 as usize].as_ref().expect("listed scene");
-            placements.finish(
-                scene,
-                &core.mounts,
-                device,
-                &mut core.windows[core.window],
-                &core.seq,
-            );
-        }
+        core.finish_placements(device, &self.listed, &mut self.placements);
         let window = &core.windows[core.window];
         let mut list = self.list.take().expect("frame list");
-        let mut records = std::mem::take(&mut *core.global.lock().unwrap());
+        let mut records = core.global.lock().unwrap().clone();
         let mut copies = Vec::new();
         let mut shifts = Vec::new();
         // Each scene's air now, and how its wind field's cells are filled.
@@ -2729,19 +2862,31 @@ impl<'a> Frame<'a> {
                 cpu.medium.is_some() || self.kernels.medium == DEFAULT_MEDIUM,
                 "{id:?} has no data for the medium its kernels link: call set_medium"
             );
-            cpu.last_update = self.id;
+            cpu.begin_update();
             scene.sync_model_rows(cpu, device, window, &core.seq, &core.mounts)?;
             cpu.hits.retire(self.id);
-            records.append(&mut cpu.records);
+            let update = cpu.update.as_mut().expect("begun above");
+            records.extend_from_slice(&cpu.records);
+            for (first, placed) in cpu.placed.fresh() {
+                let src = window.put_slice(device, &placed)?;
+                let at = scene.tables.placed.entry(first);
+                records.push(Record::values(
+                    core.next_seq(),
+                    at,
+                    src,
+                    placed.len() as u32,
+                ));
+            }
             for p in cpu.producers.iter().flatten() {
                 if p.update == ProducerUpdate::EveryFrame {
                     let at = p.emit_counts.address().0;
                     records.push(Record::fill(core.next_seq(), at, 4, 0));
                 }
             }
-            let foci = take_foci(&mut cpu.pending_foci, self.id);
+            update.foci = cpu.pending_foci.len();
+            let foci = focus_set(&cpu.pending_foci, self.clock);
             if !foci.is_empty() {
-                cpu.foci = foci;
+                update.focused = Some(std::mem::replace(&mut cpu.foci, foci));
             }
             let mut rebase = false;
             if let Some(first) = cpu.foci.first()
@@ -2754,7 +2899,11 @@ impl<'a> Frame<'a> {
             let producers = cpu.producers.iter().any(Option::is_some);
             let work = cpu.work(&core.model_cpu, &core.chains);
             let run_copies = u32::try_from(work.run_copies).unwrap_or(u32::MAX);
-            cpu.ptlas.follow_copies(device, run_copies, self.id)?;
+            let period = response_period(core.fif);
+            match (cpu.ptlas).follow_copies(device, run_copies, self.id, period) {
+                Err(e) if e.is_out_of_memory() => short.push(e),
+                r => r?,
+            }
             cpu.ptlas.set_classes(&core.run_classes.1);
             let tlas = cpu.ptlas.tlas(device, core.fif, producers)?;
             let layout = cpu.ptlas.layout();
@@ -2775,7 +2924,6 @@ impl<'a> Frame<'a> {
                 let heap = device.memory_report().heap_of(MemoryKind::DeviceLocal).size;
                 let sizes = CutSizes {
                     merge_resident: core.rt_merge_resident,
-                    slots: cpu.slot_capacity(),
                     rt_bytes: core.budgets.rt_cut_memory.bytes(heap),
                     models: table_size,
                     entries: core.mounts.mesh_pages.entries(),
@@ -2791,10 +2939,11 @@ impl<'a> Frame<'a> {
                 };
                 cpu.cuts = Some(cuts);
             }
+            short.extend(cpu.wake_landed(device, self.id, period)?);
             let cuts = cpu.cuts.as_mut().expect("made above");
             cuts.follow_models(device, table_size)?;
             cuts.follow_entries(device, core.mounts.mesh_pages.entries())?;
-            match cuts.fit(device, self.id, response_period(core.fif), floors) {
+            match cuts.fit(device, self.id, period, floors) {
                 Err(e) if e.is_out_of_memory() => short.push(e),
                 r => r?,
             }
@@ -2816,64 +2965,88 @@ impl<'a> Frame<'a> {
             records.append(&mut cpu.ptlas.partition_records(device, window, &core.seq)?);
             for (index, g) in cpu.groups.iter_mut().enumerate() {
                 let Some(g) = g else { continue };
+                if !g.turns() {
+                    continue;
+                }
                 let before = g.record(index as u32);
-                let fresh = g.created_frame == self.id;
+                let update = cpu.update.as_mut().expect("begun above");
+                update.groups.push(g.before_turn(index as u32));
+                let fresh = g.fresh;
                 // `before` already holds a move's new anchor: a moved group's record goes up
                 // whatever the comparison below finds.
-                let moved_from = g.moved_from.take();
+                let moved_from = g.moved_from;
                 // Last frame's transforms, relative to the anchor before a move this frame; a
                 // group made this frame has none.
                 let moved = moved_from.filter(|&from| from != g.anchor && !fresh);
+                let written = match g.writer {
+                    GroupWriter::Cpu => (g.written || moved.is_some()) && !fresh,
+                    GroupWriter::Gpu => !fresh,
+                    GroupWriter::Page => false,
+                };
+                let mut changes = written;
+                if written && !g.has_previous() {
+                    changes = self.id >= g.motion_retry
+                        && match g.make_previous(device) {
+                            Err(e) if e.is_out_of_memory() => {
+                                short.push(e);
+                                g.motion_retry = self.id + period;
+                                false
+                            }
+                            r => r.map(|()| true)?,
+                        };
+                }
+                // Without the memory it shows no motion this frame.
+                g.anew = written && !changes;
+                if cpu.keeps_before && changes {
+                    match g.keep_before(device) {
+                        Ok(Some((at, words))) => {
+                            records.push(Record::fill(core.next_seq(), at.address().0, words, 0));
+                        }
+                        Ok(None) => {}
+                        // Without the room, motion blur takes its pivots from two frames.
+                        Err(e) if e.is_out_of_memory() => {}
+                        Err(e) => return Err(e),
+                    }
+                }
                 match g.writer {
                     GroupWriter::Cpu => {
                         // A moved group's previous transforms are last frame's, shifted.
-                        let kept = (g.written || moved.is_some()) && !fresh;
-                        if kept {
-                            copies.push((
-                                g.buffers[1].gpu(),
-                                g.buffers[0].gpu(),
-                                g.buffers[0].size(),
-                            ));
+                        g.step_cpu(changes);
+                        if changes {
+                            let current = &g.buffers[g.order.current];
+                            copies.push((g.previous().gpu(), current.gpu(), current.size()));
                             let entry = size_of::<AffineRows>() as u64;
                             for &(first, count) in &g.still {
                                 let at = u64::from(first) * entry;
                                 stills.push((
-                                    g.buffers[1].gpu().offset(at),
-                                    g.buffers[0].gpu().offset(at),
+                                    g.previous().gpu().offset(at),
+                                    current.gpu().offset(at),
                                     u64::from(count) * entry,
                                 ));
                             }
                         }
-                        g.still.clear();
-                        g.previous_is_current = !kept;
                     }
-                    GroupWriter::Gpu if !fresh => {
-                        g.current = 1 - g.current;
-                        g.previous_is_current = false;
-                    }
+                    GroupWriter::Gpu if changes => g.step_gpu(),
                     GroupWriter::Page | GroupWriter::Gpu => {}
                 }
-                if let Some(from) = moved.filter(|_| g.count > 0) {
+                if let Some(from) = moved.filter(|_| changes && g.count > 0) {
                     let to = g.anchor;
-                    shifts.push(group_shift::Root {
-                        entries: g.previous().gpu().cast(),
-                        count: g.count,
-                        _pad0: 0,
-                        cells: (from.cell - to.cell)
-                            .extend(core.cell_log2 as i32)
-                            .to_array(),
-                        from: from.offset.extend(0.0).to_array(),
-                        to: to.offset.extend(0.0).to_array(),
-                    });
+                    for earlier in [Some(g.previous()), g.before()].into_iter().flatten() {
+                        shifts.push(group_shift::Root {
+                            entries: earlier.gpu().cast(),
+                            count: g.count,
+                            _pad0: 0,
+                            cells: (from.cell - to.cell)
+                                .extend(core.cell_log2 as i32)
+                                .to_array(),
+                            from: from.offset.extend(0.0).to_array(),
+                            to: to.offset.extend(0.0).to_array(),
+                        });
+                    }
                 }
-                g.written = false;
                 let after = g.record(index as u32);
-                let landed = g
-                    .page
-                    .as_mut()
-                    .is_some_and(|p| std::mem::take(&mut p.changed));
                 let changed = bytemuck::bytes_of(&before) != bytemuck::bytes_of(&after);
-                if landed || moved_from.is_some() || changed {
+                if g.page_changed() || moved_from.is_some() || changed {
                     let src = window.put(device, &after)?;
                     let dst = scene.tables.groups.entry(index as u32);
                     records.push(Record::values(core.next_seq(), dst, src, 1));
@@ -2898,7 +3071,6 @@ impl<'a> Frame<'a> {
                 }
                 cpu.decal_bin_slots = bins.slots.len() as u32;
                 cpu.decal_globals = bins.globals;
-                cpu.decals_changed = false;
             }
             let foci = focus_gpu(
                 &cpu.foci,
@@ -2935,24 +3107,36 @@ impl<'a> Frame<'a> {
                     ));
                 }
                 cpu.dome_count = domes.len() as u32;
-                cpu.domes_changed = false;
             }
             let (run_states, run_state_free, run_state_released, run_state_capacity) =
                 cpu.ptlas.run_state_tables();
+            let part_poses_before = match cpu.keeps_before {
+                false => GpuPtr::NULL,
+                // As a group without the room (`Group::keep_before`).
+                true => match cpu.ptlas.part_poses_before(device) {
+                    Err(e) if e.is_out_of_memory() => GpuPtr::NULL,
+                    at => at?,
+                },
+            };
             let origin = crate::world::render_origin(cpu.origin_cell, core.cell_log2);
             let air = cpu.air.updated(device, &mut cpu.air_cells)?;
             let air_now = window.put(device, &air.about(origin))?;
             let shown = cpu.air_shown.map(|a| window.put(device, &a.about(origin)));
             let shown = shown.transpose()?;
-            airs.push((id, air, air.carry(air_now, &cpu.air, shown)));
+            airs.push((air, air.carry(air_now, &cpu.air, shown)));
+            cpu.air = air;
+            let clusters = core.mounts.clusters().gpu();
             let root = SceneRoot {
-                instances: t.instances.gpu(),
+                copies: t.copies.gpu(),
+                placed: t.placed.gpu(),
                 slot_state: t.slot_state.gpu(),
+                slot_ptlas: t.slot_ptlas.gpu(),
                 groups: t.groups.gpu(),
                 models: core.mounts.models.gpu(),
                 meshes: core.mounts.meshes.gpu(),
                 materials: core.materials.table.gpu(),
-                clusters: core.mounts.clusters().gpu(),
+                clusters: clusters.refs,
+                cluster_clas: clusters.clas,
                 mesh_pages: core.mounts.mesh_pages.table.gpu(),
                 mesh_page_bases: core.mounts.mesh_pages.bases.gpu(),
                 model_materials: core.mounts.model_materials.gpu(),
@@ -2968,7 +3152,7 @@ impl<'a> Frame<'a> {
                 patches: t.patches.gpu(),
                 producer_state: t.producer_state.gpu(),
                 tess_state: t.tess_state.gpu(),
-                sky_stats: t.sky_stats.gpu().offset(self.id % 2),
+                sky_stats: t.sky_stats.gpu().offset(self.clock % 2),
                 interior: t.interior.gpu(),
                 environment: cpu.environment.unwrap_or(0),
                 medium: cpu.medium.unwrap_or(0),
@@ -2979,10 +3163,11 @@ impl<'a> Frame<'a> {
                 part_slots: cpu.ptlas.part_slots(),
                 part_pixels: cpu.ptlas.part_pixels(),
                 part_poses: cpu.ptlas.part_poses(),
+                part_poses_before: part_poses_before.cast(),
                 zone_frames: cpu.ptlas.zone_frames(),
                 origin_cell: cpu.origin_cell.extend(core.cell_log2 as i32).to_array(),
                 delta_time: self.time.delta,
-                frame_index: self.id as u32,
+                frame_index: self.clock as u32,
                 skinned_capacity: t.skinned.capacity(),
                 light_capacity: t.lights.capacity(),
                 producer_capacity: t.producers.capacity(),
@@ -3021,9 +3206,9 @@ impl<'a> Frame<'a> {
                 run_state_free,
                 run_state_released,
                 run_state_capacity,
-                _pad0: 0,
+                spins: cpu.spins.into(),
                 blocks: t.blocks.gpu(),
-                _pad1: [0; 2],
+                _pad1: 0,
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));
@@ -3064,19 +3249,19 @@ impl<'a> Frame<'a> {
             let _zone = orr_gpu::zone!("masks");
             list.begin_pass("masks", false);
             core.mounts
-                .build_masks(device, window, &mut list, self.id, &core.seq, &mut records)?;
+                .build_masks(device, window, &mut list, &core.seq, &mut records)?;
             list.end_pass();
         }
         let upload = orr_gpu::zone!("upload");
         list.begin_pass("upload", true);
         // Tables that grew move before the records that write them.
         let mut moves = Vec::new();
-        core.materials.table.land(self.id, &mut moves, &mut records);
-        core.mounts.land(self.id, &mut moves, &mut records);
+        core.materials.table.land(&mut moves, &mut records);
+        core.mounts.land(&mut moves, &mut records);
         for &id in &self.listed {
             let scene = core.scene(id)?;
             let cpu = scene.cpu.lock().unwrap();
-            scene.land(&cpu, self.id, &mut moves, &mut records);
+            scene.land(&cpu, &mut moves, &mut records);
         }
         if !moves.is_empty() {
             list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
@@ -3135,22 +3320,15 @@ impl<'a> Frame<'a> {
             list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
-        if airs.iter().any(|(_, air, _)| air.cell_count() > 0) {
+        if airs.iter().any(|(air, _)| air.cell_count() > 0) {
             list.begin_pass("gusts", false);
-            for (_, air, r) in airs.iter().filter(|(_, air, _)| air.cell_count() > 0) {
+            for (air, r) in airs.iter().filter(|(air, _)| air.cell_count() > 0) {
                 let ptr = window.put_root(device, r)?;
                 let p = self.pipelines.get(own.carry_gusts);
                 list.dispatch(p, ptr, thread_grid(air.cell_count()));
             }
             list.end_pass();
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
-        }
-        // Only now, so that an update that fails before leaves the last one's air to the next.
-        for (id, air, _) in airs {
-            let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
-            cpu.air_before = Some((self.id, cpu.air, cpu.air_shown));
-            cpu.air = air;
-            cpu.air_shown = Some(air);
         }
         let pages = orr_gpu::zone!("instance pages");
         let mut expansions = Vec::new();
@@ -3160,63 +3338,45 @@ impl<'a> Frame<'a> {
             let root = scene.tables.root.gpu();
             let mut cpu = scene.cpu.lock().unwrap();
             let cpu = &mut *cpu;
-            let mut rewritten: Vec<std::ops::Range<u32>> = Vec::new();
-            for p in cpu.pages.iter_mut() {
-                if p.expanded && !p.entries_stale {
+            let update = cpu.update.as_mut().expect("the scene's update is open");
+            for (index, p) in cpu.pages.iter().enumerate() {
+                if p.expanded {
                     continue;
                 }
-                let records = cpu.groups[p.group.0 as usize]
-                    .as_ref()
-                    .and_then(|g| g.page.as_ref())
-                    .map_or_default(|g| g.records);
-                if records == 0 {
+                let records = page_records(&cpu.groups, p);
+                if records == 0 || p.waits {
                     continue;
                 }
-                let entries_only = p.expanded;
-                if entries_only {
-                    rewritten.push(p.range.first..p.range.first + p.range.count);
-                }
-                p.expanded = true;
-                p.entries_stale = false;
-                let layout = p.entry_layout();
-                let entries = window.put_slice(device, &layout)?;
+                update.pages.push(index as u32);
                 expansions.push(instance_page::PageExpandRoot {
                     scene: root,
                     // SAFETY: the records stay resident through this frame: their eviction is
                     // written at step 1 before the event that hides them.
                     records: unsafe { GpuPtr::from_address(GpuAddress(records)) },
                     prototypes: p.prototypes.gpu().cast(),
-                    entries,
                     first_slot: p.range.first,
                     count: p.range.count,
                     prototype_count: p.prototype_count,
-                    first_entry: p.first_entry,
                     exact_rows: p.exact_rows,
-                    entries_only: u32::from(entries_only),
-                    _pad0: 0,
-                    _pad1: 0,
-                });
-            }
-            if !rewritten.is_empty() {
-                // Their slots take their entries here in place of holding none. Page ranges
-                // are disjoint, so one search finds the only one a slot can lie in.
-                rewritten.sort_unstable_by_key(|r| r.start);
-                cpu.entry_jobs.retain(|j| {
-                    let k = rewritten.partition_point(|r| r.start <= j[0]);
-                    k == 0 || !rewritten[k - 1].contains(&j[0])
+                    _pad: 0,
                 });
             }
             if !cpu.entry_jobs.is_empty() {
-                let jobs = std::mem::take(&mut cpu.entry_jobs);
-                let src = window.put_slice(device, &jobs)?;
+                let first: Vec<u32> = cpu.entry_jobs.iter().map(|r| r.first).collect();
+                let ends: Vec<u32> = (cpu.entry_jobs.iter())
+                    .scan(0, |end, r| {
+                        *end += r.count;
+                        Some(*end)
+                    })
+                    .collect();
                 entry_jobs.push(emissive::Root {
                     scene: root,
-                    jobs: src.cast(),
-                    job_count: jobs.len() as u32,
-                    _pad0: 0,
+                    jobs: window.put_slice(device, &first)?,
+                    job_ends: window.put_slice(device, &ends)?,
+                    job_count: ends.len() as u32,
+                    job_threads: ends[ends.len() - 1],
                     block_layout: GpuPtr::NULL,
                     blocks: GpuPtr::NULL,
-                    _pad1: 0,
                 });
             }
         }
@@ -3272,7 +3432,7 @@ impl<'a> Frame<'a> {
             for r in &entry_jobs {
                 let ptr = window.put_root(device, r)?;
                 let p = self.pipelines.get(own.emissive_entries);
-                list.dispatch(p, ptr, thread_grid(r.job_count));
+                list.dispatch(p, ptr, thread_grid(r.job_threads));
             }
             for r in &expansions {
                 let ptr = window.put_root(device, r)?;
@@ -3328,9 +3488,14 @@ impl<'a> Frame<'a> {
         list.begin_pass("animate", false);
         let mut animated = Vec::with_capacity(roots.len());
         for &(id, root, .., (views, view_count)) in &roots {
-            let (slots, zones, runs) = {
-                let ptlas = &core.scene(id)?.cpu.lock().unwrap().ptlas;
-                (ptlas.high_water, ptlas.has_zones(), ptlas.holds_runs())
+            let (slots, zones, runs, room, open) = {
+                let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
+                let held = cpu.cuts.as_ref().expect("made with the root").blocks();
+                let open = cpu.awake.open(self.id, held, cpu.slot_blocks());
+                let room = cpu.awake.most().min(held);
+                let ptlas = &cpu.ptlas;
+                let (zones, runs) = (ptlas.has_zones(), ptlas.holds_runs());
+                (ptlas.high_water, zones, runs, room, open)
             };
             if slots == 0 {
                 continue;
@@ -3341,7 +3506,10 @@ impl<'a> Frame<'a> {
                 slots,
                 view_count,
                 last,
-                _pad: 0,
+                room,
+                open,
+                _pad0: 0,
+                _pad1: 0,
             };
             animated.push(Animated {
                 root: window.put_root(device, &r(0))?,
@@ -3436,7 +3604,7 @@ impl<'a> Frame<'a> {
             }
             let proxy_blas = core
                 .proxy_blas
-                .as_mut()
+                .as_ref()
                 .map_or(GpuAddress(0), |b| b.record(&mut list));
             let mut scratch = core.ptlas_scratch.lock().unwrap();
             let need = traced
@@ -3459,6 +3627,7 @@ impl<'a> Frame<'a> {
                 let inputs = FrameInputs {
                     scene: scene.tables.root.gpu(),
                     awake: scene.tables.awake(),
+                    pending: cpu.cuts.as_ref().expect("made with the root").pending(),
                     origin_cell: cpu.origin_cell,
                     cell_log2: core.cell_log2,
                     rebased,
@@ -3491,11 +3660,11 @@ impl<'a> Frame<'a> {
                 let mut r = emissive::Root {
                     scene,
                     jobs: GpuPtr::NULL,
+                    job_ends: GpuPtr::NULL,
                     job_count: 0,
-                    _pad0: 0,
+                    job_threads: 0,
                     block_layout: GpuPtr::NULL,
                     blocks: GpuPtr::NULL,
-                    _pad1: 0,
                 };
                 let mut groups = None;
                 if tables.producers > 0 {
@@ -3551,7 +3720,7 @@ impl<'a> Frame<'a> {
     /// work, which overwrites the targets the output passes read, wait for it. Where either
     /// frame is timed exactly, the scene update waits too.
     fn overlap_output(&mut self) -> Result<()> {
-        let Some(previous) = self.core.outputs[0].filter(|p| !self.device.is_complete(*p)) else {
+        let Some(previous) = self.core.output.filter(|p| !self.device.is_complete(*p)) else {
             return Ok(());
         };
         self.after_output = Some(previous);
@@ -3560,7 +3729,7 @@ impl<'a> Frame<'a> {
             return Ok(());
         }
         let _zone = orr_gpu::zone!("submit scene update");
-        self.submit_so_far(None)?;
+        self.submit_so_far(Vec::new())?;
         Ok(())
     }
 
@@ -3573,21 +3742,34 @@ impl<'a> Frame<'a> {
             return Ok(());
         }
         let _zone = orr_gpu::zone!("submit overlapping views");
-        // The last render that used this one's copies of the shared targets.
-        self.submit_so_far(self.core.outputs[1])?;
+        let copies = std::mem::take(&mut self.copies);
+        self.submit_so_far(copies)?;
         self.exclusive = true;
         Ok(())
     }
 
-    /// Submits the render work recorded so far, after `wait`, and begins a list for the rest.
-    fn submit_so_far(&mut self, wait: Option<TimelinePoint>) -> Result<()> {
+    /// Submits the render work recorded so far, after `waits`, and begins a list for the rest.
+    fn submit_so_far(&mut self, waits: Vec<TimelinePoint>) -> Result<()> {
+        self.submit_render(waits)?;
         let render = self.device.queue(QueueKind::Render).expect("render queue");
-        let list = self.list.take().expect("frame list");
-        let waits = wait.into_iter().collect();
-        let point = self.core.submit_render(render, list, waits, self.id)?;
-        self.submits.push(point);
         self.list = Some(frame_list(render, self.core.exact_timing)?);
         Ok(())
+    }
+
+    /// Submits the frame's render list after `waits` and the loading work it reads.
+    fn submit_render(&mut self, mut waits: Vec<TimelinePoint>) -> Result<TimelinePoint> {
+        let render = self.device.queue(QueueKind::Render).expect("render queue");
+        let list = self.list.take().expect("frame list");
+        waits.extend(&self.core.loading);
+        let point = render.submit(vec![list], &waits)?;
+        // The frame's first submit closes the window.
+        if !self.core.window_open {
+            self.core.last_in_flight().points.push(point);
+        } else {
+            let traced = std::mem::take(&mut self.traced);
+            self.core.submitted(self.id, point, &self.listed, traced);
+        }
+        Ok(point)
     }
 
     /// Whether [`Self::output_list`] may run beside the paths of the next frame's view, as it may on
@@ -3850,6 +4032,30 @@ impl<'a> Frame<'a> {
         opaque: Option<&mut OpaqueHook<'_>>,
         kind: ViewKind,
     ) -> Result<RasterView> {
+        let rendered = self.render(view, requests, opaque, kind);
+        if rendered.is_err() {
+            self.lose_view(view.history);
+        }
+        rendered
+    }
+
+    /// Takes back this frame's renders of view `id`, one of which failed: its next render starts
+    /// over, at the exposure it had.
+    #[doc(hidden)]
+    pub fn lose_view(&mut self, id: ViewHistoryId) {
+        let history = self.core.histories.get_mut(id.0 as usize);
+        if let Some(history) = history.and_then(Option::as_mut) {
+            history.lost(self.id, true);
+        }
+    }
+
+    fn render(
+        &mut self,
+        view: &ViewDesc,
+        requests: &[ArenaRequest],
+        opaque: Option<&mut OpaqueHook<'_>>,
+        kind: ViewKind,
+    ) -> Result<RasterView> {
         self.ensure_updated()?;
         let traced = matches!(kind, ViewKind::Traced { .. });
         let overlaps =
@@ -3874,7 +4080,7 @@ impl<'a> Frame<'a> {
         };
         let root = scene.tables.root.gpu();
         let awake = scene.tables.awake();
-        let sky_stats = scene.tables.sky_stats.gpu().offset(self.id % 2);
+        let sky_stats = scene.tables.sky_stats.gpu().offset(self.clock % 2);
         let focus = WorldPos::new(focus, core.cell_log2)
             .relative_to(
                 WorldPos {
@@ -3886,6 +4092,7 @@ impl<'a> Frame<'a> {
             .to_array();
         let (slots, slot_capacity, smoke, features, light_tables, producers, sized) = {
             let cpu = &mut *scene.cpu.lock().unwrap();
+            cpu.keeps_before |= asks_for_turns(requests);
             let features = core.scene_features(cpu, self.kernels.environment);
             let smoke = features.contains(SceneFeatures::SMOKE);
             let producers: Vec<(u32, u32)> = (0..)
@@ -3910,18 +4117,24 @@ impl<'a> Frame<'a> {
             extended: features.contains(SceneFeatures::EXTENDED),
             bins: core.raster.bins,
         };
-        let may2 = features.surface_may();
+        let may = features.surface_may();
         let mut asked = vec![&mut core.raster.resolves];
         if traced {
             asked.push(&mut core.raster.cameras);
         }
         for kernel in asked {
-            kernel.ask(device, self.pipelines, self.jobs, may2, core.wait_resolves);
+            kernel.ask(device, self.pipelines, self.jobs, may, core.wait_resolves);
         }
-        let run = core.raster.resolve_run(self.pipelines, may2);
-        let rays = traced.then(|| core.raster.camera_rays(self.pipelines, may2));
+        let run = core.raster.resolve_run(self.pipelines, may);
+        let rays = traced.then(|| core.raster.camera_rays(self.pipelines, may));
         let preprocess = match run.preprocess_layout(core.raster.bins) {
-            Some(layout) => Some(core.preprocess.allocate(device, layout)?),
+            Some(layout) => {
+                let memory = core.preprocess.allocate(device, layout);
+                if let Err(e) = &memory {
+                    core.mounts.streaming.out_of_memory(e);
+                }
+                Some(memory?)
+            }
             None => None,
         };
         let history = core
@@ -3929,6 +4142,7 @@ impl<'a> Frame<'a> {
             .get_mut(view.history.0 as usize)
             .and_then(Option::as_mut)
             .ok_or(Error::UnknownViewHistory(view.history))?;
+        history.begin_render(self.id);
         let constants = view_constants(
             view,
             history,
@@ -3943,9 +4157,13 @@ impl<'a> Frame<'a> {
         let list = self.list.as_mut().expect("frame list");
         let mut all = ViewTargets::requests(&sizes);
         all.extend_from_slice(requests);
-        // The output passes of a render laid out otherwise may read the depth and motion targets,
-        // which the view keeps across layouts.
-        self.exclusive |= history.arena.layout(&all, overlaps, list)?;
+        // The output passes of a render laid out otherwise, before a frame that ended with this
+        // layout, may read the depth and motion targets, which the view keeps across layouts.
+        if history.arena.layout(&all, overlaps, list)? {
+            history.laid_out = self.id;
+        }
+        self.exclusive |= history.laid_out > core.ended_frame;
+        self.copies.extend(history.arena.copies_read());
         let produced = producers.iter().map(|&(_, n)| u64::from(n)).sum();
         let pixels = u64::from(view.render_extent.x) * u64::from(view.render_extent.y);
         // A traced view's pixels each name a visible cluster of their own, which no list holds.
@@ -3955,12 +4173,10 @@ impl<'a> Frame<'a> {
         } else {
             sized.1.visible(&sized.0, produced, pixels)
         });
-        let visible_clusters = own
-            .saturating_add(history.listed.wanted())
-            .min(VISIBLE_CLUSTER_LIMIT);
+        let listed = history.listed.wanted();
         let want = ListSizes {
-            visible_clusters,
-            listed: visible_clusters.saturating_sub(own),
+            visible_clusters: own + listed,
+            listed,
             // The second culling pass takes at most one work item per candidate item.
             work: candidates.1,
         };
@@ -4000,6 +4216,10 @@ impl<'a> Frame<'a> {
             t => {
                 let new = ViewTargets::new(device, sizes, &history.arena, list)?;
                 *t = Some(new);
+                // They hold no render before this one to go back to.
+                if let Some(r) = &mut history.rendering {
+                    r.hzb_view = None;
+                }
             }
         }
         let lists = history.lists.as_ref().expect("lists made above");
@@ -4076,6 +4296,7 @@ impl<'a> Frame<'a> {
         };
         // The views stay in the order of their last renders; a second render in one frame
         // keeps its place, its constants those of the render the HZB holds.
+        cpu.begin_seen(self.id);
         let views = &mut cpu.seen_by;
         match views.iter().position(|s| s.history == view.history) {
             Some(i) if views[i].frame == self.id => views[i] = last,
@@ -4239,46 +4460,53 @@ impl<'a> Frame<'a> {
 
     /// Step 6: submits the frame, its render work after `wait` and then its output list, and
     /// returns the point its work signals.
-    pub fn end(self, wait: &[TimelinePoint]) -> Result<TimelinePoint> {
+    pub fn end(mut self, wait: &[TimelinePoint]) -> Result<TimelinePoint> {
         let points = self.end_submits(wait)?;
         Ok(*points.last().expect("a frame submits"))
     }
 
+    /// Whether [`Self::end_submits`] submitted all the frame's work, failed after it or not.
+    #[doc(hidden)]
+    pub fn ended(&self) -> bool {
+        self.core.ended_frame == self.id
+    }
+
     /// [`Frame::end`], returning every submit of the frame in order; the last completes
-    /// after the others.
-    pub fn end_submits(mut self, wait: &[TimelinePoint]) -> Result<Vec<TimelinePoint>> {
+    /// after the others. Records and submits nothing after it.
+    pub fn end_submits(&mut self, wait: &[TimelinePoint]) -> Result<Vec<TimelinePoint>> {
         self.ensure_updated()?;
         let _zone = orr_gpu::zone!("submit frame");
-        let render = self.device.queue(QueueKind::Render).expect("render queue");
-        let mut list = self.list.take().expect("frame list");
+        let list = self.list.as_mut().expect("frame list");
         let core = &*self.core;
         for &id in &self.listed {
-            let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
-            let cuts = cpu.cuts.as_mut().expect("an updated scene has cut tables");
-            cuts.record_feedback(&mut list, self.pipelines, &core.cuts, self.id);
+            let cpu = &*core.scene(id)?.cpu.lock().unwrap();
+            let cuts = cpu.cuts.as_ref().expect("an updated scene has cut tables");
+            cuts.record_feedback(list, self.pipelines, &core.cuts, self.id);
         }
-        core.record_probe_requests(&mut list, self.id);
-        core.mounts.streaming.record_feedback(&mut list, self.id);
+        core.record_probe_requests(list, self.id);
+        core.mounts.streaming.record_feedback(list, self.id);
         let mut waits = wait.to_vec();
         waits.extend(self.after_output);
-        let mut points = std::mem::take(&mut self.submits);
-        points.push(self.core.submit_render(render, list, waits, self.id)?);
-        self.core.window_open = false;
+        let mut last = self.submit_render(waits)?;
+        for &id in &self.listed {
+            let cpu = &mut *self.core.scene(id)?.cpu.lock().unwrap();
+            let cuts = cpu.cuts.as_mut().expect("an updated scene has cut tables");
+            cuts.fed_back();
+        }
         if let Some(output) = self.output.take() {
             let compute = self
                 .device
                 .queue(QueueKind::Compute)
                 .expect("compute queue");
-            let point = compute.submit(vec![output], &points[points.len() - 1..])?;
-            points.push(point);
-            self.core.outputs = [Some(point), self.core.outputs[0]];
+            last = compute.submit(vec![output], &[last])?;
+            self.core.last_in_flight().points.push(last);
+            self.core.output = Some(last);
             self.core.exact_output = self.core.exact_timing;
+            for h in self.core.histories.iter_mut().flatten() {
+                h.output_submitted(self.id, last);
+            }
         }
-        self.core
-            .preprocess
-            .end_frame(*points.last().expect("a frame submits"))?;
         self.marker(LatencyMarker::RenderSubmitEnd);
-        render.mark_frame_end(self.id)?;
         self.step("end");
         let used = self.core.windows[self.core.window].used();
         orr_gpu::plot!("orr upload bytes", used as f64);
@@ -4307,18 +4535,26 @@ impl<'a> Frame<'a> {
                 ..DetailStats::default()
             },
         };
-        self.core.in_flight.push_back(InFlight {
-            id: self.id,
-            points: points.clone(),
-            stats,
-            traced: std::mem::take(&mut self.traced),
-            updated: if self.updated {
-                std::mem::take(&mut self.listed)
-            } else {
-                Vec::new()
-            },
-        });
+        let frame = self.core.last_in_flight();
+        frame.stats = Some(stats);
+        let points = frame.points.clone();
+        self.core.ended_frame = self.id;
+        // What fails from here on loses nothing the frame did ([`Self::ended`]).
+        self.core.preprocess.end_frame(last)?;
+        let render = self.device.queue(QueueKind::Render).expect("render queue");
+        render.mark_frame_end(self.id)?;
         Ok(points)
+    }
+}
+
+impl Drop for Frame<'_> {
+    fn drop(&mut self) {
+        if !self.ended() {
+            if !self.updated {
+                (self.core).finish_placements(self.device, &self.listed, &mut self.placements);
+            }
+            self.core.lost(self.id, self.clock);
+        }
     }
 }
 
@@ -4354,7 +4590,7 @@ fn record_producers(
             let entries = cpu.producers.iter().enumerate();
             entries.filter_map(|(i, p)| {
                 let p = p.as_ref()?;
-                let fresh = p.updates == 0;
+                let fresh = !p.updated;
                 (fresh || p.update == ProducerUpdate::EveryFrame).then_some(())?;
                 Some(GroomRoot {
                     scene: scene.tables.root.gpu(),
@@ -4447,9 +4683,6 @@ fn record_producers(
     for (_, scene, cpu) in &mut scenes {
         if scene.tables.producers.capacity() == 0 {
             continue;
-        }
-        for p in cpu.producers.iter_mut().flatten() {
-            p.updates += 1;
         }
         let readback = match &mut cpu.producer_readback {
             Some(readback) => readback,

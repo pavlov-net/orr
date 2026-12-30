@@ -127,7 +127,9 @@ struct ProbeGpu
     float rt_cut_pixels;     ///< px at the detail distance
     float held_cut_error;    ///< the cut the PTLAS instance holds
     uint page_entries;       ///< the first entry of the cluster's mesh in the mesh page table
+    uint rt_step;            ///< the nearer chain step
     uint64_t rt_cut_blas; ///< the chosen cached cut's BLAS
+    uint64_t held_blas; ///< the BLAS the PTLAS instance holds, 0 while null-written
     uint64_t far_cut_blas; ///< this frame's far cut's BLAS
     float merge_error;       ///< m, mesh space
     float model_pixels;      ///< px: the nearer step's model's bounding radius, the largest over the foci
@@ -135,8 +137,7 @@ struct ProbeGpu
     float gather_scale; ///< the traversal's scale from the cached cuts' threshold to the gathered cut's
     // The ray-tracing fields from `cut` on describe the slot's nearer step, as the traversal
     // does, and the far ones its farther step while it fades.
-    uint rt_step;            ///< the nearer chain step
-    uint rt_model;           ///< its model
+    uint rt_model;           ///< the nearer step's model
     uint held_step;          ///< the step its PTLAS instance holds
     uint far_step; ///< the farther chain step
     uint far_model; ///< its model
@@ -172,10 +173,9 @@ struct ProbeGpu
     uint texture_raises;     ///< the frame's feedback raises so far
     uint texture_capacity; ///< the feedback records a frame keeps
     uint texture_first; ///< the first raise that leaves a record
-    uint frame; ///< the scene's frame index
+    uint frame; ///< the view's frame index, which its feedback cells hold
     float built_error;       ///< m, mesh space: the largest self error of the built cut it traces
     ProbeTexture textures[TEXTURE_SLOTS]; ///< the texture slots the material binds, the first `texture_count`
-    uint _pad; ///< padding
 }
 
 struct ProbeRoot
@@ -241,8 +241,9 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
 {
     InstanceGpu inst = visible_record(s, vc);
     uint slot = copy_slot(vc.instance);
-    o.instance = s.instances[slot];
+    o.instance = slot_record(s, slot);
     o.state = s.slot_state[slot];
+    o.held_blas = s.slot_ptlas[slot].blas;
     o.step = copy_step(s, vc.instance);
     if (copy_fading(s, vc.instance))
         o.flags |= PROBE_FADING;
@@ -275,7 +276,7 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
     o.parent_error = cl.parent_error;
     o.mesh_page = cluster_page(mesh, vc.cluster);
     o.page_address = mesh_page(s, mesh, o.mesh_page);
-    o.cluster_id = mesh_cluster_id(s, mesh, vc.cluster);
+    o.cluster_id = vc.id;
 
     // The thresholds as the traversal's `slot_lod` takes them.
     uint d = own.edit != nullptr ? 0 : inst.debug_lod;
@@ -342,8 +343,10 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
         o.flags |= PROBE_RT_MERGED_STAGE;
     if (rt_mesh.level_count > 0)
         o.flags |= PROBE_RT_LEVELS;
-    o.cut = cut.slots[slot];
-    o.built_error = asfloat(cut.slots[o.cut.owner].rt_error);
+    o.cut = *slot_cut(s, slot);
+    o.built_error = asfloat(s.cut.slots[o.cut.owner].rt_error);
+    // For the reader, the slot that holds it.
+    o.cut.owner = placed_slot(s, o.cut.owner);
     o.model_cut = cut.model_cut[rt.model];
     o.rt_cut_count = rt_mesh.rt_cut_count;
     o.fine_cuts = rt_mesh.fine_cuts;
@@ -460,7 +463,7 @@ void probe(uint3 id: SV_DispatchThreadID)
     RasterGpu* r = root.raster;
     ProbeGpu o = ProbeGpu();
     uint2 pixel = uint2(root.pixel_x, root.pixel_y);
-    o.frame = s.frame_index;
+    o.frame = v.frame_index;
     uint index = pixel.y * r.gbuffer.extent.x + pixel.x;
     uint64_t w = all(pixel < r.gbuffer.extent) ? r.gbuffer.visibility[index] : 0;
     o.word = w;
@@ -470,9 +473,9 @@ void probe(uint3 id: SV_DispatchThreadID)
         return;
     }
     o.flags |= PROBE_GEOMETRY;
-    o.visible = visibility_cluster(w);
+    o.visible = visibility_cluster(r.gbuffer, index, w);
     o.triangle = visibility_triangle(w);
-    VisibleCluster vc = r.gbuffer.clusters[o.visible];
+    VisibleCluster vc = load_visible(s, r.gbuffer, o.visible);
     o.copy = vc.instance;
     o.cluster = vc.cluster;
     o.local = vc.local;

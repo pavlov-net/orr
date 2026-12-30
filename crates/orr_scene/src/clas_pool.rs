@@ -84,6 +84,9 @@ pub(crate) const UNIT: u64 = 128;
 const POOL_INIT: u32 = 1;
 const POOL_THREADS: usize = 256;
 pub(crate) const NO_UNIT: u32 = u32::MAX;
+
+/// Stands for the kernel's results until it writes them.
+const NOT_RUN: u32 = NO_UNIT - 1;
 /// Render steps the pool keeps pages bound for the most its reservations came to in one: a
 /// burst of streaming that recurs within them binds no page again.
 pub(crate) const RESERVE_STEPS: usize = 64;
@@ -805,8 +808,8 @@ impl ClasPool {
         let root_at = up.take(size_of::<PoolRoot>() as u64);
         let mut down = Carve::new(results);
         let _sizes = down.take(4 * u64::from(built.count));
-        let units = down.take(4 * u64::from(built.count));
-        let taken = down.take(4 * ops.takes.len() as u64);
+        let units = down.put(&vec![NOT_RUN; built.count as usize]);
+        let taken = down.put(&vec![NOT_RUN; ops.takes.len()]);
         let root = PoolRoot {
             bits: self.bits.gpu(),
             summary: self.summary.gpu().cast(),
@@ -854,9 +857,14 @@ impl ClasPool {
 
     /// Replays a landed batch on the reference: its frees, takes and allocations, given
     /// each CLAS's built size and the unit the kernel gave it, and each take's outcome, and
-    /// ends its reservation. Returns each CLAS's first unit (or [`NO_UNIT`]) and unit count,
+    /// ends its reservation. Takes back a batch whose submit `failed` before the kernel ran, as
+    /// one never submitted. Returns each CLAS's first unit (or [`NO_UNIT`]) and unit count,
     /// and the staging slots the batch held.
-    pub(crate) fn replay(&self, batch: PoolBatch) -> (Vec<(u32, u32)>, [PoolSlot; 2]) {
+    pub(crate) fn replay(
+        &self,
+        batch: PoolBatch,
+        failed: bool,
+    ) -> (Vec<(u32, u32)>, [PoolSlot; 2]) {
         let PoolBatch {
             ops,
             order,
@@ -865,7 +873,12 @@ impl ClasPool {
             upload,
             results: (results_slot, results),
         } = batch;
+        let slots = [upload, results_slot];
         let [sizes, placed, taken] = read_results(&results, count, ops.takes.len());
+        if failed && placed.iter().chain(&taken).all(|&r| r == NOT_RUN) {
+            self.abandon(&mut self.side(), ops, Vec::new(), Vec::new());
+            return (vec![(NO_UNIT, 0); count as usize], slots);
+        }
         debug_assert!(
             sizes.iter().all(|&b| u64::from(units(b)) <= largest),
             "a CLAS built past the {largest} units its reservation counts on"
@@ -878,7 +891,7 @@ impl ClasPool {
             .zip(&sizes)
             .map(|(&u, &b)| (u, units(b)))
             .collect();
-        (placed, [upload, results_slot])
+        (placed, slots)
     }
 }
 
@@ -1068,6 +1081,8 @@ impl PoolState {
             for p in &m.pages {
                 self.set(p.page, PageState::Bound);
             }
+            // Those a batch after it left for the end of the hold.
+            self.frees.extend(m.deferred);
             moves = m.pages;
         }
         self.trim();

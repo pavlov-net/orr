@@ -38,8 +38,10 @@ void clear(uint3 id: SV_DispatchThreadID)
     uint pixels = r.gbuffer.extent.x * r.gbuffer.extent.y;
     if (i < pixels)
         r.gbuffer.visibility[i] = 0;
+    if (r.gbuffer.turning != nullptr && i <= (pixels + 31) / 32)
+        r.gbuffer.turning[i] = 0;
     if (i < COUNTS)
-        r.counts[i] = i == COUNT_DRAWS ? 1 : i == COUNT_VISIBLE && r.gbuffer.traced != 0 ? pixels : 0;
+        r.counts[i] = i == COUNT_DRAWS ? 1 : i == COUNT_VISIBLE ? first_drawn(r.gbuffer) : 0;
     if (i <= 3 * r.bins)
         r.bin_args[i] = i % 3 == 0 ? 0 : 1;
     if (i <= layer_tile_count(r.gbuffer.extent))
@@ -93,7 +95,8 @@ void instances(uint3 id: SV_DispatchThreadID)
         r.slot_visibility[slot] = SLOT_CULLED;
     else if (!seen && r.slot_visibility[slot] != SLOT_OCCLUDED)
         return;
-    InstanceGpu inst = copy_record(s, slot);
+    InstanceGpu base = slot_record(s, slot);
+    InstanceGpu inst = step_record(s, base, copy_step(s, slot));
     Placement p;
     float3 lo, hi;
     if (!copy_rastered(s, slot, inst) || !instance_placement(s, inst, v, p) || !copy_bounds(s, inst, lo, hi))
@@ -101,7 +104,7 @@ void instances(uint3 id: SV_DispatchThreadID)
     // A fading copy draws both its steps.
     if (copy_fading(s, slot))
     {
-        ModelGpu* far = s.models + copy_record(s, slot | COPY_FAR).model;
+        ModelGpu* far = s.models + step_record(s, base, copy_step(s, slot | COPY_FAR)).model;
         lo = min(lo, far.bounds_min);
         hi = max(hi, far.bounds_max);
     }
@@ -216,16 +219,8 @@ void append(RasterGpu* r, uint count, uint* list, uint visible)
 // raster lists.
 void draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint copy, InstanceGpu inst, MeshGpu* mesh, uint8_t* page, uint page_index, uint local, uint element, Cluster c, Placement p, float3 lo, float3 hi, uint material, MaterialGpu* m)
 {
-    VisibleCluster vc;
-    vc.page = page;
-    vc.instance = copy;
-    vc.cluster = mesh.page_clusters[page_index] + local;
-    vc.local = local;
-    vc.material = material;
-    vc.element = element;
-    vc.traced = 0;
     uint visible;
-    if (!add_visible(r, vc, visible))
+    if (!add_visible(r, visible_cluster(copy, mesh_page_base(s, mesh, page_index) + local, material, element, 0), visible))
         return;
     s.slot_state[copy_slot(copy)].last_visible_frame = s.frame_index;
     if (layer_class(cluster_class(c)))
@@ -238,7 +233,7 @@ void draw(SceneRoot* s, ViewConstants* v, RasterGpu* r, uint copy, InstanceGpu i
         append(r, COUNT_SOFTWARE, r.software, visible);
         return;
     }
-    uint alpha = alpha_start(s, vc, m, c);
+    uint alpha = alpha_start(s, copy, m, c);
     if (alpha > 0)
         append(r, COUNT_OPAQUE, r.opaque, visible);
     if (alpha < c.tri_count)
@@ -441,17 +436,10 @@ void producers(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     bool fits = r.software_pixels > 0.0 && !particle && !smoke && !layer && screen_size(v, pl, lo, hi, size);
     bool software = fits && size <= software_limit(r);
     bool by_size = fits && !software && p.tessellated != 0;
-    VisibleCluster vc;
-    vc.page = nullptr;
-    vc.instance = s.producer_base + entry;
-    vc.cluster = c;
     bool wide = projected_length(v, center, radius, thick * pl.scale) > WIDE_STRAND;
-    vc.local = by_size ? VISIBLE_BY_SIZE : wide ? VISIBLE_WIDE : 0;
-    vc.material = material;
-    vc.element = NO_ELEMENT;
-    vc.traced = 0;
+    uint flags = by_size ? VISIBLE_BY_SIZE : wide ? VISIBLE_WIDE : 0;
     uint visible;
-    if (!add_visible(r, vc, visible))
+    if (!add_visible(r, visible_cluster(s.producer_base + entry, c, material, NO_ELEMENT, flags), visible))
         return;
     if (smoke)
     {

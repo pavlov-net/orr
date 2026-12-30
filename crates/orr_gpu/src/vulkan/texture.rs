@@ -1,6 +1,7 @@
 //! Textures: images that stay in `GENERAL`, with memory from orr_gpu's image pools, placed
 //! or sparse memory, and host copies.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use lye::vk;
@@ -22,6 +23,38 @@ pub(super) struct SparseTail {
     pub(super) size: u64,
 }
 
+/// Whether a list submitted or being submitted puts an image in `GENERAL`, where it stays.
+#[derive(Default)]
+pub(super) struct General(AtomicU8);
+
+impl General {
+    const NO: u8 = 0;
+    const YES: u8 = 1;
+    /// The texture is gone, and its image goes once the lists open then are done.
+    const GONE: u8 = 2;
+
+    /// No list does, and one still may.
+    pub(super) fn waits(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::NO
+    }
+
+    /// A list that is about to be submitted does; false if it is not the first.
+    pub(super) fn take(&self) -> bool {
+        self.set(Self::NO, Self::YES)
+    }
+
+    /// The list that took it was not submitted after all.
+    pub(super) fn give_back(&self) {
+        self.set(Self::YES, Self::NO);
+    }
+
+    fn set(&self, from: u8, to: u8) -> bool {
+        (self.0)
+            .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
 /// An image and its memory. It has no layout state: [`crate::CommandList::discard`] puts it
 /// in `GENERAL` before first use, and it stays there.
 ///
@@ -40,6 +73,7 @@ pub struct Texture {
     /// False for a swapchain image: the swapchain owns it and drops this texture once its
     /// presents have completed.
     owns_image: bool,
+    pub(super) general: Arc<General>,
     /// With [`TextureMemory::Sparse`].
     pub(super) sparse: Option<(SparseLayout, SparseTail)>,
     shared: Arc<Shared>,
@@ -146,6 +180,7 @@ impl Texture {
             full_view: OnceLock::new(),
             desc: *desc,
             owns_image: false,
+            general: Arc::default(),
             sparse: None,
             shared: Arc::clone(shared),
         };
@@ -187,6 +222,9 @@ impl Drop for Texture {
             }
             return;
         }
+        // Before the image goes: it waits for the lists open now, one of which may have found
+        // it still to put in `GENERAL`.
+        self.general.0.store(General::GONE, Ordering::Release);
         self.shared.defer_after_submitted(Item::Image {
             image: self.image,
             memory: self.memory.take(),
@@ -579,6 +617,7 @@ impl Device {
             full_view: OnceLock::new(),
             desc: *desc,
             owns_image: true,
+            general: Arc::new(General(AtomicU8::new(host.into()))),
             sparse,
             shared: Arc::clone(shared),
         };

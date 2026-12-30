@@ -196,6 +196,7 @@ impl Rig {
             if let Some(lighting) = lighting.as_mut() {
                 let pass = ScenePass {
                     frame,
+                    delta: 0.0,
                     scene: cx.root,
                     focus: focus.as_vec3().to_array(),
                     tables: cx.light_tables,

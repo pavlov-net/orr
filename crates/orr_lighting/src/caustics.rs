@@ -18,6 +18,7 @@ use crate::shaders::types::{
     PhotonGpu, PhotonSourceGpu, RayList,
 };
 use crate::view::PHOTON_SLOTS;
+use crate::world_cache::Turn;
 use crate::{Error, KernelSet, pipeline};
 
 /// Counters the caustics keep on the GPU (`caustics`' `CAUSTIC_COUNTERS`).
@@ -67,6 +68,13 @@ pub const MAX_PHOTONS: u32 = 4096 * 65535;
 /// The GPU skips the photons of most frames while the lights, the copies and what the photons meet
 /// rest and the cells the view reads have settled: every eighth frame still starts them, which finds
 /// a change that nothing else shows. The frames between leave the grid as it is.
+///
+/// At more frames a second than [`update_rate`](crate::WorldCacheSettings::update_rate), photons
+/// start only in the frame after one that updates the world cache: as often as it updates, and in
+/// another frame, so that the two don't add up in one. While lights or casters change, whose
+/// caustics would trail behind, they start in every frame but those that update it after one that
+/// didn't; surfaces that move otherwise, such as water, don't count. The first after a camera cut
+/// start at once.
 ///
 /// A scene holds the grid while it may hold a caster ([`orr_scene::SceneFeatures::CASTERS`]) and
 /// `photons` is above 0. The scene pass that first finds both makes it, empty. The
@@ -263,6 +271,8 @@ pub(crate) struct Caustics {
     caster_roots: Ring<casters::Root>,
     resolve_roots: Ring<resolve::Root>,
     clear: bool,
+    /// The last scene pass emptied the grid.
+    cleared: bool,
     /// Set by a view that starts over elsewhere, for the next frame's photons to run.
     cut: AtomicBool,
     /// Frame slots whose scene pass recorded the photon source.
@@ -409,6 +419,7 @@ impl Caustics {
             caster_roots: Ring::new(device, "caster roots")?,
             resolve_roots: Ring::new(device, "caustic resolve roots")?,
             clear: true,
+            cleared: false,
             cut: AtomicBool::new(false),
             recorded: [false; FRAME_SLOTS],
         })
@@ -441,6 +452,13 @@ impl Caustics {
     /// Empties every cell and forgets the casters' yields at the next scene pass.
     pub(crate) fn clear(&mut self) {
         self.clear = true;
+    }
+
+    /// Takes back the last [`Self::record`], into slot `slot`, whose frame was never submitted.
+    pub(crate) fn lost(&mut self, slot: usize) {
+        self.recorded[slot] = false;
+        self.clear |= self.cleared;
+        self.cut();
     }
 
     /// Whether a scene pass that finds a caster where `casters` records the caustics.
@@ -531,7 +549,9 @@ impl Caustics {
     }
 
     /// Records slot `slot`'s photon source after the light set's selection and starts the
-    /// grid's frame `frame`, focused on `focus`. Records nothing without the grid.
+    /// grid's frame `frame`, focused on `focus`. `turn` is the frame's among
+    /// those that update the world cache. Records nothing without the grid.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &mut self,
         list: &mut CommandList<'_>,
@@ -540,14 +560,15 @@ impl Caustics {
         scene: GpuPtr<SceneRoot>,
         set: GpuPtr<LightSetGpu>,
         focus: [f32; 3],
+        turn: Turn,
     ) {
         let s = self.settings;
         self.recorded[slot] = self.grid.is_some();
+        self.cleared = self.grid.is_some() && std::mem::take(&mut self.clear);
         let Some(grid) = &self.grid else {
             return;
         };
         let capacity = 1u64 << s.capacity_log2;
-        let clear = std::mem::take(&mut self.clear);
         let [resolve_x, resolve_y, _] = resolve_grid(capacity);
         let per = &self.per;
         self.roots.write(
@@ -607,11 +628,15 @@ impl Caustics {
                 resolve_x,
                 resolve_y,
                 cut: u32::from(self.cut.swap(false, Ordering::Relaxed)),
-                _pad0: 0,
+                rests: match turn {
+                    Turn::Follows => 0,
+                    Turn::Between => 1,
+                    Turn::Resumes => 2,
+                },
                 _pad1: 0,
                 _pad2: 0,
                 focus: [focus[0], focus[1], focus[2], s.lod_scale],
-                clear: u32::from(clear),
+                clear: u32::from(self.cleared),
                 base_cell_log2: s.base_cell_log2,
                 block_layout: self.blocks.lists.layout(),
             },
@@ -624,7 +649,7 @@ impl Caustics {
                 capacity: capacity as u32,
                 cell_lifetime: s.cell_lifetime,
                 max_temporal_samples: s.max_temporal_samples,
-                clear: u32::from(clear),
+                clear: u32::from(self.cleared),
             },
         );
         let p = &self.pipelines;
@@ -646,7 +671,7 @@ impl Caustics {
         list.dispatch(&p.weigh, casters, [1, 1, 1]);
         let ids = feedback_ids(per.tables);
         list.dispatch(&p.interiors, casters, [ids.div_ceil(64) as u32, 1, 1]);
-        if clear {
+        if self.cleared {
             list.dispatch(&p.clear, grid, resolve_grid(capacity));
         }
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());

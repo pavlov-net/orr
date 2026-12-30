@@ -12,4 +12,5 @@ orr_tests(
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
     gpu = True,
+    kernels = ["//crates/orr_gpu"],
 )

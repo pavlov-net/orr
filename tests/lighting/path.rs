@@ -63,6 +63,25 @@ fn at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
     Item { model, linear, at }
 }
 
+/// A medium proxy whose id takes a PTLAS so large that lavapipe updates the structure that stands in
+/// for it in place, which then numbers the instances otherwise.
+const RENUMBERING: MediumProxyId = MediumProxyId(1 << 11);
+
+/// A medium proxy that no ray meets.
+fn unmet_proxy() -> MediumProxy {
+    MediumProxy {
+        position: DVec3::new(0.0, 500.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: 1.0,
+        density: ProxyDensity::Uniform {
+            half_extent: Vec3::ONE,
+        },
+        extinction: Vec3::ZERO,
+        albedo: Vec3::ZERO,
+        anisotropy: 0.0,
+    }
+}
+
 fn sphere_on_ground(lights: Vec<Light>, environment: Option<[f32; 3]>) -> Spec {
     Spec {
         lights,
@@ -1863,6 +1882,16 @@ fn an_emissive_point_lights_as_a_sphere_of_its_radius() {
     let want = lit(&render_paths(&mut Bed::with(sphere), &full, 32, 1));
     assert!(want[0][0] > 0.1, "the sphere light: {want:?}");
     let mut bed = Bed::with(spec);
+    bed.set_medium_proxy(RENUMBERING, Some(unmet_proxy()));
+    // With three copies the table of copies has room for four, so the point's number comes after
+    // one that no instance has.
+    for _ in 0..2 {
+        bed.add_traced(at(
+            FLOOR,
+            Mat3::IDENTITY,
+            Vec3::new(0.0, -4.0 * RT_RANGE, 0.0),
+        ));
+    }
     let look = ParticleLook {
         albedo: [0.0; 3],
         emission: [2000.0; 3],
@@ -1893,6 +1922,8 @@ fn an_emissive_point_lights_as_a_sphere_of_its_radius() {
             assert_close(&format!("{what} under the point"), below, want[1], 0.04);
         }
     }
+    let first = bed.scene_root().producer_base;
+    assert!(first > 3, "no number is free before the point's {first}");
     assert_clean();
 }
 
@@ -2864,20 +2895,7 @@ fn sphere_and_rect_lights_reach_bsdf_rays_through_their_proxies() {
         bed.add_light_at(from, LightId(to), spec.lights[from]);
     }
     render_paths(&mut bed, &paths(reference(1)), 1, 0);
-    bed.set_medium_proxy(
-        MediumProxyId(6),
-        Some(MediumProxy {
-            position: DVec3::new(0.0, 500.0, 0.0),
-            rotation: Quat::IDENTITY,
-            scale: 1.0,
-            density: ProxyDensity::Uniform {
-                half_extent: Vec3::ONE,
-            },
-            extinction: Vec3::ZERO,
-            albedo: Vec3::ZERO,
-            anisotropy: 0.0,
-        }),
-    );
+    bed.set_medium_proxy(RENUMBERING, Some(unmet_proxy()));
     lit(&mut bed, "after the tables grew");
     assert_clean();
 }

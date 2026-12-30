@@ -5,6 +5,8 @@ sidebar:
   order: 7
 ---
 
+import Renders from "../../../components/Renders.astro";
+
 In real-time mode, orr traces one path per pixel into a linear Rec.2020 radiance buffer. This
 guide covers turning that signal into a crisp, high-framerate window with ray reconstruction,
 frame generation, HDR/SDR output, post-processing, and a UI overlay.
@@ -14,6 +16,14 @@ frame generation, HDR/SDR output, post-processing, and a UI overlay.
 Ray reconstruction denoises path-traced radiance and upscales it to the window's output resolution
 in a single pass. Enabling it makes the single biggest visual and performance difference in a
 real-time orr app.
+
+<Renders
+  shots={[
+    { name: "glass-bar-raw", label: "Path traced, one path per pixel", alt: "Shelves of bottles behind a bar, covered in the noise of a single path per pixel." },
+    { name: "glass-bar", label: "With ray reconstruction", alt: "The same shelves, clean and sharp." },
+  ]}
+  caption="The same view in scene-viewer with --reconstruction off, and with DLSS ray reconstruction at the output's size."
+/>
 
 ### Windows and Linux: DLSS (NVIDIA NGX)
 
@@ -173,7 +183,52 @@ let output = ViewOutput {
 
 - **Glare, motion blur, and depth of field** live on [`LitView::lens`](/rust/orr/litview/) ([`Lens::default()`](/rust/orr_scene/lens/) enables
   glare and shutter motion blur; set `lens.glare = None` or `lens.shutter = 0.0` to turn them off,
-  and set `lens.depth_of_field` for physical depth of field).
+  and set `lens.depth_of_field` for physical depth of field). Motion blur follows turning objects
+  along their arcs; see [Moving objects from frame to frame](/guides/scenes/#moving-objects-from-frame-to-frame)
+  for what turns half a revolution or more in a frame. Straight streaks end at
+  `ViewOutput::post.motion_blur_radius` of the output width each way (3% by default). Raise it where a
+  fast background or camera blurs too little, with `motion_blur_samples` to keep long streaks smooth.
+
+### Tone mapping and color grading
+
+<Renders
+  shots={[
+    { name: "mountain-drive", alt: "A white sports car with red wheels and lettering on a mountain road in the afternoon, sharp against trees that streak past, with blue slopes and a snowy peak behind." },
+  ]}
+  caption="A sunlit car, deep shade under the trees and a bright sky in one frame, with a color grade, Gran Turismo 7's tone mapping and motion blur."
+/>
+
+Every view ends with the same few steps, in this order: exposure, glare, local exposure and white
+balance (both off by default), your grade, and
+[Gran Turismo 7's tone mapping](https://blog.selfshadow.com/publications/s2025-shading-course/pdi/s2025_pbs_pdi_slides.pdf),
+which fits the scene's light into what the display can show.
+
+- **The grade** ([`ViewOutput::grade`](/rust/orr_output/grade/)) works on scene light, before tone
+  mapping, so it looks the same on SDR and HDR displays. It comes after metering, so auto exposure
+  doesn't undo it. It has an exposure bias, a color matrix and a tone curve for each channel, all
+  neutral by default.
+- **The tone mapper** ([`ViewOutput::gt7`](/rust/orr_output/gt7params/)) starts from the published
+  values. Change its toe, shoulder and how highlights fade to white here.
+
+Tone curves go through points of input and output stops, both counted from middle gray. This one adds
+contrast and warms the highlights:
+
+```rust
+use orr::output::{Grade, GradeCurve, ViewOutput};
+
+let output = ViewOutput {
+    grade: Grade {
+        exposure_ev: 0.2,
+        curves: [
+            GradeCurve::new([(-5.0, -5.6), (0.0, 0.0), (5.0, 5.2)]), // red
+            GradeCurve::new([(-5.0, -5.6), (0.0, 0.0), (5.0, 5.0)]), // green
+            GradeCurve::new([(-5.0, -5.6), (0.0, 0.0), (5.0, 4.6)]), // blue
+        ],
+        ..Grade::default()
+    },
+    ..ViewOutput::default()
+};
+```
 
 ## Drawing a UI overlay (`ViewHooks::ui`)
 

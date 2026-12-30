@@ -22,7 +22,7 @@ struct EditJob
 struct EditRoot
 {
     EditJob* jobs;
-    ClusterRef* clusters;   // the resident cluster table
+    uint64_t* clas;         // the resident cluster table's CLAS, by cluster id
     uint64_t* addresses;    // per job: its built CLAS or template
     uint64_t* templates;    // a skinned mesh's edit: per mesh cluster, its template; else null
     uint count;
@@ -89,7 +89,7 @@ void refs(uint3 id: SV_DispatchThreadID)
     if (root.templates != nullptr)
         root.templates[job.mesh_cluster] = root.addresses[id.x];
     else
-        root.clusters[job.cluster_id].clas = root.addresses[id.x];
+        root.clas[job.cluster_id] = root.addresses[id.x];
 }
 
 // Per job, the CLAS the resident cluster table holds for its cluster.
@@ -99,5 +99,5 @@ void rest(uint3 id: SV_DispatchThreadID)
 {
     if (id.x >= root.count)
         return;
-    root.addresses[id.x] = root.clusters[root.rest[id.x]].clas;
+    root.addresses[id.x] = root.clas[root.rest[id.x]];
 }

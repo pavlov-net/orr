@@ -5,6 +5,7 @@ import orr_shaders.math;
 import orr_shaders.packing;
 import orr_shaders.random;
 import orr_shaders.sampling;
+import orr_shaders.turn;
 
 struct Root
 {
@@ -47,5 +48,14 @@ void main(uint3 id: SV_DispatchThreadID)
 
     float4 hashes = float4(pcg4d(uint4(id, 1))) + float4(r2(id.x), owen_sobol4(id.x, hash_combine(id.y, 3)).xy)
         + float4(pcg_float(id.x), float(sobol(id.x, 2)), float(nested_uniform_scramble(id.x, 9)), s.next());
+    Turn turn = turn_through(n, t, rotation_vector(affine_linear(m)), u.x + 0.5);
+    turn.drift += turn_about_axis(n, turn.rate).arm + turn_about_pivot(n, t, turn.rate).arm;
+    uint4 turned = pack_turn(turn);
+    if (turns(turned))
+    {
+        float3 arm;
+        world += turn_offset(unpack_turn(turned), u.x) + turn_source(n, turn.drift, normalize(turn.rate), u.x, t, u.y, arm) + arm;
+    }
+
     root.out[id.x] = float4(world + packed + sampled, PI) + hashes;
 }

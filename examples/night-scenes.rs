@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Vec3};
-use orr::output::{DisplayRequest, Grade, ScreenshotRequest, ViewOutput};
+use orr::output::{DisplayRequest, Grade, Screenshot, ScreenshotRequest, ViewOutput};
 use orr::scene::{
     DirectionalLight, DiscProfile, FrameTime, GroupKind, GroupWriter, InstancesDesc, Lens, Light,
     LightId, PackSource, Projection, RendererDesc, SceneDesc, TextureFilter, TransformGroupDesc,
@@ -25,8 +25,8 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::LUNAR_ANGULAR_RADIUS;
 use orr_examples::window::Window;
 use orr_examples::{
-    Capture, Options, Workers, assert_clean, device, enable_reconstruction, fixed_time,
-    init_logging, mount_at, rec2020,
+    Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, init_logging,
+    mount_at, rec2020,
 };
 
 #[path = "night-scenes/people.rs"]
@@ -50,15 +50,13 @@ const WALK_SPEED: f32 = 2.0;
 fn main() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
-        let path = options.out_path("night-scenes");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save("night-scenes", |path| c.save(path));
     }
     assert_clean();
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     init_logging();
     let Place {
         mesh,
@@ -302,8 +300,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(headless_target);
     drop(display);
     drop(renderer);

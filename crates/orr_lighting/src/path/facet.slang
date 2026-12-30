@@ -20,6 +20,10 @@ __exported import orr_scene.gbuffer;
 // the walk met takes Newton's steps too.
 public static const uint MANIFOLD_CROSSINGS = 4;
 public static const uint MANIFOLD_WALKS = 8;
+// The walks after which a solve goes on by roulette (`goes_on`), and one in how many does, a power of
+// two.
+public static const uint MANIFOLD_SURE_WALKS = 2;
+public static const uint MANIFOLD_ODDS = 4;
 // The traces a solve takes at most: the probes, then each walk's face rays.
 public static const uint MANIFOLD_TRACES = 4 + MANIFOLD_WALKS * (MANIFOLD_CROSSINGS + 1);
 // A chain has converged where its last direction lies within MANIFOLD_TOLERANCE radians of the
@@ -97,14 +101,27 @@ public static const uint WALK_AIMED = 1 << 18;
 // The solve accepted a walk whose chain met nothing past its last surface, whose start direction
 // the bend word's last lane holds as an octahedral code (`path_manifold_end`).
 public static const uint WALK_ACCEPTED = 1 << 19;
+// The solve plays roulette (`solve_plays`), and went on by it (`goes_on`).
+public static const uint WALK_PLAYS = 1 << 20;
+public static const uint WALK_WENT_ON = 1 << 21;
 // The bits every walk of an estimate or a check keeps from its start.
-public static const uint WALK_KEPT = WALK_ESTIMATES | WALK_POINT_TARGET | WALK_FROXEL | WALK_OWN_LEG | WALK_MODEL_PAST | WALK_ACCEPTED;
+public static const uint WALK_KEPT = WALK_ESTIMATES | WALK_POINT_TARGET | WALK_FROXEL | WALK_OWN_LEG | WALK_MODEL_PAST | WALK_ACCEPTED | WALK_PLAYS | WALK_WENT_ON;
 // The probes sent toward the start a surface's model gave past the triangle it is exact across,
 // MANIFOLD_PROBES at most with the first.
 public static const uint WALK_PROBES_SHIFT = 13;
 public static const uint MANIFOLD_PROBES = 3;
 public static const uint WALK_BEGUN_SHIFT = 4;
 public static const uint WALK_CROSSED_SHIFT = 8;
+
+// The alpha from which a solve that crosses a surface plays no roulette: CHAIN_ROUGHNESS's, less what
+// a roughness kept as a half can round down by.
+public static const float ROULETTE_ALPHA = 0.998 * CHAIN_ROUGHNESS * CHAIN_ROUGHNESS;
+
+// How many solves the light of one in `state` counts for, with those roulette stopped.
+public uint roulette_weight(uint state)
+{
+    return (state & WALK_WENT_ON) != 0 ? MANIFOLD_ODDS : 1;
+}
 
 // The track of the surfaces a path's ray or a photon crossed by transmission, in its manifold words
 // from MANIFOLD_TRACK_WORD: for a ray, the origin of the vertex's ray that scattered before them

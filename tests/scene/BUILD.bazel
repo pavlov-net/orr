@@ -5,6 +5,7 @@ area_package(
         "emissive.rs",
         "gbuffer.rs",
         "mod.rs",
+        "motion_blur.rs",
         "paged.rs",
         "producers.rs",
         "renderer.rs",

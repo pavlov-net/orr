@@ -1,24 +1,23 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// The data of each triangle of a classic BLAS, as a cluster BLAS's triangles have it
-// (orr_shaders::abi::METAL_TRIANGLE_WORDS): in no cluster, of geometry 0 and without a micromap.
+// The data of each triangle of a classic BLAS (orr_shaders::abi::METAL_TRIANGLE_WORDS): in no cluster,
+// of geometry 0 and without a micromap, with its corners, whose buffers can go once it is built.
 struct DataArgs { device const float* positions; device const uint* indices; device uint* out; uint count; uint pad; };
 kernel void triangle_data(constant DataArgs& a [[buffer(0)]], uint t [[thread_position_in_grid]])
 {
     if (t >= a.count)
         return;
-    device uint* o = a.out + t * ORR_TRIANGLE_WORDS;
-    o[0] = 0xffffffffu;
+    device uint* o = a.out + t * (ORR_TRIANGLE_WORDS + ORR_CORNER_WORDS);
+    o[0] = t;
     o[1] = 0;
-    o[2] = t;
-    o[ORR_MICROMAP_WORD] = 0;
-    o[ORR_MICROMAP_WORD + 1] = 0;
+    o[2] = 0xffffffffu;
+    o[3] = ORR_TRIANGLE_CORNERS;
     for (uint c = 0; c < 3; c++)
     {
         uint v = a.indices ? a.indices[t * 3 + c] : t * 3 + c;
         for (uint k = 0; k < 3; k++)
-            o[3 + c * 3 + k] = as_type<uint>(a.positions[v * 3 + k]);
+            o[ORR_TRIANGLE_WORDS + c * 3 + k] = as_type<uint>(a.positions[v * 3 + k]);
     }
 }
 

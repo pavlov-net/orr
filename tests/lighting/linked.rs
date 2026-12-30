@@ -893,9 +893,9 @@ fn real_time_paths_converge_through_linked_types_geometry_kinds_and_rich_materia
     assert_clean();
 }
 
-/// The most a scene's own pipeline may meet: every bit of a mask's words. Only the pipeline that
-/// may meet everything has the ones above them.
-const SCENE_MOST: u128 = u128::MAX >> 32;
+/// The most a scene's own pipeline may meet, which runs a view's paths and no photons'. Only the
+/// pipeline that may meet everything has every bit.
+const SCENE_MOST: u128 = !(orr_lighting::path_may::MAY_PHOTON as u128);
 
 /// The kernel variant a device asks for by default.
 fn requested() -> orr_shaders::Variant {

@@ -21,7 +21,6 @@ import orr_lighting.guides;
 
 // `LayerTilesRoot.flags`.
 static const uint LAYER_TILES_EVERYWHERE = 1 << 0;
-static const uint LAYER_TILES_NONE = 1 << 1;
 
 // What picks the tiles the view's paths look for layers in.
 public struct LayerTilesRoot
@@ -46,12 +45,6 @@ public void layer_tiles_body(LayerTilesRoot r, uint2 tile)
     if (tile.x >= columns || tile.y >= rows)
         return;
     uint index = tile.y * columns + tile.x;
-    // No guides are written, even when the G-buffer has no marks.
-    if ((r.flags & LAYER_TILES_NONE) != 0)
-    {
-        layer_tile_bits(r.layers, extent)[index] = 0;
-        return;
-    }
     uint* marks = r.gbuffer.layer_tiles;
     bool traced = marks == nullptr || (r.flags & LAYER_TILES_EVERYWHERE) != 0 || marks[count] != 0;
     for (int dy = -1; dy <= 1 && !traced; dy++)
@@ -89,6 +82,7 @@ struct FirstLayer
     float depth_change;        // `GBufferGpu.depth_change`
     float distance;            // m from the eye
     float reflection_distance; // m to what its mirror reflection hits
+    float2 specular_motion;
     EyeInterior near_interior; // `LayerGuide.near_interior`
 }
 
@@ -101,11 +95,10 @@ static groupshared FirstLayer first_layers[LAYER_GROUP_X * LAYER_GROUP_Y];
 // changes. False where the hit has no surface. Presence layers give their own guides at their
 // opacity. A dielectric gives its `LayerChain`; the dominant one of its reflection and its chain
 // gives depth and motion: the hit's own where reflection carries more, the virtual point of the
-// chain otherwise. Diffuse albedo holds emission. Specular motion follows the mirror reflection's
-// virtual point. Where transmission dominates, `frost` gets the blur the chain's rough interfaces
-// give what it reaches, the widths adding in quadrature. `front` is the layer's overlay front word
-// where the dominant layer lies behind it, else 0. `depth_change` is `GBufferGpu.depth_change` of
-// what gives depth and motion.
+// chain otherwise. Diffuse albedo holds emission. Specular motion follows what the mirror reflection
+// shows. Where transmission dominates, `frost` gets the blur the chain's rough interfaces
+// give what it reaches, the widths adding in quadrature. `front` is the layer's overlay front
+// word. `depth_change` is `GBufferGpu.depth_change` of what gives depth and motion.
 bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitContext context, RayDesc ray, inout Interior interior, uint thread, out LayerGuide g, out uint64_t front, out float depth_change)
 {
     SceneRoot* s = r.scene;
@@ -162,9 +155,10 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
                 coverage = resolve_coverage<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, primary);
             }
 
-            // The mirror reflection's virtual point, along a ray of the path's kind and cone there.
+            // What the mirror reflection shows, along a ray of the path's kind and cone there.
             // The walk begins ahead of the trace, which then holds none of the hit's shading.
-            float3 reflected = reflect(dir, m.bsdf.facing());
+            float3 facing = m.bsdf.facing();
+            float3 reflected = reflect(dir, facing);
             RayCone mirrored = { cone.width, cone.spread + m.bsdf.mirror_spread() };
             goes_on = !presence && walk.begin(s, m, along, interior, cone);
             RayDesc mirror_ray;
@@ -180,6 +174,9 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
             }
             Hit rh = trace_guide_ray<S>(s, v, vertex_origin(x, reflected), reflected, 1, PRESENCE_ANY, mirrored, mirror_ray, mirror_positions, mirror_context);
             float reflection_distance = rh.hit ? rh.t : positive_infinity();
+            TracedTriangle tri;
+            float3x3 change = traced_triangle(s, h.instance_index, uint(h.cluster_id), h.primitive_index, false, tri) ? facing_normal_change(tri, facing) : float3x3(0.0);
+            float2 specular_motion = mirrored_motion(v, dir, facing, change, distance, reflection_distance);
             if (presence)
             {
                 g.diffuse = own.diffuse;
@@ -191,12 +188,13 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
                 g.depth = own_depth;
                 g.motion = own_motion;
                 depth_change = own_depth_change;
-                g.specular_motion = seen_motion(v, dir, distance + reflection_distance);
+                g.specular_motion = specular_motion;
                 g.specular_distance = reflection_distance;
-                front = g.dominant == 0 ? overlay_front_word(own_depth, own_motion, coverage) : 0;
+                front = overlay_front_word(own_depth, own_motion, coverage);
                 return true;
             }
             first_layers[thread].reflection_distance = reflection_distance;
+            first_layers[thread].specular_motion = specular_motion;
         }
         if (!goes_on || k >= r.dielectric_depth)
             break;
@@ -216,9 +214,9 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
     g.roughness = c.guides.roughness;
     g.weight = 1.0;
     g.dominant = 1;
-    front = wr < wt ? overlay_front_word(first.depth, first.motion, wr / (wr + wt)) : 0;
+    front = overlay_front_word(first.depth, first.motion, wt > 0.0 ? wr / (wr + wt) : 1.0);
     float traveled = c.traveled;
-    g.specular_motion = seen_motion(v, dir, first.distance + first.reflection_distance);
+    g.specular_motion = first.specular_motion;
     g.specular_distance = first.reflection_distance;
     if (wr >= wt)
     {
@@ -290,6 +288,8 @@ public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel, uint thread
         float depth_change;
         if (layer_guides<S>(r, h, positions, context, ray, interior, thread, guide, front, depth_change))
         {
+            if (r.gbuffer.turns.index != IMAGE_NONE && overlay_front_weight(front) >= 0.5)
+                replace_turn(*r.gbuffer, pixel, hit_turn(s, v, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics));
             if (guide.dominant != 0 && r.gbuffer.depth_change.index != IMAGE_NONE)
                 r.gbuffer.depth_change.store(pixel, depth_change);
             if (r.overlay_front != nullptr)

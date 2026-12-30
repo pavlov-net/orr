@@ -75,6 +75,7 @@
 mod accel;
 mod air;
 mod arena;
+mod awake;
 mod brightness;
 mod capacity;
 mod clas_pool;
@@ -157,7 +158,7 @@ pub use producer::{
 };
 pub use producer_blocks::{BLOCK_CLUSTERS, ClusterBlocks};
 pub use ptlas::RtStats;
-pub use raster::DEPTH_CHANGE;
+pub use raster::{DEPTH_CHANGE, turn_requests, turns_index};
 pub use residency::{ClassStats, RequestSource, ResidencyClass, ResidencyStats};
 pub use scene::{
     ChosenInstancesDesc, CopyVariant, DebugLod, EnvironmentData, GroupKind, GroupWriter,
@@ -205,6 +206,11 @@ pub mod tessellation {
 /// reconstructions may meet, which the second word of `orr_lighting::PathsRan`'s masks holds.
 pub mod path_may2 {
     pub use crate::shaders::scene_may::*;
+}
+
+/// As [`path_may2`], the bits of `path_may3`, which the third word holds.
+pub mod path_may3 {
+    pub use crate::shaders::scene_may::MAY3_SECOND_UVS;
 }
 
 /// The order the CLAS pool's `allocate` kernel places a batch's CLAS in, and its placement.

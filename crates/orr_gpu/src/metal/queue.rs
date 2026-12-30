@@ -20,6 +20,7 @@ use super::swapchain::SwapchainFrame;
 use super::{MAX_TIMELINES, Obj, lock};
 use crate::clusters::Clusters;
 use crate::steps::{Backlog, Issued};
+use crate::sync::latest;
 use crate::{Error, PassResult, QueueKind, TimelinePoint};
 
 /// Submits with passes whose results are kept.
@@ -192,7 +193,9 @@ impl Queue {
     }
 
     /// Submits `lists` in order once every point of `wait` has completed. Returns the point
-    /// this queue's timeline reaches when they have run; never waits for the GPU.
+    /// this queue's timeline reaches when they have run; never waits for the GPU. What fails
+    /// after that is the point's: [`Queue::wait`] returns it, and [`Device::failure`] has it
+    /// once the point has completed.
     pub fn submit(
         &self,
         lists: Vec<CommandList<'_>>,
@@ -204,18 +207,21 @@ impl Queue {
     /// [`Self::submit`], waiting for `drawable` before the commits and signaling it after.
     fn submit_with(
         &self,
-        lists: Vec<CommandList<'_>>,
+        mut lists: Vec<CommandList<'_>>,
         wait: &[TimelinePoint],
         drawable: Option<Obj<ProtocolObject<dyn CAMetalDrawable>>>,
     ) -> Result<TimelinePoint, Error> {
         let _zone = crate::zone!("submit", self.kind.profile_name());
+        if let Some(e) = lists.iter_mut().find_map(CommandList::failure) {
+            return Err(e);
+        }
         let mut finished: Vec<_> = lists.into_iter().map(CommandList::finish).collect();
         let passes: Vec<(&'static str, u64)> = finished
             .iter_mut()
             .flat_map(|f| std::mem::take(&mut f.passes))
             .collect();
         let steps = finished.iter().any(|f| f.segments.len() > 1);
-        let wait = wait.to_vec();
+        let wait = latest(wait);
         let mut backlog = lock(&self.backlog);
         let point = self.next_point();
         lock(&self.shared.lists).submitted(finished.iter().map(|f| f.seq), point);
@@ -336,6 +342,9 @@ impl Queue {
                 self.wait_for_gpu();
                 let mut list = CommandList::new(self).expect("a command list for a CPU step");
                 step(&mut list);
+                if let Some(e) = list.failure() {
+                    self.issued().fail(point.value, e);
+                }
                 let mut done = list.finish();
                 lock(&self.shared.lists).submitted([done.seq], point);
                 self.run_steps(&mut done, point, ready, steps);
@@ -490,7 +499,8 @@ impl Queue {
         self.shared.timelines[self.timeline() as usize].completed()
     }
 
-    /// Waits until `point` has completed.
+    /// Waits until `point` has completed. Fails with [`Device::failure`] when it has but its
+    /// submit did not run whole.
     pub fn wait(&self, point: TimelinePoint, timeout: Duration) -> Result<(), Error> {
         // The timeout bounds the GPU, not a CPU step that has yet to hand it the work.
         if !timeout.is_zero()
@@ -504,10 +514,18 @@ impl Queue {
             .event(point.timeline)
             .waitUntilSignaledValue_timeoutMS(point.value, ms)
         {
-            Ok(())
+            self.shared.failure(point).map_or(Ok(()), Err)
         } else {
             Err(Error::Timeout)
         }
+    }
+}
+
+impl Shared {
+    /// [`Device::failure`].
+    fn failure(&self, point: TimelinePoint) -> Option<Error> {
+        let timeline = self.timelines.get(point.timeline as usize)?;
+        timeline.issued.failure(point.value)
     }
 }
 
@@ -576,6 +594,12 @@ impl Device {
         self.shared.event(point.timeline).signaledValue() >= point.value
     }
 
+    /// Why the submit that signals `point`, which has completed, did not run whole: a CPU step
+    /// of it failed. Kept for a queue's last 256 such submits.
+    pub fn failure(&self, point: TimelinePoint) -> Option<Error> {
+        self.shared.failure(point)
+    }
+
     /// Pass timings of the submit that signals `point`, once it has completed; `None`
     /// before. Results of the 256 most recent submits with passes are kept. `stats` is always
     /// `None`: Apple GPUs count no shader invocations for apps.
@@ -593,7 +617,7 @@ impl Device {
     /// Releases what dropped objects held once the GPU is done with them. Call once a frame.
     pub fn collect_garbage(&self) {
         let _zone = crate::zone!("collect garbage");
-        self.clusters.age();
+        self.clusters.blocks.age();
         self.shared.collect();
     }
 }

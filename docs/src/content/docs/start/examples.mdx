@@ -5,6 +5,8 @@ sidebar:
   order: 5
 ---
 
+import Renders from "../../../components/Renders.astro";
+
 If you want to see orr running right away, or check a working reference for a specific feature,
 the repository includes a set of runnable programs in `examples/`.
 
@@ -39,6 +41,13 @@ bazelisk run //examples:viewer
 panel) under `orr_atmosphere`'s physical sky, with auto exposure, an `egui` telemetry readout, and
 ray reconstruction with DLSS, MetalFX or Open Image Denoise.
 
+<Renders
+  shots={[
+    { name: "viewer", alt: "A gold knot in front of a red ball, a mirror sphere, a stone block and a glowing orange panel on pale ground, casting long shadows." },
+  ]}
+  caption="The viewer example's scene, with DLSS ray reconstruction."
+/>
+
 :::note[First-run pipeline compilation]
 The very first time you run an example, orr compiles its GPU path-tracing pipelines in the
 background. That takes a few minutes: the window stays black while they compile (its title bar
@@ -55,6 +64,13 @@ interactive control panel for the sky, sun, fog, exposure, and real-time vs refe
 ```sh
 bazelisk run //examples:scene-viewer -- $PWD/path/to/scene.glb
 ```
+
+<Renders
+  shots={[
+    { name: "glass-bar", alt: "Three shelves of clear, green and brown bottles and glasses on a terracotta wall behind a steel counter, in low sunlight." },
+  ]}
+  caption="The repository's own glass bar: scene-viewer with $PWD/examples/usd/glass_bar.usda --camera Bar --ev100 9."
+/>
 
 It also opens a `.orr` pack, without cooking anything. Cook a large scene once with the
 [`orr_cook` command](/guides/assets/#option-b-cook-offline-with-the-orr_cook-cli), which runs with
@@ -82,10 +98,11 @@ Useful flags for `scene-viewer`:
 - `--asset NAME`: pick the scene to view from a pack that holds several.
 - `--camera NAME`: select a camera by name or USD prim suffix.
 - `--reference`: render the unbiased accumulation reference instead of real-time mode.
-- `--no-reconstruction`: inspect raw real-time path tracing without denoising.
+- `--reconstruction off`: inspect raw real-time path tracing without denoising.
 - `--ev100 EV`: lock exposure to a manual EV100 instead of auto exposure.
 - `--speed M/S`: how fast the keys move, 2 m/s by default; raise it for a large world.
 - `--headless --out preview.png`: render offscreen without opening a window and save a PNG.
+- `--record film.mp4`: write a [video of the view](/guides/frames/#record-a-film-from-the-examples).
 
 ## Common flags
 
@@ -96,6 +113,9 @@ Most examples accept:
 - `--out file.png`: save the final frame as a PNG (works both headless and windowed).
 - `--still`: keep the camera stationary (many examples average still frames for comparison).
 - `--reference`: switch to the unbiased accumulation reference path tracer.
+
+Several also record a video with `--record film.mp4`. See
+[Record a film from the examples](/guides/frames/#record-a-film-from-the-examples).
 
 ## Example catalog
 
@@ -108,6 +128,13 @@ Most examples accept:
 | `cornell-box` | Classic Cornell box path tracing benchmark. |
 | `sponza` | Downloading, cooking, and flying through Sponza. |
 
+<Renders
+  shots={[
+    { name: "cornell-box", alt: "A box with a red and a green wall, holding a lamp behind thin twisted fins that cast striped shadows, a white ceramic block with engraved flowers, a wavy metal ribbon and a block of clear glass." },
+  ]}
+  caption="The cornell-box example: Cornell Box 2026 by Jakub Boksansky (CC0)."
+/>
+
 ### Lighting, materials & sky
 
 | Example | What it demonstrates |
@@ -116,6 +143,16 @@ Most examples accept:
 | `dielectrics` | Displaced water, nested glass, absorption, caustics, and random-walk subsurface scattering (`--dive`, `--turbid`). |
 | `many-lights` | Night square lit by many local lights and emissive signs guided by per-pixel light feedback. |
 | `night-scenes` | Four places at night in which people walk and lights move (`--place`): a market street with some 260 lamps, a living room with a door onto a bright hall, a workshop full of metal, and a dark hall lit by a carried torch. Downloads CC0 models and textures from Poly Haven; `--bare` leaves them out. |
+
+<Renders
+  shots={[
+    { name: "night-market", label: "market", alt: "A cobbled market street at night between brick houses, with striped awnings, strings of colored bulbs, neon signs, stalls of brass and bread, and people walking." },
+    { name: "night-door", label: "door", alt: "A dim living room lit by candles and a screen, with a door open onto a bright hall." },
+    { name: "night-workshop", label: "workshop", alt: "A brick workshop with tools on boards, red desk lamps over metal benches and a large lamp hanging from the ceiling." },
+    { name: "night-torch", label: "torch", alt: "Someone carrying a burning torch down a red carpet between the stone pillars of a dark hall." },
+  ]}
+  caption="The four places of night-scenes, in real time with ray reconstruction. Models and textures by Poly Haven (CC0)."
+/>
 
 ### Animation, geometry & streaming
 
@@ -130,6 +167,13 @@ Most examples accept:
 | `physics` | A USD stage simulated with Jolt through `orr_jolt`: crates, a lantern on a chain, a motor, a bridge that breaks, a cloth, and a person with hair and loose clothes who falls over when something hits them. Space throws balls, the left mouse button drags things around, and `C` (or `--shapes`) draws the collision shapes. `--setting` picks the air and the light: `yard`, `fog`, `dusk`, or `smoke`. |
 | `nvidia-forest` | The content pack of NVIDIA's forest ray tracing sample, from a copy you download (`--scene DIR`): SpeedTree plants on instance pages across 5 km of `orr_terrain`'s ground and grass, swaying near the camera, with ferns and stones scattered around it. `--stand X,Z,YAW,PITCH,FOV` puts the camera at eye height. |
 | `streaming-stress` | Heavy meshlet and texture streaming under VRAM budgets. |
+
+<Renders
+  shots={[
+    { name: "terrain-above", alt: "Green hills with brown soil, rocky cuts and flat-topped mountains, seen from high up and fading into bright haze toward the sun." },
+  ]}
+  caption="The terrain example's mountains from above. Ground textures by Poly Haven (CC0)."
+/>
 
 ### Display output, reconstruction & UI
 

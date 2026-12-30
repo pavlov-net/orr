@@ -30,6 +30,33 @@ mod ffi {
         pub(crate) fn orr_linear_inverse(m: *const f32, out: *mut f32);
         pub(crate) fn orr_hilbert_index(x: u32, y: u32, z: u32, out: *mut u32);
 
+        pub(crate) fn orr_metal_cluster_triangle(
+            vertices: *const f32,
+            corners: u32,
+            cluster: i32,
+            geometry: u32,
+            out: *mut u32,
+        );
+        pub(crate) fn orr_metal_triangle(data: *const u32, names: *mut i32, out: *mut f32);
+
+        pub(crate) fn orr_turn_offset(
+            linear: *const f32,
+            x: *const f32,
+            before: u32,
+            ratio: f32,
+            time: f32,
+            out: *mut f32,
+        );
+        pub(crate) fn orr_turn_source(
+            x: *const f32,
+            pivot: *const f32,
+            drift: *const f32,
+            rate: *const f32,
+            at: *const f32,
+            time: f32,
+            out: *mut f32,
+        );
+
         pub(crate) fn orr_oct_encode_snorm16(n: *const f32) -> u32;
         pub(crate) fn orr_oct_decode_snorm16(e: u32, out: *mut f32);
         pub(crate) fn orr_oct_encode_tangent(t: *const f32, sign: f32) -> u32;
@@ -213,6 +240,32 @@ pub fn hilbert_index([x, y, z]: [u32; 3]) -> u64 {
     // SAFETY: the function writes two words.
     unsafe { ffi::orr_hilbert_index(x, y, z, out.as_mut_ptr()) };
     u64::from(out[0]) << 30 | u64::from(out[1])
+}
+/// The offset at `time` frames of the turn of a body whose linear part is `linear` now and last frame,
+/// row-major, of its point at `x` now, last frame and the frame before, which took `ratio` times as
+/// long; without `before`, about a fixed axis.
+pub fn turn_offset(linear: [M3; 2], x: [V3; 3], before: bool, ratio: f32, time: f32) -> V3 {
+    out!(V3, |o| ffi::orr_turn_offset(
+        linear.as_ptr().cast(),
+        x.as_ptr().cast(),
+        before.into(),
+        ratio,
+        time,
+        o.as_mut_ptr()
+    ))
+}
+/// Where the point of a body that is at `at` at `time` is now, the body turning by `rate` about
+/// `pivot`, which moves by `drift` each frame, and `x` being one of its points.
+pub fn turn_source(x: V3, pivot: V3, drift: V3, rate: V3, at: V3, time: f32) -> V3 {
+    out!(V3, |o| ffi::orr_turn_source(
+        x.as_ptr(),
+        pivot.as_ptr(),
+        drift.as_ptr(),
+        rate.as_ptr(),
+        at.as_ptr(),
+        time,
+        o.as_mut_ptr()
+    ))
 }
 pub fn oct_encode_snorm16(n: V3) -> u32 {
     call!(ffi::orr_oct_encode_snorm16(n.as_ptr()))
@@ -550,4 +603,44 @@ pub mod color {
     pub fn cie_xyz(nm: f32) -> V3 {
         out!(V3, |o| ffi::orr_color_cie_xyz(nm, o.as_mut_ptr()))
     }
+}
+
+/// The vertices of a cluster, at the alignment its structure has them.
+#[repr(align(64))]
+pub struct ClusterVertices(pub [V3; 256]);
+
+/// `metal_cluster_triangle`'s words for a triangle of a cluster of `vertices`.
+pub fn metal_cluster_triangle(
+    vertices: &ClusterVertices,
+    corners: [u8; 3],
+    index: u8,
+    cluster: i32,
+    geometry: u32,
+) -> [u32; 4] {
+    let mut out = [0; 4];
+    let [a, b, c] = corners;
+    let corners = u32::from_le_bytes([a, b, c, index]);
+    let vertices = vertices.0.as_ptr().cast();
+    // SAFETY: the function writes four words.
+    unsafe {
+        ffi::orr_metal_cluster_triangle(vertices, corners, cluster, geometry, out.as_mut_ptr());
+    };
+    out
+}
+
+/// The index, cluster ID, geometry index and corners `metal_triangle_*` read from `data`.
+///
+/// # Safety
+/// The vertices a cluster's triangle names are live, and another triangle's corners follow.
+pub unsafe fn metal_triangle(data: &[u32]) -> ([i32; 3], [V3; 3]) {
+    let (mut names, mut corners) = ([0; 3], [[0.0; 3]; 3]);
+    // SAFETY: the caller's, and the outputs hold what the function writes.
+    unsafe {
+        ffi::orr_metal_triangle(
+            data.as_ptr(),
+            names.as_mut_ptr(),
+            corners.as_mut_ptr().cast(),
+        );
+    };
+    (names, corners)
 }

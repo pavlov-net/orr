@@ -66,7 +66,7 @@ fn main() {
         None => println!("\nno counters: the log says why"),
     }
     if let (Some(capture), Some(path)) = (&r.capture, &options.out) {
-        capture.save_png(&path.with_extension("png"));
+        orr_examples::save_png(capture, &path.with_extension("png"));
     }
     let path = write_report(&settings, &r, options.out);
     println!("\nwrote {}", path.display());
@@ -422,6 +422,8 @@ fn script_report(script: Script, samples: &[Sample]) -> Value {
             "bytes": fig(&|s| s.rt.bytes as f64),
             "part_instances": fig(&|s| s.rt.parts.into()),
             "parts_refused": fig(&|s| s.rt.parts_refused.into()),
+            "run_states": fig(&|s| s.rt.run_states.into()),
+            "run_states_refused": fig(&|s| s.rt.run_states_refused.into()),
         },
         "producers": {
             "clusters": fig(&|s| s.producers.clusters.into()),

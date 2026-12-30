@@ -143,9 +143,9 @@ pub(crate) fn proxy_gpu(proxy: &MediumProxy, cell_log2: u32) -> MediumProxyGpu {
 /// The BLAS of one AABB over the cube $[-1, 1]^3$, which every proxy instance traces.
 pub(crate) struct ProxyBlas {
     blas: ClassicAs,
-    built: bool,
     _storage: Allocation<u8>,
     _boxes: Allocation<[f32; 6]>,
+    /// The build's, until a list with it is submitted.
     scratch: Option<Allocation<u8>>,
     desc: ClassicDesc,
 }
@@ -174,7 +174,6 @@ impl ProxyBlas {
         )?;
         Ok(Self {
             blas,
-            built: false,
             _storage: storage,
             _boxes: boxes,
             scratch: Some(scratch),
@@ -182,21 +181,27 @@ impl ProxyBlas {
         })
     }
 
-    /// Records the build and its barrier the first time; the BLAS address after it. A later frame
-    /// frees the build's scratch, which waits for the submitted build.
-    pub(crate) fn record(&mut self, list: &mut CommandList<'_>) -> GpuAddress {
-        if self.built {
-            self.scratch = None;
-        } else {
-            let scratch = self.scratch.as_ref().expect("held until built");
+    /// Records the build and its barrier until a list with them is submitted; the BLAS address
+    /// after it.
+    pub(crate) fn record(&self, list: &mut CommandList<'_>) -> GpuAddress {
+        if let Some(scratch) = &self.scratch {
             list.build_classic(&ClassicBuild {
                 desc: &self.desc,
                 dst: &self.blas,
                 scratch: scratch.gpu().address(),
             });
             list.barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::ACCEL_STRUCT);
-            self.built = true;
         }
         self.blas.address()
+    }
+
+    /// Whether a list with its build was submitted.
+    pub(crate) fn built(&self) -> bool {
+        self.scratch.is_none()
+    }
+
+    /// The list with its build was submitted, which its scratch lives past.
+    pub(crate) fn submitted(&mut self) {
+        self.scratch = None;
     }
 }

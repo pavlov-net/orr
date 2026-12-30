@@ -5,11 +5,12 @@
 use orr::gpu::{Allocation, Format, Hazards, MemoryKind, SpecData, Stages};
 use orr::math::Vec3;
 use orr::output::Image;
+use orr::output::Srgb8Image;
 use orr::scene::{PipelineId, RasterView};
 use orr::{Frame, Renderer};
 
 use crate::shaders::{capture, sun_shadow};
-use crate::{Capture, device};
+use crate::{device, srgb8_image};
 
 /// Sun illuminance and sky radiance, relative to paper white.
 const SUN_ILLUMINANCE: f32 = 3.0;
@@ -140,9 +141,8 @@ impl SunShade {
     }
 
     /// The final frame's capture, once its work has finished.
-    pub fn capture(self) -> Option<Capture> {
+    pub fn capture(self) -> Option<Srgb8Image> {
         let extent = self.capture_extent;
-        self.readback
-            .map(|words| Capture::from_readback(extent, &words))
+        self.readback.map(|words| srgb8_image(extent, &words))
     }
 }

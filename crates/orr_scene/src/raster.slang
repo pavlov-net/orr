@@ -109,7 +109,7 @@ ClusterDraw cluster_draw(uint visible, bool alpha)
 {
     SceneRoot* s = root.scene;
     ClusterDraw d = ClusterDraw();
-    d.vc = root.raster.gbuffer.clusters[visible];
+    d.vc = load_visible(s, root.raster.gbuffer, visible);
     MaterialGpu* m = s.materials + d.vc.material;
     uint entry;
     d.producer = visible_producer(s, d.vc, entry);
@@ -131,7 +131,7 @@ ClusterDraw cluster_draw(uint visible, bool alpha)
         d.tri_count = d.k.tri_count;
         bool tested = producer_tested(s.producers[entry], m);
         d.split = tested ? 0 : d.tri_count;
-        d.by_size = (d.vc.local & VISIBLE_BY_SIZE) != 0;
+        d.by_size = (d.vc.flags & VISIBLE_BY_SIZE) != 0;
     }
     else
     {
@@ -146,7 +146,7 @@ ClusterDraw cluster_draw(uint visible, bool alpha)
             d.skinned = k.positions + mesh.skin.vertex_first[d.vc.cluster];
         d.vertex_count = d.c.vertex_count;
         d.tri_count = d.c.tri_count;
-        d.split = alpha_start(s, d.vc, m, d.c);
+        d.split = alpha_start(s, d.vc.instance, m, d.c);
     }
     d.first = alpha ? d.split : 0;
     d.count = alpha ? d.tri_count - d.split : d.split;
@@ -372,6 +372,7 @@ void coverage_pixel(Vertex v)
         *tile = 1;
 }
 
+// Only a view that traces no camera rays draws these clusters, so its first is the first drawn.
 void write_pixel(uint2 pixel, float depth, uint visible, uint triangle)
 {
     RasterGpu* r = root.raster;
@@ -428,7 +429,7 @@ bool alpha_keeps(VisibleCluster vc, uint triangle, float2 pixel_center, inout fl
 void alpha_pixel(Vertex v, uint triangle: SV_PrimitiveID)
 {
     float4 position = v.position;
-    if (alpha_keeps(root.raster.gbuffer.clusters[v.visible], triangle, position.xy, position.z))
+    if (alpha_keeps(load_visible(root.scene, root.raster.gbuffer, v.visible), triangle, position.xy, position.z))
         write_visibility(position, v.visible, triangle);
 }
 

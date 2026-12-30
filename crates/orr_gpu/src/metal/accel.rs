@@ -28,7 +28,7 @@ use objc2_metal::{
     MTLIndexType, MTLIndirectAccelerationStructureInstanceDescriptor, MTLResource,
 };
 
-use orr_shaders::abi::{METAL_TRIANGLE_WORDS, metal_defines};
+use orr_shaders::abi::{METAL_CORNER_WORDS, METAL_TRIANGLE_WORDS, metal_defines};
 
 use super::Obj;
 use super::command::CommandList;
@@ -40,8 +40,8 @@ use crate::{
     LssEndCaps, MemoryKind, RtasFlags, RtasSizes, Stages, Tlas,
 };
 
-/// Bytes of a triangle's primitive data.
-const DATA_BYTES: u64 = 4 * METAL_TRIANGLE_WORDS as u64;
+/// Words of the primitive data of a triangle outside clusters.
+const CLASSIC_WORDS: u32 = METAL_TRIANGLE_WORDS + METAL_CORNER_WORDS;
 /// Bytes of a Metal indirect instance descriptor.
 const INSTANCE_BYTES: u64 = size_of::<MTLIndirectAccelerationStructureInstanceDescriptor>() as u64;
 /// Threads of a group of the kernels here.
@@ -163,19 +163,13 @@ impl Shared {
         let (heap, start) = block.raw().placement().ok_or_else(|| {
             Error::Invalid("acceleration structures go in DeviceLocal blocks".to_owned())
         })?;
-        // SAFETY: any size is valid to ask about.
-        let sa = unsafe {
-            self.device
-                .heapAccelerationStructureSizeAndAlignWithSize(size as usize)
-        };
+        let (bytes, align) = self.accel_place(size);
         let at = start + offset;
-        if !at.is_multiple_of(sa.align as u64) || offset + sa.size as u64 > block.size() {
+        if !at.is_multiple_of(align) || offset + bytes > block.size() {
             return Err(Error::Invalid(format!(
-                "{} bytes at offset {offset} of a {}-byte block, which starts at {start} of its \
-                 heap (alignment {})",
-                sa.size,
-                block.size(),
-                sa.align
+                "{bytes} bytes at offset {offset} of a {}-byte block, which starts at {start} of its \
+                 heap (alignment {align})",
+                block.size()
             )));
         }
         // SAFETY: the structure lies within the block's range of the heap (checked above),
@@ -205,21 +199,21 @@ impl Shared {
         let base: &MTLAccelerationStructureDescriptor = desc;
         let sizes = self.device.accelerationStructureSizesWithDescriptor(base);
         RtasSizes {
-            result_max: self.accel_bytes(sizes.accelerationStructureSize as u64),
+            result_max: self.accel_place(sizes.accelerationStructureSize as u64).0,
             scratch: sizes
                 .buildScratchBufferSize
                 .max(sizes.refitScratchBufferSize) as u64,
         }
     }
 
-    /// Bytes a structure of `size` takes in a block.
-    pub(crate) fn accel_bytes(&self, size: u64) -> u64 {
+    /// Bytes a structure of `size` takes in a block, and their alignment.
+    pub(crate) fn accel_place(&self, size: u64) -> (u64, u64) {
         // SAFETY: any size is valid to ask about.
         let placed = unsafe {
             self.device
                 .heapAccelerationStructureSizeAndAlignWithSize(size as usize)
         };
-        placed.size as u64
+        (placed.size as u64, placed.align as u64)
     }
 
     /// Sizes of what stands in for a cluster BLAS.
@@ -272,7 +266,10 @@ impl CommandList<'_> {
         match b.desc.geometry {
             ClassicGeometry::Instances { records, capacity } => {
                 let tlas = b.dst.tlas.as_ref().expect("an instance build of a TLAS");
-                instances = tlas.convert(self, b.dst.id, records, capacity).0;
+                instances = match tlas.convert(self, b.dst.id, records, capacity) {
+                    Ok(converted) => converted.0,
+                    Err(e) => return self.fail(e),
+                };
             }
             ClassicGeometry::Triangles {
                 positions,
@@ -327,9 +324,9 @@ impl CommandList<'_> {
     }
 
     /// Records the builds of what stands in for cluster BLAS, with scratch memory of their own.
-    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>], flags: RtasFlags) {
+    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>]) {
         for b in builds {
-            let desc = cluster_descriptor(b.geometries, b.triangles, flags);
+            let desc = cluster_descriptor(b.geometries, b.triangles, b.flags);
             self.build_accel(b.dst, desc, false, b.scratch);
         }
     }
@@ -360,7 +357,7 @@ impl CommandList<'_> {
         let dst = malloc::<u8>(
             &shared,
             MemoryKind::DeviceLocal,
-            DATA_BYTES * u64::from(count.max(1)),
+            4 * u64::from(CLASSIC_WORDS) * u64::from(count.max(1)),
             "triangle data",
             false,
         )
@@ -460,6 +457,7 @@ fn descriptor(
                 vertex_count,
                 indices.address().0,
                 data,
+                CLASSIC_WORDS,
                 triangle_count,
             );
             g.setOpaque(opaque);
@@ -532,6 +530,7 @@ fn cluster_descriptor(
     t: Triangles,
     flags: RtasFlags,
 ) -> Retained<MTL4AccelerationStructureDescriptor> {
+    let mut data = t.data;
     let geometries: Vec<_> = geometries
         .iter()
         .map(|g| {
@@ -540,9 +539,11 @@ fn cluster_descriptor(
                 t.corners + 36 * first,
                 3 * g.triangles,
                 0,
-                t.data + DATA_BYTES * first,
+                data,
+                g.data_words,
                 g.triangles,
             );
+            data += g.data_bytes();
             // SAFETY: an offset, which picks the record a hit runs.
             unsafe { d.setIntersectionFunctionTableOffset(g.index as usize) };
             d.setOpaque(g.opaque);
@@ -591,14 +592,17 @@ fn ptlas_descriptor(
     }
 }
 
-/// Triangles of the indices at `indices`, or where 0 of each three positions, with their data.
+/// Triangles of the indices at `indices`, or where 0 of each three positions, with `data_words` words of
+/// data each.
 fn triangles_geometry(
     positions: u64,
     vertex_count: u32,
     indices: u64,
     data: u64,
+    data_words: u32,
     count: u32,
 ) -> Retained<MTL4AccelerationStructureTriangleGeometryDescriptor> {
+    let data_bytes = 4 * u64::from(data_words);
     let g = MTL4AccelerationStructureTriangleGeometryDescriptor::new();
     // SAFETY: addresses and counts are the caller's, as on every backend; Metal reads them only
     // when the build runs.
@@ -609,9 +613,9 @@ fn triangles_geometry(
         if indices != 0 {
             g.setIndexBuffer(range(indices, 12 * u64::from(count)));
         }
-        g.setPrimitiveDataBuffer(range(data, DATA_BYTES * u64::from(count)));
-        g.setPrimitiveDataElementSize(DATA_BYTES as usize);
-        g.setPrimitiveDataStride(DATA_BYTES as usize);
+        g.setPrimitiveDataBuffer(range(data, data_bytes * u64::from(count)));
+        g.setPrimitiveDataElementSize(data_bytes as usize);
+        g.setPrimitiveDataStride(data_bytes as usize);
     }
     g.setVertexFormat(MTLAttributeFormat::Float3);
     g.setIndexType(MTLIndexType::UInt32);

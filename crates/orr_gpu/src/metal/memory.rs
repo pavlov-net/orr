@@ -3,10 +3,11 @@ use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 
 use bytemuck::Pod;
+use objc2::rc::autoreleasepool;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
@@ -20,6 +21,7 @@ use super::device::{Device, Shared};
 use super::sparse::SPARSE_PAGE;
 use super::{Buffer, Obj, Release, lock};
 use crate::memory::Charge;
+use crate::workspace::Progress;
 use crate::{
     Error, GpuAddress, GpuPtr, HeapReport, MemoryBreakdown, MemoryKind, MemoryPriority,
     MemoryReport, PoolUsage, TimelinePoint,
@@ -124,6 +126,21 @@ impl<T> Allocation<T> {
         &self.raw
     }
 
+    /// Gives up ownership without freeing anything: the device, the address of the first byte and
+    /// the buffer.
+    fn into_raw(self) -> (Arc<Shared>, u64, RawBuffer) {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` is never used or dropped again; the buffer is taken once and the Arc
+        // moved out once, here.
+        let (raw, shared) = unsafe {
+            (
+                ManuallyDrop::take(&mut this.raw),
+                std::ptr::read(&raw const this.shared),
+            )
+        };
+        (shared, this.gpu.address().0, raw)
+    }
+
     /// The device address of the first value.
     pub fn gpu(&self) -> GpuPtr<T> {
         self.gpu
@@ -132,6 +149,16 @@ impl<T> Allocation<T> {
     /// Bytes.
     pub fn size(&self) -> u64 {
         self.size
+    }
+
+    pub(crate) fn kind(&self) -> MemoryKind {
+        self.raw.kind
+    }
+
+    /// Frees it once the GPU has come to `after`.
+    pub(crate) fn free_at(self, after: Progress) {
+        let (shared, start, raw) = self.into_raw();
+        shared.defer_at(after, release(&shared, start, raw));
     }
 
     /// The mapped first value, for host-visible kinds. See the Vulkan backend's documentation
@@ -186,17 +213,19 @@ fn release(shared: &Shared, start: u64, raw: RawBuffer) -> Release {
             .freeing
             .fetch_add(raw.memory.size(), Ordering::Relaxed);
     }
-    Box::new(move |shared| release_buffer(shared, start, raw))
+    Box::new(move |shared| {
+        if raw.memory.own_heap() {
+            shared
+                .freeing
+                .fetch_sub(raw.memory.size(), Ordering::Relaxed);
+        }
+        release_buffer(shared, start, raw);
+    })
 }
 
 /// Takes a freed buffer out of the address map, then gives its range back to its pool.
 fn release_buffer(shared: &Shared, start: u64, raw: RawBuffer) {
     lock(&shared.buffers).remove(start);
-    if raw.memory.own_heap() {
-        shared
-            .freeing
-            .fetch_sub(raw.memory.size(), Ordering::Relaxed);
-    }
     let RawBuffer {
         kind,
         buffer,
@@ -246,19 +275,27 @@ impl Device {
         malloc(&self.shared, kind, count, name, true)
     }
 
+    /// Memory for work that needs it only while the GPU runs it.
+    pub fn workspace(&self) -> crate::Workspace {
+        crate::Workspace::new(&self.shared, &self.clusters.blocks, None)
+    }
+
+    /// Frees the memory that workspaces gave back and that the GPU is done with, which the device
+    /// keeps for the next ones; returns whether there was any. An allocation that finds no memory
+    /// does so itself.
+    pub fn reclaim_workspaces(&self) -> bool {
+        self.clusters.blocks.reclaim(&self.shared)
+    }
+
     /// Frees `a` once `after` has completed.
     pub fn gpu_free<T>(&self, a: Allocation<T>, after: TimelinePoint) {
-        let mut a = ManuallyDrop::new(a);
-        // SAFETY: `a` is never used or dropped again; the buffer is taken once and the Arc
-        // dropped once, here.
-        let (raw, shared) = unsafe {
-            (
-                ManuallyDrop::take(&mut a.raw),
-                std::ptr::read(&raw const a.shared),
-            )
-        };
-        let start = a.gpu.address().0;
-        shared.defer_until(after.timeline, after.value, release(&shared, start, raw));
+        a.free_at(Progress::at(after));
+    }
+
+    /// Frees `a` now. No command list, submitted or still recorded, may use it.
+    pub fn gpu_free_unused<T>(&self, a: Allocation<T>) {
+        let (shared, start, raw) = a.into_raw();
+        autoreleasepool(|_| release_buffer(&shared, start, raw));
     }
 
     /// Memory use: live `gpu_malloc` memory per kind, and memory as one heap, unified, with
@@ -369,7 +406,15 @@ pub(super) fn malloc<T>(
                 size_of::<T>()
             ))
         })?;
-    let raw = shared.create_buffer(kind, size, name, name, own)?;
+    let create = || shared.create_buffer(kind, size, name, name, own);
+    let created = create().or_else(|e| {
+        if shared.reclaims(&e) {
+            create()
+        } else {
+            Err(e)
+        }
+    });
+    let raw = created?;
     let cpu = (kind != MemoryKind::DeviceLocal).then(|| raw.buffer.contents().cast::<T>());
     if let Some(p) = cpu {
         assert!(
@@ -403,6 +448,12 @@ impl Shared {
         found
     }
 
+    /// Whether, `e` being for want of memory, freeing what workspaces have given back made some.
+    fn reclaims(&self, e: &Error) -> bool {
+        matches!(e, Error::OutOfMemory { .. })
+            && (self.clusters.get().and_then(Weak::upgrade)).is_some_and(|c| c.blocks.reclaim(self))
+    }
+
     /// [`Device::gpu_malloc`].
     pub(crate) fn allocate<T>(
         self: &Arc<Self>,
@@ -423,11 +474,10 @@ impl Shared {
         label: &str,
         own: bool,
     ) -> Result<RawBuffer, Error> {
-        let no_memory = || Error::OutOfMemory {
-            call: "newBufferWithLength",
-            device: true,
-            kind: Some(kind),
-        };
+        let no_memory = |call| Error::no_memory(call, name, size, kind);
+        if size > self.device.maxBufferLength() as u64 {
+            return Err(no_memory("maxBufferLength"));
+        }
         let options = options(kind);
         let mut size = size.next_multiple_of(MALLOC_ALIGN);
         let sa = self
@@ -455,7 +505,7 @@ impl Shared {
         } else {
             pool.allocate(layout)
         };
-        let (memory, new_heap) = placed.map_err(|_| no_memory())?;
+        let (memory, new_heap) = placed.map_err(|_| no_memory("newHeapWithDescriptor"))?;
         if new_heap {
             // Under the pool's lock: once it is free, another thread can place a buffer in the
             // heap and submit work that uses it.
@@ -573,14 +623,21 @@ impl Ring {
                 "{name}: {count} transient arenas of {bytes} bytes"
             )));
         }
-        let mut blocks = Vec::with_capacity(count as usize);
+        // From the first block on, so that dropping it frees those made before one that fails.
+        let mut ring = Self {
+            blocks: Vec::with_capacity(count as usize),
+            current: 0,
+            arena: RefCell::new(Arena::new(0, bytes)),
+            name: name.into(),
+            shared: Arc::clone(shared),
+        };
         for i in 0..count {
             let raw = shared.create_buffer(kind, bytes, &format!("{name} {i}"), name, false)?;
             let mapped = (kind != MemoryKind::DeviceLocal)
                 .then(|| NonNull::new(raw.buffer.contents().as_ptr().cast::<u8>()))
                 .flatten();
             let address = raw.buffer.gpuAddress();
-            blocks.push(Block {
+            ring.blocks.push(Block {
                 raw,
                 address,
                 mapped,
@@ -588,13 +645,6 @@ impl Ring {
                 done: None,
             });
         }
-        let mut ring = Self {
-            blocks,
-            current: 0,
-            arena: RefCell::new(Arena::new(0, bytes)),
-            name: name.into(),
-            shared: Arc::clone(shared),
-        };
         if let Some(b) = ring.blocks.iter().find(|b| {
             !b.base()
                 .wrapping_sub(b.address)

@@ -37,10 +37,10 @@ use orr_scene::testing::{
 use orr_scene::{
     BoundTexture, Budgets, DirectionalLight, DiscProfile, EmissiveGpu, Error, FrameDesc, FrameTime,
     GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Lens, Light, LightId,
-    LoadState, MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId, MountId, NeuralTextures,
-    PackSource, PoolSize, ProducerDesc, ProducerId, Projection, RendererDesc, ResidencyClass,
-    SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, TextureFilter, TransformGroupDesc,
-    TransformGroupId, ViewDesc, ViewHistoryId, material_flags,
+    LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, MeshGpu, ModelGpu, ModelId,
+    MountId, NeuralTextures, PackSource, PoolSize, ProducerDesc, ProducerId, Projection,
+    ProxyDensity, RendererDesc, ResidencyClass, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes,
+    TextureFilter, TransformGroupDesc, TransformGroupId, ViewDesc, ViewHistoryId, material_flags,
 };
 use tests::scene::{Workers, focus, linked, pinned_page_bytes, streamed_page_bytes};
 
@@ -226,6 +226,16 @@ fn frame_with(
     s: SceneId,
     write: impl FnOnce(&mut SceneWriter<'_>),
 ) -> GpuPtr<SceneRoot> {
+    frame_with_on(device(), scenes, s, write)
+}
+
+/// [`frame_with`] on device `d`.
+fn frame_with_on(
+    d: &Device,
+    scenes: &mut Scenes,
+    s: SceneId,
+    write: impl FnOnce(&mut SceneWriter<'_>),
+) -> GpuPtr<SceneRoot> {
     let mut f = scenes
         .begin_frame(&FrameDesc {
             time: FrameTime::default(),
@@ -236,9 +246,7 @@ fn frame_with(
     write(&mut f.scene(s).unwrap());
     let mut root = GpuPtr::NULL;
     f.update_scenes(&mut |c| root = c.root).unwrap();
-    let point = f.end(&[]).unwrap();
-    let render = device().queue(QueueKind::Render).unwrap();
-    render.wait(point, tests::gpu::patience()).unwrap();
+    wait_on(d, f.end(&[]).unwrap());
     root
 }
 
@@ -770,6 +778,50 @@ fn limited_device(partitions: u32) -> Device {
     })
 }
 
+/// A scene that takes a few copies a frame once it stands, and its first light and medium proxy,
+/// keeps the PTLAS of its first frame.
+#[test]
+fn a_scene_that_grows_a_little_each_frame_keeps_its_ptlas() {
+    let _serial = serial();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
+    let (_workers, quad) = tests::scene::mount_quad(&mut scenes);
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let mut held = Vec::new();
+    for frame in 0..12 {
+        let root = frame_with(&mut scenes, s, |w| {
+            place_copies(w, &vec![quad; if frame == 0 { 1500 } else { 2 }]);
+            if frame == 4 {
+                w.add_light(&Light::Sphere {
+                    position: DVec3::ZERO,
+                    radius: 0.5,
+                    intensity: Vec3::ONE,
+                    shaping: None,
+                    shadows: true,
+                })
+                .unwrap();
+            }
+            if frame == 6 {
+                let smoke = MediumProxy {
+                    position: DVec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                    scale: 1.0,
+                    density: ProxyDensity::Uniform {
+                        half_extent: Vec3::splat(0.5),
+                    },
+                    extinction: Vec3::ONE,
+                    albedo: Vec3::ONE,
+                    anisotropy: 0.0,
+                };
+                w.set_medium_proxy(MediumProxyId(0), Some(&smoke)).unwrap();
+            }
+        });
+        held.push(read_buffer_on::<SceneRoot>(device(), root, 1)[0].tlas.0);
+    }
+    held.dedup();
+    assert_eq!(held.len(), 1, "PTLASes over 12 frames");
+    assert_clean();
+}
+
 /// A placement that needs one cell partition more than the device's PTLAS holds is refused and
 /// leaves nothing placed: the scene traces the copies it held, and takes copies again for the
 /// partitions that removed ones give back. A producer and a light whose proxy the PTLAS has no
@@ -912,6 +964,35 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
     assert_clean_on(&limited);
 }
 
+/// On a device without a PTLAS, a visible cluster's instance index still tells a copy, below
+/// `producer_base`, from a producer entry.
+#[test]
+fn copies_and_producers_have_indices_of_their_own_without_a_ptlas() {
+    let _serial = serial();
+    let untraced = limited_device(0);
+    assert_eq!(untraced.caps().cluster.max_partitions, 0);
+    {
+        let mut scenes = Scenes::new(&untraced, &renderer_desc()).unwrap();
+        let (_workers, quad) = tests::scene::mount_quad(&mut scenes);
+        let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+        let producer = ProducerDesc {
+            flags: InstanceFlags::RASTER,
+            ..ProducerDesc::default()
+        };
+        let mut entry = 0;
+        let root = frame_with_on(&untraced, &mut scenes, s, |w| {
+            place_copies_as(w, &[quad], InstanceFlags::RASTER);
+            w.set_producer(ProducerId(5), Some(&producer)).unwrap();
+            entry = w.producer_entry(ProducerId(5)).unwrap();
+        });
+        let root = read_buffer_on::<SceneRoot>(&untraced, root, 1)[0];
+        assert!(root.part_base >= 1);
+        assert_eq!(root.part_base, root.producer_base);
+        assert!(root.producer_base + entry < root.proxy_base);
+    }
+    assert_clean_on(&untraced);
+}
+
 /// On a device whose PTLAS is full, a light proxy takes the instance a cleared producer left
 /// reserved and a medium proxy the one a cleared light did. The PTLAS then holds as many
 /// instances as before, with the proxies after the producers and the lights after the proxies
@@ -920,7 +1001,6 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
 fn proxies_keep_their_instances_as_a_full_ptlas_trades_their_room() {
     use orr_gpu::{Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages};
     use orr_math::Quat;
-    use orr_scene::{MediumProxy, MediumProxyId, ProxyDensity};
     use tests::scene::shaders::proxy_rays::{self, Root, Seen};
 
     const MEDIUM: u32 = 0x04;
@@ -1564,7 +1644,7 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
     let state = |gpu: &Gpu<'_>| -> (Vec<u8>, usize) {
         // The slot tables move when the scene takes more slots than they hold.
         let root: SceneRoot = gpu.value(root);
-        let instances: Vec<orr_scene::InstanceGpu> = gpu.values(root.instances, root.part_base);
+        let instances: Vec<orr_scene::CopyGpu> = gpu.values(root.copies, root.part_base);
         let entries: Vec<EmissiveGpu> = gpu.values(root.emissive, root.emissive_capacity);
         let flags = instances.iter().map(|i| i.flags).collect();
         (flags, entries.iter().filter(|e| e.kind != 0).count())
@@ -1734,10 +1814,10 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
         written += rt.writes;
         assert_eq!(rt.dropped, 0);
         assert_eq!(rt.partitions, 3, "a partition per run");
-        let instances: Vec<orr_scene::InstanceGpu> = gpu.values(root.instances, root.part_base);
-        let placed = instances.iter().filter(|i| i.group != 0).count();
+        let instances: Vec<orr_scene::CopyGpu> = gpu.values(root.copies, root.part_base);
+        let placed = instances.iter().filter(|i| i.placed != 0).count();
         if placed == COPIES as usize && written >= COPIES && rt.deferred == 0 {
-            for (slot, i) in (0..).zip(&instances).filter(|(_, i)| i.group != 0) {
+            for (slot, i) in (0..).zip(&instances).filter(|(_, i)| i.placed != 0) {
                 let raster = i.flags & InstanceFlags::RASTER.0 != 0;
                 assert_eq!(raster, slot != own, "copy {slot} has flags {}", i.flags);
             }
@@ -4613,10 +4693,14 @@ fn stream_sheets(dev: &Device) {
         root.clusters.offset(u64::from(bases[first])),
         firsts[first + 1] - firsts[first],
     );
-    for (r, i) in refs.iter().zip(0..) {
+    let clas: Vec<u64> = gpu.values(
+        root.cluster_clas.offset(u64::from(bases[first])),
+        refs.len() as u32,
+    );
+    for ((r, clas), i) in refs.iter().zip(clas).zip(0..) {
         assert_eq!(r.page.address().0, near[first]);
         assert_eq!((r.local, r.mesh_cluster), (i, firsts[first] + i));
-        assert_eq!(r.clas != 0, traced, "CLAS built for traced devices");
+        assert_eq!(clas != 0, traced, "CLAS built for traced devices");
     }
     if traced {
         assert!(scenes.residency().clas_pool_bytes > 0, "the CLAS pool grew");
@@ -7077,7 +7161,7 @@ def Scope "Night" (
     let gpu = Gpu(device());
     let state = |gpu: &Gpu<'_>| {
         let root: SceneRoot = gpu.value(root);
-        let instances: Vec<orr_scene::InstanceGpu> = gpu.values(root.instances, root.part_base);
+        let instances: Vec<orr_scene::CopyGpu> = gpu.values(root.copies, root.part_base);
         let lights: Vec<LightGpu> = gpu.values(root.lights, root.light_capacity);
         let decals: [DecalGpu; 2] = gpu.values(root.decals, 2).try_into().unwrap();
         let copies = instances.iter().filter(|i| i.flags != 0).count();

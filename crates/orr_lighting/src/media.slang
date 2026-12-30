@@ -370,6 +370,10 @@ public struct FroxelVolume
     TextureIndex integrated_rgb;         ///< its rgb transmittance, RGBA8 or RGBA16F; NONE for its luminance
     TextureIndex aerial;                 ///< the aerial-perspective LUT, RGBA16F
     TextureIndex aerial_rgb;             ///< its rgb transmittance, RGBA16F; NONE for its luminance
+    /// The far shadows' light (`far_distance`) and in a the luminance of what of it the environment
+    /// holds, RGBA16F; NONE without them.
+    TextureIndex blocked;
+    float shadow_range;                  ///< m from the eye, where the far shadows end
     uint3 grid;                          ///< froxel columns across the image, rows down it, and slices from the eye to the scene's `near_range`
 
     /// Whether the linked medium's extinction and transmittance are kept per rgb channel.
@@ -418,6 +422,27 @@ public float aerial_distance(float c, float near_range, float ap_range)
 public float aerial_slice(float t, float near_range, float ap_range)
 {
     return float(AERIAL_SIZE) * sqrt(saturate((t - near_range) / (ap_range - near_range)));
+}
+
+/// The far shadows: what of the light the aerial-perspective LUT and the environment hold past the
+/// scene's `near_range` geometry blocks. Along each froxel column FAR_SHELLS shells, evenly spaced
+/// in the logarithm of their distance from the eye, run from `near_range` to `shadow_range`, so a
+/// shell is as deep for its distance everywhere.
+[Host] public static const uint FAR_SHELLS = 64;
+
+/// Most directional lights the far shadows trace rays toward, the first of the froxels'.
+[Host] public static const uint MAX_FAR_LIGHTS = 2;
+
+/// Distance from the eye of far shell coordinate `c` in $[0, \mathit{FAR\_SHELLS}]$.
+public float far_distance(float c, float near_range, float shadow_range)
+{
+    return near_range * pow(shadow_range / near_range, c / float(FAR_SHELLS));
+}
+
+/// Far shell coordinate of distance `t`, clamped to the shells.
+public float far_shell(float t, float near_range, float shadow_range)
+{
+    return float(FAR_SHELLS) * saturate(log(t / near_range) / log(shadow_range / near_range));
 }
 
 /// A froxel's medium: `sigma` (RGBA16F) holds $\sigma_s$ rgb and the luminance of $\sigma_t$, both

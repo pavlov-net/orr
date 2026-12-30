@@ -22,6 +22,7 @@ use super::queue::{Queue, TimestampRing};
 use super::{Buffers, Garbage, MAX_TIMELINES, Obj, Release, Timeline, lock};
 use crate::accel::{EmptyTlas, build_empty_tlas};
 use crate::clusters::{self, Clusters};
+use crate::workspace::Progress;
 use crate::{
     Caps, DeviceDesc, Diagnostics, Error, Limits, MemoryUsage, PassResult, QueueKind,
     TimelinePoint, Tlas, Validation,
@@ -78,7 +79,7 @@ pub(crate) struct Shared {
     pub(super) timestamps: TimestampRing,
     /// What stands in for cluster and partitioned acceleration structures, while the [`Device`]
     /// is held.
-    clusters: OnceLock<Weak<Clusters>>,
+    pub(super) clusters: OnceLock<Weak<Clusters>>,
     pub(super) accel_kernels: OnceLock<accel::Kernels>,
     /// What every ray tracing pipeline shares, made by the first.
     pub(super) ray: OnceLock<super::ray::RayShared>,
@@ -113,20 +114,35 @@ impl Shared {
     /// Runs `release` once everything submitted so far has completed and every command list
     /// open now has resolved: the lists may have recorded uses of what it releases.
     pub(super) fn defer(&self, release: Release) {
+        self.defer_at(self.submitted_progress(), release);
+    }
+
+    /// Everything submitted so far, and the lists open now.
+    pub(crate) fn submitted_progress(&self) -> Progress {
         let lists = lock(&self.lists).next();
-        let after = self.submitted();
-        lock(&self.garbage).push(after, lists, release);
+        Progress {
+            queues: self.submitted(),
+            lists,
+        }
+    }
+
+    /// What the GPU has completed so far.
+    pub(crate) fn completed_progress(&self) -> Progress {
+        let queues = std::array::from_fn(|i| self.timelines[i].completed());
+        Progress {
+            queues,
+            lists: lock(&self.lists).first_unresolved(&queues),
+        }
     }
 
     /// Runs `release` once `value` of `timeline` has completed.
     pub(super) fn defer_until(&self, timeline: u32, value: u64, release: Release) {
-        assert!(
-            (timeline as usize) < MAX_TIMELINES,
-            "frees wait for a queue's points, not a host timeline's"
-        );
-        let mut after = [0; MAX_TIMELINES];
-        after[timeline as usize] = value;
-        lock(&self.garbage).push(after, 0, release);
+        self.defer_at(Progress::at(TimelinePoint { timeline, value }), release);
+    }
+
+    /// Runs `release` once the GPU has come to `after`.
+    pub(super) fn defer_at(&self, after: Progress, release: Release) {
+        lock(&self.garbage).push(after.queues, after.lists, release);
     }
 
     pub(super) fn submitted(&self) -> [u64; MAX_TIMELINES] {
@@ -135,12 +151,10 @@ impl Shared {
 
     /// Runs the releases whose points have completed, and those they queue in turn, such as
     /// a finished list's allocations, which free once what was submitted when they dropped has.
-    pub(super) fn collect(&self) {
+    pub(crate) fn collect(&self) {
         let _collecting = lock(&self.collecting);
-        let completed: [u64; MAX_TIMELINES] =
-            std::array::from_fn(|i| self.timelines[i].completed());
-        let first_unresolved = lock(&self.lists).first_unresolved(&completed);
-        self.run_releases(&completed, first_unresolved);
+        let Progress { queues, lists } = self.completed_progress();
+        self.run_releases(&queues, lists);
     }
 
     /// Runs the releases [`Garbage::take_done`] takes, and those they queue in turn.

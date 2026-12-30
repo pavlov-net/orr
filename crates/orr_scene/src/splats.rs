@@ -21,6 +21,7 @@ use crate::scene::{InstanceFlags, TransformGroupId};
 use crate::shaders::orr_shaders::trace::CLASS_SPLAT;
 use crate::shaders::splats::{HARMONIC_WORDS_2, HARMONIC_WORDS_3, SPLAT_CUTOFF};
 use crate::shaders::types::ProducerStateGpu;
+use crate::shares::scene_malloc;
 use crate::{Result, SceneFeatures};
 
 const _: () = assert!(
@@ -259,12 +260,7 @@ impl BuiltSplats {
 
 /// A BLAS of `bytes` and its memory.
 fn blas_of(device: &Device, bytes: u64) -> Result<Blas> {
-    let memory = device.gpu_malloc_with_priority(
-        MemoryKind::DeviceLocal,
-        MemoryPriority::High,
-        bytes,
-        "splat BLAS",
-    )?;
+    let memory = scene_malloc(device, MemoryPriority::High, bytes, "splat BLAS")?;
     let blas = device.create_classic_as(ClassicKind::Blas, bytes, &memory, 0)?;
     Ok((blas, memory))
 }

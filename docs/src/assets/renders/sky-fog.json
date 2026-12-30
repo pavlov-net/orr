@@ -1,0 +1,5 @@
+{
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/58255972207336e356c962e7dd554d31d508fd5408554961ca7c91d0453e69bd/docs/sky-fog.42859b156d1969c3.webp",
+  "sha256": "42859b156d1969c3473ae2f0ddc33e452b16bba36434f67a7fc5806b1577577e",
+  "note": "The stage src/renders.ts writes for it, by hand: scene-viewer --headless --width 3200 --sun 14,22 --fog 0.01,40, orr dd7ef2c1, RTX 5090, DLSS ray reconstruction; cropped and scaled as src/renders.ts does"
+}

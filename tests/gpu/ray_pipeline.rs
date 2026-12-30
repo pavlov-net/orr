@@ -8,8 +8,9 @@ use std::time::SystemTime;
 use orr_gpu::rtas::consts::{GEOMETRY_CULL_DISABLE, GEOMETRY_OPAQUE};
 use orr_gpu::{
     Allocation, Call, ClassicDesc, ClassicGeometry, ClassicKind, CompileThreads, DispatchArgs,
-    Hazards, HitGroup, HitTable, MemoryKind, RayPipeline, RayPipelineDesc, RayPipelineFlags,
-    RaygenRecord, Reach, RtasFlags, ShaderRecord, ShaderStage, SpecData, Stages, Tlas,
+    GpuPtr, Hazards, HitGroup, HitTable, MemoryKind, RayPipeline, RayPipelineDesc,
+    RayPipelineFlags, RaygenRecord, Reach, RtasFlags, ShaderRecord, ShaderStage, SpecData, Stages,
+    Tlas,
 };
 use orr_shaders::bytemuck;
 use tests::gpu::clusters::*;
@@ -668,18 +669,9 @@ fn stores_reach_the_shaders_that_follow() {
     assert_clean();
 }
 
-/// A procedural hit group over one box, through an indirect launch; a zero-width indirect
-/// launch before it runs nothing.
-#[test]
-fn procedural_groups_and_indirect_launches() {
-    if skipped() {
-        return;
-    }
-    const BOX: [f32; 6] = [0.25, 0.25, 0.3, 0.75, 0.75, 0.6];
-    const BOX_CUSTOM: u32 = 5;
-    let p = create(0, CompileThreads::default(), RayPipelineFlags::empty());
-    let mut b = Builder::new();
-    let boxes = b.upload(&[BOX]);
+/// The table of one BLAS address, of a BLAS of the one box `aabb`.
+fn box_blas(b: &mut Builder, aabb: [f32; 6]) -> GpuPtr<u64> {
+    let boxes = b.upload(&[aabb]);
     let desc = ClassicDesc {
         kind: ClassicKind::Blas,
         flags: RtasFlags::FAST_TRACE,
@@ -693,12 +685,32 @@ fn procedural_groups_and_indirect_launches() {
     b.list()
         .barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::ACCEL_STRUCT);
     let table = b.upload(&[blas.address().0]);
-    let tlas = b.build_tlas(table, &[instance([0.0; 3], BOX_CUSTOM, 0)]);
     b.keep_any(blas);
-    let entry: MissData = [BOX[2].to_bits(), 0];
-    let t = hit_table(&p, 1, |_| {
+    table
+}
+
+/// The hit table of [`box_blas`]'s `aabb`.
+fn box_table(p: &RayPipeline, aabb: [f32; 6]) -> Table {
+    let entry: MissData = [aabb[2].to_bits(), 0];
+    hit_table(p, 1, |_| {
         Some((GROUP_BOX, bytemuck::bytes_of(&entry).to_vec()))
-    });
+    })
+}
+
+/// A procedural hit group over one box, through an indirect launch; a zero-width indirect
+/// launch before it runs nothing.
+#[test]
+fn procedural_groups_and_indirect_launches() {
+    if skipped() {
+        return;
+    }
+    const BOX: [f32; 6] = [0.25, 0.25, 0.3, 0.75, 0.75, 0.6];
+    const BOX_CUSTOM: u32 = 5;
+    let p = create(0, CompileThreads::default(), RayPipelineFlags::empty());
+    let mut b = Builder::new();
+    let table = box_blas(&mut b, BOX);
+    let tlas = b.build_tlas(table, &[instance([0.0; 3], BOX_CUSTOM, 0)]);
+    let t = box_table(&p, BOX);
     let args = upload(
         &[
             DispatchArgs { x: 0, y: H, z: 1 },
@@ -762,6 +774,51 @@ fn procedural_groups_and_indirect_launches() {
         }
     }
     assert!(hits > 0);
+    assert_clean();
+}
+
+/// Every shader of a procedural group numbers an instance as the PTLAS does, also where the
+/// structure that stands in for it numbers them otherwise.
+#[test]
+fn procedural_groups_number_instances_as_their_ptlas_does() {
+    if skipped() {
+        return;
+    }
+    const SIDE: u32 = 4;
+    // As many as it takes for the stand-in of a PTLAS to be updated in place.
+    const INSTANCES: u32 = 1 << 14;
+    let step = 1.0 / SIDE as f32;
+    let instance = |place: u32| place * 1000 + 7;
+    let p = create(0, CompileThreads::default(), RayPipelineFlags::empty());
+    let mut b = Builder::new();
+    let tile = [0.0, 0.0, 0.3, step, step, 0.6];
+    let addresses = box_blas(&mut b, tile);
+    let limits = ptlas_limits(INSTANCES);
+    let (dst, scratch) = b.ptlas_blocks(limits);
+    let ops = PtlasOps {
+        writes: (0..SIDE * SIDE)
+            .map(|place| {
+                let [x, y] = [place % SIDE, place / SIDE].map(|c| c as f32 * step);
+                ptlas_write(instance(place), place % 2, place, [x, y, 0.0], 0, false)
+            })
+            .collect(),
+        ..PtlasOps::default()
+    };
+    b.build_ptlas(limits, addresses, &ops, dst, scratch, false);
+    let t = box_table(&p, tile);
+    let l = trace(&mut b, &p, RAYGEN_CLOSEST, &t.table, |l| {
+        root(Tlas(dst.0), l, MODE_BOX, 0, CALL_SCALE_INDEX)
+    });
+    b.flush();
+    let (out, seen) = (l.out.as_slice().unwrap(), l.seen.as_slice().unwrap());
+    for place in 0..SIDE * SIDE {
+        let [x, y] =
+            [(place % SIDE, W), (place / SIDE, H)].map(|(c, n)| (2 * c + 1) * n / SIDE / 2);
+        let pixel = (y * W + x) as usize;
+        let (o, s) = (&out[pixel * REC..][..REC], &seen[pixel * SEEN..][..SEEN]);
+        let i = instance(place);
+        assert_eq!([o[0], o[1], o[2], s[2]], [1, place, i, i], "place {place}");
+    }
     assert_clean();
 }
 

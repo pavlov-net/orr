@@ -4,6 +4,7 @@ import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import starlightLinksValidator from "starlight-links-validator";
 import { basePaths } from "./src/base.ts";
+import { card } from "./src/card.ts";
 import { lucideStarlightIcons } from "./src/icons/integration.ts";
 import { lucideMaskUrl } from "./src/icons/lucide.ts";
 import { math } from "./src/math.ts";
@@ -22,6 +23,8 @@ const grammar = new URL(
 );
 const slang = JSON.parse(readFileSync(grammar, "utf8"));
 
+const site = "https://orr.graphics";
+
 export default defineConfig({
   // `### text {#id}` gives a heading its own id: the API pages' member anchors, such as `method.new`.
   // `$...$` and `$$...$$` are TeX, rendered as MathML.
@@ -31,7 +34,7 @@ export default defineConfig({
       hastPlugins: base ? [math, basePaths(base)] : [math],
     }),
   },
-  site: "https://orr.graphics",
+  site,
   ...(base && { base }),
   // Astro puts the base in front of each old path, but not of where it goes.
   redirects: {
@@ -94,9 +97,14 @@ export default defineConfig({
         LanguageSelect: "./src/components/VersionSelect.astro",
         Search: "./src/components/Search.astro",
       },
-      // The search dialog's icons, as masks for src/styles/search.css. Each stroke is a stem of
-      // Inter at the weight of the text beside it, in the icon's 24 units: 2.11 at 400, 2.58 at 500.
       head: [
+        // The picture sites show beside a link to a page, which they only take from a full URL.
+        ...Object.entries({
+          "og:image": `${site}${base}/card.png`,
+          "og:image:width": `${card.width}`,
+          "og:image:height": `${card.height}`,
+          "og:image:alt": "The orr logo",
+        }).map(([property, content]) => ({ tag: "meta" as const, attrs: { property, content } })),
         // The fonts, which `bun run fonts` copies into public/fonts.
         { tag: "link", attrs: { rel: "stylesheet", href: `${base}/fonts/fonts.css` } },
         ...["inter-latin-opsz-normal", "geist-mono-wght-normal"].map((font) => ({
@@ -109,6 +117,8 @@ export default defineConfig({
             crossorigin: true,
           },
         })),
+        // The search dialog's icons, as masks for src/styles/search.css. Each stroke is a stem of
+        // Inter at the weight of the text beside it, in the icon's 24 units: 2.11 at 400, 2.58 at 500.
         {
           tag: "style",
           content: `:root { --icon-search: ${lucideMaskUrl("search", 2.11)}; --icon-clear: ${lucideMaskUrl("x", 2.11)}; --icon-page: ${lucideMaskUrl("file-text", 2.58)}; }`,

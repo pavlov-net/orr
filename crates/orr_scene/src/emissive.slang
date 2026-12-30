@@ -28,41 +28,30 @@ struct EmissiveBlock
 struct Root
 {
     SceneRoot* scene;
-    // `entries`: (slot, first entry, entries, 0) per slot.
-    uint4* jobs;
+    // `entries`: the first slot of each range of slots, and the end of its threads.
+    uint* jobs;
+    uint* job_ends;
     uint job_count;
-    uint _pad0;
+    uint job_threads;
     // The traced producer entries' clusters in blocks (`producer_blocks`), and what each
     // block sums.
     uint* block_layout;
     EmissiveBlock* blocks;
-    uint64_t _pad1;
 }
 ORR_ROOT(Root);
 
-// One thread per job: a written slot's record takes its emissive list entries, which are
-// written as new, for a chain that holds more emissive sections than the copy had entries.
+// One thread per slot of the jobs: writes the emissive list entries of its copy, which is new or has
+// moved to others for a chain that holds more emissive sections than it had entries.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void entries(uint3 id: SV_DispatchThreadID)
 {
     uint i = grid_thread(id);
-    if (i >= root.job_count)
+    if (i >= root.job_threads)
         return;
-    SceneRoot* s = root.scene;
-    uint4 j = root.jobs[i];
-    uint first = j.y;
-    s.instances[j.x].first_emissive = j.z != 0 ? first : NO_EMISSIVE;
-    s.instances[j.x].emissive_count = j.z;
-    for (uint k = 0; k < j.z; k++)
-    {
-        EmissiveGpu e = EmissiveGpu();
-        e.kind = EMISSIVE_INSTANCE;
-        e.source = j.x;
-        e.rank = k;
-        e.set = NO_SET;
-        s.emissive[first + k] = e;
-    }
+    uint j = upper_bound(root.job_ends, root.job_count, i);
+    uint first = j > 0 ? root.job_ends[j - 1] : 0;
+    write_entries(root.scene, root.jobs[j] + (i - first));
 }
 
 static const uint GROUP = 64;

@@ -115,7 +115,7 @@ public struct Traced : ITracedHit
     uint instance_index()
     {
         Tlas t = { tlas };
-        return tlas != 0 ? t.ptlas_instance(instance) : instance;
+        return t.ptlas_instance(instance);
     }
 
     uint custom_index()
@@ -261,7 +261,7 @@ uint* instance_record(uint64_t tlas, uint instance)
 static PipelineTables orr_tables;
 // The hit `RayBuiltIns` reads: the candidate of an any-hit, the hit of a closest-hit.
 static Traced orr_hit;
-// The ray's TMin, in an any-hit or intersection.
+// The ray's TMin, in an any-hit.
 static float orr_t_min = 0;
 // An any-hit's decision (ANY_HIT_*).
 static uint orr_decision = ANY_HIT_ACCEPT;
@@ -476,6 +476,14 @@ public RayBuiltIns ray_builtins()
     return RayBuiltIns(orr_hit, orr_t_min);
 }
 
+// The other shaders have the structure from the payload, which an intersection shader can't read.
+public RayBuiltIns intersection_builtins(Tlas tlas)
+{
+    Traced h = built_in_hit();
+    h.tlas = tlas.address;
+    return RayBuiltIns(h, RayTMin());
+}
+
 // The wrappers call these.
 
 /// Before a raygen's entry.
@@ -496,13 +504,6 @@ public Traced stage_begin(Carried c)
 public uint64_t pipeline_record_data(uint64_t record)
 {
     return record + HANDLE_BYTES + 4 * HIT_HANDLE_WORDS;
-}
-
-/// Before an intersection's entry.
-public void intersection_begin()
-{
-    orr_hit = built_in_hit();
-    orr_t_min = RayTMin();
 }
 
 // What the built-ins say of the candidate or hit but its attributes and, for a triangle of a

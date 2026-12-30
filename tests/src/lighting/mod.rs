@@ -412,6 +412,7 @@ impl TestScene {
     pub fn pass(&self, focus: [f32; 3]) -> ScenePass {
         ScenePass {
             frame: self.frame,
+            delta: 0.0,
             scene: self.root,
             focus,
             tables: self.tables,

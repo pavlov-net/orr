@@ -14,8 +14,8 @@
 
 use orr_gpu::{
     Allocation, BlasLimits, ClusterLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs,
-    GpuAddress, GpuPtr, Hazards, MemoryKind, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp,
-    RtasOpDesc, Stages,
+    GpuAddress, GpuPtr, Hazards, MemoryKind, MemoryPriority, RtasFlags, RtasIo, RtasLimits,
+    RtasMode, RtasOp, RtasOpDesc, Stages,
 };
 
 use crate::accel::{self, MeshInput};
@@ -24,6 +24,7 @@ use crate::pipelines::{PipelineId, Pipelines};
 use crate::raster::thread_grid;
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
 use crate::shaders::skin::{self, SkinFrameGpu, SkinRoot};
+use crate::shares::scene_malloc;
 use crate::{Result, SceneRoot, SkinMeshGpu};
 
 /// `skin.slang` `SKIN_*`.
@@ -147,8 +148,9 @@ impl CopyArrays {
     pub(crate) fn new(device: &Device, copies: u32, vertices: u32, clusters: u32) -> Result<Self> {
         let v = u64::from(vertices.max(1));
         let stride = (32 * v + 24 * u64::from(clusters.max(1))).next_multiple_of(256);
-        let memory = device.gpu_malloc::<u8>(
-            MemoryKind::DeviceLocal,
+        let memory = scene_malloc::<u8>(
+            device,
+            MemoryPriority::Normal,
             stride * u64::from(copies.max(1)),
             "skinned vertices",
         )?;
@@ -215,7 +217,12 @@ impl Op {
         let sizes = device.rtas_sizes(&desc);
         Ok(Self {
             desc,
-            results: device.gpu_malloc(MemoryKind::DeviceLocal, sizes.result_max.max(256), name)?,
+            results: scene_malloc(
+                device,
+                MemoryPriority::Normal,
+                sizes.result_max.max(256),
+                name,
+            )?,
         })
     }
 }

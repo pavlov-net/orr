@@ -18,7 +18,7 @@ use orr_scene::{
 use crate::caustics::PhotonMap;
 use crate::launch::{
     LaunchMemory, ListedLaunches, PathPipeline, PathPipelines, SlotLayout, SlotParts, SourceMemory,
-    full_paths, path_block,
+    full_paths, path_block, view_slot_bytes,
 };
 use crate::mask_sets::{MaskSet, MaskSets};
 use crate::media::{
@@ -26,6 +26,7 @@ use crate::media::{
     shows_media,
 };
 use crate::scene::{FRAME_SLOTS, Ring, device_local};
+use crate::scratch::{Range, Scratch, Tenant};
 use crate::shaders::dielectric::tiles;
 use crate::shaders::guides::{frost, overlay_front};
 use crate::shaders::light_sampling::local;
@@ -121,9 +122,9 @@ pub struct ViewLighting {
     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
     /// the cache at its third surface at the earliest. Update paths still run where
-    /// [`Self::pixel_fraction`] is below 1, in scenes with hair, or where paths may split by
-    /// wavelength, since a path that adds to a cell doesn't split past it and one that split adds to
-    /// none. Where light may reach a path through the surfaces of solid glass, one pixel of each
+    /// [`Self::pixel_fraction`] is below 1, in scenes with hair or an interior that scatters, or
+    /// where paths may split by wavelength, since a path that adds to a cell doesn't split past it
+    /// and one that split adds to none. Where light may reach a path through the surfaces of solid glass, one pixel of each
     /// 2 x 2 block takes that light for the block, and one in four of those runs its full path.
     ///
     /// Pixels that report texture footprints and the extra wavelengths of a split path run as
@@ -392,17 +393,20 @@ pub enum GuideKind {
     SpecularMotion,
 }
 
-/// The accumulation reference: no world cache, no Russian roulette before 64 bounces, a walk at
-/// every subsurface vertex of up to the most steps, light leaving a dense interior by its way out's
-/// ray alone, and camera rays traced through a pinhole, or a thin lens for depth-of-field
-/// references, in place of the G-buffer's first vertex, whose surface and emission the raster
-/// packs. Its paths fly through the linked medium and scatter in it as often as it scatters them,
-/// to each ray's hit or, where a ray escapes, to the scene's
-/// [`near_range`](crate::SceneLightingSettings::near_range), and take the environment by their rays
-/// alone, at its exact radiance (`IEnvironment::reference_radiance`), which an atmosphere draws by
-/// path tracing its own medium. Each frame the view traces caustic photons of its own into a map
-/// that holds that frame's alone, gathered within a radius that shrinks every frame as progressive
-/// photon mapping's.
+/// The accumulation reference: no world cache, no Russian roulette before 64 bounces nor in the
+/// searches for light through solid glass, a walk at every subsurface vertex of up to the most
+/// steps, light leaving a dense interior by its way out's ray alone, and camera rays traced through
+/// a pinhole, or a thin lens for depth-of-field references, in place of the G-buffer's first
+/// vertex, whose surface and emission the raster packs. Its paths fly through the linked medium and
+/// scatter in it as often as it scatters them, to each ray's hit or, where a ray escapes, to the
+/// scene's [`near_range`](crate::SceneLightingSettings::near_range), and take the environment by
+/// their rays alone, at its exact radiance (`IEnvironment::reference_radiance`), which an
+/// atmosphere draws by path tracing its own medium. Of an environment that holds the medium an
+/// escaping ray takes out the share that the scene's geometry blocks within 32 km, by shadow rays
+/// that follow its light back through its scatterings; light the geometry reflects into the medium
+/// there is left out. Each frame the view traces caustic photons of
+/// its own into a map that holds that frame's alone, gathered within a radius that shrinks every
+/// frame as progressive photon mapping's.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ReferenceSettings {
     /// The lens the camera rays are traced through; [`None`] is a pinhole.
@@ -637,6 +641,7 @@ impl OverlayFront {
         name: &'static str,
         [w, h]: [u32; 2],
         overlay: TextureIndex,
+        turning: GpuPtr<u32>,
     ) {
         // The frame's clear and resolve share a root: the clear reads nothing the resolve changes.
         let root = self.roots.write(
@@ -649,6 +654,9 @@ impl OverlayFront {
                 overlay,
                 width: w,
                 height: h,
+                turning,
+                _pad0: 0,
+                _pad1: 0,
             },
         );
         let [gx, gy, _] = pipeline.workgroup();
@@ -748,16 +756,16 @@ pub struct LightingView {
     local: Allocation<LocalLights>,
     local_tiles: [u32; 2],
     _slots: ImageSlots,
-    /// The layer memory: each pixel's first layer for the guide
-    /// resolve, the traced tiles and their arguments (`layer_tile_bits` in `path.slang`); the
-    /// frame that last wrote it, and whether it kept the frosted-glass term's inputs.
-    layers: Allocation<LayerGuide>,
-    layers_frame: Option<u64>,
-    layers_frost: bool,
+    /// What the froxel light pass and the paths take in turn.
+    pub(crate) scratch: Scratch,
+    /// The last frame's layer guides, where it ran them.
+    layers: Option<Layers>,
     layer_tile_roots: Ring<LayerTilesRoot>,
     local_roots: Ring<local::Root>,
     guide_roots: Ring<GuideRoot>,
     frost_roots: Ring<FrostRoot>,
+    /// The last frame that ran update paths.
+    fed: Option<u64>,
     previous: Option<ViewDesc>,
     /// [`SceneLighting::resets`] at the last [`Self::begin`].
     scene_resets: u64,
@@ -875,8 +883,9 @@ impl LightingView {
         requests
     }
 
-    /// A view over the targets `arena` holds from [`Self::requests`], at their extent.
-    pub fn new(device: &Device, arena: &ViewArena) -> Result<Self, Error> {
+    /// A view over the targets `arena` holds from [`Self::requests`], at their extent. With
+    /// `aliasing` the records of its passes that never overlap share memory.
+    pub fn new(device: &Device, arena: &ViewArena, aliasing: bool) -> Result<Self, Error> {
         let targets = Targets::take(arena)?;
         let [w, h, _] = targets.radiance.texture().desc().extent;
         let extent = [w, h];
@@ -919,7 +928,6 @@ impl LightingView {
             u64::from(local_tiles[0]) * u64::from(local_tiles[1]),
             "local light samplers",
         )?;
-        let layers = device_local(device, LayerMemory::new(extent).guides, "layer guides")?;
         Ok(Self {
             device: device.clone(),
             extent,
@@ -927,12 +935,12 @@ impl LightingView {
             feedback,
             feedback_index: 0,
             feedback_new: true,
+            fed: None,
             local,
             local_tiles,
             _slots: slots,
-            layers,
-            layers_frame: None,
-            layers_frost: false,
+            scratch: Scratch::new(aliasing),
+            layers: None,
             layer_tile_roots: Ring::new(device, "layer tile roots")?,
             local_roots: Ring::new(device, "local light sampler roots")?,
             guide_roots: Ring::new(device, "guide roots")?,
@@ -988,6 +996,14 @@ impl LightingView {
         self.scene_resets = scene_resets;
         self.previous = Some(*desc);
         self.history_reset
+    }
+
+    /// Has the view's next frame reset its history: the work of `frame`, its last, was never
+    /// submitted, or not whole.
+    pub fn lost(&mut self, frame: u64) {
+        self.previous = None;
+        self.fed.take_if(|fed| *fed == frame);
+        self.media.lost(frame);
     }
 
     /// Whether ray reconstruction drops its history this frame (its `InReset`), as
@@ -1119,7 +1135,7 @@ impl LightingView {
 
     /// R32F reverse-Z device depth of each pixel's front layer as
     /// [`LightingKernels::record_overlay_front`] last wrote it: the nearest of the first
-    /// dielectric or presence layer where the dominant layer lies behind it, and overlay
+    /// dielectric or presence layer, and overlay
     /// fragments above 0.1 coverage; 0 on pixels with no such layer. [`None`] once an opaque
     /// dispatch runs without [`ViewPass::overlay_front`].
     pub fn overlay_depth(&self) -> Option<&Texture> {
@@ -1132,8 +1148,8 @@ impl LightingView {
         self.overlay_front.as_ref().map(|f| &f.motion.texture)
     }
 
-    /// R16F, the share of each pixel that [`Self::overlay_depth`]'s layer takes from the dominant
-    /// layer behind it, from the overlay's coverage and a see-through layer's share of the
+    /// R16F, the share of each pixel that [`Self::overlay_depth`]'s layer takes from what lies
+    /// behind it, from the overlay's coverage and a see-through layer's share of the
     /// pixel's light; 0 on pixels without one.
     pub fn overlay_weight(&self) -> Option<&Texture> {
         self.overlay_front.as_ref().map(|f| &f.weight.texture)
@@ -1149,13 +1165,12 @@ impl LightingView {
 }
 
 impl LightingView {
-    /// The layer guides of `frame`; null when its paths did not run.
+    /// The layer guides of `frame`; null when it ran none.
     pub(crate) fn layer_guides(&self, frame: u64) -> GpuPtr<LayerGuide> {
-        if self.layers_frame == Some(frame) {
-            self.layers.gpu()
-        } else {
-            GpuPtr::NULL
-        }
+        self.layers
+            .as_ref()
+            .filter(|l| l.frame == frame)
+            .map_or(GpuPtr::NULL, |l| l.memory[0].gpu())
     }
 
     /// The background layer's storage view when the background dispatch of `frame` wrote it.
@@ -1198,24 +1213,52 @@ impl LightingView {
     }
 }
 
-/// Where the parts of a view's layer memory lie (`layer_tile_bits` in `path.slang`).
+/// The layer guides of a view's frame.
+struct Layers {
+    frame: u64,
+    /// The frame keeps the frosted-glass term's inputs.
+    frosts: bool,
+    /// [`LayerMemory`] in the view's scratch.
+    memory: Arc<[Range]>,
+}
+
+/// Where the parts of a view's layer memory lie: each pixel's first layer for the guide resolve,
+/// the traced tiles and their arguments (`layer_tile_bits` in `path.slang`), then the frosted-glass
+/// term's backgrounds where the frame takes that term.
 struct LayerMemory {
-    /// Guides of room the memory takes.
-    guides: u64,
     /// Bytes from its start to the tile count, then the workgroups of the layer guides'
     /// dispatch over the listed tiles.
     args: u64,
+    /// Bytes from its start to the backgrounds, and past them.
+    backgrounds: u64,
+    end: u64,
 }
 
 impl LayerMemory {
     fn new([w, h]: [u32; 2]) -> Self {
+        let pixels = u64::from(w) * u64::from(h);
         let tiles = u64::from(w.div_ceil(LAYER_TILE)) * u64::from(h.div_ceil(LAYER_TILE));
         let guide = size_of::<LayerGuide>() as u64;
-        let args = guide * u64::from(w) * u64::from(h) + 8 * tiles;
+        let args = guide * pixels + 8 * tiles;
+        let backgrounds = args + 4 * 4;
         Self {
-            guides: (args + 4 * 4).div_ceil(guide),
             args,
+            backgrounds,
+            end: backgrounds + 4 * pixels,
         }
+    }
+}
+
+/// The bytes of layer memory a frame of `pass` that runs `runs` takes in a view of `extent`.
+fn layer_bytes(extent: [u32; 2], pass: &ViewPass, runs: Runs) -> u64 {
+    let memory = LayerMemory::new(extent);
+    match (
+        runs.layer_guides,
+        frosts(pass.frosted_glass, pass.scene_features),
+    ) {
+        (false, _) => 0,
+        (true, false) => memory.backgrounds,
+        (true, true) => memory.end,
     }
 }
 
@@ -1224,7 +1267,6 @@ const LAYER_TILE: u32 = 8;
 
 /// `LayerTilesRoot.flags` (`dielectric.slang`).
 const LAYER_TILES_EVERYWHERE: u32 = 1 << 0;
-const LAYER_TILES_NONE: u32 = 1 << 1;
 
 /// What the view's paths and the guide resolve read for one view and frame.
 #[derive(Clone, Copy, Debug)]
@@ -1250,8 +1292,9 @@ pub struct ViewPass {
     /// A dispatch beside the view's traces its background layer
     /// ([`LightingView::dof_background_index`]); [`None`] frees it.
     pub dof_background: Option<DofBackgroundPass>,
-    /// The view dispatch keeps what [`LightingKernels::record_frosted_glass`] reads: set while
-    /// ray reconstruction reads a depth-of-field guide.
+    /// Ray reconstruction reads a depth-of-field guide, which
+    /// [`LightingKernels::record_frosted_glass`] adds to: the view dispatch keeps what it reads
+    /// where the scene may hold a layer, the one thing rough transmission can lie on.
     pub frosted_glass: bool,
     /// The range [`LightingKernels::record_guides`] fits the albedo guides and the radiance of
     /// surfaces that glow into; [`None`] leaves the radiance and stops the albedos at 1.
@@ -1265,6 +1308,18 @@ pub struct ViewPass {
     /// Something reads the frame's [`LightingView::particle_lighting`], as a transparency hook
     /// that shades particles does; `false` leaves it null.
     pub particle_lighting: bool,
+}
+
+impl ViewPass {
+    /// What decides the frame's path pipelines.
+    fn path_needs(&self) -> PathNeeds {
+        PathNeeds {
+            features: self.scene_features,
+            frosted_glass: self.frosted_glass,
+            dof_background: self.dof_background.is_some(),
+            particle_lighting: self.particle_lighting,
+        }
+    }
 }
 
 /// What the background layer behind out-of-focus foreground reads in one frame. Each marked
@@ -1484,8 +1539,8 @@ impl<T: Send + 'static> JobState for JobResult<T> {
 }
 
 /// The path pipelines a view's frame ran, by what they hold, in words of 32 bits:
-/// [`path_may`](crate::path_may)'s bits in the lowest, then [`orr_scene::path_may2`]'s and
-/// [`orr_scene::stage_may`]'s.
+/// [`path_may`](crate::path_may)'s bits in the lowest, then [`orr_scene::path_may2`]'s, then
+/// [`orr_scene::path_may3`]'s and [`orr_scene::stage_may`]'s in words of their own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathsRan {
     /// What the view asked its pipelines to hold: what its scene and settings say its paths
@@ -1541,6 +1596,12 @@ impl PathMay {
         update: MAY_ALL,
         photons: MAY_ALL,
     };
+}
+
+/// Whether a frame with [`ViewPass::frosted_glass`] as `frosted_glass` takes the frosted-glass term
+/// in a scene that may hold `features`.
+fn frosts(frosted_glass: bool, features: SceneFeatures) -> bool {
+    frosted_glass && features.contains(SceneFeatures::LAYERS)
 }
 
 fn bit(on: bool, bit: u128) -> u128 {
@@ -1817,7 +1878,7 @@ fn support_may(
         | MAY_CACHE;
     let reference = lighting.reference.is_some();
     let froxels = !reference && fogged(linked_medium, features, lighting);
-    // The scene decides `path_may2` whole. No support kernel has hit groups.
+    // The scene decides `path_may2` and `path_may3` whole. No support kernel has hit groups.
     (u128::from(u32::MAX) & !DECIDED)
         | MAY_STAGES
         | scene_may(features)
@@ -1825,7 +1886,7 @@ fn support_may(
         | bit(froxels, MAY_FROXELS)
         | bit(path_debug(lighting.debug_view), MAY_DEBUG)
         | bit(reference, MAY_REFERENCE)
-        | bit(frosted_glass, MAY_FROST)
+        | bit(frosts(frosted_glass, features), MAY_FROST)
         | bit(local_share(lighting) > 0.0, MAY_LOCAL)
         | bit(!reference, MAY_CACHE)
 }
@@ -1855,6 +1916,10 @@ fn support_runs(
             || reference && features.contains(SceneFeatures::INTERIORS),
         froxel_smoke: readers.fogged && features.contains(SceneFeatures::SMOKE),
         froxel_light: readers.lit,
+        far_shadow: masked.linked_medium()
+            && !reference
+            && lighting.media.froxel_shadowed_lights > 0
+            && lighting.media.shadow_range > 0.0,
         media_apply: shows && !reference,
         media_reference: shows && reference,
         companions: disperses(features, lighting) && !reference,
@@ -1913,7 +1978,7 @@ fn predict(
         | state
         | bit(layer, MAY_DEBUG)
         | bit(reference, MAY_REFERENCE)
-        | bit(needs.frosted_glass, MAY_FROST)
+        | bit(frosts(needs.frosted_glass, features), MAY_FROST)
         | bit(local_share(lighting) > 0.0, MAY_LOCAL)
         | bit(!reference, MAY_CACHE);
     // Sparse paths' update paths add the premultiplied light their view's read. The scene pass
@@ -2049,6 +2114,30 @@ fn slot_parts(may: u128) -> SlotParts {
         bounces: splits_bounce(may),
         companions: false,
     }
+}
+
+/// `parts` of a frame that runs `runs`: a view's paths that may split by wavelength list their
+/// companions, which run after them.
+fn lists_companions(parts: SlotParts, runs: Runs) -> SlotParts {
+    SlotParts {
+        companions: parts.spectral && runs.companions,
+        ..parts
+    }
+}
+
+/// What the slots of a view's own paths hold in a frame that runs `runs`, whose full paths walk to
+/// the light through solid glass for them where `apart`.
+fn view_parts(set: &MaskSet<PathPipeline>, apart: bool, runs: Runs) -> SlotParts {
+    let mut parts = lists_companions(slot_parts(set.may()), runs);
+    if apart {
+        parts.manifold_words = 0;
+    }
+    parts
+}
+
+/// Whether pipeline `set` may run sparse paths.
+fn runs_sparse(set: &MaskSet<PathPipeline>) -> bool {
+    set.may() & MAY_SPARSE_PATHS != 0
 }
 
 /// The path tracer's pipelines: for each source a frame runs, one made for what its paths may
@@ -2418,11 +2507,12 @@ impl LightingKernels {
     /// linked medium into the froxels, the light reaching those in front of the view's surfaces
     /// (blended with their reprojected history) and each column's in-scatter and transmittance,
     /// then the aerial-perspective LUT from
-    /// [`near_range`](crate::SceneLightingSettings::near_range) to [`MediaSettings::ap_range`]. The
-    /// outputs are visible to later compute and ray stages. Makes the view's froxel targets at its
-    /// first call and when the extent or the media settings that shape them change; a history
-    /// reset, a new `near_range` and new targets
-    /// restart the froxel history.
+    /// [`near_range`](crate::SceneLightingSettings::near_range) to [`MediaSettings::ap_range`],
+    /// and, where the kernels link a medium, what the scene's geometry blocks of the light past it
+    /// to [`MediaSettings::shadow_range`]. The outputs are visible to later compute and ray stages.
+    /// Makes the view's froxel targets at its first call and when the extent or the media settings
+    /// that shape them change; a history reset, a new `near_range` and new targets restart the
+    /// froxel history.
     ///
     /// A pass runs only where something reads what it writes. A camera segment can hold a medium,
     /// which the froxels' medium, their integration, the aerial-perspective LUT and media apply
@@ -2450,17 +2540,30 @@ impl LightingKernels {
     ) -> Result<(), Error> {
         let _zone = orr_gpu::zone!("record media");
         let masked = self.masked_frame(pass, lighting);
-        let set = self.froxel_walk_set(scene, pass, lighting, masked.runs)?;
+        let paths = &*self.paths;
+        let wanted = paths.wanted(scene, pass.path_needs(), lighting);
+        paths.ask_wanted(&wanted, lighting)?;
+        // What the frame's paths take of the scratch, beside which the froxels' light pass places
+        // its records.
+        let plain = paths.set(wanted.plain.unwrap_or(wanted.paths))?;
+        let parts = view_parts(&plain, wanted.plain.is_some(), masked.runs);
+        let extent = view.extent;
+        let (scratch, sparse) = (&mut view.scratch, runs_sparse(&plain));
+        scratch.ask(Tenant::ViewPaths, &view_slot_bytes(extent, parts, sparse));
+        scratch.ask(
+            Tenant::LayerGuides,
+            &[layer_bytes(extent, pass, masked.runs)],
+        );
+        let set = self.froxel_walk_set(&wanted, masked.runs)?;
         let walks = match &set {
             Some(set) => {
                 let launch = set.member(0).get().expect("the set's pipeline is ready");
                 let (pipeline, groups) = launch.hit_pipeline();
                 let table = hits.table(list, pipeline, groups)?;
                 let parts = slot_parts(set.may());
-                let sparse = set.may() & MAY_SPARSE_PATHS != 0;
-                let memory = view
-                    .launched
-                    .full(&view.device, view.extent, true, parts, sparse)?;
+                let memory =
+                    view.launched
+                        .full(&view.device, view.extent, true, parts, runs_sparse(set))?;
                 Some(FroxelWalks {
                     pipeline: launch,
                     table,
@@ -2478,32 +2581,19 @@ impl LightingKernels {
         Ok(())
     }
 
-    /// The path pipeline whose froxel source walks the froxels' jobs of `pass`: the one the view's
-    /// paths run through, where the froxels' light pass runs (`runs`) and that pipeline holds the
-    /// source, which it does where the froxels' light may come through the surfaces of solid glass.
+    /// The path pipeline whose froxel source walks the froxels' jobs of a frame that takes `wanted`:
+    /// the one the view's paths run through, where the froxels' light pass runs (`runs`) and that
+    /// pipeline holds the source, which it does where the froxels' light may come through the
+    /// surfaces of solid glass.
     fn froxel_walk_set(
         &self,
-        scene: &SceneLighting,
-        pass: &ViewPass,
-        lighting: &ViewLighting,
+        wanted: &WantedPaths,
         runs: Runs,
     ) -> Result<Option<Arc<MaskSet<PathPipeline>>>, Error> {
-        if !runs.froxel_light {
+        if !runs.froxel_light || wanted.plain.is_none() {
             return Ok(None);
         }
-        let needs = PathNeeds {
-            features: pass.scene_features,
-            frosted_glass: pass.frosted_glass,
-            dof_background: pass.dof_background.is_some(),
-            particle_lighting: pass.particle_lighting,
-        };
-        let paths = &*self.paths;
-        let wanted = paths.wanted(scene, needs, lighting);
-        if wanted.plain.is_none() {
-            return Ok(None);
-        }
-        paths.ask_wanted(&wanted, lighting)?;
-        let set = paths.set(wanted.paths)?;
+        let set = self.paths.set(wanted.paths)?;
         let launch = set.member(0).get().expect("the set's pipeline is ready");
         Ok(launch.raygen(PATH_SOURCE_FROXEL).then_some(set))
     }
@@ -2512,8 +2602,9 @@ impl LightingKernels {
     /// wrote the radiance: each pixel's radiance $\times$ the transmittance over its camera segment
     /// to its surface, plus the in-scatter over it, from the froxels to the scene's
     /// [`near_range`](crate::SceneLightingSettings::near_range), the aerial-perspective LUT to
-    /// [`MediaSettings::ap_range`] and a march past it. Sky pixels take the froxels' whole range;
-    /// the environment carries the medium beyond. Medium proxies the camera ray crosses, at most
+    /// [`MediaSettings::ap_range`] and a march past it, less what the far shadows block. Sky pixels
+    /// take the froxels' whole range; the environment carries the medium beyond, and loses what the
+    /// far shadows block of it. Medium proxies the camera ray crosses, at most
     /// the nearest 4 per pixel, are marched per pixel at their voxel spacing, lit by the froxels'
     /// isotropic light and [`MediaSettings::proxy_shadow_rays`] shadow rays. Smoke producers come
     /// through the froxels inside `near_range` and as one lit layer per pixel past it. The
@@ -2547,25 +2638,24 @@ impl LightingKernels {
     /// or presence layer and leaves its guide for [`Self::record_guides`]. Every tile counts while
     /// a layer may lie before the near plane, while [`ViewLighting::camera_medium`] is set and when
     /// the G-buffer has no layer tiles. The scene's first real-time view of a frame then traces the
-    /// frame's caustic photons ([`crate::CausticSettings`]) and resolves the scene's grid, which
-    /// every view's paths of the frame gather from; the reference traces photons of its own each
-    /// frame into the view's map ([`ReferenceSettings::photons`]). One path per pixel follows, in a
-    /// launch per slice of the view's paths, from the first layer on those tiles and elsewhere from
-    /// the G-buffer's surface. Outside the reference, segments between layers read the froxels of
-    /// [`Self::record_media`] of the same frame where it ran, and those froxels hold the camera
-    /// segment through an interior, which media apply adds; without them the path samples it. The
-    /// scene's first view in a frame traces one update path per
-    /// [`update_block`](crate::WorldCacheSettings::update_block)$^2$ pixels, more where the scene
-    /// has hair and the view few pixels, its later views one per four times as many; a view under
-    /// [`ViewLighting::sparse_paths`] may trace none. The reference traces none, never reads the cache,
-    /// builds no local samplers and adds nothing to the scene's light feedback; it traces its camera
-    /// rays through its lens in the same paths.
-    /// With [`ViewPass::dof_background`] a dispatch of its own writes the view's background layer,
-    /// made at the first such call; without it the layer is freed. [`ViewPass::overlay_front`]
-    /// clears the view's front layer the same way, and pixels whose dominant layer lies behind
-    /// their first layer take that first layer as their front layer. With
-    /// [`ViewPass::frosted_glass`] the view keeps each pixel's background and rough-transmission
-    /// blur for [`Self::record_frosted_glass`]. `hits` writes the scene's hit
+    /// caustic photons the frame launches ([`crate::CausticSettings`]) and resolves the scene's
+    /// grid, which every view's paths of the frame gather from; the reference traces photons of its
+    /// own each frame into the view's map ([`ReferenceSettings::photons`]). One path per pixel
+    /// follows, in a launch per slice of the view's paths, from the first layer on those tiles and
+    /// elsewhere from the G-buffer's surface. Outside the reference, segments between layers read
+    /// the froxels of [`Self::record_media`] of the same frame where it ran, and those froxels hold
+    /// the camera segment through an interior, which media apply adds; without them the path
+    /// samples it. In a frame that updates the world cache, the scene's first view traces one
+    /// update path per [`update_block`](crate::WorldCacheSettings::update_block)$^2$ pixels, more
+    /// where the scene has hair and the view few pixels, its later views one per four times as
+    /// many; a view under [`ViewLighting::sparse_paths`] may trace none. The reference traces none,
+    /// never reads the cache, builds no local samplers and adds nothing to the scene's light
+    /// feedback; it traces its camera rays through its lens in the same paths. With
+    /// [`ViewPass::dof_background`] a dispatch of its own writes the view's background layer, made
+    /// at the first such call; without it the layer is freed. [`ViewPass::overlay_front`] clears
+    /// the view's front layer the same way, and pixels with layers take the first as their front
+    /// layer. With [`ViewPass::frosted_glass`] the view keeps each pixel's background and
+    /// rough-transmission blur for [`Self::record_frosted_glass`]. `hits` writes the scene's hit
     /// table of each pipeline the frame's paths run through.
     ///
     /// An error where `lighting` asks for more bounces than a path counts, which is
@@ -2617,12 +2707,19 @@ impl LightingKernels {
         let pixel_fraction = lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0);
         // The full paths of sparse paths feed the world cache as update paths do, but where only
         // some run or a layer before the first surface may split them by wavelength, and not deep in
-        // hair, where only update paths do.
+        // hair, where only update paths do. The light in an interior that scatters comes from update
+        // paths alone, and any pixel's near-plane point may lie in one, whatever holds the eye.
+        let murky = (pass.scene_features).contains(SceneFeatures::SCATTERING_INTERIORS);
         let updates = !reference
+            && scene.updates_cache(view.fed)
             && !(sparse_paths
                 && pixel_fraction >= 1.0
                 && !pass.scene_features.contains(SceneFeatures::HAIR)
+                && !murky
                 && !disperses(pass.scene_features, lighting));
+        if updates {
+            view.fed = Some(pass.frame);
+        }
         let first = updates && scene.first_view(pass.frame);
         let update_block = update_block(
             scene.world_cache_settings().update_block,
@@ -2644,6 +2741,7 @@ impl LightingKernels {
             let root = view.local_roots.write(
                 slot,
                 local::Root {
+                    scene: pass.scene,
                     view: pass.view,
                     gbuffer: pass.gbuffer,
                     set: scene.light_set(),
@@ -2656,6 +2754,8 @@ impl LightingKernels {
                     seed: pass.seed,
                     fed_lights: view.feedback[1 - written].tables.lights,
                     fed_entries: view.feedback[1 - written].tables.entries,
+                    _pad0: 0,
+                    _pad1: 0,
                 },
             );
             let [w, h] = view.local_tiles;
@@ -2703,6 +2803,7 @@ impl LightingKernels {
                 "overlay front clear",
                 view.extent,
                 TextureIndex::NONE,
+                GpuPtr::NULL,
             );
         }
         let (dof_background, dof_mask, dof_focus, dof_aperture) =
@@ -2764,9 +2865,21 @@ impl LightingKernels {
         if lighting.dispersion {
             flags |= DIELECTRIC_DISPERSION;
         }
-        if pass.frosted_glass {
+        let frosts = frosts(pass.frosted_glass, pass.scene_features);
+        if frosts {
             flags |= DIELECTRIC_FROST;
         }
+        let runs = self.masked_frame(pass, lighting).runs;
+        let memory = view.scratch.place(
+            &view.device,
+            Tenant::LayerGuides,
+            &[layer_bytes(view.extent, pass, runs)],
+        )?;
+        view.layers = runs.layer_guides.then_some(Layers {
+            frame: pass.frame,
+            frosts,
+            memory,
+        });
         let path_root = PathRoot {
             scene: pass.scene,
             view: pass.view,
@@ -2809,7 +2922,7 @@ impl LightingKernels {
                 } else {
                     0
                 },
-            layers: view.layers.gpu(),
+            layers: view.layer_guides(pass.frame),
             froxels,
             dielectric_depth: dielectric_depth(lighting),
             camera_medium: lighting.camera_medium.map_or(NO_MATERIAL, |m| m.0),
@@ -2910,13 +3023,7 @@ impl LightingKernels {
             list.barrier(Stages::COMPUTE, Stages::RAY, Hazards::empty());
         }
         let paths = &*self.paths;
-        let needs = PathNeeds {
-            features: pass.scene_features,
-            frosted_glass: pass.frosted_glass,
-            dof_background: pass.dof_background.is_some(),
-            particle_lighting: pass.particle_lighting,
-        };
-        let wanted = paths.wanted(scene, needs, lighting);
+        let wanted = paths.wanted(scene, pass.path_needs(), lighting);
         paths.ask_wanted(&wanted, lighting)?;
         let may = wanted.paths;
         view.launched_ran = LaunchedRan {
@@ -2934,7 +3041,12 @@ impl LightingKernels {
                 GpuPtr::NULL
             }
         };
-        self.record_layers(list, view, pass, lighting, &path_root)?;
+        if runs.layer_guides {
+            self.record_layers(list, view, pass, lighting, &path_root)?;
+        } else if pass.overlay_front {
+            // The paths write the words the overlay front's clear wrote.
+            list.barrier(Stages::COMPUTE, Stages::RAY, Hazards::empty());
+        }
         let pixels = view.extent[0] * view.extent[1];
         let update = if updates {
             full_paths(view.extent, update_block)
@@ -2944,7 +3056,6 @@ impl LightingKernels {
         // A pipeline holding more than the frame asked may run it, and its slots hold what that
         // one's stages reach.
         let set = paths.set(may)?;
-        let sparse = |set: &MaskSet<PathPipeline>| set.may() & MAY_SPARSE_PATHS != 0;
         // Where the paths of a real-time view may walk to the light behind solid glass, its full
         // paths do for their blocks, and the others run through a pipeline that holds no walk.
         let apart = wanted.plain.is_some();
@@ -2954,8 +3065,11 @@ impl LightingKernels {
             ..path_root
         };
         let background = pass.dof_background.is_some();
-        let plain_may = wanted.plain.unwrap_or(may);
-        let plain = paths.set(plain_may)?;
+        let plain = match wanted.plain {
+            Some(may) => paths.set(may)?,
+            None => Arc::clone(&set),
+        };
+        let view_parts = view_parts(&plain, apart, runs);
         list.begin_pass(
             if update == 0 || lighting.stage_passes {
                 "view paths"
@@ -2966,25 +3080,15 @@ impl LightingKernels {
         );
         let features = pass.scene_features;
         let ran = &mut view.launched_ran;
-        // A real-time view's paths that may split by wavelength list their companions, which run
-        // after them.
-        let lists = |parts: SlotParts| SlotParts {
-            companions: parts.spectral && disperses(features, lighting) && !reference,
-            ..parts
-        };
         let view_root = PathRoot {
             light_flags: root.light_flags | if apart { LIGHT_WALKS_APART } else { 0 },
             ..root
         };
-        let mut view_parts = lists(slot_parts(plain.may()));
-        if apart {
-            view_parts.manifold_words = 0;
-        }
-        let view_sparse = sparse(&plain);
+        let view_sparse = runs_sparse(&plain);
         let parts = slot_parts(set.may());
         let mut launches = vec![ViewLaunch {
             root: view_root,
-            may: plain_may,
+            may: wanted.plain.unwrap_or(may),
             set: plain,
             companions: view_parts.companions,
             items: pixels,
@@ -3003,9 +3107,14 @@ impl LightingKernels {
                 light_flags: view_root.light_flags | LIGHT_FULL_PATHS,
                 ..root
             };
-            let full_parts = lists(parts);
-            view.launched
-                .full(&view.device, view.extent, apart, full_parts, sparse(&set))?;
+            let full_parts = lists_companions(parts, runs);
+            view.launched.full(
+                &view.device,
+                view.extent,
+                apart,
+                full_parts,
+                runs_sparse(&set),
+            )?;
             launches.push(ViewLaunch {
                 root: full_root,
                 may,
@@ -3016,8 +3125,13 @@ impl LightingKernels {
         } else {
             view.launched.drop_full();
         }
+        let words = view.scratch.place(
+            &view.device,
+            Tenant::ViewPaths,
+            &view_slot_bytes(view.extent, view_parts, view_sparse),
+        )?;
         view.launched
-            .view(&view.device, view.extent, view_parts, view_sparse)?;
+            .view(&view.device, &words, view.extent, view_parts, view_sparse)?;
         let replays = view.launched.clear_replays(list);
         // Nothing orders the launches of one source's paths after another's, so they may run side by
         // side: all that orders work before a launch comes before both.
@@ -3128,10 +3242,10 @@ impl LightingKernels {
             };
             let memory = if apart {
                 view.launched
-                    .full(&view.device, view.extent, apart, parts, sparse(&set))?
+                    .full(&view.device, view.extent, apart, parts, runs_sparse(&set))?
             } else {
                 view.launched
-                    .view(&view.device, view.extent, parts, sparse(&set))?
+                    .view(&view.device, &words, view.extent, parts, runs_sparse(&set))?
             };
             paths.record(
                 list,
@@ -3157,9 +3271,9 @@ impl LightingKernels {
     /// Records the frame's caustic photons where `view` traces them, through the pipeline made
     /// for what they may meet, `may`, once it is ready, with its hit table, which `hits` writes,
     /// from the view paths' root `path`; and returns the caustics its paths gather from: the
-    /// scene's grid, whose photons and resolve the scene's first real-time view of the frame
-    /// records, or under the reference the view's own map, filled each frame; null with caustics
-    /// off or while the photons' pipeline compiles.
+    /// scene's grid, whose photons and resolve the scene's first real-time view of a frame that
+    /// launches photons records, or under the reference the view's own map, filled each frame; null
+    /// with caustics off or while the photons' pipeline compiles.
     #[allow(clippy::too_many_arguments)]
     fn record_photons(
         &self,
@@ -3262,6 +3376,7 @@ impl LightingKernels {
             view.launched_photons = None;
             view.launched_photons = Some(SourceMemory::new(
                 &view.device,
+                None,
                 slots,
                 SlotLayout::photon(),
                 parts,
@@ -3329,16 +3444,10 @@ impl LightingKernels {
             asks & !may == 0,
             "the layer guides' root asks for {asks:#x}, beyond the {may:#x} their pipeline holds"
         );
-        // No tile is listed where the scene holds no layer and the view lists none itself.
-        let guides = if masked.runs.layer_guides {
-            Some(masked.take(Masked::LayerGuides)?)
-        } else {
-            None
-        };
+        let set = masked.take(Masked::LayerGuides)?;
+        let guides = set.get(Masked::LayerGuides).expect("taken above");
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
-        let tile_flags = if guides.is_none() {
-            LAYER_TILES_NONE
-        } else if lighting.camera_medium.is_some() || lighting.reference.is_some() {
+        let tile_flags = if lighting.camera_medium.is_some() || lighting.reference.is_some() {
             LAYER_TILES_EVERYWHERE
         } else {
             0
@@ -3347,18 +3456,15 @@ impl LightingKernels {
             slot,
             LayerTilesRoot {
                 gbuffer: pass.gbuffer,
-                layers: view.layers.gpu(),
+                layers: path.layers,
                 flags: tile_flags,
                 _pad0: 0,
                 _pad1: 0,
                 _pad2: 0,
             },
         );
-        view.layers_frame = Some(pass.frame);
-        view.layers_frost = pass.frosted_glass;
-        let args = view
+        let args = path
             .layers
-            .gpu()
             .cast::<u8>()
             .offset(LayerMemory::new(view.extent).args);
         list.begin_pass("layer guides", false);
@@ -3376,17 +3482,14 @@ impl LightingKernels {
             tiles_root,
             [tx.div_ceil(gx), ty.div_ceil(gy), 1],
         );
-        if let Some(set) = &guides {
-            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch(&self.support.layer_args, tiles_root, [1, 1, 1]);
-            list.barrier(
-                Stages::COMPUTE,
-                Stages::COMPUTE | Stages::RAY,
-                Hazards::DRAW_ARGUMENTS,
-            );
-            let guides = set.get(Masked::LayerGuides).expect("taken above");
-            list.dispatch_indirect_inline(guides, path, args.offset(4).cast());
-        }
+        list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+        list.dispatch(&self.support.layer_args, tiles_root, [1, 1, 1]);
+        list.barrier(
+            Stages::COMPUTE,
+            Stages::COMPUTE | Stages::RAY,
+            Hazards::DRAW_ARGUMENTS,
+        );
+        list.dispatch_indirect_inline(guides, path, args.offset(4).cast());
         list.barrier(
             Stages::COMPUTE,
             Stages::COMPUTE | Stages::RAY,
@@ -3469,13 +3572,15 @@ impl LightingKernels {
     /// [`LightingView::overlay_motion`] and [`LightingView::overlay_weight`]. `overlay` is the
     /// frame's premultiplied overlay, where it drew one. The caller orders it after the frame's
     /// view dispatch and transparency hook, whose fragments enter the layer through
-    /// `particle_front`, while the overlay still holds its contents. Records nothing without
+    /// `particle_front`, while the overlay still holds its contents. Pixels that such fragments mostly
+    /// cover lose their turn in `turning`, the view's [`GBufferGpu::turning`] or null. Records nothing without
     /// [`ViewPass::overlay_front`]. Orders nothing after it.
     pub fn record_overlay_front(
         &self,
         list: &mut CommandList<'_>,
         view: &mut LightingView,
         overlay: Option<TextureIndex>,
+        turning: GpuPtr<u32>,
     ) {
         let extent = view.extent;
         if let Some(front) = &mut view.overlay_front {
@@ -3485,6 +3590,7 @@ impl LightingKernels {
                 "overlay front",
                 extent,
                 overlay.unwrap_or(TextureIndex::NONE),
+                turning,
             );
         }
     }
@@ -3505,14 +3611,15 @@ impl LightingKernels {
         pass: &ViewPass,
         guide: StorageImageIndex,
     ) {
-        if !view.layers_frost || view.layers_frame != Some(pass.frame) {
+        let frame = pass.frame;
+        if !(view.layers.as_ref()).is_some_and(|l| l.frosts && l.frame == frame) {
             return;
         }
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let root = view.frost_roots.write(
             slot,
             FrostRoot {
-                layers: view.layers.gpu(),
+                layers: view.layer_guides(pass.frame),
                 guide,
                 width: view.extent[0],
                 height: view.extent[1],

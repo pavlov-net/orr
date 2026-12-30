@@ -47,7 +47,7 @@ use orr::gpu::{
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Quat, Vec2, Vec3};
-use orr::output::{Display, DisplayRequest, Screenshot, ScreenshotRequest, ViewOutput};
+use orr::output::{Display, DisplayRequest, Screenshot, ScreenshotRequest, Srgb8Image, ViewOutput};
 use orr::pack::instance::InstancePageInfo;
 use orr::pack::material::Material;
 use orr::pack::mesh::MeshInfo;
@@ -148,7 +148,7 @@ fn main() {
             if options.out.is_some()
                 && let Some(shot) = bench.last_display.take()
             {
-                orr_examples::Capture::from_screenshot(&shot).save_png(&stem.with_extension("png"));
+                orr_examples::save(&stem.with_extension("png"), |path| shot.save(path));
             }
         }
     }
@@ -908,12 +908,11 @@ impl Bench {
                 let Pixels::Rgba8(rgba8) = &image.pixels else {
                     unreachable!()
                 };
-                orr_examples::Capture {
-                    width: image.width,
-                    height: image.height,
-                    rgba8: rgba8.clone(),
-                }
-                .save_png(&path);
+                let image = Srgb8Image {
+                    size: [image.width, image.height],
+                    rgba: rgba8.clone(),
+                };
+                orr_examples::save_png(&image, &path);
             }
             println!(
                 "{:>8}: FLIP of the chain against the tree {:.4} mean, {:.4} p99",
@@ -1086,11 +1085,13 @@ fn series(samples: &[FrameStats], f: impl Fn(&FrameStats) -> f64) -> Vec<f64> {
 
 /// The PTLAS figures, by name, each a function of a frame's figures.
 type Figure = (&'static str, fn(&FrameStats) -> f64);
-const RT_FIGURES: [Figure; 8] = [
+const RT_FIGURES: [Figure; 10] = [
     ("cell partitions", |s| f64::from(s.rt.partitions)),
     ("global instances", |s| f64::from(s.rt.global)),
     ("part instances", |s| f64::from(s.rt.parts)),
     ("part runs refused", |s| f64::from(s.rt.parts_refused)),
+    ("run states", |s| f64::from(s.rt.run_states)),
+    ("run states refused", |s| f64::from(s.rt.run_states_refused)),
     ("instance writes", |s| f64::from(s.rt.writes)),
     ("rebuilt", |s| f64::from(s.rt.rebuilt)),
     ("deferred", |s| f64::from(s.rt.deferred)),

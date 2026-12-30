@@ -6,7 +6,8 @@
 //! PITCH,AZIMUTH` turns it from the buoy to that many degrees over the horizontal and clockwise from
 //! north, `--at X,Z` moves it to there from its circle around the buoy, and `--fov DEGREES` sets its
 //! vertical field of view. `--dive` puts the camera under the surface, looking up at the buoy across
-//! the sunlight, and `--extent WxH` sizes a headless run's image.
+//! the sunlight, and `--extent WxH` sizes the window, a headless run's image or a film. `--record FILE` writes a
+//! film instead of opening a window (`orr_examples::film` describes its flags).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,7 +20,7 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec2, DVec3, Vec2, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, HookPass,
+    AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, HookPass, Screenshot,
     ScreenshotRequest, ViewOutput,
 };
 use orr::pack::material::Material;
@@ -38,7 +39,7 @@ use orr_examples::scene::direction;
 use orr_examples::sea::Sea;
 use orr_examples::window::Window;
 use orr_examples::{
-    Capture, Islet, LensSwitches, Options, Workers, assert_clean, device, fixed_time, mount_at,
+    Islet, LensSwitches, Options, Workers, assert_clean, device, fixed_time, mount_at,
 };
 use orr_terrain::ground::{
     self, Beds, FrameInput, Ground, GroundDesc, GroundSettings, Layer, Stones,
@@ -69,11 +70,9 @@ const SEA_DEPTH: f32 = 60.0;
 const ORBIT_RATE: f64 = 0.03;
 
 fn main() {
-    let options = Options::from_args();
+    let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        let path = options.out_path("ocean");
-        c.save_png(&path);
-        log::info!("wrote {}", path.display());
+        options.save("ocean", |path| c.save(path));
     }
     assert_clean();
 }
@@ -93,9 +92,10 @@ fn camera(t: f64, height: f32, dive: bool, sun: Vec3) -> (Vec3, Vec3) {
 }
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
-pub(crate) fn run(options: &Options) -> Option<Capture> {
+pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
-    let mut window = (!options.headless).then(|| Window::new("orr ocean", 1920, 1080));
+    let mut window = (!options.headless)
+        .then(|| Window::for_run(options, "orr ocean", options.extent([1920, 1080])));
     let desc = RendererDesc {
         kernels: &linked::KERNELS,
         ..RendererDesc::default()
@@ -319,12 +319,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
-        // Headless runs step a fixed clock, so they repeat exactly.
-        let t = if options.headless {
-            fixed_time(i).absolute
-        } else {
-            started.elapsed().as_secs_f64()
-        };
+        let t = options.clock(i, started);
         let delta = (t - previous) as f32;
         let time = FrameTime {
             absolute: fixed_time(frame + 1).absolute + t,
@@ -445,8 +440,7 @@ pub(crate) fn run(options: &Options) -> Option<Capture> {
     }
     let captured = last
         .filter(|_| capture)
-        .and_then(|(id, _)| renderer.screenshots(history, id).pop())
-        .map(|shot| Capture::from_screenshot(&shot));
+        .and_then(|(id, _)| renderer.screenshots(history, id).pop());
     drop(average);
     drop(headless_target);
     drop(display);

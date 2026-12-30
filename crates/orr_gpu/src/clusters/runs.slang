@@ -1,5 +1,5 @@
 // Lists for the CPU the runs of triangles of the CLAS of each ClusterBlas record
-// (`orr_gpu.rtas`), one group a record, and places the cluster BLAS.
+// (`orr_gpu.rtas`), whose groups along z share its CLAS, and places the cluster BLAS.
 #include "orr_root.h"
 
 import orr_shaders.abi;
@@ -11,10 +11,13 @@ struct Run
 {
     uint64_t clas;
     uint blas;       // the record's index
-    uint geometry;   // the triangles' geometry word
+    uint geometry;   // the triangles' geometry word, with MICROMAPS
     uint cluster_id;
     uint range;      // the first triangle, and from bit 16 how many
 }
+
+// In a run's geometry word: its triangles can have micromaps, which a run of opaque ones has none of.
+[Host] static const uint MICROMAPS = 1u << 24;
 
 struct Root
 {
@@ -53,7 +56,7 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (blas >= root.batch.count)
         return;
     uint* record = root.records + 4 * blas;
-    if (thread == 0)
+    if (group.z == 0 && thread == 0)
     {
         uint64_t destination = place(root.batch, blas, HEADER_BYTES);
         if (root.batch.mode != PLACE_NONE)
@@ -62,7 +65,8 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (root.batch.mode == PLACE_NONE)
         return;
     uint64_t* clas = (uint64_t*)get64(record, 2);
-    for (uint i = thread; i < record[0]; i += THREADS)
+    uint stride = THREADS * root.batch.groups.z;
+    for (uint i = THREADS * group.z + thread; i < record[0]; i += stride)
     {
         uint* o = (uint*)clas[i];
         uint met = o[8];
@@ -77,7 +81,8 @@ void main(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
                 end = met;
             while (end < met && triangles[end * words + 1] == geometry)
                 end++;
-            add(clas[i], blas, geometry, o[6], first, end - first);
+            uint micromaps = words > 2 && (geometry & OPAQUE) == 0 ? MICROMAPS : 0;
+            add(clas[i], blas, geometry | micromaps, o[6], first, end - first);
             first = end;
         }
     }

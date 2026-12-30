@@ -3,18 +3,19 @@
 //! fogged sky and distant surfaces, camera segments ending at dielectric layers, and
 //! directional lights past the shadowed ones. Aerial perspective: its slice mapping,
 //! surfaces at 1, 5 and 30 km against the reference march, no seam where it meets the
-//! froxels, and long path segments' march against a fine one. Blended particles: in shade
-//! against in sun inside and beyond the froxel volume, fogged by the single scattering in
-//! front of them and through the aerial-perspective LUT past the froxels, and steady at a
-//! still camera. Path rays: the in-scatter in front of a particle on a long way past it, and the
-//! in-scatter behind a glass slab, each against a CPU integral. Medium proxies on the camera ray: a
-//! plume against the reference march and, per pixel, against a fine march of its grid;
-//! overlapping boxes, surfaces inside boxes and eyes inside boxes against Beer's law, inside and
-//! past the froxels; sky pixels past the froxels; and proxies off screen. Smoke: its opacity on the camera ray, a column across a shaft against
-//! the reference march, and sheets past the froxels. The eye under water: a turbid view per channel
-//! against the reference's distance samples, also past the froxels and with shafts, a waterline at
-//! the near plane from either side, a body in the water, a light in the water, flicker, and
-//! particles under water. A dense interior's ways out take the sun through the fog.
+//! froxels, the shadows of distant geometry in it, and long path segments' march against a fine
+//! one. Blended particles: in shade against in sun inside and beyond the froxel volume, fogged by
+//! the single scattering in front of them and through the aerial-perspective LUT past the froxels,
+//! and steady at a still camera. Path rays: the in-scatter in front of a particle on a long way
+//! past it, and the in-scatter behind a glass slab, each against a CPU integral. Medium proxies on
+//! the camera ray: a plume against the reference march and, per pixel, against a fine march of its
+//! grid; overlapping boxes, surfaces inside boxes and eyes inside boxes against Beer's law, inside
+//! and past the froxels; sky pixels past the froxels; and proxies off screen. Smoke: its opacity on
+//! the camera ray, a column across a shaft against the reference march, and sheets past the
+//! froxels. The eye under water: a turbid view per channel against the reference's distance
+//! samples, also past the froxels and with shafts, a waterline at the near plane from either side,
+//! a body in the water, a light in the water, flicker, and particles under water. A dense
+//! interior's ways out take the sun through the fog.
 
 use bytemuck::{Pod, Zeroable};
 use orr_color::luminance;
@@ -27,12 +28,14 @@ use orr_lighting::{
     AERIAL_SIZE, LightingDebugView, MediaSettings, ReferenceSettings, ViewLighting,
 };
 use orr_math::{DVec3, Mat3, Quat, Vec2, Vec3};
+use orr_pack::material::{Material, slot};
 use orr_pack::volume::GridSampler;
 use orr_scene::testing::renderer_desc;
-use orr_scene::{DirectionalLight, DiscProfile, Light};
 use orr_scene::{
-    MaterialId, MediumData, MediumProxy, MediumProxyId, Opacity, ProxyDensity, RendererDesc,
+    BoundTexture, MaterialGpu, MaterialId, MediumData, MediumProxy, MediumProxyId, Opacity,
+    ProxyDensity, RendererDesc,
 };
+use orr_scene::{DirectionalLight, DiscProfile, Light};
 use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use tests::lighting::bed::{
@@ -139,6 +142,7 @@ fn foggy(
 }
 
 /// The fog kernels' paths, compiled once for the whole binary.
+/// Taken only once the test's bed stands: a bed waits for others to go, which may wait for these.
 fn fog_paths() -> MutexGuard<'static, Paths> {
     static PATHS: OnceLock<Mutex<Paths>> = OnceLock::new();
     PATHS
@@ -761,6 +765,53 @@ fn aerial_perspective_meets_the_froxels_without_a_seam() {
     assert_clean();
 }
 
+/// A sphere 300 m in radius 1.5 km ahead, between the eye and two low suns to either side of it,
+/// whose shadows cross the haze in front of it past the froxels: that haze within 5% of the
+/// reference camera march per 8 x 8 block at the middle of the view, and well darker than without
+/// the far shadows.
+#[test]
+fn distant_geometry_shades_the_haze_past_the_froxels() {
+    let haze = Fog {
+        density: 3e-4,
+        base_height: 0.0,
+        falloff_height: 1000.0,
+    };
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let target = Vec3::new(0.0, 2.0, -10.0);
+    let suns = vec![
+        directional(8.0, 12.0, 1_000.0),
+        directional(12.0, -15.0, 600.0),
+    ];
+    let ridge = Item {
+        model: WHITE_SPHERE,
+        linear: Mat3::from_diagonal(Vec3::splat(300.0)),
+        at: Vec3::new(0.0, 2.0, -1_800.0),
+    };
+    let (mut bed, _fog) = foggy(&haze, vec![ridge], suns, None, eye, target);
+    let media = MediaSettings {
+        froxel_shadowed_lights: 2,
+        ..MediaSettings::default()
+    };
+    let shaded = middle_blocks(&inscatter(&mut bed, false, media, 64));
+    let unshaded = MediaSettings {
+        shadow_range: 0.0,
+        ..media
+    };
+    let open = middle_blocks(&inscatter(&mut bed, false, unshaded, 64));
+    let reference = middle_blocks(&inscatter(&mut bed, true, media, 256));
+    for ((s, o), r) in shaded.iter().zip(&open).zip(&reference) {
+        assert!(
+            (s - r).abs() < 0.05 * r,
+            "a block's in-scatter is {s:.3}, the reference's {r:.3}"
+        );
+        assert!(
+            *s < 0.8 * o,
+            "a block's in-scatter is {s:.3}, without the far shadows {o:.3}"
+        );
+    }
+    assert_clean();
+}
+
 /// Path segments from a mirror on the ground up to terrain 5 and 20 km away, rising at 0.5 to
 /// 5 degrees, in haze thinning with altitude under a low sun: `segment_inscatter`'s march,
 /// averaged over its jitter, within 5% of a fine march of the same segment.
@@ -1254,8 +1305,7 @@ fn block_rgb_errors(a: &Accumulated, reference: &Accumulated) -> (f64, f64) {
 }
 
 /// `lighting` with `medium` holding the eye, through the froxels or as the reference's distance
-/// samples, in both of which a single scatter lights the water: the froxels' world cache ambient
-/// holds no scattering in the water, and the reference's walk would.
+/// samples, in both of which a single scatter lights the water.
 fn water_view(medium: Option<MaterialId>, reference: bool) -> ViewLighting {
     ViewLighting {
         camera_medium: medium,
@@ -1312,6 +1362,43 @@ fn an_underwater_view_matches_the_reference() {
     let blocks = block_rgb(&lit);
     let [r, g, b] = blocks[blocks.len() / 2];
     assert!(b > g && g > r, "the water's color {r:.3} {g:.3} {b:.3}");
+    assert_clean();
+}
+
+/// The view of [`an_underwater_view_matches_the_reference`] with the light the water scatters many
+/// times, which is most of what the eye sees there: in front of the floor, which sends light back
+/// into it, and of the sky.
+#[test]
+fn turbid_water_shows_the_light_it_scatters_many_times() {
+    let (mut bed, _fog, water) = turbid(
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, -10.0),
+        vec![at(FLOOR, Vec3::new(0.0, -4.0, 0.0))],
+    );
+    let bounced = |max_bounces, reference| ViewLighting {
+        max_bounces,
+        ..water_view(Some(water), reference)
+    };
+    let once = mean_luminance(&shown(&mut bed, bounced(0, false), 32));
+    // The cells fill as each takes the light of the others.
+    let mut paths = fog_paths();
+    paths.settings = bounced(3, false);
+    bed.accumulate(256, 3, &mut |list, f| paths.record(list, f));
+    let lit = bed.accumulate_on(256, 64, 3, &mut |list, f| paths.record(list, f));
+    drop(paths);
+    // At its most scattered color the water keeps under a hundredth of the light past as many.
+    let reference = shown(&mut bed, bounced(12, true), 128);
+    let wanted = mean_luminance(&reference);
+    assert!(
+        wanted > 1.5 * once,
+        "light scattered many times hardly shows: {wanted:.4} over {once:.4} for once"
+    );
+    let brightness = mean_luminance(&lit) / wanted;
+    assert!(
+        (brightness - 1.0).abs() < 0.04,
+        "the water shows {brightness:.3} of its light"
+    );
+    assert_matches("many times", &lit, &reference, 0.1);
     assert_clean();
 }
 
@@ -1552,11 +1639,19 @@ fn froxels_under_a_rough_surface_take_the_light_their_walks_bend() {
         let shaded = (z + 1.5).rem_euclid(2.0) < 1.0;
         (if shaded { 0.0 } else { e }, below)
     };
-    for (name, light, reach, more) in [
-        ("sun", sun_light, &sun as &dyn Fn(DVec3) -> (f64, f64), None),
-        ("lamp", point(lamp), &near, None),
-        ("grazing lamp", point(grazing), &low, None),
-        ("lamp past slats", point(lamp), &slatted, Some(slats)),
+    // The grazing lamp's light comes in rare bright walks: 64 frames often leave some block more than
+    // 5% off, and over 1024 the worst one is 4% off, among the farthest froxels.
+    for (name, light, frames, reach, more) in [
+        (
+            "sun",
+            sun_light,
+            64,
+            &sun as &dyn Fn(DVec3) -> (f64, f64),
+            None,
+        ),
+        ("lamp", point(lamp), 64, &near, None),
+        ("grazing lamp", point(grazing), 1024, &low, None),
+        ("lamp past slats", point(lamp), 64, &slatted, Some(slats)),
     ] {
         let blockwise = more.is_none();
         let copies = [
@@ -1574,7 +1669,7 @@ fn froxels_under_a_rough_surface_take_the_light_their_walks_bend() {
         let mut paths = fog_paths();
         paths.settings = view;
         bed.accumulate(16, 3, &mut |list, f| paths.record(list, f));
-        let lit = bed.accumulate_on(16, 64, 3, &mut |list, f| paths.record(list, f));
+        let lit = bed.accumulate_on(16, frames, 3, &mut |list, f| paths.record(list, f));
         let stats = bed.view().media_stats(bed.last_frame()).unwrap();
         assert!(stats.froxel_walks > 0, "{name}: no froxel walked");
         let w = EXTENT[0];
@@ -2142,6 +2237,55 @@ fn a_plume_on_the_camera_ray_matches_the_reference_march() {
     assert_clean();
 }
 
+/// Fog whose scene gains its first glass and its first medium proxy at once, after frames without
+/// either: from the frame that does, it is lit as in a scene that held both from its first frame.
+#[test]
+fn fog_that_gains_glass_and_a_plume_is_lit_as_with_them_from_the_start() {
+    let glass = Material {
+        transmission_weight: 1.0,
+        specular_ior: 1.5,
+        double_sided: 1,
+        ..Material::default()
+    };
+    let glass = MaterialGpu::new(&glass, &[BoundTexture::NONE; slot::COUNT]);
+    let [gained, held] = [4, 0].map(|frames_without| {
+        let (mut bed, _fog) = foggy(
+            &HAZE,
+            vec![
+                at(FLOOR, Vec3::ZERO),
+                at(CLEAR_PRISM, Vec3::new(1.0, 1.5, 0.0)),
+            ],
+            vec![directional(40.0, 60.0, 1_000.0)],
+            None,
+            Vec3::new(0.0, 1.5, 5.0),
+            Vec3::new(0.0, 1.5, 0.0),
+        );
+        let mut paths = fog_paths();
+        paths.settings = settings(false, MediaSettings::default());
+        bed.keep_materials_of(&[FLOOR]);
+        if frames_without > 0 {
+            bed.accumulate(frames_without, 3, &mut |list, f| paths.record(list, f));
+            let stats = bed.view().media_stats(bed.last_frame()).unwrap();
+            // The prism's mesh, built as glass, is a layer whatever its material holds.
+            assert_eq!(stats.froxel_walks, 0);
+        }
+        let prism = bed.material(CLEAR_PRISM);
+        bed.write_materials(|w| w.update(prism, &glass).unwrap());
+        let plume = plume_proxy(&bed, 1.0);
+        bed.set_medium_proxy(MediumProxyId(0), Some(plume));
+        let lit = bed.accumulate(8, 3, &mut |list, f| paths.record(list, f));
+        let stats = bed.view().media_stats(bed.last_frame()).unwrap();
+        assert!(stats.froxel_flagged_rays > 0 && stats.froxel_walks > 0);
+        lit
+    });
+    let (worst, mean) = block_errors(&gained, &held);
+    assert!(
+        worst < 1e-3,
+        "a block's in-scatter is {worst:.4} off (mean {mean:.4})"
+    );
+    assert_clean();
+}
+
 /// The plume's transmittance per pixel within 5% of a fine march of its cooked grid along the
 /// pixel's ray, with detail inside an 8 x 8 tile that the froxels could not hold.
 #[test]
@@ -2323,7 +2467,12 @@ fn sky_pixels_past_the_froxels_keep_the_medium_in_front_of_a_box() {
     let middle = |bed: &mut Bed, proxy: Option<MediumProxy>| {
         bed.set_near_range(near_range);
         bed.set_medium_proxy(MediumProxyId(0), proxy);
-        let s = middle_blocks(&inscatter(bed, false, MediaSettings::default(), 16));
+        // A box and a surface of another shape shade the haze in front of them unlike.
+        let media = MediaSettings {
+            shadow_range: 0.0,
+            ..MediaSettings::default()
+        };
+        let s = middle_blocks(&inscatter(bed, false, media, 16));
         let t = middle_transmittance(&camera_transmittance(bed, 4));
         (s[0], t)
     };

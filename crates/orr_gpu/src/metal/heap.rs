@@ -61,10 +61,9 @@ impl Bindings {
                 | MTLResourceOptions::HazardTrackingModeUntracked;
             let b = device
                 .newBufferWithLength_options(bytes.max(8), options)
-                .ok_or(Error::OutOfMemory {
-                    call: "newBufferWithLength",
-                    device: true,
-                    kind: Some(crate::MemoryKind::Upload),
+                .ok_or_else(|| {
+                    let (call, kind) = ("newBufferWithLength", crate::MemoryKind::Upload);
+                    Error::no_memory(call, label, bytes as u64, kind)
                 })?;
             b.setLabel(Some(&NSString::from_str(label)));
             Ok::<_, Error>(Obj(b))

@@ -3,6 +3,7 @@
 use std::ffi::CString;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytemuck::Pod;
 use lye::vk;
@@ -13,7 +14,7 @@ use super::mesh::{MeshPipeline, VertexPipeline};
 use super::pipeline::ComputePipeline;
 use super::queue::{ListResources, Queue};
 use super::ray::RayPipeline;
-use super::texture::{Texture, indirect_copy_format, vk_extent, vk_offset};
+use super::texture::{General, Texture, indirect_copy_format, vk_extent, vk_offset};
 use crate::clusters::{Clusters, HostStep};
 use crate::command::check_groups;
 use crate::{
@@ -52,6 +53,13 @@ pub(super) enum Work {
     Host(HostStep),
 }
 
+/// A [`CommandList::discard`] of an image no submitted list has put in `GENERAL` yet.
+pub(super) struct Discard {
+    image: vk::Image,
+    range: vk::ImageSubresourceRange,
+    pub(super) general: Arc<General>,
+}
+
 /// What a finished list hands to its submit.
 pub(super) struct Finished {
     pub(super) res: ListResources,
@@ -59,8 +67,11 @@ pub(super) struct Finished {
     pub(super) work: Vec<Work>,
     pub(super) passes: Vec<PassRecord>,
     pub(super) marks: Vec<Mark>,
+    pub(super) discards: Vec<Discard>,
     /// The list's sequence number in the device's open lists.
     pub(super) seq: u64,
+    /// Set when no submit runs the list.
+    pub(super) lost: Vec<Arc<AtomicBool>>,
 }
 
 /// A one-shot command list for one queue. Record on any thread, then hand it to the queue's
@@ -89,8 +100,14 @@ pub struct CommandList<'q> {
     rebind_heaps: bool,
     /// Compacted-size queries recorded so far.
     pub(super) compact_queries: u32,
+    /// The images it is the first to put in `GENERAL`, once it is submitted.
+    discards: Vec<Discard>,
     /// The list's sequence number in the device's open lists, until a submit takes it.
     seq: Option<u64>,
+    /// Why what was recorded is not whole.
+    failed: Option<Error>,
+    /// Set when the list ends without a submit that runs it.
+    lost: Vec<Arc<AtomicBool>>,
 }
 
 impl<'q> CommandList<'q> {
@@ -109,7 +126,10 @@ impl<'q> CommandList<'q> {
             bound: vk::Pipeline::null(),
             rebind_heaps: false,
             compact_queries: 0,
+            discards: Vec::new(),
             seq: Some(seq),
+            failed: None,
+            lost: Vec::new(),
         }
     }
 
@@ -238,8 +258,26 @@ impl<'q> CommandList<'q> {
             work,
             passes: std::mem::take(&mut self.passes),
             marks: std::mem::take(&mut self.marks),
+            discards: std::mem::take(&mut self.discards),
             seq: self.seq.take().expect("a list is finished once"),
+            lost: std::mem::take(&mut self.lost),
         })
+    }
+
+    /// Notes that `e` kept something from being recorded. The list's submit fails with the first
+    /// such error; in a CPU step's list, which runs all the same, the submit's point keeps it.
+    pub(crate) fn fail(&mut self, e: Error) {
+        self.failed.get_or_insert(e);
+    }
+
+    /// Takes the error [`Self::fail`] noted.
+    pub(super) fn failure(&mut self) -> Option<Error> {
+        self.failed.take()
+    }
+
+    /// Sets `flag` when the list ends without a submit that runs it.
+    pub(crate) fn when_lost(&mut self, flag: &Arc<AtomicBool>) {
+        self.lost.push(Arc::clone(flag));
     }
 
     /// Moves a swapchain image into `GENERAL` after its acquire (`acquired`), or into
@@ -320,7 +358,8 @@ impl<'q> CommandList<'q> {
     }
 
     /// Puts `t` in `GENERAL` with undefined contents. Required before a texture's first use
-    /// and whenever its placed memory held another resource.
+    /// and whenever its placed memory held another resource. A texture's first is not lost with
+    /// a list that is never submitted: the queue's next submit begins with it.
     pub fn discard(&mut self, t: &Texture) {
         self.discard_after(t, vk::PipelineStageFlags2::NONE);
     }
@@ -331,6 +370,33 @@ impl<'q> CommandList<'q> {
     }
 
     fn discard_after(&mut self, t: &Texture, src: vk::PipelineStageFlags2) {
+        self.discard_image(t.image, t.full_range(), src);
+        if t.general.waits() {
+            self.discards.push(Discard {
+                image: t.image,
+                range: t.full_range(),
+                general: Arc::clone(&t.general),
+            });
+        }
+    }
+
+    /// Records again the discards of lists that were never submitted, of the images that still
+    /// wait for one.
+    pub(super) fn discard_again(&mut self, mut lost: Vec<Discard>) {
+        // An image that goes from here on waits for this list, which is open.
+        lost.retain(|d| d.general.waits());
+        for d in &lost {
+            self.discard_image(d.image, d.range, vk::PipelineStageFlags2::NONE);
+        }
+        self.discards.extend(lost);
+    }
+
+    fn discard_image(
+        &mut self,
+        image: vk::Image,
+        range: vk::ImageSubresourceRange,
+        src: vk::PipelineStageFlags2,
+    ) {
         // The layout transition writes the image, so earlier writes need making available
         // before it, not only finishing.
         let src_access = if src == vk::PipelineStageFlags2::NONE {
@@ -347,8 +413,8 @@ impl<'q> CommandList<'q> {
             .new_layout(vk::ImageLayout::GENERAL)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(t.image)
-            .subresource_range(t.full_range())];
+            .image(image)
+            .subresource_range(range)];
         // SAFETY: recording.
         unsafe {
             self.device().cmd_pipeline_barrier2(
@@ -1110,6 +1176,11 @@ impl<'q> CommandList<'q> {
         self.label = Some(name);
     }
 
+    /// The open label.
+    pub(crate) fn open_label(&self) -> Option<&'static str> {
+        self.label
+    }
+
     fn end_label(&mut self) {
         if self.label.take().is_some() {
             self.end_mark();
@@ -1248,11 +1319,15 @@ impl<'q> CommandList<'q> {
 impl Drop for CommandList<'_> {
     fn drop(&mut self) {
         let shared = &self.queue.shared;
+        self.queue.lose(std::mem::take(&mut self.discards));
         if let Some(res) = self.res.take() {
             self.queue.recycle(res);
         }
         if let Some(seq) = self.seq.take() {
             shared.lists.lock().unwrap().dropped(seq);
+        }
+        for lost in &self.lost {
+            lost.store(true, Ordering::Relaxed);
         }
     }
 }

@@ -1,12 +1,21 @@
 // Motion blur: Jimenez's reconstruction filter with Guertin's relative depth compare and
 // second sampling direction. Per-pixel blur is the half vector of the pixel's screen motion
-// over the open shutter, centered on the pixel. Four entries share one root: `tile_rows` and
-// `tile_max` take the largest half vector per TILE x TILE tile, `neighbors` the largest that
-// can reach each tile and the spread of directions around it, and `gather` blurs `source`
-// into `target`.
+// over the open shutter, centered on the pixel. `tile_rows` and `tile_max` take the largest half
+// vector per TILE x TILE tile, `neighbors` the largest that can reach each tile and the spread of
+// directions around it, and `gather` blurs `source` into `target`.
+//
+// Where a pixel's path bends (`turns`), no straight vector holds for its tile. `tile_max` keeps the
+// tile's turning pixel of the longest path instead, `sweep` marks the tiles that path crosses with
+// it, and in marked tiles `gather` looks, at moments spread over the open shutter, for the nearest
+// surface that is at the pixel then: that of the turning body, the tile's longest straight motion
+// or the pixel's own, each followed back along its path to where the image shows it.
 #include "orr_root.h"
 import orr_shaders.abi;
+import orr_shaders.math;
+import orr_shaders.packing;
 import orr_shaders.random;
+import orr_shaders.turn;
+import orr_scene.gbuffer;
 import orr_scene.view;
 import orr_output.overlay_front;
 
@@ -16,6 +25,20 @@ static const float SOFT_DEPTH = 0.05;
 // Above this spread of directions in a tile's neighborhood, half the samples follow the
 // pixel's own motion.
 static const float SECOND_DIRECTION_VARIANCE = 0.3;
+// `swept` holds the reach of a turning pixel's path, in pixels, above its tile's index.
+static const uint SWEPT_TILE_BITS = 20;
+static const uint SWEPT_MAX_REACH = (1 << (32 - SWEPT_TILE_BITS)) - 1;
+// Tiles `sweep` marks along a path at most: past them, the marks part.
+static const uint SWEEP_STEPS = 256;
+// Pixels between a turning path's samples, which are up to this many times as many as a straight one's.
+static const float TURN_SPACING = 4.0;
+static const uint TURN_DENSITY = 2;
+// How far off a turning body's arm to a point a pixel's own arm may be and the pixel still be the body's,
+// as a share of it: what lies nearer or farther by a tenth has an arm in view depths off by as much.
+static const float ARM_SHARE = 0.1;
+// The least cosine between a turning body's axis and the view ray for which the body is followed in
+// its plane of turning; below it, at one depth.
+static const float PLANE_COSINE = 0.2;
 
 struct Root
 {
@@ -27,6 +50,9 @@ struct Root
     TextureIndex overlay_depth;
     TextureIndex overlay_motion;
     TextureIndex overlay_weight;
+    // `GBufferGpu.turns` and `turning`; NONE and null without.
+    TextureIndex turns;
+    uint* turning;
     TextureIndex source;
     WImage2D<float4> target;
     // Largest half vector per tile and output row: (tiles x, height).
@@ -38,6 +64,14 @@ struct Root
     // Per tile: the largest half vector that reaches it, and the neighborhood's variance.
     TextureIndex neighbors;
     WImage2D<float4> neighbors_store;
+    // Per tile and output row: the turning pixel of the longest path, x | y << 16, and its reach
+    // in pixels plus 1, a float; 0 for none.
+    TextureIndex turn_rows;
+    WImage2D<uint2> turn_rows_store;
+    // The same per tile.
+    uint2* turn_tiles;
+    // Per tile: the longest path that crosses it, SWEPT_*, and 0 for none.
+    uint* swept;
     uint width;
     uint height;
     uint tiles_x;
@@ -49,7 +83,6 @@ struct Root
     // Pixels.
     float max_radius;
     uint pairs;
-    uint _pad0;
 }
 ORR_ROOT(Root);
 
@@ -70,11 +103,71 @@ float2 half_vector(int2 p)
     return l > root.max_radius ? v * (root.max_radius / l) : v;
 }
 
+// Whether any pixel turns.
+bool any_turns()
+{
+    return root.turns.index != IMAGE_NONE && root.turning[0] != 0;
+}
+
+// The packed turn of output pixel `p`, in a view that has `turns`; 0 where its path is straight.
+uint4 packed_turn(int2 p)
+{
+    int2 r = render_pixel(p);
+    if (!holds_turn(root.turning, root.view.extent.x, uint2(r)))
+        return uint4(0);
+    return root.turns.get<Texture2D<uint4>>().Load(int3(r, 0));
+}
+
+// Between output pixels and view space.
+struct Lens
+{
+    float2 center;    // pixels
+    float2 per_slope; // pixels per unit of view-space slope
+    float2 zoom;      // what the image scales by per frame
+
+    __init()
+    {
+        ViewConstants* view = root.view;
+        float2 scale = float2(view.clip_from_view[0][0], view.clip_from_view[1][1]);
+        center = 0.5 * float2(root.width, root.height);
+        per_slope = center * scale;
+        zoom = 1.0 - float2(view.prev_clip_from_view[0][0], view.prev_clip_from_view[1][1]) / scale;
+    }
+
+    // The view-space point at depth 1 seen at output position `x`, pixels, now.
+    float3 seen(float2 x)
+    {
+        return float3((x - center) / per_slope, -1.0);
+    }
+
+    // The output position, pixels, of the view-space point `x` at `time`.
+    float2 screen(float3 x, float time)
+    {
+        return center + x.xy / max(-x.z, 1e-6) * per_slope * (1.0 + zoom * time);
+    }
+}
+
+// How far output pixel `p`'s path takes it over the open shutter at most, pixels, turning by `t`.
+float turn_reach(Lens lens, float2 p, Turn t)
+{
+    float3 x = lens.seen(p);
+    // Past a half turn it comes back.
+    float furthest = min(root.scale, PI / length(t.rate));
+    float reach = max(distance(lens.screen(x + turn_offset(t, furthest), furthest), p),
+                      distance(lens.screen(x + turn_offset(t, -furthest), -furthest), p));
+    return reach + length(t.drift.xy * lens.per_slope) * (root.scale - furthest);
+}
+
+// The larger, the nearer.
+float depth_at(int2 p)
+{
+    return blended_depth(root.rr_depth, root.overlay_depth, root.overlay_weight, render_pixel(p));
+}
+
 // Proportional to view distance; finite at infinity.
 float distance_at(int2 p)
 {
-    float z = blended_depth(root.rr_depth, root.overlay_depth, root.overlay_weight, render_pixel(p));
-    return 1.0 / max(z, 1e-12);
+    return 1.0 / max(depth_at(p), 1e-12);
 }
 
 float2 longer(float2 a, float2 b)
@@ -90,10 +183,28 @@ void tile_rows(uint3 id: SV_DispatchThreadID)
         return;
     int x0 = int(id.x * TILE);
     int x1 = min(x0 + int(TILE), int(root.width));
+    Lens lens = Lens();
+    bool turning = any_turns();
     float2 best = 0.0;
+    uint2 turn = 0;
     for (int x = x0; x < x1; x++)
-        best = longer(best, half_vector(int2(x, id.y)));
+    {
+        int2 p = int2(x, id.y);
+        uint4 packed = turning ? packed_turn(p) : uint4(0);
+        if (turns(packed))
+        {
+            float reach = 1.0 + turn_reach(lens, float2(p) + 0.5, unpack_turn(packed));
+            if (reach > asfloat(turn.y))
+                turn = uint2(uint(p.x) | (uint(p.y) << 16), asuint(reach));
+        }
+        else
+        {
+            best = longer(best, half_vector(p));
+        }
+    }
     root.tile_rows_store.store(id.xy, best);
+    if (turning)
+        root.turn_rows_store.store(id.xy, turn);
 }
 
 [shader("compute")]
@@ -109,6 +220,57 @@ void tile_max(uint3 id: SV_DispatchThreadID)
     for (int y = y0; y < y1; y++)
         best = longer(best, rows.Load(int3(id.x, y, 0)));
     root.tiles_store.store(id.xy, best);
+    if (!any_turns())
+        return;
+    Texture2D<uint2> turn_rows = root.turn_rows.get<Texture2D<uint2>>();
+    uint2 turn = 0;
+    for (int y = y0; y < y1; y++)
+    {
+        uint2 row = turn_rows.Load(int3(id.x, y, 0));
+        if (asfloat(row.y) > asfloat(turn.y))
+            turn = row;
+    }
+    uint tile = id.y * root.tiles_x + id.x;
+    root.turn_tiles[tile] = turn;
+    root.swept[tile] = 0;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void sweep(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.tiles_x || id.y >= root.tiles_y || root.turning[0] == 0)
+        return;
+    uint tile = id.y * root.tiles_x + id.x;
+    uint2 longest = root.turn_tiles[tile];
+    if (longest.y == 0)
+        return;
+    uint mark = (min(uint(asfloat(longest.y)), SWEPT_MAX_REACH) << SWEPT_TILE_BITS) | tile;
+    int2 pixel = int2(longest.x & 0xffff, longest.x >> 16);
+    Turn t = unpack_turn(packed_turn(pixel));
+    float2 p = float2(pixel) + 0.5;
+    Lens lens = Lens();
+    float3 x = lens.seen(p);
+    // One turn covers the circle; the drift goes on.
+    float2 slope = lens.per_slope;
+    float speed = length(t.rate) * length(t.arm) * max(abs(slope.x), abs(slope.y)) + length(t.drift.xy * slope);
+    uint steps = clamp(uint(ceil(speed * root.scale / float(TILE))), 1, SWEEP_STEPS);
+    int2 last = int2(root.tiles_x, root.tiles_y) - 1;
+    for (int i = -int(steps); i <= int(steps); i++)
+    {
+        float time = root.scale * float(i) / float(steps);
+        int2 at = int2(floor(lens.screen(x + turn_offset(t, time), time) / float(TILE)));
+        // The tile's other pixels cross the tiles beside the path.
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                int2 near = at + int2(dx, dy);
+                if (all(near >= 0) && all(near <= last))
+                    InterlockedMax(root.swept[near.y * root.tiles_x + near.x], mark);
+            }
+        }
+    }
 }
 
 [shader("compute")]
@@ -160,6 +322,178 @@ float sample_weight(float center_distance, float sample_distance, float offset,
     return dot(depth, spread);
 }
 
+// Where a surface the image shows at pixel `p` is at `time` from there, pixels.
+float2 path(Lens lens, int2 p, uint4 packed, float time)
+{
+    if (!turns(packed))
+        return half_vector(p) * (time / root.scale);
+    float2 at = float2(p) + 0.5;
+    return lens.screen(lens.seen(at) + turn_offset(unpack_turn(packed), time), time) - at;
+}
+
+// A body around the pixel that is gathered: straight, moving by `v` over half the open shutter, or
+// with `turning` on, turning. Points are in view space, where `x`, whose turn it is, has depth 1.
+struct Body
+{
+    bool turning;
+    float2 v;
+    uint2 rate;       // `packed_rate`
+    float3 axis;
+    float speed;      // rad per frame
+    float3 u;         // the basis of packed arms
+    float3 w;
+    float3 pivot;
+    float3 drift;
+    float3 at;        // the body's point at the pixel
+}
+
+Body turning_body(Lens lens, int2 from, float2 p, uint4 packed)
+{
+    Turn t = unpack_turn(packed);
+    Body b;
+    b.turning = true;
+    b.v = 0.0;
+    b.rate = packed_rate(packed);
+    b.axis = unit_and_length(t.rate, b.speed);
+    orthonormal_basis(b.axis, b.u, b.w);
+    float3 x = lens.seen(float2(from) + 0.5);
+    b.pivot = x - t.arm;
+    b.drift = t.drift;
+    float3 ray = lens.seen(p);
+    // In the plane of turning through `x`, but where that is seen edge on.
+    float facing = dot(b.axis, ray);
+    float depth = dot(b.axis, x) / facing;
+    b.at = abs(facing) > PLANE_COSINE * length(ray) && depth > 0.0 ? ray * depth : ray;
+    return b;
+}
+
+Body straight_body(float2 v)
+{
+    Body b = Body();
+    b.v = v;
+    return b;
+}
+
+// Where the image shows what of `b` is at `p` at `time`; `arm` gets a turning body's arm to it, in units
+// of its depth.
+float2 source_of(Lens lens, Body b, float2 p, float time, out float3 arm)
+{
+    arm = 0.0;
+    if (!b.turning)
+        return p - b.v * (time / root.scale);
+    // What the lens shows at `p` then lies along another ray.
+    float3 at = b.at * float3(1.0 / (1.0 + lens.zoom * time), 1.0);
+    float3 y = turn_source(b.pivot, b.drift, b.axis, b.speed, at, time, arm);
+    float unit = 1.0 / max(-y.z, 1e-6);
+    arm *= unit;
+    return lens.center + y.xy * unit * lens.per_slope;
+}
+
+// Whether the surface shown at the source of `b` is at `p` at `time`; `q` gets its pixel.
+bool arrives(Lens lens, Body b, float2 p, float time, out int2 q)
+{
+    float3 arm;
+    float2 from = source_of(lens, b, p, time, arm);
+    q = int2(floor(from));
+    if (any(q < 0) || any(q >= int2(root.width, root.height)))
+        return false;
+    uint4 packed = packed_turn(q);
+    if (b.turning && all(packed_rate(packed) == b.rate))
+    {
+        // The pixels of one rigid body turn by the same bits.
+        float3 off = packed_arm(packed, b.u, b.w) - arm;
+        if (dot(off, off) <= ARM_SHARE * ARM_SHARE * dot(arm, arm))
+            return true;
+    }
+    float2 way = p - from;
+    // Half a pixel for the pixel's center and one for the image's edges, and a share of the way for how
+    // far paths part over it.
+    return distance(path(lens, q, packed, time), way) <= 1.5 + 0.075 * length(way);
+}
+
+// Has `shown` hold the pixel that shows `b` where it is at `p` at `time` and nearer than what `shown`, if
+// `found`, has there.
+void show_nearer(Lens lens, Body b, float2 p, float time, inout bool found, inout int2 shown)
+{
+    int2 q;
+    if (!arrives(lens, b, p, time, q) || (found && depth_at(q) <= depth_at(shown)))
+        return;
+    found = true;
+    shown = q;
+}
+
+// The mean over the open shutter of what is at pixel `p`, by the turning pixel of tile `tile` and the
+// longest straight half vector `vn` around it.
+float3 gather_turning(int2 p, float jitter, uint tile, float2 vn)
+{
+    Texture2D<float4> source = root.source.get<Texture2D<float4>>();
+    float2 x = float2(p) + 0.5;
+    float zc = depth_at(p);
+    Lens lens = Lens();
+    uint longest = root.turn_tiles[tile].x;
+    int2 from = int2(longest & 0xffff, longest >> 16);
+    uint4 own = packed_turn(p);
+    Body body = turns(own) ? turning_body(lens, p, x, own) : straight_body(half_vector(p));
+    Body turning = turning_body(lens, from, x, packed_turn(from));
+    Body passing = straight_body(vn);
+    // Over at most a radian, which shows how fast it goes and whether it is the pixel's own body.
+    float end = min(root.scale, 1.0 / turning.speed);
+    float3 arm;
+    float2 ahead = source_of(lens, turning, x, end, arm);
+    float2 back = source_of(lens, turning, x, -end, arm);
+    float reach = max(length(vn), 0.5 * distance(ahead, back) * root.scale / end);
+    bool same = body.turning
+        && distance(source_of(lens, body, x, end, arm), ahead) < 0.5
+        && distance(source_of(lens, body, x, -end, arm), back) < 0.5;
+    bool still = !body.turning && dot(body.v, body.v) < 0.25;
+    bool straight = dot(vn, vn) > 0.25 && (body.turning || distance(vn, body.v) > 0.5);
+
+    uint count = clamp(uint(2.0 * reach / TURN_SPACING), root.pairs, 2 * TURN_DENSITY * root.pairs);
+    float3 sum = 0.0;
+    // The moments at which the pixel's surface has moved off a still one behind it, and what that shows
+    // along the path, the nearer the more: the pixel would show what is there, not what lies along it.
+    float uncovered = 0.0;
+    float3 behind = 0.0;
+    float weights = 0.0;
+    for (uint i = 0; i < count; i++)
+    {
+        float time = root.scale * (2.0 * (float(i) + jitter) / float(count) - 1.0);
+        int2 shown = p;
+        bool found = still || arrives(lens, body, x, time, shown);
+        if (!same)
+            show_nearer(lens, turning, x, time, found, shown);
+        if (straight)
+            show_nearer(lens, passing, x, time, found, shown);
+        if (!found)
+        {
+            // What lies behind the pixel's surface shows where that has moved off.
+            if (all(shown >= 0) && all(shown < int2(root.width, root.height)) && depth_at(shown) < zc)
+            {
+                float2 v = path(lens, shown, packed_turn(shown), root.scale);
+                if (dot(v, v) < 1.0)
+                {
+                    float2 away = float2(shown) + 0.5 - x;
+                    float w = 1.0 / (1.0 + dot(away, away));
+                    uncovered += 1.0;
+                    behind += w * source.Load(int3(shown, 0)).rgb;
+                    weights += w;
+                    continue;
+                }
+            }
+            else
+            {
+                // Hidden now, so taken from the other half of the shutter.
+                int2 q;
+                shown = arrives(lens, body, x, -time, q) ? q : p;
+            }
+        }
+        sum += source.Load(int3(shown, 0)).rgb;
+    }
+    if (uncovered > 0.0)
+        sum += uncovered / weights * behind;
+    return sum / float(count);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void gather(uint3 id: SV_DispatchThreadID)
@@ -178,6 +512,13 @@ void gather(uint3 id: SV_DispatchThreadID)
                       int2(root.tiles_x, root.tiles_y) - 1);
     float4 n = root.neighbors.get<Texture2D<float4>>().Load(int3(tile, 0));
     float2 vn = n.xy;
+    uint swept = any_turns() ? root.swept[tile.y * int(root.tiles_x) + tile.x] : 0;
+    if (swept != 0)
+    {
+        float3 c = gather_turning(p, j0, swept & ((1 << SWEPT_TILE_BITS) - 1), vn);
+        root.target.store(p, float4(c, center.a));
+        return;
+    }
     float ln = length(vn);
     if (ln < 0.5)
     {

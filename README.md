@@ -56,6 +56,10 @@ See the [full feature list](https://orr.graphics/start/features/) on the docs si
 
 ## Getting started
 
+orr runs on NVIDIA RTX GPUs on Windows and Linux, and on Macs with an M3 or later. It should also run
+on recent AMD GPUs, and on Intel Arc on Linux, but is untested there. See
+[which GPUs it supports](https://orr.graphics/start/introduction/#hardware-and-platform-support).
+
 With [Bazelisk](https://github.com/bazelbuild/bazelisk) installed:
 
 ```sh

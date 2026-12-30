@@ -1,5 +1,5 @@
 ---
-// Renders from src/renders.ts, by name, in a grid of two columns (one on narrow screens) when there
+// Pictures by name (src/pictures.ts), in a grid of two columns (one on narrow screens) when there
 // is more than one, each with its label below and the caption under them all.
 import { Image } from "astro:assets";
 import type { ImageMetadata } from "astro";
@@ -17,7 +17,7 @@ const { shots, caption } = Astro.props;
 const sizes = shots.length > 1 ? "(min-width: 72rem) 22rem, (min-width: 34rem) 50vw, 100vw" : "(min-width: 72rem) 45rem, 100vw";
 const image = (name: string) => {
   const found = files[`../assets/renders/${name}.webp`];
-  if (!found) throw new Error(`no render named ${name}; run \`bun run renders\``);
+  if (!found) throw new Error(`no picture named ${name}; add it with \`bun run pictures:add\``);
   return found;
 };
 ---

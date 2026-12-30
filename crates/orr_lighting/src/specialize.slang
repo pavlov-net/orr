@@ -12,8 +12,8 @@
 // interface of kernels that are made without it.
 module specialize;
 
-// `PATH_SPECIALIZES`, which a kernel made for a mask exports, and the second word,
-// `path_may2`, for what orr_scene's surface and hit code may meet.
+// `PATH_SPECIALIZES`, which a kernel made for a mask exports, and the second and third words,
+// `path_may2` and `path_may3`, for what orr_scene's surface and hit code may meet.
 __exported import orr_scene.scene_may;
 import orr_shaders.abi;
 

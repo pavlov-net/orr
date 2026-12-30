@@ -361,10 +361,10 @@ impl Shared {
         }
     }
 
-    /// Bytes a structure of `size` takes in a block.
+    /// Bytes a structure of `size` takes in a block, and their alignment.
     #[expect(clippy::unused_self, reason = "Metal's backend asks the device")]
-    pub(crate) fn accel_bytes(&self, size: u64) -> u64 {
-        size
+    pub(crate) fn accel_place(&self, size: u64) -> (u64, u64) {
+        (size, 256)
     }
 
     /// Sizes of what stands in for a cluster BLAS.
@@ -446,7 +446,10 @@ impl CommandList<'_> {
         if let ClassicGeometry::Instances { records, capacity } = &mut desc.geometry
             && let Some(tlas) = &b.dst.tlas
         {
-            *records = tlas.convert(self, b.dst.id(), *records, *capacity);
+            match tlas.convert(self, b.dst.id(), *records, *capacity) {
+                Ok(converted) => *records = converted,
+                Err(e) => return self.fail(e),
+            }
         }
         with_geometry(&desc, &shared.caps, |geometries, count| {
             let flags = classic_flags(desc.flags, &shared.caps);
@@ -479,8 +482,7 @@ impl CommandList<'_> {
     }
 
     /// Records the builds of what stands in for cluster BLAS, with scratch memory of their own.
-    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>], flags: RtasFlags) {
-        let flags = cluster_flags(flags);
+    pub(crate) fn build_blas(&mut self, builds: &[BlasBuild<'_>]) {
         let geometries: Vec<_> = builds
             .iter()
             .map(|b| cluster_geometries(b.geometries, b.triangles.corners))
@@ -488,7 +490,7 @@ impl CommandList<'_> {
         let infos: Vec<_> = builds
             .iter()
             .zip(&geometries)
-            .map(|(b, (g, _))| build_info(b.dst, flags, g, b.scratch))
+            .map(|(b, (g, _))| build_info(b.dst, cluster_flags(b.flags), g, b.scratch))
             .collect();
         let counts: Vec<_> = geometries.iter().map(|(_, c)| c.as_slice()).collect();
         self.record_builds(&infos, &counts);

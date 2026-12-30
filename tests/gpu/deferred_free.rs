@@ -5,8 +5,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use orr_gpu::{Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages};
-use tests::gpu::shaders::gate;
+use orr_gpu::{Hazards, MemoryKind, QueueKind, Stages, Workspace};
 use tests::gpu::{assert_clean, device, readback, render, upload};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -28,23 +27,6 @@ fn deferred_free_waits_for_its_point() {
     let _turn = one_at_a_time();
     let d = device();
     let queue = d.queue(QueueKind::Render).unwrap();
-    let mut flag = d
-        .gpu_malloc::<u32>(MemoryKind::Upload, 1, "gate flag")
-        .unwrap();
-    flag.as_mut_slice().unwrap()[0] = 0;
-    let out = d
-        .gpu_malloc::<u32>(MemoryKind::Readback, 1, "gate out")
-        .unwrap();
-    let mut root = d
-        .gpu_malloc::<gate::Root>(MemoryKind::Upload, 1, "gate root")
-        .unwrap();
-    root.as_mut_slice().unwrap()[0] = gate::Root {
-        flag: flag.gpu(),
-        out: out.gpu(),
-    };
-    let stage = ShaderStage::new(d, &gate::MODULE, "main", SpecData::default()).unwrap();
-    let p = d.create_compute_pipeline(&stage, "gate").unwrap();
-
     let victim = d
         .gpu_malloc::<u32>(MemoryKind::DeviceLocal, 1024, "victim")
         .unwrap();
@@ -52,10 +34,9 @@ fn deferred_free_waits_for_its_point() {
     d.collect_garbage();
     let live = device_local_allocations();
 
-    let mut list = queue.command_list().unwrap();
-    list.dispatch(&p, root.gpu(), [1, 1, 1]);
-    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    let point = queue.submit(vec![list], &[]).unwrap();
+    let gate = d.create_host_timeline("gate").unwrap();
+    let list = queue.command_list().unwrap();
+    let point = queue.submit(vec![list], &[gate.point(1)]).unwrap();
     d.gpu_free(victim, point);
     d.free_image_slot(slot, point);
     d.collect_garbage();
@@ -63,13 +44,8 @@ fn deferred_free_waits_for_its_point() {
     let other = d.alloc_image_slot().unwrap();
     assert_ne!(other, slot, "slot reused before its point");
 
-    flag.as_mut_slice().unwrap()[0] = 1;
+    gate.signal(1);
     queue.wait(point, WAIT).unwrap();
-    assert_eq!(
-        out.as_slice().unwrap()[0],
-        1,
-        "the gate timed out before the check"
-    );
     d.collect_garbage();
     assert_eq!(device_local_allocations(), live - 1);
     assert_eq!(
@@ -138,4 +114,53 @@ fn a_list_dropped_unsubmitted_holds_no_frees() {
     );
     drop(later);
     assert_clean();
+}
+
+/// A workspace gives its memory to later ones, but not while a list open at its drop could still use
+/// it.
+#[test]
+fn a_workspace_waits_for_open_lists_before_its_memory_goes_to_another() {
+    let _turn = one_at_a_time();
+    let d = device();
+    // More than other work of this process has asked for.
+    let start = |w: &mut Workspace| {
+        let start = w.allocate::<u8>(MemoryKind::DeviceLocal, 48 << 20);
+        start.unwrap().address()
+    };
+    let list = d.queue(QueueKind::Render).unwrap().command_list().unwrap();
+    let mut first = d.workspace();
+    let given = start(&mut first);
+    drop(first);
+    let mut second = d.workspace();
+    assert_ne!(start(&mut second), given, "reused under an open list");
+    drop(list);
+    let mut third = d.workspace();
+    assert_eq!(start(&mut third), given, "not reused");
+}
+
+/// Memory freed soon goes to later work only until the next garbage collection.
+#[test]
+fn a_workspace_freed_soon_keeps_its_memory_until_the_next_collection() {
+    let _turn = one_at_a_time();
+    let d = device();
+    let queue = d.queue(QueueKind::Render).unwrap();
+    let live = || d.memory_report().kind(MemoryKind::Upload).bytes;
+    let start = |w: &mut Workspace| {
+        let start = w.allocate::<u8>(MemoryKind::Upload, 24 << 20);
+        start.unwrap().address()
+    };
+    let point = queue
+        .submit(vec![queue.command_list().unwrap()], &[])
+        .unwrap();
+    queue.wait(point, WAIT).unwrap();
+    d.collect_garbage();
+    let before = live();
+    let mut first = d.workspace();
+    let given = start(&mut first);
+    first.free_soon(point);
+    let mut second = d.workspace();
+    assert_eq!(start(&mut second), given, "not reused");
+    second.free_soon(point);
+    d.collect_garbage();
+    assert!(live() <= before, "kept past a collection");
 }

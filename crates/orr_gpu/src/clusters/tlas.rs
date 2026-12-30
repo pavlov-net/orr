@@ -12,17 +12,18 @@
 
 use std::mem::offset_of;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use orr_shaders::bytemuck::Zeroable;
 
 use super::{
-    BlasBuild, Geometry, Kernel, LAYOUT, MAX_INSTANCES, Recorder, Structure, TABLES, TlasBuild,
-    Triangles, WIDE_ALIGN, allocate, entries, pointer, ptlas_kernels,
+    BlasBuild, Geometry, Kept, Kernel, LAYOUT, MAX_INSTANCES, Recorder, Structure, TABLES,
+    TlasBuild, Triangles, WIDE_ALIGN, allocate, entries, pointer, ptlas_kernels, work_memory,
 };
 use crate::backend::Allocation;
 use crate::shaders::clusters::entries::Counters;
 use crate::shaders::rtas::{PTLAS_TRANSLATE, PTLAS_UPDATE, PTLAS_WRITE};
-use crate::{ClassicKind, GpuAddress, GpuPtr, Hazards, MemoryKind, RtasFlags, Stages};
+use crate::{ClassicKind, Error, GpuAddress, GpuPtr, Hazards, MemoryKind, RtasFlags, Stages};
 
 /// Entries that a PTLAS always has room for in both structures, if it can need them.
 const LEAST_ROOM: u32 = 1 << 18;
@@ -92,6 +93,8 @@ pub(super) struct Updated {
     watched: u32,
     cell_log2: i32,
     share_log2: u32,
+    /// The list that brings it up to the last frame ended without running.
+    lost: Arc<AtomicBool>,
 }
 
 impl Updated {
@@ -109,6 +112,7 @@ impl Updated {
             watched: 1,
             cell_log2: FIRST_CELL,
             share_log2: FIRST_SHARE,
+            lost: Arc::default(),
         }
     }
 
@@ -191,33 +195,44 @@ impl Updated {
 
 impl Recorder<'_, '_> {
     /// Room for `count` entries, with one structure or `both`.
-    fn room(&mut self, instances: u32, count: u32, both: bool) -> Room {
+    fn room(&mut self, instances: u32, count: u32, both: bool) -> Result<Room, Error> {
         let (n, m) = (u64::from(instances), u64::from(count));
         let build = TlasBuild::Updatable(GpuPtr::NULL);
         let bytes = (LAYOUT.instance + LAYOUT.entry + ENTRY_BYTES) * m + FIXED_BYTES + 4 * n;
         let scratch = self.shared.tlas_sizes(count, build).scratch + u64::from(WIDE_ALIGN);
         let kind = MemoryKind::DeviceLocal;
-        Room {
+        Ok(Room {
             entries: count,
-            memory: allocate(&self.shared, kind, bytes, "PTLAS entries"),
-            scratch: allocate(&self.shared, kind, scratch, "PTLAS scratch"),
+            memory: allocate(&self.shared, kind, bytes, "PTLAS entries")?,
+            scratch: allocate(&self.shared, kind, scratch, "PTLAS scratch")?,
             structures: [
-                Some(self.tlas(count, build)),
-                both.then(|| self.tlas(count, build)),
+                Some(self.tlas(count, build)?),
+                both.then(|| self.tlas(count, build)).transpose()?,
             ],
-        }
+        })
     }
 
     /// Applies the commands to the PTLAS of `state` and brings its TLAS up to date, from nothing
     /// where the PTLAS is made `anew`.
-    pub(super) fn update_tlas(&mut self, u: &mut Updated, state: &ptlas_kernels::Root, anew: bool) {
+    pub(super) fn update_tlas(
+        &mut self,
+        u: &mut Updated,
+        state: &ptlas_kernels::Root,
+        anew: bool,
+    ) -> Result<(), Error> {
         let report = u.report();
-        let mut forced = anew;
+        let lost = u.lost.swap(false, Ordering::Relaxed);
+        self.list.when_lost(&u.lost);
+        if lost {
+            // The builds recorded last never ran.
+            u.nothing = None;
+        }
+        let mut forced = anew || lost;
         if let Some(r) = &report {
             forced |= u.follow(r);
         }
         if let Some((count, both)) = u.next_room(report.as_ref()) {
-            u.room = Some(self.room(u.instances, count, both));
+            u.room = Some(self.room(u.instances, count, both)?);
             (u.since, u.watched, u.current) = (u.frame, u.frame, 1);
             forced = true;
         }
@@ -240,7 +255,11 @@ impl Recorder<'_, '_> {
             (u.current, u.since) = (target, u.frame);
         }
 
-        let nothing = u.nothing.get_or_insert_with(|| self.nothing()).accel.id();
+        let nothing = match &u.nothing {
+            Some(n) => n,
+            None => u.nothing.insert(self.nothing()?),
+        };
+        let nothing = nothing.accel.id();
         let table = records + LAYOUT.instance * u64::from(count);
         let counters = table + LAYOUT.entry * u64::from(count);
         let mut root = entries::Root {
@@ -300,13 +319,15 @@ impl Recorder<'_, '_> {
         self.compute_after(Stages::COMPUTE);
         self.dispatch_at(Kernel::PlaceEntries, &root, place);
 
-        let shared = Arc::clone(&self.shared);
-        let reports = u.reports.get_or_insert_with(|| {
-            let kind = MemoryKind::Readback;
-            let mut m = allocate(&shared, kind, REPORTS.into(), "PTLAS reports");
-            m.as_mut_slice().unwrap().fill(Counters::zeroed());
-            m
-        });
+        let reports = match &u.reports {
+            Some(r) => r,
+            None => {
+                let (kind, n) = (MemoryKind::Readback, REPORTS.into());
+                let mut m = allocate(&self.shared, kind, n, "PTLAS reports")?;
+                m.as_mut_slice().unwrap().fill(Counters::zeroed());
+                u.reports.insert(m)
+            }
+        };
         let to_build = Stages::TRANSFER | Stages::AS_BUILD;
         self.list
             .barrier(Stages::COMPUTE, to_build, Hazards::DRAW_ARGUMENTS);
@@ -335,36 +356,41 @@ impl Recorder<'_, '_> {
         }
         build(to, target, TlasBuild::Updatable);
         u.frame += 1;
+        Ok(())
     }
 
     /// A BLAS of one triangle.
-    fn nothing(&mut self) -> Arc<Structure> {
-        let corners = self.upload(&[[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], "corners");
-        let data = self.upload(&[0_u8; LAYOUT.triangle as usize], "triangle data");
+    fn nothing(&mut self) -> Result<Arc<Structure>, Error> {
+        let corners = self.upload(&[[0.0_f32; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])?;
+        let data = self.upload(&[0_u32; LAYOUT.triangle_words as usize])?;
         let geometries = [Geometry {
             index: 0,
             opaque: true,
             first: 0,
             triangles: 1,
+            data_words: LAYOUT.triangle_words,
         }];
         let sizes = self.shared.blas_sizes(&geometries, RtasFlags::empty());
         let kind = MemoryKind::DeviceLocal;
-        let memory = allocate(&self.shared, kind, sizes.result_max, "empty BLAS");
-        let s = self.structure(ClassicKind::Blas, sizes.result_max, memory, false);
-        let align = u64::from(WIDE_ALIGN);
-        let scratch = allocate::<u8>(&self.shared, kind, sizes.scratch + align, "BLAS scratch");
+        let name = "empty BLAS";
+        let memory = Arc::new(allocate(&self.shared, kind, sizes.result_max, name)?);
+        let size = sizes.result_max;
+        let place = (memory, 0..size);
+        let s = self.structure(ClassicKind::Blas, size, place, name, Kept::Stays)?;
+        let scratch = work_memory(&mut self.memory, sizes.scratch)?;
         let build = BlasBuild {
+            flags: RtasFlags::empty(),
             dst: &s.accel,
             geometries: &geometries,
             triangles: Triangles {
                 corners: corners.address().0,
                 data: data.address().0,
             },
-            scratch: GpuAddress(scratch.gpu().address().0.next_multiple_of(align)),
+            scratch: GpuAddress(scratch),
         };
-        self.list.build_blas(&[build], RtasFlags::empty());
+        self.list.build_blas(&[build]);
         self.list
             .barrier(Stages::AS_BUILD, Stages::AS_BUILD, Hazards::empty());
-        s
+        Ok(s)
     }
 }

@@ -1316,6 +1316,33 @@ public struct AtmosphereSky : IEnvironment
         AtmosphereGpu* a = (AtmosphereGpu*)data;
         return atmosphere_reference_sky(a, max(atmosphere_altitude(a, eye_render), 0.0), dir, seed);
     }
+
+    /// To the virtual ground or the top of the atmosphere.
+    static float medium_end(uint64_t data, float3 origin, float3 dir, out float3 ground)
+    {
+        AtmosphereGpu* a = (AtmosphereGpu*)data;
+        ground = float3(0.0);
+        if (a == nullptr)
+            return 0.0;
+        float h = clamp(atmosphere_altitude(a, origin), 0.0, a.top_radius - a.planet_radius);
+        float mu = dot(dir, a.up.xyz);
+        if (!atmosphere_ray_hits_ground(a, h, mu))
+            return atmosphere_distance_to_top(a, h, mu);
+        ground = a.up.xyz;
+        return atmosphere_distance_to_ground(a, h, mu);
+    }
+
+    /// The light's fold weight: 0 for one that is no candidate or ranks past the folded ones.
+    static float light_share(uint64_t data, uint light)
+    {
+        AtmosphereGpu* a = (AtmosphereGpu*)data;
+        if (a == nullptr)
+            return 0.0;
+        for (uint i = 0; i < a.candidate_count; ++i)
+            if (a.fold.light[i] == light)
+                return a.fold.weight[i];
+        return 0.0;
+    }
 }
 
 // Newton steps `AtmosphereMedium.distance` takes at most, and the error in optical depth, relative

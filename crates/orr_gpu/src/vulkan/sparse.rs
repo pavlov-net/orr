@@ -225,6 +225,10 @@ impl Device {
             )));
         }
         let size = bytes.next_multiple_of(page);
+        if size > shared.max_buffer {
+            let kind = MemoryKind::DeviceLocal;
+            return Err(Error::no_memory("maxBufferSize", name, size, kind));
+        }
         info = info.size(size);
         // SAFETY: valid create info; sparse binding and residency are required features.
         let buffer =

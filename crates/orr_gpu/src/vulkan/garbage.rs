@@ -8,6 +8,7 @@ use lye::vk;
 use super::device::Shared;
 use crate::MemoryKind;
 use crate::memory::Charge;
+use crate::workspace::Progress;
 
 /// Timelines a device can have: one per queue kind.
 pub(super) const MAX_TIMELINES: usize = 5;
@@ -164,36 +165,49 @@ impl<T> Waiting<T> {
 impl Shared {
     /// Destroys `item` once every timeline reaches its value in `after`.
     pub(super) fn defer(&self, after: After, item: Item) {
-        self.defer_after_lists(after, 0, item);
+        let queues = after;
+        self.defer_at(Progress { queues, lists: 0 }, item);
     }
 
     /// Destroys `item` once everything submitted so far has completed and every command list
     /// open now has resolved: the lists may have recorded uses of it.
     pub(super) fn defer_after_submitted(&self, item: Item) {
-        let lists = self.lists.lock().unwrap().next();
-        self.defer_after_lists(self.submitted(), lists, item);
+        self.defer_at(self.submitted_progress(), item);
     }
 
-    /// Destroys `item` once every timeline reaches its value in `after` and every list with a
-    /// sequence number below `lists` has resolved.
-    fn defer_after_lists(&self, after: After, lists: u64, item: Item) {
+    /// Destroys `item` once the GPU has come to `after`.
+    pub(super) fn defer_at(&self, after: Progress, item: Item) {
         let types = &self.memory.properties.memory_types;
         let own = item.own_memory().map(|(ty, bytes)| Own {
             heap: types[ty as usize].heap_index as usize,
             bytes,
         });
-        self.garbage.lock().unwrap().push(after, lists, own, item);
+        let Progress { queues, lists } = after;
+        self.garbage.lock().unwrap().push(queues, lists, own, item);
     }
 
-    pub(super) fn collect(&self) {
+    /// Everything submitted so far, and the lists open now.
+    pub(crate) fn submitted_progress(&self) -> Progress {
+        let lists = self.lists.lock().unwrap().next();
+        Progress {
+            queues: self.submitted(),
+            lists,
+        }
+    }
+
+    /// What the GPU has completed so far.
+    pub(crate) fn completed_progress(&self) -> Progress {
+        let queues = self.completed();
+        Progress {
+            queues,
+            lists: self.lists.lock().unwrap().first_unresolved(&queues),
+        }
+    }
+
+    pub(crate) fn collect(&self) {
         self.pools.next_frame();
-        let completed = self.completed();
-        let first_unresolved = self.lists.lock().unwrap().first_unresolved(&completed);
-        let due = self
-            .garbage
-            .lock()
-            .unwrap()
-            .take_due(&completed, first_unresolved);
+        let Progress { queues, lists } = self.completed_progress();
+        let due = self.garbage.lock().unwrap().take_due(&queues, lists);
         for item in due {
             self.destroy(item);
         }

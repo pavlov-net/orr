@@ -9,7 +9,7 @@ import { Tabs, TabItem } from "@astrojs/starlight/components";
 
 Before building an app with orr (or running its examples), you need Rust, a few OS tools and
 the Slang compiler orr compiles its shaders with. You only have to do this once per machine, and
-update Rust and Slang when a newer commit of orr changes the versions it needs.
+update Rust and Slang when a newer orr needs other versions.
 
 To run only the built-in examples, skip the first step: Bazel downloads Rust and Slang itself, as
 [Try the examples](/start/examples/) shows.
@@ -17,8 +17,9 @@ To run only the built-in examples, skip the first step: Bazel downloads Rust and
 ## 1. Install Rust and Slang
 
 orr needs a recent Rust release, which its `rust-toolchain.toml` pins, and one exact version of
-[Slang](https://shader-slang.org/). In a checkout of orr, [mise](https://mise.jdx.dev/) installs
-both and sets `SLANG_DIR`, which tells the build where Slang is:
+[Slang](https://shader-slang.org/). In a checkout of the orr version you use,
+[mise](https://mise.jdx.dev/) installs both and sets `SLANG_DIR`, which tells the build where Slang
+is:
 
 ```sh
 mise trust
@@ -55,11 +56,17 @@ Choose your operating system below.
     [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) and select the
     **Desktop development with C++** workload (MSVC and the Windows SDK).
 
-    ### DLSS (strongly recommended on Windows)
+    ### DLSS (strongly recommended on NVIDIA GPUs)
 
     orr traces one path per pixel in real time. On an NVIDIA RTX GPU, **DLSS Ray Reconstruction**
     denoises and upscales that signal into a clean, real-time image, and **DLSS Frame Generation**
-    can multiply the presented frame rate. Most Windows users will want DLSS enabled.
+    can multiply the presented frame rate.
+
+    On other GPUs, skip this step.
+    [Hardware and platform support](/start/introduction/#hardware-and-platform-support) lists which
+    ones orr runs on. There, orr's examples denoise with Open Image Denoise 3: Bazel fetches the
+    network's weights, and under Cargo `OIDN_WEIGHTS` names the file (see
+    [Output and UI](/guides/output-and-ui/#other-vulkan-gpus-open-image-denoise)).
 
     To build **and run** with DLSS, you need three things:
 
@@ -90,9 +97,9 @@ Choose your operating system below.
   <TabItem label="macOS">
     ### Xcode and the Metal toolchain
 
-    On Apple silicon (on a current macOS), install Xcode and its command-line tools. orr compiles
-    all kernels into Metal libraries at build time, which also needs Xcode's Metal toolchain
-    component:
+    On a Mac with an M3 or later and a current macOS, install Xcode and its command-line tools. orr
+    compiles all kernels into Metal libraries at build time, which also needs Xcode's Metal
+    toolchain component:
 
     ```sh
     xcode-select --install
@@ -108,10 +115,12 @@ Choose your operating system below.
   <TabItem label="Linux">
     ### C++ compiler and Vulkan driver
 
-    Install a C++ compiler (`g++` or `clang++`), a current NVIDIA Vulkan driver and the Vulkan
-    loader (`libvulkan1` on Debian and Ubuntu).
+    Install a C++ compiler (`g++` or `clang++`), the Vulkan loader (`libvulkan1` on Debian and
+    Ubuntu) and a current Vulkan driver: NVIDIA's own for an NVIDIA GPU, or Mesa's for an AMD or
+    Intel one. [Hardware and platform support](/start/introduction/#hardware-and-platform-support)
+    lists which GPUs orr runs on.
 
-    ### DLSS (x86-64 only)
+    ### DLSS (NVIDIA GPUs, x86-64 only)
 
     DLSS denoises and upscales real-time path tracing on an NVIDIA RTX GPU, and generates frames. To
     build with it:

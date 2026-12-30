@@ -1,7 +1,5 @@
 //! A model on a device: its weights as the kernels read them, and its pipelines.
 
-use std::time::Duration;
-
 use bytemuck::Zeroable;
 use orr_gpu::{
     Allocation, CommandList, ComponentType, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind,
@@ -164,8 +162,7 @@ pub(crate) fn submit(device: &Device, record: impl FnOnce(&mut CommandList<'_>))
     record(&mut list);
     let done = queue.submit(vec![list], &[])?;
     // It waits behind the frames in flight, which take a CPU device minutes.
-    let patience = if device.caps().cpu { 3600 } else { 10 };
-    queue.wait(done, Duration::from_secs(patience))?;
+    queue.wait(done, device.caps().patience())?;
     Ok(())
 }
 

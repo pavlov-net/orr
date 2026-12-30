@@ -61,9 +61,10 @@ public uint path_cold_words()
 // (`orr_lighting.path.manifold`): the interior list a job's walk starts in, which the vertex that
 // left the job gives where it keeps one of its own (`MANIFOLD_LIST_WORD`); the surface point the
 // walk's first leg leaves, with where its list is (`MANIFOLD_FROM_WORD`, `MANIFOLD_LIST_*`); what
-// the walk let through, with the density of the light's direction at the vertex
-// (`MANIFOLD_THROUGH_WORD`), or for a check's walk the start of the chain it checks; that
-// direction, with the start of the walk its solve last accepted (`MANIFOLD_BEND_WORD`, WALK_ACCEPTED); what
+// the walk let through, with the density of the light's direction at the vertex times what its solve
+// counts for (`MANIFOLD_THROUGH_WORD`, `roulette_weight`), or for a check's walk the start of the chain it checks; that
+// direction, with the start of the walk its solve last accepted (`MANIFOLD_BEND_WORD`, WALK_ACCEPTED), or
+// with the density of a chain that a walk that weighs nothing converged on; what
 // weighs the job's light again at its bent direction, as the vertex that left the job keeps it
 // (`MANIFOLD_BENT_WORD`, four words, the last lane of the fourth the IOR of the interior a walk
 // starts in, `MANIFOLD_START_IOR`, and for a check's walk the first lane the probability of
@@ -606,10 +607,18 @@ public static const uint PHOTON_SEEN = 1u << 31;
 // An update path's: the key and `CacheCell.carry` of the cell it last added to in its first word's
 // first three lanes, 0 (no cell's key) before it adds to one, and in the last whether the vertex that
 // a launch of its own ran left a gather; then the vertex its last hit left for the raygen to record,
-// two words (`UpdateVertex`).
-[Host] public static const uint PATH_UPDATE_RECORD_WORDS = 3;
+// three words (`UpdateVertex`), the last of which says what it is where the scene's interiors
+// scatter (UPDATE_AT_*).
+[Host] public static const uint PATH_UPDATE_RECORD_WORDS = 4;
 public static const uint UPDATE_CELL_AT = 0;
 public static const uint UPDATE_VERTEX_AT = 1;
+// A vertex on an opaque surface; a scatter in an interior's medium, whose last word's other lanes
+// then take the light its job's seeded walks found, and whose normal is the interior's material; and
+// the light of a cell the path took, at its end or past its dielectric depth, which the weight then
+// holds for the raygen to add.
+public static const uint UPDATE_AT_SURFACE = 0;
+public static const uint UPDATE_AT_SCATTER = 1;
+public static const uint UPDATE_AT_END = 2;
 // A view's under sparse paths: its first word, then the cell a path that is not its block's full one
 // feeds, that of its first bounce's hit.
 [Host] public static const uint PATH_SPARSE_VIEW_RECORD_WORDS = 3;

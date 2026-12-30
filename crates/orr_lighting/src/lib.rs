@@ -21,7 +21,7 @@
 //! Each frame, after a scene's update and before its first view, [`SceneLighting::record`]
 //! bakes the scene's environment, derives the directional lights' states, builds the light
 //! selection and its presampled tiles, weighs where caustic photons start, and resolves the
-//! scene's world cache ([`WorldCacheSettings`]).
+//! scene's world cache in the frames that update it ([`WorldCacheSettings::update_rate`]).
 //!
 //! The selection blends emitted power with the light feedback of the scene's views in earlier
 //! frames ([`SceneLightingSettings::feedback_share`]): each pixel of a view dispatch names one
@@ -46,7 +46,8 @@
 //! [`LightingView::begin`] settles the frame's history reset. After the view's raster half:
 //!
 //! 1. [`LightingKernels::record_media`] fills the view's froxel volume and aerial-perspective
-//!    LUT with the media and the light reaching them ([`MediaSettings`]).
+//!    LUT with the media and the light reaching them, and traces the shadows of distant geometry
+//!    in them ([`MediaSettings`]).
 //! 2. [`LightingKernels::record_paths`] traces one path per pixel into the view's radiance, or
 //!    on a random share of the surfaces with no layer in front
 //!    ([`ViewLighting::pixel_fraction`]), with the caustic photons and the world cache's update
@@ -97,6 +98,7 @@ pub mod openpbr;
 mod particles;
 mod probe;
 mod scene;
+mod scratch;
 mod specialize;
 mod subsurface;
 mod subsurface_albedo_table;
@@ -108,6 +110,8 @@ mod world_cache;
 pub use bsdf::BsdfTables;
 pub use caustics::{CausticSettings, CausticStats, MAX_CAUSTIC_CAPACITY_LOG2, MAX_PHOTONS};
 pub use environment::ENVIRONMENT_SIZE;
+#[doc(hidden)]
+pub use launch::first_launch_calls;
 pub use launch::{PathStageSizes, Role, StageSize, path_stage_sizes};
 pub use media::{
     AERIAL_SIZE, MAX_FROXEL_SHADOWED_LIGHTS, MAX_PROXY_RAYS, MediaSettings, MediaStats,

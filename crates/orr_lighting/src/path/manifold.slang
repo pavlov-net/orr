@@ -37,6 +37,14 @@
 // or photon's own chain, the estimate's does. A walk that only starts beside the chain may end on
 // another or on none, so the check goes on until its walk converges. An estimate owns its chains
 // whole.
+//
+// Few solves take more than MANIFOLD_SURE_WALKS walks, but the threads of a group wait for the
+// longest. So in real time, an estimate whose light reaches the picture only by a diffuse bounce
+// goes on past them by roulette: one in MANIFOLD_ODDS does, and the light it finds counts that many
+// times. It owns the chains it stopped short of all the same, so checks never play. A solve that
+// crossed a surface no smoother than CHAIN_ROUGHNESS always goes on: drawn slopes bend its chains far
+// from where a walk starts, so many converge only past those walks. The reference takes every walk,
+// which costs it no frame's time and spares it the noise.
 module manifold;
 
 import orr_shaders.abi;
@@ -203,6 +211,20 @@ bool restart(PathRoot r, uint4* at, float3 origin, float3 aim, uint phase, uint 
     store_differentials(at, float3(0.0), float3(0.0), t, b);
     store_list(at + walk_list_word(), list);
     store_coherent(at + WALK_MODEL, uint4(asuint(toward), aims ? 2 : 0));
+    return true;
+}
+
+// Whether the solve in manifold words `at`, in `state`, whose walk did not converge, takes another
+// walk. Roulette draws by the third lane of the start's draw 0, whose first two keep a chain
+// (`take_chain`).
+bool goes_on(PathRoot r, uint4* at, inout uint state)
+{
+    if ((state & WALK_PLAYS) == 0 || ((state >> WALK_BEGUN_SHIFT) & 0xf) != MANIFOLD_SURE_WALKS)
+        return true;
+    uint4 from = load_coherent(at + MANIFOLD_FROM_WORD);
+    if ((seed_bits_at(r, asfloat(from.xyz), 0).z & (MANIFOLD_ODDS - 1)) != 0)
+        return false;
+    state |= WALK_WENT_ON;
     return true;
 }
 
@@ -525,6 +547,8 @@ public void path_manifold_face<M : IMedium>(PathRoot r, uint slot, inout FaceCal
         }
         store_list(at + walk_list_word(), past);
         store_coherent(at + WALK_TARGET, uint4(target.xyz, asuint(interior_ior(r.scene, past.innermost()))));
+        if (alpha >= ROULETTE_ALPHA)
+            state &= ~WALK_PLAYS;
         store_coherent(at + WALK_START, uint4(start.xyz, (state & ~(0x7u << WALK_CROSSED_SHIFT)) | ((crossed + 1) << WALK_CROSSED_SHIFT)));
         store_coherent(at + WALK_POINT, uint4(asuint(x), crossed == 0 ? asuint(length(x - point)) : walk_point.w));
         store_coherent(at + WALK_DIR, uint4(asuint(bent), 0));
@@ -625,8 +649,9 @@ ChainGap chain_gap(float3 dir, float3 last, float3 target, bool point, float3 pu
 // light's own. A chain that crossed a surface, met nothing more and lies outside every interior
 // reaches the light where its direction is the light's (`chain_gap`): a converged walk gives the
 // density of the start direction over the light's, and an estimate's walks that converge walk
-// again weighed; one that did not moves its start direction by a Newton step, at most
-// MANIFOLD_STEP, from the walk the solve accepts, and a walk that fails steps back halfway.
+// again weighed, by that density times what the solve counts for (`roulette_weight`); one that did
+// not moves its start direction by a Newton step, at most MANIFOLD_STEP, from the walk the solve
+// accepts, and a walk that fails steps back halfway, where the solve goes on (`goes_on`).
 public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 answer)
 {
     uint met = answer.x;
@@ -689,12 +714,15 @@ public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 an
     // solve finds no other near it.
     if (met == MET_OTHER && reaches && g.converged)
         return;
+    bool failed = !(met == MET_NONE && reaches && g.solvable);
+    if ((failed || !g.converged) && !goes_on(r, at, state))
+        return;
     // A walk of a solve that met no surface, met something opaque or found no way on at a
     // surface gives way to one halfway from the start of the walk the solve accepted toward its own
     // (Hanika et al. 2015): its start's step crossed where the chain leaves the surfaces it
     // follows, as a step across an edge of a surface onto another does. Any other walk
     // is accepted, whether its gap shrank or not.
-    if (!(met == MET_NONE && reaches && g.solvable))
+    if (failed)
     {
         if ((state & WALK_ACCEPTED) == 0)
             return;
@@ -714,12 +742,14 @@ public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 an
                 through.xyz *= beer(interior_medium(r.scene, inner, list.point(inner)).sigma_t, g.reach);
             else if ((state & WALK_FROXEL) == 0)
                 through.xyz *= medium_transmittance<M>(r.scene.medium, last, dir, point ? g.reach : positive_infinity());
-            store_coherent(at + MANIFOLD_THROUGH_WORD, asuint(float4(through.xyz, g.density)));
+            store_coherent(at + MANIFOLD_THROUGH_WORD, asuint(float4(through.xyz, g.density * float(roulette_weight(state)))));
             answer.x = STEP_LIT;
             return;
         }
         if ((state & WALK_ESTIMATES) == 0)
         {
+            if (may(MAY_SCATTERING))
+                store_coherent(at + MANIFOLD_BEND_WORD, uint4(bend.xyz, asuint(g.density)));
             answer.x = STEP_FOUND;
             return;
         }

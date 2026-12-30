@@ -94,7 +94,8 @@ fn main() {
     let start = Instant::now();
     let mut frame = 0u64;
     while window.pump() && start.elapsed() < Duration::from_secs(seconds) {
-        display.window_extent().set(window.client_size());
+        let extent = display.window_extent().unwrap();
+        extent.set(window.client_size());
         frame += 1;
         let Some(mut f) = display.begin_frame(frame).unwrap() else {
             std::thread::sleep(Duration::from_millis(10));

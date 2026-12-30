@@ -169,7 +169,7 @@ void manifold_end(inout Payload p)
 [shader("callable")]
 void front(inout Payload p)
 {
-    p.words.x = path_front<Surface, Medium>(root, launch_index().x, asfloat(p.words.x), p.words.y, (p.words.z & 1) != 0, p.words.w, (p.words.z & 2) != 0) ? 1 : 0;
+    p.words.x = path_front<Surface, Medium, Environment>(root, launch_index().x, asfloat(p.words.x), p.words.y, (p.words.z & 1) != 0, p.words.w, (p.words.z & 2) != 0) ? 1 : 0;
 }
 
 [shader("callable")]
@@ -205,7 +205,7 @@ void front_met_hit(inout Payload p, TriangleAttributes a)
 [shader("intersection")]
 void light_box_hit()
 {
-    RayBuiltIns r = ray_builtins();
+    RayBuiltIns r = intersection_builtins(root.scene.tlas);
     float t;
     if (path_light_box(root, r.instance_index(), r.world_origin(), r.world_direction(), r.t_min(), r.t(), t))
     {
@@ -229,7 +229,7 @@ void light_met_hit(inout Payload p, SpanAttributes a)
 [shader("intersection")]
 void point_box_hit()
 {
-    RayBuiltIns r = ray_builtins();
+    RayBuiltIns r = intersection_builtins(root.scene.tlas);
     uint entry;
     float t;
     float2 q;
@@ -243,7 +243,7 @@ void point_box_hit()
 [shader("intersection")]
 void point_shadow_box_hit()
 {
-    RayBuiltIns r = ray_builtins();
+    RayBuiltIns r = intersection_builtins(root.scene.tlas);
     uint entry;
     float t;
     float2 q;
@@ -267,7 +267,7 @@ void point_shadow_hit(inout Payload p, SpanAttributes a)
 [shader("intersection")]
 void splat_box_hit()
 {
-    RayBuiltIns r = ray_builtins();
+    RayBuiltIns r = intersection_builtins(root.scene.tlas);
     float3 o = r.world_origin();
     float t;
     bool stops;
@@ -294,7 +294,7 @@ void splat_hit(inout Payload p, SpanAttributes a)
 [shader("intersection")]
 void box_medium_hit()
 {
-    RayBuiltIns r = ray_builtins();
+    RayBuiltIns r = intersection_builtins(root.scene.tlas);
     float2 span = box_medium(r.object_origin(), r.object_direction(), r.t());
     SpanAttributes a = { span };
     report_hit(clamp(span.x, r.t_min(), r.t()), 0, a);
