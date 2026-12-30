@@ -1797,7 +1797,10 @@ float front_face_fresnel(float bare, float ior, float coat_ior, float coat_weigh
     float s2 = (1.0 - mu * mu) * sq(exterior_ior / coat_ior);
     // `openpbr_fresnel` reflects nothing between equal IORs, at any cosine.
     float coated = s2 < 1.0 ? openpbr_fresnel(ior / coat_ior, sqrt(1.0 - s2)) : 1.0;
-    return lerp(bare, coated, (coat_weight - coat_reflected) / max(1.0 - coat_reflected, 1e-6));
+    // GPUs may round the quotient past 1, which takes the reflectance below 0 where the coat's IOR
+    // is the wall's.
+    float covered = min((coat_weight - coat_reflected) / max(1.0 - coat_reflected, 1e-6), 1.0);
+    return lerp(bare, coated, covered);
 }
 
 // The energy a white metal's single scattering loses toward `v`, in the frame of `alpha`. The
