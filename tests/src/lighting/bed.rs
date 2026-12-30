@@ -3159,6 +3159,17 @@ impl Bed {
     /// Places `item` for rays alone: no raster draws it, so the G-buffer never holds it. Returns the
     /// group that places it.
     pub fn add_traced(&mut self, item: Item) -> TransformGroupId {
+        self.add_flagged(item, InstanceFlags::RAY)
+    }
+
+    /// Moves the copy of `group`, the only one it places, to where `item` lies.
+    pub fn place(&mut self, group: TransformGroupId, item: Item) {
+        let moved = Affine3::from_mat3_translation(item.linear, item.at);
+        self.write(|w| w.transforms(group, 0, 1).unwrap()[0] = moved.into());
+    }
+
+    /// Places `item` for what `flags` says. Returns the group that places it.
+    pub fn add_flagged(&mut self, item: Item, flags: InstanceFlags) -> TransformGroupId {
         self.frame += 1;
         let model = self
             .scenes
@@ -3191,7 +3202,7 @@ impl Bed {
             first: 0,
             pose: None,
             material_set: None,
-            flags: InstanceFlags::RAY,
+            flags,
             rt_range: RT_RANGE,
             animation_range: 0.0,
             user_tag: 0,

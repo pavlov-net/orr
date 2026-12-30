@@ -57,9 +57,6 @@ const MEDIA_INSCATTER: u32 = 1;
 const MEDIA_FROXELS: u32 = 2;
 const MEDIA_OFF: u32 = 3;
 
-/// Frames of history the froxels count up to; past 16 their blend and turns stay the same.
-const MAX_HISTORY: u32 = 64;
-
 /// How a view's media are integrated: the froxel volume over the scene's
 /// [`near_range`](crate::SceneLightingSettings::near_range), the aerial-perspective LUT past it,
 /// and the in-scatter marches.
@@ -154,7 +151,7 @@ struct Volume {
 struct Shape {
     grid: [u32; 3],
     /// Shadowed lights past the first, which take `visibility` channels.
-    extra: u32,
+    lights: u32,
     /// Shadow rays per froxel at most: the local winner's and the shadowed lights'.
     rays: u32,
     chromatic: bool,
@@ -180,7 +177,7 @@ struct Volumes {
     sigma: Volume,
     words: Volume,
     incident: [Volume; 2],
-    visibility: Option<[Volume; 2]>,
+    visibility: [Volume; 2],
     integrated: Volume,
     integrated_rgb: Option<Volume>,
     aerial: Volume,
@@ -422,7 +419,7 @@ impl Volumes {
         };
         let arrival = if shape.eye {
             let [columns, rows, slices] = shape.grid;
-            let extent = [columns, rows, slices * (shape.extra + 1)];
+            let extent = [columns, rows, slices * shape.lights];
             Some([
                 sized(extent, Format::Rgba16Float, "froxel arrival")?,
                 sized(extent, Format::Rgba16Float, "froxel arrival")?,
@@ -432,7 +429,7 @@ impl Volumes {
         };
         let chain = if shape.walks {
             let [columns, rows, slices] = shape.grid;
-            let extent = [columns, rows, slices * (shape.extra + 1)];
+            let extent = [columns, rows, slices * shape.lights];
             Some([
                 sized(extent, Format::Rgba16Float, "froxel chain")?,
                 sized(extent, Format::Rgba16Float, "froxel chain")?,
@@ -451,7 +448,7 @@ impl Volumes {
         let mut volume = |format, name: &str| sized(shape.grid, format, name);
         // A walked job's visibility holds its chain's density, which a chain that gathers light
         // takes past 1.
-        let visibility_format = match (shape.extra, shape.walks) {
+        let visibility_format = match (shape.lights, shape.walks) {
             (1, false) => Format::R8Unorm,
             (2, false) => Format::Rg8Unorm,
             (_, false) => Format::Rgba8Unorm,
@@ -472,14 +469,10 @@ impl Volumes {
                 volume(Format::Rgba16Float, "froxel incident")?,
                 volume(Format::Rgba16Float, "froxel incident")?,
             ],
-            visibility: if shape.extra > 0 {
-                Some([
-                    volume(visibility_format, "froxel visibility")?,
-                    volume(visibility_format, "froxel visibility")?,
-                ])
-            } else {
-                None
-            },
+            visibility: [
+                volume(visibility_format, "froxel visibility")?,
+                volume(visibility_format, "froxel visibility")?,
+            ],
             integrated: volume(Format::Rgba16Float, "froxel integrated")?,
             integrated_rgb: if shape.chromatic || shape.eye {
                 Some(volume(integrated_rgb_format, "froxel integrated rgb")?)
@@ -551,8 +544,8 @@ pub(crate) struct MediaView {
     light: Option<LightRecords>,
     /// The `incident` and `visibility` this frame writes; the other holds the last frame's.
     current: usize,
-    /// Frames the froxel history holds.
-    history: u32,
+    /// The froxels' histories hold the last frame's.
+    held: bool,
     /// The far shadows' history holds the last frame's.
     far_held: bool,
     near_range: f32,
@@ -599,7 +592,7 @@ impl MediaView {
             volumes: None,
             light: None,
             current: 0,
-            history: 0,
+            held: false,
             far_held: false,
             near_range: 0.0,
             shadow_range: 0.0,
@@ -868,7 +861,7 @@ impl MediaKernels {
             })
         };
         let (incident, incident_history) = history(v.map(|v| &v.incident));
-        let (visibility, visibility_history) = history(v.and_then(|v| v.visibility.as_ref()));
+        let (visibility, visibility_history) = history(v.map(|v| &v.visibility));
         let (arrival, arrival_history) = history(v.and_then(|v| v.arrival.as_ref()));
         let (seed_yield, seed_yield_history) = history(v.and_then(|v| v.seed_yield.as_ref()));
         let (chain, chain_history) = history(v.and_then(|v| v.chain.as_ref()));
@@ -898,7 +891,7 @@ impl MediaKernels {
                 .min(MAX_FROXEL_SHADOWED_LIGHTS),
             frame: pass.sample_index,
             seed: pass.seed,
-            history: media.history,
+            held: u32::from(media.held),
             aerial: store(v.map(|v| &v.aerial)),
             aerial_rgb: store(v.and_then(|v| v.aerial_rgb.as_ref())),
             ap_range: settings.ap_range,
@@ -948,7 +941,7 @@ impl MediaKernels {
             sigma: sampled(v.map(|v| &v.sigma)),
             words: sampled(v.map(|v| &v.words)),
             incident: current(v.map(|v| &v.incident)),
-            visibility: current(v.and_then(|v| v.visibility.as_ref())),
+            visibility: current(v.map(|v| &v.visibility)),
             arrival: current(v.and_then(|v| v.arrival.as_ref())),
             integrated: sampled(v.map(|v| &v.integrated)),
             integrated_rgb: sampled(v.and_then(|v| v.integrated_rgb.as_ref())),
@@ -1081,7 +1074,7 @@ impl MediaKernels {
                     extent[1].div_ceil(FROXEL_TILE),
                     settings.slices.max(1),
                 ],
-                extra: shadowed.saturating_sub(1),
+                lights: shadowed.max(1),
                 rays: 1 + shadowed,
                 chromatic: settings.chromatic_transmittance,
                 smoke: pass.smoke_args.is_some(),
@@ -1107,7 +1100,7 @@ impl MediaKernels {
                 || media.near_range != near_range
                 || media.camera_medium != lighting.camera_medium
             {
-                media.history = 0;
+                media.held = false;
                 media.far_held = false;
             }
             if media.shadow_range != settings.shadow_range {
@@ -1261,10 +1254,8 @@ impl MediaKernels {
                 list.dispatch_indirect(kernel(Masked::FroxelAccumulate), root, froxels);
                 step(list);
             }
-            media.history = (media.history + 1).min(MAX_HISTORY);
-        } else {
-            media.history = 0;
         }
+        media.held = light.is_some();
         if readers.fogged {
             stage(list, "froxel integrate");
             list.dispatch(

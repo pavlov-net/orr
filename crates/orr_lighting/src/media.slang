@@ -363,8 +363,8 @@ public struct FroxelVolume
     EyeColumn* eye;                      ///< per column
     TextureIndex sigma;                  ///< froxel_material, RGBA16F
     TextureIndex words;                  ///< froxel_material, RGBA32_UINT
-    TextureIndex incident;               ///< RGBA16F
-    TextureIndex visibility;             ///< shadowed lights past the first, one channel each
+    TextureIndex incident;               ///< `FroxelRoot.incident`, RGBA16F
+    TextureIndex visibility;             ///< `FroxelRoot.visibility`
     TextureIndex arrival;                ///< `FroxelRoot.arrival`; NONE for none
     TextureIndex integrated;             ///< the light and transmittance from the eye to each slice, RGBA16F
     TextureIndex integrated_rgb;         ///< its rgb transmittance, RGBA8 or RGBA16F; NONE for its luminance
