@@ -1,0 +1,14 @@
+{
+  "about": "The sunset drive on a clear afternoon.",
+  "like": "drive-sunset",
+  "grade": "day",
+  "changes": {
+    "clouds": {
+      "cover": -8.0,
+      "ice": -1.0
+    },
+    "flight": {
+      "sun": [[0, [36, 200, 13.9]], [15, [36, 200, 13.9]]]
+    }
+  }
+}

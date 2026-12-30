@@ -30,6 +30,7 @@ use crate::mercator::TransverseMercator;
 use crate::movers;
 use crate::planet::{self, Geodetic, Pose};
 use crate::sea;
+use crate::shots::{self, Shot};
 use crate::terrain::{Source, Surface};
 use crate::tile_mesh::MeshOptions;
 
@@ -89,10 +90,18 @@ impl Description {
         dir.join("region.json")
     }
 
-    pub fn read(dir: &Path) -> Result<Self, String> {
+    /// The region in `dir`, changed as `shot` asks.
+    pub fn read(dir: &Path, shot: Option<&Shot>) -> Result<Self, String> {
         let path = Self::path(dir);
-        let text = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", path.display()))
+        let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let text = std::fs::read(&path).map_err(|e| at(&e))?;
+        let Some(shot) = shot else {
+            return serde_json::from_slice(&text).map_err(|e| at(&e));
+        };
+        let mut value = serde_json::from_slice(&text).map_err(|e| at(&e))?;
+        shots::merge(&mut value, &shot.changes);
+        serde_json::from_value(value)
+            .map_err(|e| format!("{} as {}: {e}", path.display(), shot.name))
     }
 }
 
@@ -222,8 +231,8 @@ fn parent(t: Tile) -> Tile {
 }
 
 impl Region {
-    pub fn open(dir: &Path) -> Self {
-        let description = Description::read(dir).unwrap_or_else(|e| panic!("{e}"));
+    pub fn open(dir: &Path, shot: Option<&Shot>) -> Self {
+        let description = Description::read(dir, shot).unwrap_or_else(|e| panic!("{e}"));
         let ranges: HashMap<Tile, [f64; 2]> = description
             .heights
             .iter()

@@ -1,0 +1,40 @@
+{
+  "about": "The train passing close by the track.",
+  "region": "rail",
+  "fade": [0.5, 0.5],
+  "changes": {
+    "packs": [{"file": "scene/scene.orr", "asset": "scene"}, {"file": "track.orr", "asset": "track"}],
+    "movers": [{"pack": "train.orr", "motion": "train.motion.json"}],
+    "smokes": [
+      {"pack": "steam.orr", "prefix": "steam/", "grid": "density", "frames": 420, "rate": 30.0, "follows": [0, "engine_body"], "extinction": 90.0, "albedo": [0.999, 0.999, 0.999], "anisotropy": 0.0, "air": [-9.0, 0.0, 0.7]}
+    ],
+    "ground": {
+      "corner": [-176, -128],
+      "size": 256.0,
+      "side": 2048,
+      "heights": "ground.f32",
+      "shares": "ground.png",
+      "layers": [
+        {"textures": {"images": ["ballast_b.png", "ballast_nm.png", "ballast_r.png", "ballast_h.png"]}, "size": 4.49, "stones": {"of": 0, "size": 0.12, "share": 0.1}},
+        {"textures": {"poly_haven": "brown_mud_rocks_01"}, "size": 1.9, "tint": [0.95, 1.12, 1.45], "stones": {"of": 4, "size": 0.24, "share": 0.14}},
+        {"textures": {"poly_haven": "forrest_ground_01"}, "size": 2.2, "tint": [0.36, 0.44, 0.36], "stones": {"of": 4, "size": 0.3, "share": 0.06}},
+        {"textures": {"poly_haven": "rock_ground_02"}, "size": 2.0, "tint": [0.72, 0.72, 0.76], "stones": {"of": 4, "size": 0.34, "share": 0.26}},
+        {"textures": {"poly_haven": "marble_cliff_06"}, "size": 1.6, "tint": [0.43, 0.46, 0.57]}
+      ]
+    },
+    "flight": {
+      "fov": 44,
+      "path": [
+        [0, [570624, 5614217.5, 239.0, 570572, 5614243, 242.2]],
+        [5, [570624, 5614217.5, 239.0, 570578, 5614241, 242.2]],
+        [8, [570624, 5614217.5, 239.1, 570597, 5614237, 242.2]],
+        [10.5, [570624.3, 5614217.4, 239.2, 570614, 5614234, 242.0]],
+        [12.5, [570624.6, 5614217.3, 239.3, 570625, 5614232, 241.7]],
+        [14, [570624.8, 5614217.2, 239.3, 570628, 5614231.5, 241.6]]
+      ],
+      "sun": [[0, [19.0, 122.0, 12.75]], [14, [18.7, 123.0, 12.75]]],
+      "clouds": [[0, [9000]], [14, [9036]]],
+      "grade": [[0, [1.14, 1.22, 0.16, 0.1]], [14, [1.14, 1.22, 0.16, 0.1]]]
+    }
+  }
+}

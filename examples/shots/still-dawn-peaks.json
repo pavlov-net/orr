@@ -1,0 +1,10 @@
+{
+  "about": "First light on the peaks over the lake.",
+  "region": "lake",
+  "grade": "day",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [549640, 5584340, 1121.15], "target": [548300, 5583600, 1200], "fov": 36, "sun": [5, 75], "ev100": 12.0, "clock": 9010.0}
+    ]
+  }
+}

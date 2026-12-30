@@ -1,0 +1,10 @@
+{
+  "about": "The road along the shore.",
+  "region": "lake",
+  "grade": "day",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [550170, 5584620, 1185], "target": [550750, 5584790, 1125], "fov": 42, "sun": [22, 250], "ev100": 13.2, "clock": 9010.0}
+    ]
+  }
+}

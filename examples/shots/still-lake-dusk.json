@@ -1,0 +1,10 @@
+{
+  "about": "Down the lake at dusk.",
+  "region": "lake",
+  "grade": "sunset",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [550000, 5584750, 1122], "target": [548000, 5583300, 1330], "fov": 38, "sun": [1.5, 247], "ev100": 12.8, "clock": 9010.0}
+    ]
+  }
+}

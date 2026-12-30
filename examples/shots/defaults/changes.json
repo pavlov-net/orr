@@ -1,0 +1,11 @@
+{
+  "clouds": {
+    "seed": 2,
+    "cover": -0.25,
+    "ice": -1.0,
+    "bottom": 2400.0,
+    "top": 17000.0,
+    "wind": [5, 6],
+    "convection": 1.0
+  }
+}

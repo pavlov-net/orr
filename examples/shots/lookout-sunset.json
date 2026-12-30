@@ -1,0 +1,26 @@
+{
+  "about": "The sun going down behind the lookout.",
+  "region": "lake",
+  "fade": [0.5, 0.5],
+  "changes": {
+    "packs": [
+      {"file": "scene/scene-new.orr", "asset": "scene"},
+      {"file": "jam.orr", "asset": "jam"},
+      {"file": "road.orr", "asset": "road"},
+      {"file": "lot.orr", "asset": "lot"},
+      {"file": "parked.orr", "asset": "car"}
+    ],
+    "movers": [],
+    "flight": {
+      "fov": 38,
+      "path": [
+        [0, [551278.6, 5585458.6, 1122.7, 551272.8, 5585451.0, 1122.4]],
+        [4, [551281.6, 5585462.6, 1124.4, 551271, 5585449, 1122.3]],
+        [9, [551296, 5585482, 1134, 551262, 5585436, 1121]]
+      ],
+      "sun": [[0, [6, 253, 11.6]], [9, [3.6, 256, 10.9]]],
+      "clouds": [[0, [9000]], [9, [9300]]],
+      "grade": [[0, [1.14, 1.22, 0.14, 0.1]], [99, [1.14, 1.22, 0.14, 0.1]]]
+    }
+  }
+}

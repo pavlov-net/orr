@@ -16,6 +16,11 @@
 //! fetches what it reads of it. There `--eye` and `--target` take meters
 //! east and north on its map and above the sea, and `--grade FILE` grades a still view.
 //!
+//! `--shot NAME` shows one of the [`shots`](orr_examples::shots) in `examples/shots`: its region, in
+//! the directory of regions that `ORR_REGIONS` names or by `--region`, with its flight or still
+//! view, its clouds and its grade, which the other options change as they do a region's.
+//! `examples/shots/render.py NAME` renders its film or picture.
+//!
 //! `--flight` flies from orbit over the ranges, out to sea and under the waves, with terrain for all
 //! of the way, while the sun sinks; `--sun` and `--ev` hold it and the exposure still, and `--no-grade` leaves
 //! the colors ungraded. Headless, it writes the flight as a film, one PNG per frame:
@@ -81,6 +86,7 @@ use orr_examples::region::{self, Lake, Region};
 use orr_examples::remote;
 use orr_examples::scene::direction;
 use orr_examples::sea::{self, LakeWaves, Sea};
+use orr_examples::shots::Shot as NamedShot;
 use orr_examples::terrain::{Detail, Heights, Terrain};
 use orr_examples::window::Window;
 use orr_examples::{
@@ -344,6 +350,7 @@ impl Streaming {
 /// The files a run watches, and how far it is with the picture of what they hold.
 struct Watch {
     dir: PathBuf,
+    shot: Option<String>,
     files: Vec<PathBuf>,
     modified: Vec<Option<SystemTime>>,
     /// Frames rendered since the files changed.
@@ -354,12 +361,14 @@ struct Watch {
 }
 
 impl Watch {
-    fn new(dir: &Path, grade: Option<&str>) -> Self {
+    fn new(dir: &Path, shot: Option<&NamedShot>, grade: Option<&Path>) -> Self {
         let files: Vec<_> = std::iter::once(region::Description::path(dir))
-            .chain(grade.map(PathBuf::from))
+            .chain(shot.iter().flat_map(|s| s.files.iter().cloned()))
+            .chain(grade.map(Path::to_owned))
             .collect();
         Self {
             dir: dir.to_owned(),
+            shot: shot.map(|s| s.name.clone()),
             modified: Self::times(&files),
             files,
             frames: 0,
@@ -380,7 +389,8 @@ impl Watch {
             return None;
         }
         self.modified = modified;
-        match region::Description::read(&self.dir) {
+        let shot = self.shot.as_deref().map(NamedShot::read).transpose();
+        match shot.and_then(|shot| region::Description::read(&self.dir, shot.as_ref())) {
             Ok(description) => {
                 self.frames = 0;
                 self.written = false;
@@ -398,16 +408,29 @@ impl Watch {
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
-    let region = options
-        .value("--region")
-        .map(|dir| (Path::new(dir), Region::open(Path::new(dir))));
+    let named = options
+        .value("--shot")
+        .map(|name| NamedShot::read(name).unwrap_or_else(|e| panic!("{e}")));
+    let dir = match (options.value("--region"), &named) {
+        (Some(dir), _) => Some(PathBuf::from(dir)),
+        (None, Some(shot)) => Some(shot.region_dir().unwrap_or_else(|e| panic!("{e}"))),
+        (None, None) => None,
+    };
+    let region = dir
+        .as_deref()
+        .map(|dir| (dir, Region::open(dir, named.as_ref())));
+    let grade_file = options
+        .value("--grade")
+        .map(PathBuf::from)
+        .or_else(|| named.as_ref()?.grade.clone());
     let mut shot = match &region {
         Some((_, region)) => view_of(region, &region.description.views, options),
         None => coast(options),
     };
     let extent = options.extent(EXTENT);
     let texels = numbers(options, "--texels").map_or(1.0, |[n]| n);
-    let mut flight = options.has("--flight").then(|| match &region {
+    let flies = options.has("--flight") || named.as_ref().is_some_and(NamedShot::flies);
+    let mut flight = flies.then(|| match &region {
         Some((_, region)) => {
             let route = region.description.flight.clone();
             region.flight(route.expect("the region's flight"))
@@ -548,9 +571,9 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     // The flight's sun and exposure change along it, unless they are given.
     let sinking = flight.is_some() && options.value("--sun").is_none();
     let graded = flight.is_some() && triangles.is_none() && !options.has("--no-grade");
-    let look = options
-        .value("--grade")
-        .map(|path| GradeFile::new(Path::new(path), Default::default()));
+    let look = grade_file
+        .as_deref()
+        .map(|path| GradeFile::new(path, Default::default()));
     let still = options.headless || (options.has("--still") && flight.is_none());
     // Shafts of light in the haze and thin clouds beside the camera take more steps.
     let close = flight.is_some() || region.is_some();
@@ -785,12 +808,15 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let mut watch = options.has("--watch").then(|| {
         let (dir, _) = region.as_ref().expect("--watch takes a region");
         assert!(options.headless, "--watch writes pictures");
-        Watch::new(dir, options.value("--grade"))
+        Watch::new(dir, named.as_ref(), grade_file.as_deref())
     });
     let films = watch.is_none() && (flight.is_some() || options.has("--film"));
     let film = (options.headless && films).then(|| Film {
         range: numbers(options, "--film").map_or_else(
             || {
+                if let Some([from, to]) = named.as_ref().and_then(|s| s.frames) {
+                    return [from, to, 1];
+                }
                 let seconds = flight.as_ref().expect("--film takes frames").seconds();
                 [0, (seconds * flight::RATE) as u64, 1]
             },

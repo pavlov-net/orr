@@ -62,6 +62,7 @@ pub mod region;
 pub mod remote;
 pub mod scene;
 pub mod sea;
+pub mod shots;
 pub mod speedtree;
 pub mod sun_shade;
 pub mod terrain;

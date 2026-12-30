@@ -1,0 +1,26 @@
+{
+  "about": "The parked car with the sun just over the ridge.",
+  "region": "lake",
+  "grade": "sunset",
+  "fade": [0.5, 0.5],
+  "changes": {
+    "packs": [
+      {"file": "scene/scene-new.orr", "asset": "scene"},
+      {"file": "jam.orr", "asset": "jam"},
+      {"file": "road.orr", "asset": "road"},
+      {"file": "lot.orr", "asset": "lot"},
+      {"file": "parked.orr", "asset": "car"}
+    ],
+    "movers": [],
+    "flight": {
+      "fov": 33,
+      "path": [
+        [0, [551278.6853926083, 5585457.447900673, 1122.45, 551199.8843172477, 5585395.881753141, 1127.45]],
+        [10, [551278.6853926083, 5585457.447900673, 1122.45, 551199.8843172477, 5585395.881753141, 1127.45]]
+      ],
+      "sun": [[0, [3.58, 244.8, 14.0]], [10, [3.58, 244.8, 14.0]]],
+      "clouds": [[0, [12600]], [10, [12600]]],
+      "grade": [[0, [1.14, 1.22, 0.14, 0.1]], [99, [1.14, 1.22, 0.14, 0.1]]]
+    }
+  }
+}

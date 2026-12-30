@@ -121,6 +121,15 @@ impl GradeFile {
     }
 }
 
+/// Whether the grade file at `path` reads.
+#[cfg(test)]
+pub(crate) fn check(path: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse(&text, Gt7Params::default())
+        .map(drop)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The grade and tonemapper settings `text` describes, the tonemapper's from `tonemap`.
 fn parse(text: &str, mut tonemap: Gt7Params) -> Result<(Grade, Gt7Params), String> {
     let mut grade = Grade::default();

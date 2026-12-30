@@ -1,0 +1,10 @@
+{
+  "about": "The log jam at the lake's outlet.",
+  "region": "lake",
+  "grade": "day",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [551000, 5585340, 1160], "target": [551260, 5585560, 1118], "fov": 48, "sun": [28, 235], "ev100": 13.4, "clock": 9010.0}
+    ]
+  }
+}

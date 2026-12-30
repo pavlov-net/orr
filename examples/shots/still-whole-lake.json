@@ -1,0 +1,10 @@
+{
+  "about": "The lake from high over its east end.",
+  "region": "lake",
+  "grade": "day",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [551900, 5586250, 1750], "target": [549300, 5584100, 1120], "fov": 42, "sun": [32, 150], "ev100": 13.5, "clock": 9010.0}
+    ]
+  }
+}

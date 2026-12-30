@@ -1,0 +1,6 @@
+# Film print: rich midtones, deep but open blacks, a long soft shoulder, slightly warm highlights over cool shadows
+exposure 0.05
+saturation 1.25
+all   -9 -9.8   -6 -6.8   -4 -4.35  -2 -1.9   0 0.32  2 2.05  4 3.15  7 4.6
+red   -9 -10.0  -6 -7.0   -4 -4.45  -2 -1.88  0 0.36  2 2.08  4 3.17  7 4.62
+blue  -9 -9.4   -6 -6.5   -4 -4.2   -2 -1.9   0 0.25  2 2.0   4 3.1   7 4.56

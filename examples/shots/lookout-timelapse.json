@@ -1,0 +1,26 @@
+{
+  "about": "An afternoon passing over the lookout in ten seconds.",
+  "region": "lake",
+  "fade": [0.5, 0.5],
+  "changes": {
+    "packs": [
+      {"file": "scene/scene-new.orr", "asset": "scene"},
+      {"file": "jam.orr", "asset": "jam"},
+      {"file": "road.orr", "asset": "road"},
+      {"file": "lot.orr", "asset": "lot"},
+      {"file": "parked.orr", "asset": "car"}
+    ],
+    "movers": [],
+    "flight": {
+      "fov": 36,
+      "path": [
+        [0, [551281.0, 5585456.5, 1123.4, 551272.8, 5585451.0, 1123.1]],
+        [5, [551278.0, 5585460.2, 1123.1, 551272.6, 5585450.4, 1123.1]],
+        [10, [551273.0, 5585461.4, 1122.9, 551272.8, 5585450.2, 1123.0]]
+      ],
+      "sun": [[0, [38, 165, 14.2]], [5, [26, 205, 13.9]], [10, [8, 250, 12.3]]],
+      "clouds": [[0, [9000]], [10, [12600]]],
+      "grade": [[0, [1.14, 1.22, 0.14, 0.1]], [99, [1.14, 1.22, 0.14, 0.1]]]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "about": "The road and the lake from the slope over them.",
+  "region": "lake",
+  "grade": "day",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [549650, 5583750, 1330], "target": [549750, 5584500, 1120], "fov": 48, "sun": [30, 235], "ev100": 13.4, "clock": 9010.0}
+    ]
+  }
+}

@@ -17,7 +17,13 @@ orr_crate(
         "orr_clouds",
         "orr_terrain",
     ],
-    test_opts = {"slow": True},
+    test_opts = {
+        "data": glob([
+            "grades/*.grade",
+            "shots/**/*.json",
+        ]),
+        "slow": True,
+    },
 )
 
 # The examples screenshots.rs runs, as its modules.
@@ -74,7 +80,11 @@ orr_test(
         all_crate_deps = all_crate_deps,
         crate = crate_data(),
         crate_root = root,
-        data = glob(["usd/**"]),
+        data = glob([
+            "grades/*.grade",
+            "shots/**/*.json",
+            "usd/**",
+        ]),
         dev = True,
         kernels = _KERNELS,
         lib = ":examples",

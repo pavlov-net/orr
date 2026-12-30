@@ -1,0 +1,10 @@
+{
+  "about": "The whole valley in evening light.",
+  "region": "lake",
+  "grade": "day",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [551600, 5585950, 1230], "target": [549800, 5584500, 1130], "fov": 40, "sun": [9, 255], "ev100": 13.5, "clock": 9010.0}
+    ]
+  }
+}

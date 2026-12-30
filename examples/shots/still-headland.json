@@ -1,0 +1,10 @@
+{
+  "about": "A wooded headland from the water.",
+  "region": "lake",
+  "grade": "day",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [550820, 5585020, 1123], "target": [551060, 5585090, 1128], "fov": 38, "sun": [25, 240], "ev100": 13.0, "clock": 9010.0}
+    ]
+  }
+}
