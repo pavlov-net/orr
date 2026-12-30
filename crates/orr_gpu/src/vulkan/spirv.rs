@@ -24,6 +24,18 @@ fn instructions(code: &[u32]) -> impl Iterator<Item = (usize, &[u32])> {
     })
 }
 
+/// `s` as an instruction holds it.
+fn text(s: &str) -> Vec<u32> {
+    let mut b = s.as_bytes().to_vec();
+    b.resize((b.len() / 4 + 1) * 4, 0);
+    b.as_chunks()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes)
+        .collect()
+}
+
 /// Whether the module declares capability `cap`.
 fn declares(code: &[u32], cap: u32) -> bool {
     instructions(code)
@@ -95,7 +107,13 @@ pub(super) fn payload_first<'a>(code: &'a [u32], entry: &[u8]) -> Cow<'a, [u32]>
 /// proves the same for all threads it makes without looking at the mask, from an address no thread
 /// computed. `ray_tracing` is whether the entry is a ray tracing one, which it may run in full that
 /// way.
+///
+/// Its ballots leave out a pixel shader's helper invocations unless the entry requires full quads.
+/// Pixel entries therefore do: in a branch that only helpers take, a load would otherwise give them
+/// what `spare` holds, and a later load of the whole quad would follow it as an address.
 pub(super) fn guard_loads(code: &[u32], ray_tracing: bool, spare: u64) -> Vec<u32> {
+    const OP_EXTENSION: u32 = 10;
+    const OP_EXECUTION_MODE: u32 = 16;
     const OP_TYPE_BOOL: u32 = 20;
     const OP_TYPE_INT: u32 = 21;
     const OP_TYPE_VECTOR: u32 = 23;
@@ -113,6 +131,9 @@ pub(super) fn guard_loads(code: &[u32], ray_tracing: bool, spare: u64) -> Vec<u3
     const CAPABILITY_INT64: u32 = 11;
     const CAPABILITY_GROUP_NON_UNIFORM: u32 = 61;
     const CAPABILITY_GROUP_NON_UNIFORM_BALLOT: u32 = 64;
+    const CAPABILITY_QUAD_CONTROL: u32 = 5087;
+    const MODEL_FRAGMENT: u32 = 4;
+    const MODE_REQUIRE_FULL_QUADS: u32 = 5089;
     const SCOPE_SUBGROUP: u32 = 3;
 
     fn put(out: &mut Vec<u32>, op: u32, operands: &[u32]) {
@@ -126,12 +147,22 @@ pub(super) fn guard_loads(code: &[u32], ray_tracing: bool, spare: u64) -> Vec<u3
         next - 1
     };
     let mut entries = Vec::new();
+    // The pixel entries that don't require full quads yet.
+    let mut pixels = Vec::new();
     let mut physical = Vec::new();
     // The types the guards need, which a module declares once each.
     let (mut boolean, mut uint, mut ulong, mut uint4) = (None, None, None, None);
     for (_, i) in instructions(code) {
         match (i[0] & 0xffff, &i[1..]) {
-            (OP_ENTRY_POINT, &[_, function, ..]) => entries.push(function),
+            (OP_ENTRY_POINT, &[model, function, ..]) => {
+                entries.push(function);
+                if model == MODEL_FRAGMENT {
+                    pixels.push(function);
+                }
+            }
+            (OP_EXECUTION_MODE, &[function, MODE_REQUIRE_FULL_QUADS]) => {
+                pixels.retain(|&p| p != function);
+            }
             (OP_TYPE_BOOL, &[t]) => boolean = Some(t),
             (OP_TYPE_INT, &[t, 32, 0]) => uint = Some(t),
             (OP_TYPE_INT, &[t, 64, 0]) => ulong = Some(t),
@@ -165,22 +196,38 @@ pub(super) fn guard_loads(code: &[u32], ray_tracing: bool, spare: u64) -> Vec<u3
     );
 
     let mut out = code[..HEADER_WORDS].to_vec();
-    for cap in [
-        CAPABILITY_INT64,
-        CAPABILITY_GROUP_NON_UNIFORM,
-        CAPABILITY_GROUP_NON_UNIFORM_BALLOT,
+    let quads = !pixels.is_empty();
+    for (cap, needed) in [
+        (CAPABILITY_INT64, true),
+        (CAPABILITY_GROUP_NON_UNIFORM, true),
+        (CAPABILITY_GROUP_NON_UNIFORM_BALLOT, true),
+        (CAPABILITY_QUAD_CONTROL, quads),
     ] {
-        if !declares(code, cap) {
+        if needed && !declares(code, cap) {
             put(&mut out, OP_CAPABILITY, &[cap]);
         }
     }
     let mut pointers = std::collections::HashMap::new();
+    let mut capabilities = true;
+    let mut in_entries = false;
     let mut in_functions = false;
     let mut always_runs = false;
     // Whether any thread is in the block, once a load there asked.
     let mut anyone = None;
     for (_, i) in instructions(code) {
         let op = i[0] & 0xffff;
+        if capabilities && op != OP_CAPABILITY {
+            capabilities = false;
+            if quads {
+                put(&mut out, OP_EXTENSION, &text("SPV_KHR_quad_control"));
+            }
+        }
+        if in_entries && op != OP_ENTRY_POINT {
+            for &p in &pixels {
+                put(&mut out, OP_EXECUTION_MODE, &[p, MODE_REQUIRE_FULL_QUADS]);
+            }
+        }
+        in_entries = op == OP_ENTRY_POINT;
         match op {
             OP_FUNCTION => {
                 if !in_functions {
@@ -240,23 +287,12 @@ mod tests {
         v
     }
 
-    fn name(s: &str) -> Vec<u32> {
-        let mut b = s.as_bytes().to_vec();
-        b.resize((b.len() / 4 + 1) * 4, 0);
-        b.as_chunks()
-            .0
-            .iter()
-            .copied()
-            .map(u32::from_le_bytes)
-            .collect()
-    }
-
     #[test]
     fn mesh_payload_moves_ahead_of_task_payload() {
         let mut code = vec![0x0723_0203, 0x0001_0600, 0, 100, 0];
         let entry = |model: u32, id: u32, n: &str, iface: &[u32]| {
             let mut ops = vec![model, id];
-            ops.extend(name(n));
+            ops.extend(text(n));
             ops.extend_from_slice(iface);
             inst(OP_ENTRY_POINT, &ops)
         };
@@ -288,7 +324,7 @@ mod tests {
         let load = |result: u32| inst(LOAD, &[1, result, 12, 2, 4]);
         let mut code = vec![0x0723_0203, 0x0001_0600, 0, 30, 0];
         let mut ops = vec![5, 10];
-        ops.extend(name("main"));
+        ops.extend(text("main"));
         for i in [
             &inst(OP_CAPABILITY, &[61]),
             &inst(OP_ENTRY_POINT, &ops),
@@ -328,7 +364,51 @@ mod tests {
         let taken = addresses(&guarded);
         assert_eq!(taken[0], 12);
         assert!(taken[1..].iter().all(|&a| a >= 30 && a < guarded[3]));
+        assert_eq!(count(16), 0, "only pixel entries require full quads");
         let every = guard_loads(&code, true, 0x1_0000_0100);
         assert!(!addresses(&every).contains(&12));
+    }
+
+    /// The guard's ballots count a pixel entry's helper invocations.
+    #[test]
+    fn guarded_pixel_entries_require_full_quads() {
+        let [extension, memory_model] = [inst(10, &text("SPV_KHR_a")), inst(14, &[5348, 3])];
+        let mut ops = vec![4, 10];
+        ops.extend(text("main"));
+        let entry = inst(OP_ENTRY_POINT, &ops);
+        let [origin, quads] = [inst(16, &[10, 7]), inst(16, &[10, 5089])];
+        let mut code = vec![0x0723_0203, 0x0001_0600, 0, 30, 0];
+        for i in [
+            &inst(OP_CAPABILITY, &[61]),
+            &extension,
+            &memory_model,
+            &entry,
+            &origin,
+            &inst(54, &[3, 10, 0, 4]),
+        ] {
+            code.extend_from_slice(i);
+        }
+        let guarded = guard_loads(&code, false, 0x1_0000_0100);
+        assert!(declares(&guarded, 5087));
+        let head: Vec<&[u32]> = instructions(&guarded)
+            .map(|(_, i)| i)
+            .skip_while(|i| i[0] & 0xffff == OP_CAPABILITY)
+            .take(6)
+            .collect();
+        let quad_control = inst(10, &text("SPV_KHR_quad_control"));
+        assert_eq!(
+            head,
+            [
+                &quad_control,
+                &extension,
+                &memory_model,
+                &entry,
+                &quads,
+                &origin
+            ]
+        );
+        let again = guard_loads(&guarded, false, 0x1_0000_0100);
+        let modes = instructions(&again).filter(|(_, i)| **i == *quads);
+        assert_eq!(modes.count(), 1, "declared once");
     }
 }
