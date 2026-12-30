@@ -10,8 +10,6 @@ use orr_gpu::{
     TextureMemory, TextureRegion, TextureUsage,
 };
 
-pub const RENDER: [u32; 2] = [64, 48];
-pub const OUTPUT: [u32; 2] = [128, 96];
 pub const FRAMES: usize = 16;
 pub const NEAR: f32 = 0.1;
 /// The wall's width in the image, in m, at 1 m.
@@ -34,15 +32,15 @@ impl Camera {
     }
 
     /// The point of the wall at `uv`, in m.
-    fn wall(self, [u, v]: [f32; 2]) -> [f32; 2] {
+    fn wall(self, [u, v]: [f32; 2], aspect: f32) -> [f32; 2] {
         let width = VIEW * self.distance;
-        let height = width * OUTPUT[1] as f32 / OUTPUT[0] as f32;
+        let height = width / aspect;
         [self.x + (u - 0.5) * width, (v - 0.5) * height]
     }
 
-    fn uv(self, [x, y]: [f32; 2]) -> [f32; 2] {
+    fn uv(self, [x, y]: [f32; 2], aspect: f32) -> [f32; 2] {
         let width = VIEW * self.distance;
-        let height = width * OUTPUT[1] as f32 / OUTPUT[0] as f32;
+        let height = width / aspect;
         [(x - self.x) / width + 0.5, y / height + 0.5]
     }
 }
@@ -55,6 +53,8 @@ fn light([x, y]: [f32; 2]) -> f32 {
 /// A denoiser's or an upscaler's images of the wall.
 pub struct Images {
     device: Device,
+    pub render: [u32; 2],
+    pub size: [u32; 2],
     pub color: Texture,
     pub diffuse: Texture,
     pub specular: Texture,
@@ -68,7 +68,7 @@ pub struct Images {
 }
 
 impl Images {
-    pub fn new(device: &Device) -> Self {
+    pub fn new(device: &Device, render: [u32; 2], size: [u32; 2]) -> Self {
         let texture = |format, [w, h]: [u32; 2], name| {
             let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
             let desc = TextureDesc::d2(format, w, h, usage);
@@ -76,18 +76,20 @@ impl Images {
                 .create_texture(&desc, TextureMemory::Dedicated, name)
                 .unwrap()
         };
-        let rgba = |name| texture(Format::Rgba16Float, RENDER, name);
-        let texels = u64::from(OUTPUT[0] * OUTPUT[1]);
+        let rgba = |name| texture(Format::Rgba16Float, render, name);
+        let texels = u64::from(size[0] * size[1]);
         Self {
             device: device.clone(),
+            render,
+            size,
             color: rgba("color"),
             diffuse: rgba("diffuse"),
             specular: rgba("specular"),
             normal_roughness: rgba("normal"),
-            depth: texture(Format::R32Float, RENDER, "depth"),
-            depth_change: texture(Format::R16Float, RENDER, "depth change"),
-            motion: texture(Format::Rg16Float, RENDER, "motion"),
-            output: texture(Format::Rgba16Float, OUTPUT, "output"),
+            depth: texture(Format::R32Float, render, "depth"),
+            depth_change: texture(Format::R16Float, render, "depth change"),
+            motion: texture(Format::Rg16Float, render, "motion"),
+            output: texture(Format::Rgba16Float, size, "output"),
             back: device
                 .gpu_malloc(MemoryKind::Readback, texels, "wall")
                 .unwrap(),
@@ -109,20 +111,22 @@ impl Images {
         jitter: [f32; 2],
         mut sample: impl FnMut() -> f32,
     ) {
+        let [w, h] = self.render;
+        let aspect = self.aspect();
         let camera = Camera::at(frame);
         let last = Camera::at(frame.saturating_sub(1));
         let mut colors = Vec::new();
         let mut motions = Vec::new();
-        for y in 0..RENDER[1] {
-            for x in 0..RENDER[0] {
+        for y in 0..h {
+            for x in 0..w {
                 let uv = [
-                    (x as f32 + 0.5 - jitter[0]) / RENDER[0] as f32,
-                    (y as f32 + 0.5 - jitter[1]) / RENDER[1] as f32,
+                    (x as f32 + 0.5 - jitter[0]) / w as f32,
+                    (y as f32 + 0.5 - jitter[1]) / h as f32,
                 ];
-                let point = camera.wall(uv);
+                let point = camera.wall(uv, aspect);
                 let c = light(point) * sample();
                 colors.push([c, c, c, 1.0].map(f16::from_f32));
-                let before = last.uv(point);
+                let before = last.uv(point, aspect);
                 motions.push([before[0] - uv[0], before[1] - uv[1]].map(f16::from_f32));
             }
         }
@@ -155,6 +159,11 @@ impl Images {
         list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
     }
 
+    /// The output's width over its height, which is the camera's.
+    fn aspect(&self) -> f32 {
+        self.size[0] as f32 / self.size[1] as f32
+    }
+
     /// Copies the output for [`Self::shown`].
     pub fn read(&self, list: &mut CommandList<'_>) {
         list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
@@ -170,6 +179,26 @@ impl Images {
         self.held.clear();
         let texels = self.back.as_slice().unwrap();
         texels.iter().map(|t| t[1].to_f32()).collect()
+    }
+
+    /// The share of the wall's light that `picture` of the last frame shows, away from its edges, and
+    /// the root mean square of its error.
+    pub fn compare(&self, picture: &[f32]) -> (f32, f32) {
+        let [w, h] = self.size;
+        let camera = Camera::at(FRAMES - 1);
+        let (mut sum, mut lit, mut squares, mut count) = (0.0, 0.0, 0.0, 0.0);
+        for y in 8..h - 8 {
+            for x in 8..w - 8 {
+                let uv = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+                let truth = light(camera.wall(uv, self.aspect()));
+                let shown = picture[(y * w + x) as usize];
+                sum += shown;
+                lit += truth;
+                squares += (shown - truth).powi(2);
+                count += 1.0;
+            }
+        }
+        (sum / lit, (squares / count).sqrt())
     }
 }
 
@@ -191,26 +220,4 @@ fn filled<T: Pod>(
         upload.gpu(),
     );
     upload
-}
-
-/// The share of the wall's light that `picture` of the last frame shows, away from its edges, and
-/// the root mean square of its error.
-pub fn compare(picture: &[f32]) -> (f32, f32) {
-    let camera = Camera::at(FRAMES - 1);
-    let (mut sum, mut lit, mut squares, mut count) = (0.0, 0.0, 0.0, 0.0);
-    for y in 8..OUTPUT[1] - 8 {
-        for x in 8..OUTPUT[0] - 8 {
-            let uv = [
-                (x as f32 + 0.5) / OUTPUT[0] as f32,
-                (y as f32 + 0.5) / OUTPUT[1] as f32,
-            ];
-            let truth = light(camera.wall(uv));
-            let shown = picture[(y * OUTPUT[0] + x) as usize];
-            sum += shown;
-            lit += truth;
-            squares += (shown - truth).powi(2);
-            count += 1.0;
-        }
-    }
-    (sum / lit, (squares / count).sqrt())
 }

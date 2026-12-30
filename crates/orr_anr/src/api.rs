@@ -180,7 +180,13 @@ impl Context {
     /// The device outlives the context.
     pub(crate) unsafe fn new(device: &RawDevice<'_>) -> Result<Self, AnrError> {
         let table = interface()?;
-        let extensions: Vec<_> = device.extensions.iter().map(|e| e.as_ptr()).collect();
+        // ANR takes an extension it is told of to be on with all that builds on it, such as ray
+        // tracing pipelines with `VK_KHR_ray_tracing_maintenance1`, so it is told of its own alone.
+        let wanted = extensions()?;
+        let extensions: Vec<_> = (device.extensions.iter())
+            .filter(|e| wanted.contains(e))
+            .map(|e| e.as_ptr())
+            .collect();
         // SAFETY: a plain C struct; every field ANR needs is set below.
         let mut desc: AnrInitDesc = unsafe { std::mem::zeroed() };
         desc.struct_size = size_of::<AnrInitDesc>() as u32;

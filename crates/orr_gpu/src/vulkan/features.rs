@@ -805,7 +805,11 @@ pub(super) fn select(
     e.ptlas.partitioned_acceleration_structure = 1;
     e.maintenance8.maintenance8 = 1;
     e.reconvergence.shader_maximal_reconvergence = 1;
-    e.atomic_float = e.atomic_float.shader_buffer_float32_atomic_add(true);
+    e.atomic_float = e
+        .atomic_float
+        .shader_buffer_float32_atomic_add(true)
+        .shader_shared_float32_atomics(q.atomic_float.shader_shared_float32_atomics != 0)
+        .shader_shared_float32_atomic_add(q.atomic_float.shader_shared_float32_atomic_add != 0);
     e.quad_control.shader_quad_control = 1;
     e.relaxed_extended.shader_relaxed_extended_instruction = 1;
     e.ray_pipeline.ray_tracing_pipeline = 1;

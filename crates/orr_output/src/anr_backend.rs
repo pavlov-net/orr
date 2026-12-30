@@ -75,12 +75,16 @@ impl Anr {
     }
 }
 
+/// The smallest render width and height ANR takes.
+const MIN_RENDER: u32 = 64;
+
 /// What an effect offers that upscales by up to `scale`.
 fn scale_support(scale: Option<f32>) -> ReconstructionSupport {
     ReconstructionSupport {
         available: scale.is_some(),
         dlaa: scale.is_some(),
-        min_output: [1, 1],
+        // Of three times the render size, the most of any mode.
+        min_output: [3 * MIN_RENDER; 2],
         scale: scale.map(|most| [1.0, most]),
     }
 }
@@ -329,7 +333,8 @@ impl FrameGenerationFeature for FrameGeneration {
                 depth: inputs.depth,
                 motion: inputs.motion,
                 interpolated,
-                disable_interpolation: inputs.disable_interpolation,
+                // Every image of the frame writes the same answer.
+                disable_interpolation: inputs.disable_interpolation.filter(|_| index == 1),
                 camera,
                 jitter: inputs.jitter,
                 reset: inputs.reset,

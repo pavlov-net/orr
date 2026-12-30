@@ -7,13 +7,16 @@ use orr_gpu::{Device, DeviceDesc, QueueKind};
 use orr_math::jitter::{jitter, jitter_phases};
 use orr_output::oidn::{Denoiser, Inputs, Model, Network};
 use tests::gpu::{assert_clean, device, noise, patience, require};
-use tests::output::wall::{self, FRAMES, Images, NEAR, OUTPUT, RENDER};
+use tests::output::wall::{FRAMES, Images, NEAR};
 
-/// The last of [`FRAMES`] noisy frames as `device` denoises them.
-fn denoised(device: &Device, weights: &[u8]) -> Vec<f32> {
+const RENDER: [u32; 2] = [64, 48];
+const OUTPUT: [u32; 2] = [128, 96];
+
+/// The last of [`FRAMES`] noisy frames as `device` denoises them, and its images.
+fn denoised(device: &Device, weights: &[u8]) -> (Vec<f32>, Images) {
     let network = Arc::new(Network::new(device, &Model::new(weights).unwrap()).unwrap());
     let mut denoiser = Denoiser::new(&network, RENDER, OUTPUT).unwrap();
-    let mut images = Images::new(device);
+    let mut images = Images::new(device, RENDER, OUTPUT);
     let queue = device.queue(QueueKind::Render).unwrap();
     let phases = jitter_phases(RENDER, OUTPUT);
     let mut random = noise(7);
@@ -43,7 +46,7 @@ fn denoised(device: &Device, weights: &[u8]) -> Vec<f32> {
         let done = queue.submit(vec![list], &[]).unwrap();
         queue.wait(done, patience()).unwrap();
     }
-    images.shown()
+    (images.shown(), images)
 }
 
 fn weights() -> Vec<u8> {
@@ -52,8 +55,8 @@ fn weights() -> Vec<u8> {
 
 #[test]
 fn a_noisy_wall_keeps_its_light_as_the_camera_moves() {
-    let picture = denoised(device(), &weights());
-    let (mean, error) = wall::compare(&picture);
+    let (picture, images) = denoised(device(), &weights());
+    let (mean, error) = images.compare(&picture);
     log::info!("{mean:.3} of the light, error {error:.3}");
     assert!((mean - 1.0).abs() < 0.04, "{mean} of the light is left");
     assert!(error < 0.125, "error {error} of the mean light");
@@ -73,7 +76,7 @@ fn matrices_and_dot_products_give_the_same_picture() {
     })
     .unwrap();
     let weights = weights();
-    assert!(denoised(device(), &weights) == denoised(&plain, &weights));
+    assert!(denoised(device(), &weights).0 == denoised(&plain, &weights).0);
     assert_clean();
     assert_eq!(plain.validation_messages(), 0);
 }
