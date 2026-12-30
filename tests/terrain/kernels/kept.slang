@@ -3,10 +3,23 @@
 import orr_shaders.abi;
 import orr_terrain.grass.blades;
 
+// m: how far apart two kernels may round the height of the ground at a blade's root.
+static const float ROUNDING = 1e-4;
+
+// What a draw item keeps.
+struct Kept
+{
+    uint page;
+    uint held;    // the candidates its page holds
+    uint off;     // of those, the ones that differ from the site by more than ROUNDING
+    float astray; // m: the most that the height of one does
+    uint taken;   // how many items took a page this frame
+}
+
 struct Root
 {
     Field* field;
-    uint4* items; // by draw item: its page, the candidates that holds, those that differ from the site, and how many items took a page of the frame before's
+    Kept* items; // by draw item
     uint count;
     uint _pad0;
     uint64_t _pad1;
@@ -23,17 +36,18 @@ void main(uint3 id: SV_DispatchThreadID)
     uint item = f.items[id.x];
     uint page = f.roots.pages[id.x];
     uint known = page != NO_PAGE ? f.roots.known[page] : 0;
-    uint held = 0;
-    uint off = 0;
+    Kept k = { page, 0, 0, 0.0, f.counts[FIELD_TAKEN] };
     for (uint lane = 0; lane < SLICE; lane++)
     {
         if ((known & (1u << (lane / WINDOW))) == 0)
             continue;
-        held++;
+        k.held++;
         Rooted has = blade_rooted(f, blade_place(f, item_tile(item), item_slice(item) * SLICE + lane));
         Rooted kept = f.roots.rooted[page * SLICE + lane];
-        if (has.height != kept.height || has.cover.scales != kept.cover.scales || has.cover.shares != kept.cover.shares)
-            off++;
+        float astray = abs(has.height - kept.height);
+        k.astray = max(k.astray, astray);
+        if (!(astray <= ROUNDING) || has.cover.scales != kept.cover.scales || has.cover.shares != kept.cover.shares)
+            k.off++;
     }
-    root.items[id.x] = uint4(page, held, off, f.counts[FIELD_TAKEN]);
+    root.items[id.x] = k;
 }

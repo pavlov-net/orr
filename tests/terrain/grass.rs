@@ -700,15 +700,16 @@ fn a_field_keeps_what_the_site_has_under_its_blades() {
             _pad0: 0,
             _pad1: 0,
         });
-        let held: u32 = kept.iter().map(|k: &[u32; 4]| k[1]).sum();
-        let off: u32 = kept.iter().map(|k| k[2]).sum();
+        let held: u32 = kept.iter().map(|k| k.held).sum();
+        let off: u32 = kept.iter().map(|k| k.off).sum();
+        let astray = kept.iter().map(|k| k.astray).fold(0.0, f32::max);
         assert!(held > 0, "nothing is kept at {x}");
-        assert_eq!(off, 0, "of {held} at {x}");
-        let mut pages: Vec<_> = kept.iter().map(|k| k[0]).collect();
+        assert_eq!(off, 0, "of {held} at {x}, by up to {astray} m");
+        let mut pages: Vec<_> = kept.iter().map(|k| k.page).collect();
         pages.sort_unstable();
         pages.dedup();
         assert_eq!(pages.len(), kept.len(), "items share pages at {x}");
-        taken.push(f64::from(kept[0][3]) / f64::from(items));
+        taken.push(f64::from(kept[0].taken) / f64::from(items));
     }
     for (k, all) in [(0, 1.0), (1, 0.0), (4, 1.0), (5, 1.0), (6, 1.0)] {
         assert_eq!(taken[k], all, "{k} of {taken:?}");
