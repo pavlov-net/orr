@@ -719,8 +719,10 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
             float surface_distance = eye_distance(v, x1);
             Reflection m = mirror_chain<S>(r, pixel, x1, surface_distance, g, b.facing(), b.mirror_spread(), chain);
             g = m.guides;
-            uint64_t word = gb.visibility[pixel.y * gb.extent.x + pixel.x];
-            float3x3 change = visible_normal_change(s, v, gb.clusters[visibility_cluster(word)], visibility_triangle(word), b.facing());
+            uint index = pixel.y * gb.extent.x + pixel.x;
+            uint64_t word = gb.visibility[index];
+            VisibleCluster vc = load_visible(s, *gb, visibility_cluster(*gb, index, word));
+            float3x3 change = visible_normal_change(s, v, vc, visibility_triangle(word), b.facing());
             specular_motion = mirrored_motion(v, -x1.view, b.facing(), change, surface_distance, m.distance);
             specular_distance = m.distance;
         }

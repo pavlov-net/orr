@@ -1,6 +1,6 @@
 ---
 name: kernel-cost
-description: "Explains what orr's Slang GPU kernels cost in the driver and on the GPU (registers and spill, driver compile time, per-thread state, code a scene does not run) and how to measure each. Use when editing or adding .slang code that a path stage, a support kernel, a surface evaluation or a hit resolve can reach; adding a material, light, medium or geometry feature; adding or changing a path_may or path_may2 bit, per-path state or a ray payload; restructuring, splitting or merging kernels, or moving work into a ray tracing pipeline; looking into a slow pass, slow pipeline compiles, cold start, spill or low occupancy; or hunting for costly arithmetic (divides, powers, trigonometry) in kernels. Use it for small changes too, because one more call site of a heavy body is a full copy of it in every kernel that reaches the site."
+description: "Explains what orr's Slang GPU kernels cost in the driver and on the GPU (registers and spill, driver compile time, per-thread state, code a scene does not run) and how to measure each. Use when editing or adding .slang code that a path stage, a support kernel, a surface evaluation or a hit resolve can reach; adding a material, light, medium or geometry feature; adding or changing a path_may, path_may2 or path_may3 bit, per-path state or a ray payload; restructuring, splitting or merging kernels, or moving work into a ray tracing pipeline; looking into a slow pass, slow pipeline compiles, cold start, spill or low occupancy; or hunting for costly arithmetic (divides, powers, trigonometry) in kernels. Use it for small changes too, because one more call site of a heavy body is a full copy of it in every kernel that reaches the site."
 ---
 
 # Kernel cost
@@ -57,10 +57,9 @@ gated by `MAY2_PIXEL_CHAINS`. Keep any such counting that small and gated the sa
 
 ## Gating with the mask
 
-`path_may` and `path_may2` say what a scene's paths may meet. A pipeline's mask has a third word,
-`orr_scene::stage_may`, for what only decides which stages its hit groups have: no shader reads
-it, so such a feature takes no bit of the other two. The fold
-(`crates/orr_gpu/src/specialize.rs`) deletes the blocks a scene's mask rules out before
+`path_may`, `path_may2` and `path_may3` say what a scene's paths may meet. The fourth word,
+`orr_scene::stage_may`, only decides which stages a pipeline's hit groups have, and no shader reads
+it. The fold (`crates/orr_gpu/src/specialize.rs`) deletes the blocks a scene's mask rules out before
 the driver sees the module; specialization constants alone leave the driver to read all of it.
 `handed_instructions` there counts what a stage hands the driver after the fold, which
 `orr_lighting::path_stage_sizes` reports per path stage without a GPU.

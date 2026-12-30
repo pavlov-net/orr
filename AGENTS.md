@@ -61,8 +61,8 @@ design and setup. It has no users yet.
   `.claude/skills/vulkan/SKILL.md`. Use validation for correctness runs, never for timings.
 - A test that deliberately loses or hangs the device is `#[ignore]` and calls
   `tests::gpu::fault_allowed()` first, so normal runs never fault on purpose.
-- Gate kernel code that not every scene uses with a direct `may()` or `may2()` test, and test
-  it with the bit forced clear.
+- Gate kernel code that not every scene uses with a direct `may()`, `may2()` or `may3()`
+  test, and test it with the bit forced clear.
 
 ## Commits and comments
 

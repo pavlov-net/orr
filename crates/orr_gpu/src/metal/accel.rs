@@ -266,7 +266,10 @@ impl CommandList<'_> {
         match b.desc.geometry {
             ClassicGeometry::Instances { records, capacity } => {
                 let tlas = b.dst.tlas.as_ref().expect("an instance build of a TLAS");
-                instances = tlas.convert(self, b.dst.id, records, capacity).0;
+                instances = match tlas.convert(self, b.dst.id, records, capacity) {
+                    Ok(converted) => converted.0,
+                    Err(e) => return self.fail(e),
+                };
             }
             ClassicGeometry::Triangles {
                 positions,

@@ -156,13 +156,16 @@ public static const uint RT_SEEN = 8;       ///< the PTLAS kernel has run over t
 public static const uint RT_WAS_ANIMATED = 32; ///< RT_ANIMATED of the previous frame
 [Host] public static const uint RT_FADING = 64;    ///< its PTLAS instance was written for a chain fade
 public static const uint RT_INTERIOR = 128; ///< its PTLAS instance may show dielectric-class geometry (MASK_INTERIOR)
-public static const uint RT_RELEVEL = 2048; ///< its part level changed this frame (`RunStateGpu.part_level`)
+public static const uint RT_RELEVEL = 2048; ///< its part level changed this frame (`held_part_level`)
 /// Its PTLAS instance was written past its rt_range, for camera rays alone (`ranged_flags`).
 public static const uint RT_PAST_RANGE = 4096;
 [Host] public static const uint RT_STOOD_IN = 8192; ///< neither drawn nor traced this frame: its page's aggregate stands in for it, or it is an aggregate standing in for nothing
 [Host] public static const uint RT_STEP_SHIFT = 8; ///< 2 bits: the chain step its PTLAS instance holds
 /// The pool refused its near run, and its PTLAS instance holds the `ModelGpu.stand_in` of that step's model.
 public static const uint RT_REFUSED = 16384;
+/// 16 bits, PART_LEVEL_*: the part level a posed copy's pose is written for this frame, and the one
+/// the animation pass chose for the next (`held_part_level`).
+[Host] public static const uint RT_LEVEL_SHIFT = 16;
 
 /// `SlotStateGpu.chain_step`: the step a copy is at, or fades to, in bits 0-1; the step it
 /// fades from in bits 2-3 while `fade` is not 0.
@@ -236,22 +239,43 @@ public uint run_body(HeldRun r)
 [Host] public static const uint MARK_STANDS = 1;    ///< a page's aggregate standing in for the page's copies this frame (`aggregates`)
 public static const uint MARK_SEEN = 2;      ///< a part instance of its near run reached COVERAGE_PIXELS this frame
 public static const uint MARK_SEEN_LAST = 4; ///< MARK_SEEN of the previous frame
+public static const uint MARK_REFUSED = 8;   ///< `animate` found no run state for it this frame: the table was full
+/// The 12 bits from here: the frame a sway writer last measured its joints in (`measure_frame`).
+static const uint MARK_FRAME_SHIFT = 4;
+static const uint MARK_FRAME_MASK = 0xfff;
+/// The high 16 bits: how far its joints turned past the cook's nominal angle bounds in that frame, as
+/// an f16: the largest ratio of a joint's turn to its bound, less 1, at least 0 (`joint_exceed`).
+public static const uint MARK_EXCEED_SHIFT = 16;
+
+// Frame `frame_index` as `SlotStateGpu.marks` holds it: its low bits under a bit always set, so
+// marks without a measure name no frame.
+uint measure_frame(uint frame_index)
+{
+    return (frame_index | 0x800) & MARK_FRAME_MASK;
+}
+
+/// `marks` with a measure of 0 taken in frame `frame_index`, for `exceed_joints` to raise.
+public uint begin_measure(uint marks, uint frame_index)
+{
+    return (marks & ((1 << MARK_FRAME_SHIFT) - 1)) | (measure_frame(frame_index) << MARK_FRAME_SHIFT);
+}
+
+/// Whether the measure in `marks` is of frame `frame_index`.
+public bool measured(uint marks, uint frame_index)
+{
+    return ((marks >> MARK_FRAME_SHIFT) & MARK_FRAME_MASK) == measure_frame(frame_index);
+}
 
 /// The runs and the motion state of a copy that can hold runs (`may_hold_runs`), in
-/// `SceneRoot.run_states`: a copy takes one the first frame it is swayed or animated, and gives it
-/// back once it can hold none and holds none.
+/// `SceneRoot.run_states`: a copy takes one the first frame it is posed or takes a run, and gives it
+/// back once it holds no run and takes no pose.
 public struct RunStateGpu
 {
     HeldRun runs[2];         ///< by RUN_NEAR and RUN_FAR
-    /// PART_LEVEL_*: the part level its pose is written for this frame, and the one the animation
-    /// pass chose for the next.
-    uint part_level;
-    /// How far its joints turn past the cook's nominal angle bounds as its sway writer saw it in
-    /// frame `exceed_frame`: the largest ratio of a joint's turn to its bound, less 1, at least 0
-    /// (`exceeded_reach`), as f32 bits.
-    uint exceed;
-    uint exceed_frame;       ///< SceneRoot.frame_index of the frame that wrote `exceed`
     uint behind;             ///< 1 where the pose may have moved instances of the near run since their last write
+    uint _pad0;              ///< padding to a cache line: each ray that hits a run reads its state
+    uint _pad1;              ///< padding
+    uint _pad2;              ///< padding
 }
 
 /// The pose of the part that moves a pool instance, as the instance was last written: one the views
@@ -260,16 +284,7 @@ public struct HeldPoseGpu
 {
     float3x4 pose;           ///< mesh space from the part's
     float3x4 previous;       ///< the one before it, traced in the frame before `frame`
-    float3x4 before;         ///< the one traced two frames before `frame`; all zero where unknown
     uint frame;              ///< SceneRoot.frame_index of the frame that wrote it
-}
-
-/// How far the joints of a copy with run state `r` turn past their bounds this frame
-/// (`RunStateGpu.exceed`): 0 where no sway writer measured them this frame, as for a copy whose
-/// range is not swayed or which takes no pose.
-public float run_exceed(SceneRoot* s, RunStateGpu* r)
-{
-    return r != nullptr && r.exceed_frame == s.frame_index ? asfloat(r.exceed) : 0.0;
 }
 
 /// `SceneRoot.run_state_free`: run states handed out from the table's room, then the free stack's
@@ -277,7 +292,7 @@ public float run_exceed(SceneRoot* s, RunStateGpu* r)
 public static const uint RUN_STATE_BUMP = 0;     ///< run states handed out from the table's room
 public static const uint RUN_STATE_TOP = 1;      ///< the free stack's height
 public static const uint RUN_STATE_RELEASED = 2; ///< how many `SceneRoot.run_state_released` holds
-public static const uint RUN_STATE_STACK = 4;    ///< the free stack's first word
+[Host] public static const uint RUN_STATE_STACK = 4; ///< the free stack's first word
 
 /// Frames without a transform change after which a copy counts as at rest and returns to its cell's
 /// PTLAS partition.
@@ -325,6 +340,14 @@ public struct SlotStateGpu
     uint pixels;
     uint marks;              ///< MARK_*
     uint runs;               ///< 1 + its entry of `SceneRoot.run_states`; 0: none
+}
+
+/// How far the joints of the copy of slot state `st` turn past their bounds in frame `frame_index`
+/// (`MARK_EXCEED_SHIFT`), before `animate`: 0 where no sway writer measured them, as for a copy whose
+/// range is not swayed or which takes no pose.
+public float joint_exceed(SlotStateGpu st, uint frame_index)
+{
+    return measured(st.marks, frame_index) ? f16tof32(st.marks >> MARK_EXCEED_SHIFT) : 0.0;
 }
 
 /// The run state of a copy whose slot state's `runs` is `runs`, or null where it holds none
@@ -410,8 +433,8 @@ public uint8_t* frame_transforms(GroupGpu* group, uint frame)
 public struct GroupGpu
 {
     uint8_t* current;   ///< this frame's transforms
-    uint8_t* previous;  ///< last frame's transforms; equals `current` when unchanged,
-                               /// though `frame` can still move them
+    uint8_t* previous;  ///< last frame's transforms; equals `current` when unchanged
+                               /// or `anew`, though `frame` can still move them
     /// The transforms of the frame before last, relative to the anchor now; null where the group
     /// keeps none (`ViewConstants.open_half`).
     uint8_t* before;
@@ -436,7 +459,7 @@ public struct GroupGpu
     /// its box, its last record, the page's aggregate, stands in for the PAGE_COPY_AGGREGATED
     /// copies (`aggregates`); 0: none.
     float aggregate_start;
-    uint _pad;              ///< zero
+    uint anew;              ///< 1 where this frame wrote it without memory to keep last frame's transforms
 }
 
 /// Whether transform `m` is all zero, as an entry nothing wrote or that hides its part is.
@@ -501,7 +524,6 @@ public struct ClusterRef
     uint8_t* page;          ///< its resident page
     uint local;             ///< index in the page
     uint mesh_cluster;      ///< mesh cluster index
-    uint64_t clas;          ///< 0 where the device builds none
 }
 
 /// One cut of a mesh that ray tracing can use: the cluster BLAS over its clusters, the
@@ -907,7 +929,7 @@ public bool unseen_changes(SceneRoot* s, ModelGpu* model, float reach)
 }
 
 /// Pixel measure `reach` of a copy whose joints turn past the cook's nominal angle bounds by
-/// `exceed` (`RunStateGpu.exceed`): scaled down by the largest factor by which any of them
+/// `exceed` (`joint_exceed`): scaled down by the largest factor by which any of them
 /// passes its bound, so that the merges and steps it takes lose no more motion on screen than the
 /// budgets allow (van Antwerpen et al. 2026, §7).
 public float exceeded_reach(float reach, float exceed)
@@ -945,6 +967,7 @@ public struct SceneRoot
     MeshGpu* meshes;          ///< global
     MaterialGpu* materials;   ///< global
     ClusterRef* clusters;     ///< global, by cluster id
+    uint64_t* cluster_clas;   ///< global, by cluster id: its CLAS, 0 where the device builds none
     uint64_t* mesh_pages;     ///< global, each mesh's entries from MeshGpu.pages and node_pages: where the page or node page is resident, or 0
     uint* mesh_page_bases;    ///< global, beside `mesh_pages`: per resident mesh page, the cluster id of its first cluster
     uint* model_materials;    ///< global, each model's section materials from ModelGpu.materials
@@ -977,6 +1000,9 @@ public struct SceneRoot
     uint* part_slots;         ///< per pool instance: the slot of the copy whose run holds it, with COPY_FAR for a far run
     uint* part_pixels;        ///< per pool instance of a pixel chain's copy: the pixels hits met it in this frame, as `SlotStateGpu.pixels` counts the copy's
     HeldPoseGpu* part_poses;  ///< per pool instance a part moves: the part's pose as rays meet it
+    /// Beside `part_poses`, for one written this frame: the pose traced two frames before it, all zero
+    /// where unknown. Null until a view has had motion blur.
+    float3x4* part_poses_before;
     int4 origin_cell;         ///< render origin cell, w = cell_log2
     float delta_time;         ///< s since the last frame
     uint frame_index;         ///< the scene's frame, by a count of those submitted
@@ -1074,6 +1100,30 @@ public MediumProxyGpu scene_proxy(SceneRoot* s, uint instance_index)
 public float3 proxy_render_center(SceneRoot* s, MediumProxyGpu p)
 {
     return float3((p.cell - s.origin_cell.xyz) << uint(s.origin_cell.w)) + p.offset;
+}
+
+/// The producer entry of PTLAS instance or visible-cluster index `index`; false for slots
+/// and part instances.
+public bool hit_producer(SceneRoot* s, uint index, out uint entry)
+{
+    entry = index - s.producer_base;
+    return may2(MAY2_PRODUCERS) && index >= s.producer_base && index < s.proxy_base;
+}
+
+/// The slot copy of PTLAS instance `index`: slot instances name themselves, the instances of a
+/// near run their copy's slot, and those of a fading copy's far run its slot with COPY_FAR.
+/// False for producer entries (`hit_producer`).
+public bool hit_copy(SceneRoot* s, uint index, out uint copy)
+{
+    copy = index;
+    if (index < s.part_base)
+        return true;
+    if (index < s.producer_base)
+    {
+        copy = s.part_slots[index - s.part_base];
+        return true;
+    }
+    return false;
 }
 
 /// The slot a copy names.
@@ -1424,16 +1474,15 @@ public uint part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, uint near, 
 public uint frame_part_level(SceneRoot* s, ModelGpu* model, MeshGpu* mesh, SlotStateGpu st, uint near, float reach)
 {
     if ((st.rt_flags & RT_ANIMATED) != 0 && chain_near(st) == near && copy_unseen(st, model))
-        return held_part_level(s, st.runs);
+        return held_part_level(st);
     return part_level(s, model, mesh, near, reach);
 }
 
-/// The part level word (`RunStateGpu.part_level`) of a copy whose slot state's `runs` is `runs`;
-/// 0 without a run state.
-public uint held_part_level(SceneRoot* s, uint runs)
+/// The part level word (`part_level`) that the copy of slot state `st` holds; 0 while it takes no
+/// pose.
+public uint held_part_level(SlotStateGpu st)
 {
-    RunStateGpu* r = run_state(s, runs);
-    return r != nullptr ? r.part_level : 0;
+    return st.rt_flags >> RT_LEVEL_SHIFT;
 }
 
 /// The first `MeshGpu.part_groups` entry of the part level a posed copy with part level word
@@ -1571,7 +1620,7 @@ public uint run_position(SceneRoot* s, MeshGpu* mesh, SlotStateGpu st, uint part
     HeldRun r = held_run(s, st, RUN_NEAR);
     uint elements = run_body(r) + held_elements(mesh, r.flags);
     uint groups;
-    uint part_level = held_part_level(s, st.runs);
+    uint part_level = held_part_level(st);
     part_groups(mesh, part_level, st.rt_lod, hidden, groups);
     if (groups == 0 || elements + groups != r.count)
         return elements + part;
@@ -1719,6 +1768,13 @@ float3x4 stored_entry(GroupGpu* group, uint8_t* transforms, uint index)
     return ((float3x4*)transforms)[index];
 }
 
+/// The palette group that `group` hangs from (`GroupGpu.frame`); `group` itself where it hangs from
+/// none.
+public GroupGpu* group_palette(GroupGpu* group)
+{
+    return (GroupGpu*)((uint64_t)group + (uint64_t)group.frame);
+}
+
 /// Entry `index` of the group's transforms of `frame` (FRAME_*), as `stored_entry`, posed by the
 /// joint it hangs from. A joint without a pose hides it, as an all-zero entry does.
 public float3x4 group_entry(GroupGpu* group, uint frame, uint index)
@@ -1726,7 +1782,7 @@ public float3x4 group_entry(GroupGpu* group, uint frame, uint index)
     float3x4 m = stored_entry(group, frame_transforms(group, frame), index);
     if (!may2(MAY2_SKINNING) || group.frame == 0 || palette_unset(m))
         return m;
-    GroupGpu* palette = (GroupGpu*)((uint64_t)group + (uint64_t)group.frame);
+    GroupGpu* palette = group_palette(group);
     uint8_t* joints = frame_transforms(palette, frame);
     float3x4 zero = float3x4(float4(0.0), float4(0.0), float4(0.0));
     if (joints == nullptr || group.frame_index >= palette.count)

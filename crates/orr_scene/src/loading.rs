@@ -451,8 +451,9 @@ impl Loading {
             );
         }
         let inbox = self.inbox.lock().unwrap().len();
-        let batches: Vec<Option<TimelinePoint>> =
-            (self.batches.lock().unwrap().iter().map(|b| b.point)).collect();
+        let batches: Vec<Option<TimelinePoint>> = (self.batches.lock().unwrap().iter())
+            .map(|b| b.points.iter().copied().find(|&p| !device.is_complete(p)))
+            .collect();
         let streams = self.streams.lock().unwrap().len();
         let cuts = self.cuts.lock().unwrap().len();
         let edits = self.edits.lock().unwrap().len();
@@ -681,9 +682,17 @@ fn take_landed<T>(list: &Mutex<Vec<T>>, landed: impl Fn(&T) -> bool) -> Vec<T> {
     list.lock().unwrap().extract_if(.., |b| landed(b)).collect()
 }
 
-/// Whether the work signaling `point` has completed; true without one.
-pub(crate) fn landed(device: &Device, point: Option<TimelinePoint>) -> bool {
-    point.is_none_or(|p| device.is_complete(p))
+/// Whether the work signaling each of `points` has completed.
+pub(crate) fn landed(device: &Device, points: &[TimelinePoint]) -> bool {
+    points.iter().all(|&p| device.is_complete(p))
+}
+
+/// Why the first of `points`, all completed, whose submit did not run whole failed.
+pub(crate) fn failure(device: &Device, points: &[TimelinePoint]) -> Option<Error> {
+    points
+        .iter()
+        .find_map(|&p| device.failure(p))
+        .map(Error::from)
 }
 
 /// Loading-thread work that waits only on GPU points its own submits signal, through

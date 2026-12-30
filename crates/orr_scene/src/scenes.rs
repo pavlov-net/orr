@@ -32,7 +32,7 @@ use crate::features::SceneFeatures;
 use crate::groom::{self, GroomKernels};
 use crate::hits::HitGroups;
 use crate::lights::LightTables;
-use crate::loading::{self, Loading, Msg};
+use crate::loading::{self, Loading, Msg, failure};
 use crate::material::{MaterialId, MaterialTable, MaterialWriter};
 use crate::medium_proxy::{ProxyBlas, VolumeRef};
 use crate::memory::{PreprocessArenas, SceneMemory, UploadWindow};
@@ -49,8 +49,8 @@ use crate::producer::{
 use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{FrameInputs, PtlasPipelines, RtStats};
 use crate::raster::{
-    self, ListSizes, RasterPipelines, TargetSizes, VISIBLE_CLUSTER_LIMIT, ViewLists, ViewTargets,
-    asks_for_turns, dispatch_grid, thread_grid,
+    self, ListSizes, RasterPipelines, TargetSizes, ViewLists, ViewTargets, asks_for_turns,
+    dispatch_grid, thread_grid,
 };
 #[cfg(feature = "hot-reload")]
 use crate::reload::Reloader;
@@ -144,7 +144,7 @@ impl PoolBytes {
 /// back what it grew by after a long run of frames that want far less. The estimate takes a
 /// cluster to cover the square of the error it is drawn at,
 /// [`RendererDesc::raster_error_pixels`] on a side: a view's visible clusters over the pixels
-/// of its render extent, $2^{25}$ at most, the clusters a visibility buffer word can name; a
+/// of its render extent, `VISIBLE_DRAWN_MAX` at most, the clusters a visibility buffer word can name; a
 /// scene's traversal over the pixels of the spheres of directions around its foci, each at its
 /// own detail, since it chooses geometry whatever the views face, beside the roots
 /// and the one candidate item every copy asks however coarse it draws; texture feedback a
@@ -1847,8 +1847,9 @@ impl Scenes {
     /// Step 1: waits until frame N - frames_in_flight has completed, for as long as the render
     /// queue goes on completing work (an error once it completes nothing for 10 s), sleeps on
     /// the low latency handle when one is given, recycles the upload window and the slots
-    /// freed before it, swaps in hot-reloaded pipelines, and opens frame N. Raises a panic of
-    /// the loading thread.
+    /// freed before it, swaps in hot-reloaded pipelines, and opens frame N. Fails without opening
+    /// it when an earlier frame turns out not to have run whole
+    /// ([`orr_gpu::Device::failure`]), once for each time. Raises a panic of the loading thread.
     pub fn begin_frame(&mut self, desc: &FrameDesc<'_>) -> Result<Frame<'_>> {
         let started = Instant::now();
         let mut waited = Duration::ZERO;
@@ -1872,6 +1873,7 @@ impl Scenes {
         core.completed_stats.clear();
         let frame = core.next_frame;
         let render = self.device.queue(QueueKind::Render).expect("render queue");
+        let mut failed = None;
         while let Some(f) = core.in_flight.front() {
             let due = f.id + u64::from(core.fif) <= frame;
             let last = *f.points.last().expect("a frame submits");
@@ -1880,11 +1882,16 @@ impl Scenes {
             }
             let wait = orr_gpu::zone!("wait for frame");
             let from = Instant::now();
-            render.wait_while_completing(last, patience(&self.device))?;
+            match render.wait_while_completing(last, patience(&self.device)) {
+                // The frame did not run whole, which its points tell below.
+                Err(_) if self.device.is_complete(last) => {}
+                done => done?,
+            }
             waited += from.elapsed();
             drop(wait);
             let _zone = orr_gpu::zone!("read frame results");
             let f = core.in_flight.pop_front().unwrap();
+            failed = failed.or_else(|| failure(&self.device, &f.points));
             let gpu = f
                 .points
                 .iter()
@@ -1965,6 +1972,11 @@ impl Scenes {
         }
         if let Some(newest) = core.completed_stats.last() {
             core.stats.clone_from(newest);
+        }
+        if let Some(e) = failed {
+            core.mounts.streaming.out_of_memory(&e);
+            core.remake();
+            return Err(e);
         }
         if let Some(latency) = desc.low_latency {
             let _zone = orr_gpu::zone!("low latency sleep");
@@ -2076,12 +2088,12 @@ impl Scenes {
         };
         let landing = orr_gpu::zone!("land loading batches");
         for batch in self.loading.take_batches(&self.device) {
-            core.loading.extend(batch.point);
+            core.loading.extend(batch.points.iter().copied());
             core.mounts.apply(batch, &mut apply);
         }
         for batch in self.loading.take_edits(&self.device) {
-            core.loading.extend(batch.point);
-            core.mounts.land_edit(batch);
+            core.loading.extend(batch.points.iter().copied());
+            core.mounts.land_edit(&self.device, batch);
         }
         core.mounts.step_edits(&mut apply);
         drop(landing);
@@ -2188,6 +2200,18 @@ impl Scenes {
 }
 
 impl Core {
+    /// Has the next frame build again what is built once, after one that did not run whole, whose
+    /// builds may have left nothing to trace.
+    fn remake(&mut self) {
+        self.mounts.remake();
+        for scene in self.scenes.iter().flatten() {
+            let cpu = &mut *scene.cpu.lock().unwrap();
+            for p in cpu.producers.iter_mut().flatten() {
+                p.updated = false;
+            }
+        }
+    }
+
     /// Takes the update of `frame`, of the scenes `updated`, as done: `point` signals its list,
     /// which built the PTLAS of the scenes `traced`. Until then a dropped frame leaves the GPU's
     /// scenes as they were, and [`Self::lost`] the CPU's.
@@ -2857,7 +2881,11 @@ impl<'a> Frame<'a> {
             let producers = cpu.producers.iter().any(Option::is_some);
             let work = cpu.work(&core.model_cpu, &core.chains);
             let run_copies = u32::try_from(work.run_copies).unwrap_or(u32::MAX);
-            cpu.ptlas.follow_copies(device, run_copies, self.id)?;
+            let period = response_period(core.fif);
+            match (cpu.ptlas).follow_copies(device, run_copies, self.id, period) {
+                Err(e) if e.is_out_of_memory() => short.push(e),
+                r => r?,
+            }
             cpu.ptlas.set_classes(&core.run_classes.1);
             let tlas = cpu.ptlas.tlas(device, core.fif, producers)?;
             let layout = cpu.ptlas.layout();
@@ -2897,7 +2925,7 @@ impl<'a> Frame<'a> {
             let cuts = cpu.cuts.as_mut().expect("made above");
             cuts.follow_models(device, table_size)?;
             cuts.follow_entries(device, core.mounts.mesh_pages.entries())?;
-            match cuts.fit(device, self.id, response_period(core.fif), floors) {
+            match cuts.fit(device, self.id, period, floors) {
                 Err(e) if e.is_out_of_memory() => short.push(e),
                 r => r?,
             }
@@ -2924,7 +2952,7 @@ impl<'a> Frame<'a> {
                 }
                 let before = g.record(index as u32);
                 let update = cpu.update.as_mut().expect("begun above");
-                (update.groups).push((index as u32, g.buffers.len(), g.order));
+                update.groups.push(g.before_turn(index as u32));
                 let fresh = g.fresh;
                 // `before` already holds a move's new anchor: a moved group's record goes up
                 // whatever the comparison below finds.
@@ -2932,11 +2960,25 @@ impl<'a> Frame<'a> {
                 // Last frame's transforms, relative to the anchor before a move this frame; a
                 // group made this frame has none.
                 let moved = moved_from.filter(|&from| from != g.anchor && !fresh);
-                let changes = match g.writer {
+                let written = match g.writer {
                     GroupWriter::Cpu => (g.written || moved.is_some()) && !fresh,
                     GroupWriter::Gpu => !fresh,
                     GroupWriter::Page => false,
                 };
+                let mut changes = written;
+                if written && !g.has_previous() {
+                    changes = self.id >= g.motion_retry
+                        && match g.make_previous(device) {
+                            Err(e) if e.is_out_of_memory() => {
+                                short.push(e);
+                                g.motion_retry = self.id + period;
+                                false
+                            }
+                            r => r.map(|()| true)?,
+                        };
+                }
+                // Without the memory it shows no motion this frame.
+                g.anew = written && !changes;
                 if cpu.keeps_before && changes {
                     match g.keep_before(device) {
                         Ok(Some((at, words))) => {
@@ -2969,7 +3011,7 @@ impl<'a> Frame<'a> {
                     GroupWriter::Gpu if changes => g.step_gpu(),
                     GroupWriter::Page | GroupWriter::Gpu => {}
                 }
-                if let Some(from) = moved.filter(|_| g.count > 0) {
+                if let Some(from) = moved.filter(|_| changes && g.count > 0) {
                     let to = g.anchor;
                     for earlier in [Some(g.previous()), g.before()].into_iter().flatten() {
                         shifts.push(group_shift::Root {
@@ -3050,6 +3092,14 @@ impl<'a> Frame<'a> {
             }
             let (run_states, run_state_free, run_state_released, run_state_capacity) =
                 cpu.ptlas.run_state_tables();
+            let part_poses_before = match cpu.keeps_before {
+                false => GpuPtr::NULL,
+                // As a group without the room (`Group::keep_before`).
+                true => match cpu.ptlas.part_poses_before(device) {
+                    Err(e) if e.is_out_of_memory() => GpuPtr::NULL,
+                    at => at?,
+                },
+            };
             let origin = crate::world::render_origin(cpu.origin_cell, core.cell_log2);
             let air = cpu.air.updated(device, &mut cpu.air_cells)?;
             let air_now = window.put(device, &air.about(origin))?;
@@ -3057,6 +3107,7 @@ impl<'a> Frame<'a> {
             let shown = shown.transpose()?;
             airs.push((air, air.carry(air_now, &cpu.air, shown)));
             cpu.air = air;
+            let clusters = core.mounts.clusters().gpu();
             let root = SceneRoot {
                 instances: t.instances.gpu(),
                 slot_state: t.slot_state.gpu(),
@@ -3064,7 +3115,8 @@ impl<'a> Frame<'a> {
                 models: core.mounts.models.gpu(),
                 meshes: core.mounts.meshes.gpu(),
                 materials: core.materials.table.gpu(),
-                clusters: core.mounts.clusters().gpu(),
+                clusters: clusters.refs,
+                cluster_clas: clusters.clas,
                 mesh_pages: core.mounts.mesh_pages.table.gpu(),
                 mesh_page_bases: core.mounts.mesh_pages.bases.gpu(),
                 model_materials: core.mounts.model_materials.gpu(),
@@ -3091,6 +3143,7 @@ impl<'a> Frame<'a> {
                 part_slots: cpu.ptlas.part_slots(),
                 part_pixels: cpu.ptlas.part_pixels(),
                 part_poses: cpu.ptlas.part_poses(),
+                part_poses_before: part_poses_before.cast(),
                 zone_frames: cpu.ptlas.zone_frames(),
                 origin_cell: cpu.origin_cell.extend(core.cell_log2 as i32).to_array(),
                 delta_time: self.time.delta,
@@ -4052,16 +4105,16 @@ impl<'a> Frame<'a> {
             extended: features.contains(SceneFeatures::EXTENDED),
             bins: core.raster.bins,
         };
-        let may2 = features.surface_may();
+        let may = features.surface_may();
         let mut asked = vec![&mut core.raster.resolves];
         if traced {
             asked.push(&mut core.raster.cameras);
         }
         for kernel in asked {
-            kernel.ask(device, self.pipelines, self.jobs, may2, core.wait_resolves);
+            kernel.ask(device, self.pipelines, self.jobs, may, core.wait_resolves);
         }
-        let run = core.raster.resolve_run(self.pipelines, may2);
-        let rays = traced.then(|| core.raster.camera_rays(self.pipelines, may2));
+        let run = core.raster.resolve_run(self.pipelines, may);
+        let rays = traced.then(|| core.raster.camera_rays(self.pipelines, may));
         let preprocess = match run.preprocess_layout(core.raster.bins) {
             Some(layout) => {
                 let memory = core.preprocess.allocate(device, layout);
@@ -4108,12 +4161,10 @@ impl<'a> Frame<'a> {
         } else {
             sized.1.visible(&sized.0, produced, pixels)
         });
-        let visible_clusters = own
-            .saturating_add(history.listed.wanted())
-            .min(VISIBLE_CLUSTER_LIMIT);
+        let listed = history.listed.wanted();
         let want = ListSizes {
-            visible_clusters,
-            listed: visible_clusters.saturating_sub(own),
+            visible_clusters: own + listed,
+            listed,
             // The second culling pass takes at most one work item per candidate item.
             work: candidates.1,
         };

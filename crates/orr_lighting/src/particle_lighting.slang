@@ -178,9 +178,9 @@ public float3 particle_light<S : ISurfaces, M : IMedium>(ParticleLighting* l, fl
 
 // The in-scatter (pre-exposed) and transmittance from the eye to render-space `x` along the
 // ray through image point `p`, in render pixels: the froxels' to the scene's `near_range`,
-// the aerial-perspective LUT's to `ap_range` and the linked medium `M`'s transmittance past
-// it. A camera segment starting in interior `medium` (MATERIAL_NONE for none) goes on through it
-// past the froxels.
+// the aerial-perspective LUT's to `ap_range`, less what the far shadows block, and the linked
+// medium `M`'s transmittance past it. A camera segment starting in interior `medium` (MATERIAL_NONE
+// for none) goes on through it past the froxels.
 float3 particle_fog<M : IMedium>(ParticleLighting* l, float2 p, float3 x, uint medium, out float3 transmittance)
 {
     transmittance = float3(1.0);
@@ -204,9 +204,8 @@ float3 particle_fog<M : IMedium>(ParticleLighting* l, float2 p, float3 x, uint m
     if (!(t > near_range))
         return fog;
     float ap_range = max(l.ap_range, near_range);
-    float3 far = float3(1.0);
-    if (ap_range > near_range)
-        fog += transmittance * aerial_fog(l.volume, l.sampler, v.extent, near_range, ap_range, p, t, far);
+    float3 far;
+    fog += transmittance * far_fog(l.volume, l.sampler, v.extent, near_range, ap_range, p, min(t, ap_range), float3(0.0), far);
     if (t > ap_range)
     {
         float3 dir = (x - eye) / t;
@@ -277,7 +276,7 @@ public void particle_front(ParticleLighting* l, VisibleCluster vc, PrimaryHit hi
 /// it (`smoke_look`). The fragment also enters `particle_front`.
 public float4 particle_fragment<S : ISurfaces, M : IMedium>(ParticleLighting* l, RasterGpu* raster, uint visible, uint primitive, float2 p)
 {
-    VisibleCluster vc = raster.gbuffer.clusters[visible];
+    VisibleCluster vc = load_visible(l.scene, raster.gbuffer, visible);
     PrimaryHit hit = primary_hit(l.scene, l.view, vc, primitive, p);
     SurfaceInput i = hit.input;
     float offset;

@@ -985,7 +985,8 @@ static const uint RUN_WEIGH = 5;
 // chain, where a fixed survival chance s leaves it infinite for chains a seed finds less often than
 // 1 - s, and the seeds a chain takes to find again cost at most about SEED_TRIALS (1 + ln(1 /
 // (SEED_TRIALS p))) for a chain a seed finds with chance p, where the count alone would take 1 / p.
-// The chain weighs as the estimate's own does (`take_chain`).
+// The chain weighs as the estimate's own does (`take_chain`). Where the cells limit what a chain
+// weighs (`feeds_cells`), the seeds stop at the count that reaches the limit.
 public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
 {
     // A photon only checks, and a path's ray never does what a photon asks. A froxel's job only
@@ -1091,7 +1092,7 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
         if (run == RUN_CHECK)
         {
             walks = check_starts(r, slot, word);
-            if (walks && seeds_chains(r, manifold, false))
+            if (walks && track_seeds(r, slot, manifold))
             {
                 walks = false;
                 step = STEP_MATCH;
@@ -1104,7 +1105,8 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
             // SEED_TRIALS each runs by roulette and counts by the reciprocal of its chance of
             // running, SEED_TRIALS over its count among those that look again. A seed whose walk's
             // first ray meets no glass ends dark without it (`seed_way`).
-            float3 aim = asfloat(load_coherent(manifold + MANIFOLD_THROUGH_WORD).xyz);
+            uint4 through = load_coherent(manifold + MANIFOLD_THROUGH_WORD);
+            float3 aim = asfloat(through.xyz);
             if (run != RUN_WEIGH)
             {
                 uint seeds = (state >> STATE_COUNT_SHIFT) + 1;
@@ -1121,7 +1123,12 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
                             run = RUN_WEIGH;
                     }
                     if (run == RUN_FIND)
-                        carried = asuint(asfloat(carried) + weight);
+                    {
+                        float count = asfloat(carried) + weight;
+                        carried = asuint(count);
+                        if (count >= float(through.w >> THROUGH_LIMIT_SHIFT))
+                            run = RUN_WEIGH;
+                    }
                 }
                 if (run != RUN_WEIGH)
                 {
@@ -1151,8 +1158,29 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
                     store_coherent(manifold + MANIFOLD_THROUGH_WORD, asuint(float4(t.xyz, t.w * asfloat(carried))));
                 }
                 float2 u = unit_floats(seed_bits(r, manifold, 0)).xy;
+                // Of a scatter's light on an update path, the share that no froxel's own walk takes:
+                // what the seeds found, and of its chain's what a froxel leaves.
+                float stray = 0.0;
+                bool feeds = feeds_cells(r, manifold);
+                if (feeds || (may(MAY_SCATTERING) && froxel && run == RUN_ESTIMATE && asfloat(load_coherent(manifold + FROXEL_SEED_WORD).z) != 0.0))
+                {
+                    float4 t = asfloat(load_coherent(manifold + MANIFOLD_THROUGH_WORD));
+                    float straight = straight_density(manifold, may(MAY_LOCAL_LIGHTS) && (state & STATE_POINT) != 0);
+                    t.w = min(t.w, (feeds ? CELL_FOCUS : FROXEL_FOCUS) * straight);
+                    store_coherent(manifold + MANIFOLD_THROUGH_WORD, asuint(t));
+                    if (feeds)
+                        stray = run == RUN_WEIGH ? 1.0 : 1.0 - min(1.0, FROXEL_FOCUS * straight / t.w);
+                }
+                bool strays = stray > 0.0;
+                float3 gathered = strays ? asfloat(load_coherent(at + 3).xyz) : float3(0.0);
                 take_chain(r, slot, froxel, run == RUN_WEIGH ? u.y : u.x, run == RUN_WEIGH || (froxel && (words.z & ESTIMATE_RECALL_SEEDED) != 0));
                 state |= STATE_LIT;
+                if (strays)
+                {
+                    uint4* kept = path_record(r, slot) + UPDATE_VERTEX_AT + 2;
+                    float3 strayed = asfloat(load_coherent(kept).yzw) + stray * (asfloat(load_coherent(path_hot(r, slot) + 3).xyz) - gathered);
+                    store_coherent(kept, uint4(UPDATE_AT_SCATTER, asuint(strayed)));
+                }
             }
             manifold = path_manifold(r, slot);
             if (!seeding_may() || run == RUN_WEIGH || !seeds_chains(r, manifold, from_froxel(r)))
@@ -1167,14 +1195,17 @@ public void path_manifold_walk(PathRoot r, uint slot, inout uint4 words)
         // A walk's chain is the one the through word holds where it converged on it.
         uint4 through = load_coherent(manifold + MANIFOLD_THROUGH_WORD);
         uint4 bend = load_coherent(manifold + MANIFOLD_BEND_WORD);
-        bool same = step == STEP_MATCH || (step == STEP_FOUND && walk_crossed(manifold) == through.w && length(asfloat(bend.xyz) - asfloat(through.xyz)) < MANIFOLD_OWNS);
+        bool same = step == STEP_MATCH || (step == STEP_FOUND && walk_crossed(manifold) == (through.w & THROUGH_CROSSED) && length(asfloat(bend.xyz) - asfloat(through.xyz)) < MANIFOLD_OWNS);
         uint next = RUN_NEXT;
         if (run == RUN_SEED)
         {
             if (step != STEP_FOUND || same)
                 break;
             // The chain the seed found, which its seeds look for again.
-            store_coherent(manifold + MANIFOLD_THROUGH_WORD, uint4(bend.xyz, walk_crossed(manifold)));
+            float limit = THROUGH_LIMIT;
+            if (feeds_cells(r, manifold))
+                limit = min(limit, ceil(CELL_FOCUS * straight_density(manifold, may(MAY_LOCAL_LIGHTS) && (state & STATE_POINT) != 0) / asfloat(bend.w)));
+            store_coherent(manifold + MANIFOLD_THROUGH_WORD, uint4(bend.xyz, walk_crossed(manifold) | uint(limit) << THROUGH_LIMIT_SHIFT));
             next = RUN_FIND;
         }
         else if (run == RUN_FIND)
@@ -1217,24 +1248,75 @@ static const uint STATE_LIT = 64;
 static const uint STATE_RECALL = 128;
 static const uint STATE_COUNT_SHIFT = 8;
 
+// What the last lane of the through word of a chain that seeds look for again holds: the surfaces it
+// crosses, and above them the count past which the seeds stop, as the cells take no more of a chain
+// that weighs by it.
+static const uint THROUGH_CROSSED = 7;
+static const uint THROUGH_LIMIT_SHIFT = 3;
+static const float THROUGH_LIMIT = 268435456.0;
+
 // Seeded walks' trials before roulette, and what separates the roulette's draw from the seeds'.
 static const uint SEED_TRIALS = 16;
 static const uint4 SEED_ROULETTE = uint4(0x2c1b3c6d, 0x297a2d39, 0x9e3779b1, 0x85ebca6b);
 
 // Whether the pipeline may run seeded walks (`seeds_chains`): its paths may meet sphere, point or
-// rect lights, or it runs the froxels' walks.
+// rect lights, its update or reference paths may scatter in an interior's medium, or it runs the
+// froxels' walks.
 bool seeding_may()
 {
-    return may(MAY_LOCAL_LIGHTS) || froxel_source_may();
+    return may(MAY_LOCAL_LIGHTS) || (may(MAY_SCATTERING) && may_any(MAY_UPDATE | MAY_REFERENCE)) || froxel_source_may();
+}
+
+// Whether the job whose estimate starts in manifold words `at` left a scatter in an interior's
+// medium. Every way its light takes crosses the interior's surface, so the estimate always walks.
+bool job_scatters(uint4* at)
+{
+    return may(MAY_SCATTERING) && load_coherent(at + MANIFOLD_BENT_WORD + 2).w == BENT_MEDIUM && load_coherent(at + MANIFOLD_BENT_WORD + 1).y == MEDIUM_SCATTERS;
+}
+
+// Whether that estimate's light goes into the world cache's cells of the medium, which take no more
+// than CELL_FOCUS times the density of the straight way from a chain.
+bool feeds_cells(PathRoot r, uint4* at)
+{
+    return from_update(r) && job_scatters(at);
+}
+
+// Whether the ray track that a check of `slot` starts from in manifold words `at` left such a scatter.
+bool track_scatters(PathRoot r, uint slot, uint4* at)
+{
+    if (!may(MAY_SCATTERING) || (load_coherent(at + MANIFOLD_TRACK_WORD + 1).w & TRACK_MEDIUM) == 0)
+        return false;
+    // Only the reference scatters in the linked medium, outside every interior.
+    return !(may(MAY_REFERENCE) && may(MAY_MEDIUM)) || start_list(r, slot, at).count != 0;
 }
 
 // Whether the estimate in manifold words `at` owns every chain to its light, which seeded walks find
-// beside its own (`path_manifold_walk`): a froxel's job, whose light no other technique brings, and
-// a point light's where no caustic photons run, which no ray meets and no photon carries.
+// beside its own (`path_manifold_walk`): a froxel's job, whose light no other technique brings; that
+// of a scatter in an interior's medium (`seeds_scatters`); and a point light's where no caustic
+// photons run, which no ray meets and no photon carries (`seeds_point`).
 bool seeds_chains(PathRoot r, uint4* at, bool froxel)
 {
     if (froxel)
         return asfloat(load_coherent(at + FROXEL_SEED_WORD).x) != 0.0;
+    return seeds_scatters(r) && job_scatters(at) || seeds_point(r, at);
+}
+
+// Whether the estimate that a check of `slot` starts from in manifold words `at` does.
+bool track_seeds(PathRoot r, uint slot, uint4* at)
+{
+    return seeds_scatters(r) && track_scatters(r, slot, at) || seeds_point(r, at);
+}
+
+// Whether `r`'s paths' scatters in an interior's medium do, where no photon lands and whose rays
+// meet a small light too rarely: the reference's and update paths', whose cells hold that light for
+// real time's other paths.
+bool seeds_scatters(PathRoot r)
+{
+    return may(MAY_SCATTERING) && !from_photon(r) && (from_update(r) || path_reference(r));
+}
+
+bool seeds_point(PathRoot r, uint4* at)
+{
     uint id;
     return may(MAY_LOCAL_LIGHTS) && !from_photon(r) && !path_caustics(r) && walk_light(at, id) && r.scene.lights[id].kind == LIGHT_POINT;
 }
@@ -1280,8 +1362,9 @@ void take_chain(PathRoot r, uint slot, bool froxel, float u, bool seeded)
 
 // A froxel job's walk tracks no ray: the track's first word holds the reciprocal of the chance its
 // seeded walks run at (`FroxelRays.seeding`), 0 where they do not run, and that of the chance its
-// froxel walks at (`FroxelRays.walk_weight`), and its second the start direction of the first chain
-// that took light (`ShadowFull.chain`) and whether a chain the seeds found took light.
+// froxel walks at (`FroxelRays.walk_weight`) and whether the world cache's cells hold what its own
+// walk leaves (`FroxelRays.reads_cells`), and its second the start direction of the first chain that
+// took light (`ShadowFull.chain`) and whether a chain the seeds found took light.
 static const uint FROXEL_SEED_WORD = MANIFOLD_TRACK_WORD;
 static const uint FROXEL_CHAIN_WORD = MANIFOLD_TRACK_WORD + 1;
 
@@ -1317,6 +1400,24 @@ void froxel_chain(uint4* at, float u, bool seeded)
     float3 arrival = keeps ? asfloat(load_coherent(at + MANIFOLD_BEND_WORD).xyz) : kept.xyz;
     store_coherent(at + MANIFOLD_BENT_WORD, asuint(float4(sum.xyz + light, leg)));
     store_coherent(at + MANIFOLD_BENT_WORD + 1, asuint(float4(arrival, total)));
+}
+
+// How many times the density of the straight way to the light a chain may weigh: what the surfaces it
+// crosses focus it to, times the count of seeds that find it (`path_manifold_walk`). Next to a caustic
+// one point finds many times its neighbors' light. A froxel that reads the world cache's cells takes
+// no more than its share itself, and the cells hold the rest, which many samples even out. A sample
+// past the cells' own shows as a glow for as long as the cell remembers it, and it is SCATTER_WALKS
+// times as bright, as one in so many looks for the light. So what the cells hold is that much too dark
+// beside a caustic, and wherever a wavy surface sends light along chains that seeds rarely find.
+static const float FROXEL_FOCUS = 2.0;
+static const float CELL_FOCUS = 8.0;
+
+// The density of the straight way from the point of the walk in manifold words `at` to its light, a
+// `point` or directional one.
+float straight_density(uint4* at, bool point)
+{
+    float3 to = asfloat(load_coherent(at + WALK_TARGET).xyz) - asfloat(load_coherent(at + MANIFOLD_FROM_WORD).xyz);
+    return point ? 1.0 / dot(to, to) : 1.0;
 }
 
 // Leaves a froxel job's chains in manifold words `at` as one walk's (`path_froxel_walks`): their sum
@@ -1416,7 +1517,7 @@ bool check_starts(PathRoot r, uint slot, uint word)
         // (`seeds_reach`), but where the ray that reached it checks its jobs past it.
         if (kept && !(dot(point ? target - origin : target, face) > 0.0))
         {
-            if (!point || (k.z & TRACK_FACE_CHECKS) != 0 || !(seeding_may() && seeds_chains(r, words, false)))
+            if (!point || (k.z & TRACK_FACE_CHECKS) != 0 || !(seeding_may() && track_seeds(r, slot, words)))
                 return false;
         }
         // A start with a normal draws a directional light by n.l at the light's center
@@ -1437,7 +1538,7 @@ bool check_starts(PathRoot r, uint slot, uint word)
         return true;
     // An estimate that owns every chain to its light owns them whatever its straight way meets:
     // its seeds look for them (`seeds_reach`).
-    if (seeding_may() && point && seeds_chains(r, words, false))
+    if (seeding_may() && point && track_seeds(r, slot, words))
         return true;
     float3 dir = target;
     float t_max = positive_infinity();
@@ -1856,6 +1957,10 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
     return NEXT_RAY;
 }
 
+// How many scatters a stretch of the medium around the reference's eye holds from which its paths walk
+// it (`scatter_segment`).
+static const float REFERENCE_WALK_DEPTHS = 5.0;
+
 // The segment of the ray of `slot`'s path in hot words `at`, whose first word is `w0`, inside
 // the interior the path lies in, `t` m on to its hit: a draw of where it scatters, by one
 // channel's extinction picked uniformly and weighed by the channels' mean density, along the ray
@@ -1866,8 +1971,13 @@ uint run_walk(PathRoot r, uint slot, PathWords at, bool interior, inout PathTrai
 // A scatter on a ray that left a layer or a scatter, in a medium dense along the ray, walks the
 // medium, but outside the reference on a path that walked already. In real time one in a medium
 // dense through the interior's depth walks too (`MEDIUM_WALKS_DEEP`), as where a ray crosses a
-// corner of a solid: the vertex of one that doesn't takes the world cache's light, which is that at
-// opaque surfaces. In the reference it goes on as a path.
+// corner of a solid: the vertex of one that doesn't takes the world cache's light. In the reference
+// it goes on as a path.
+//
+// A walk looks for no light behind the surfaces it leaves by, so the sun would reach the medium
+// around the eye by rare hits alone, each a bright dot. There the reference walks only where the
+// medium is REFERENCE_WALK_DEPTHS dense along the ray, and real time nowhere the world cache's cells
+// hold the medium's light (`cache_medium_resolves`), in which its paths end.
 uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, inout PathTrail trail, out bool on)
 {
     on = true;
@@ -1876,19 +1986,29 @@ uint scatter_segment(PathRoot r, uint slot, PathWords at, uint4 w0, float t, ino
     float3 sigma_s = scatter.xyz;
     if (!any(sigma_s > 0.0))
         return NEXT_RAY;
+    float3 sigma_t = interior_sigma(cold);
+    if (!path_scatters(r, sigma_t, asfloat(w0.xyz)))
+        return NEXT_RAY;
     // The ray's stretch in the medium runs from the surface its origin lies off.
     uint4 w1 = load_coherent(at + 1);
     float3 dir = oct_decode_snorm16(w1.x);
     float3 offset = ray_offset(at);
     float span = length(offset + dir * t);
     uint depth = (w0.w >> HOT_DEPTH_SHIFT) & HOT_DEPTH_MASK;
-    bool may_walk = trail.chain && (path_reference(r) || !trail.walked) && depth < max_bounces(r);
+    bool may_walk = !from_update(r) && trail.chain && (path_reference(r) || !trail.walked) && depth < max_bounces(r);
+    float walks_from = 1.0;
+    if (may_walk && r.camera_medium != MATERIAL_NONE && load_interior(cold).innermost() == r.camera_medium)
+    {
+        if (path_reference(r))
+            walks_from = REFERENCE_WALK_DEPTHS;
+        else if (may(MAY_CACHE) && (r.cache_flags & CACHE_TERMINATE) != 0)
+            may_walk = !cache_medium_resolves(r.cache, r.scene, asfloat(w0.xyz), sigma_t);
+    }
     uint kind = MEDIUM_SCATTERS;
-    if (may_walk && max_component(sigma_s) * span >= 1.0)
+    if (may_walk && max_component(sigma_s) * span >= walks_from)
         kind = MEDIUM_WALKS;
     else if (may_walk && !path_reference(r))
         kind = MEDIUM_WALKS_DEEP;
-    float3 sigma_t = asfloat(load_coherent(cold + interior_list_words()).yzw);
     Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
     float sampled = free_flight(sigma_t, rng);
@@ -2116,16 +2236,16 @@ void start_feeds(PathRoot r, uint slot, PathWords at, bool feeds)
 // camera sees the hits of a view path's later rays through the smooth interfaces before them until
 // their cone spreads (`seen_kind`), but past a walk, whose rays a medium's scattering turns. A
 // layered tile's ray takes only layers, since the G-buffer holds the opaque surface the camera
-// sees. Update paths, which start on the G-buffer's surface alone and are no `VIEW`'s, have camera
-// rays that look for none, take a scattering interior's transmittance alone and see no particles.
-// Every ray of a view path inside one may scatter. What the ray meets in front of its hit or its
-// scatter runs in a callable first (`path_front_mask`), and so does the march of the linked
-// medium's in-scatter along the way to a hit outside every interior, past the camera ray: through
-// the view's froxels for a ray that left a layer, a scatter or a walk's way out and for one whose
-// hit the camera sees through smooth interfaces alone, both by a draw where little of the medium
-// lies along them (`inscatter_chance`); for the rest where it is long. A `PHOTON`'s rays see
-// particles as a view path's do, take the medium's transmittance alone, and report no texture
-// feedback.
+// sees. Update paths, which start on the G-buffer's surface or at a scatter before it (`start_update`)
+// and are no `VIEW`'s, have camera rays that look for none and see no particles. Every ray of a
+// view's or an update path inside an interior may scatter (`path_scatters`). What the ray meets in
+// front of its hit or its scatter runs in a callable first (`path_front_mask`), and so does the
+// march of the linked medium's in-scatter along the way to a hit outside every interior, past the
+// camera ray: through the view's froxels for a ray that left a layer, a scatter or a walk's way out
+// and for one whose hit the camera sees through smooth interfaces alone, both by a draw where little
+// of the medium lies along them (`inscatter_chance`); for the rest where it is long. A `PHOTON`'s
+// rays see particles as a view path's do, take the medium's transmittance alone, and report no
+// texture feedback.
 uint trace_ray<M : IMedium, let VIEW : bool, let PHOTON : bool>(PathRoot r, uint slot, PathWords at, uint4 w0, inout PathTrail trail, out Traced h, out Payload p, out bool invokes)
 {
     uint4 w1 = load_coherent(at + 1);
@@ -2298,7 +2418,7 @@ uint trace_ray<M : IMedium, let VIEW : bool, let PHOTON : bool>(PathRoot r, uint
                 p.words.x |= PAYLOAD_WEIGHED;
         }
     }
-    if (VIEW && may(MAY_SCATTERING) && (w0.w & HOT_INTERIOR) != 0)
+    if (!PHOTON && may(MAY_SCATTERING) && (w0.w & HOT_INTERIOR) != 0)
     {
         bool on;
         uint next = scatter_segment(r, slot, at, w0, h.hit() ? h.t() : positive_infinity(), trail, on);
@@ -2320,6 +2440,17 @@ uint trace_ray<M : IMedium, let VIEW : bool, let PHOTON : bool>(PathRoot r, uint
     // A layered camera ray that met no layer reaches the G-buffer's surface.
     if (!h.hit() && layers && isfinite(t_max))
         return NEXT_FIRST;
+    // An environment that holds the medium shows it as if nothing shaded it: the reference's rays,
+    // and in real time those the camera sees through smooth interfaces and those past a layer or a
+    // scatter, take out what geometry blocks from where they leave, where the view has far shadows.
+    // Media apply does so for camera rays.
+    if (may(MAY_MEDIUM) && VIEW && !PHOTON && !h.hit() && !(may(MAY_INTERIORS) && (w0.w & HOT_INTERIOR) != 0)
+        && (flies || !camera && has_froxels(r) && (trail.chain || kind == HIT_THROUGH) && r.froxels.blocked.index != IMAGE_NONE))
+    {
+        Payload f;
+        f.words = uint4(asuint(positive_infinity()), 0, 1, MARCH_SKY);
+        call(CALL_FRONT, f);
+    }
     if (VIEW && !PHOTON && sparse_paths(r) && sparse_end(r, slot, pixel, feedback, at, w0, trail, h, p, ray, c))
         return NEXT_RAY;
     invokes = true;
@@ -2493,10 +2624,23 @@ bool starts_first(PathRoot r, uint2 pixel, float depth)
     return splits_first() && depth > 0.0 && !layered(r, pixel) && runs_path(r, pixel);
 }
 
+// Whether `pixel`'s near-plane point lies in an interior that scatters light, whose froxels read the
+// world cache's cells of points in a medium, and in `im` its medium.
+bool eye_in_medium(PathRoot r, uint2 pixel, out InteriorMedium im)
+{
+    im = InteriorMedium();
+    if (!may(MAY_SCATTERING) || !has_froxels(r) || !layered(r, pixel))
+        return false;
+    Interior near = Interior(r.layers[pixel.y * r.gbuffer.extent.x + pixel.x].near_interior);
+    im = interior_medium(r.scene, near.innermost(), near.point(near.innermost()));
+    return any(im.sigma_s > 0.0);
+}
+
 // Whether `pixel` starts an update path.
 bool starts_update(PathRoot r, uint2 pixel)
 {
-    return gbuffer_depth(r, pixel) != 0.0;
+    InteriorMedium im;
+    return gbuffer_depth(r, pixel) != 0.0 || eye_in_medium(r, pixel, im);
 }
 
 // What a view's path records before its first vertex.
@@ -2513,11 +2657,46 @@ bool splits_wavelengths(PathRoot r)
         && (!may(MAY_DEBUG) || path_mode(r) == PATH_FULL);
 }
 
-// Starts the update path of `slot` on its pixel's G-buffer surface.
-void start_update(PathRoot r, uint slot, uint2 pixel)
+// Starts the update path of `slot` and runs its first vertex: on its pixel's G-buffer surface, or
+// where the camera ray scatters before it in the medium around the eye, which feeds the cells the
+// froxels there read. False where the ray does neither.
+bool start_update(PathRoot r, uint slot, uint2 pixel, inout PathTrail trail)
 {
     store_coherent(path_record(r, slot) + UPDATE_CELL_AT, uint4(0));
-    start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0, false, layered(r, pixel));
+    PathWords at = path_hot(r, slot);
+    uint4* cold = path_cold(r, slot);
+    InteriorMedium im;
+    if (eye_in_medium(r, pixel, im))
+    {
+        PathStart s = pinhole_start(r.view, r.gbuffer, pixel, true);
+        if (path_scatters(r, im.sigma_t, s.origin))
+        {
+            FroxelVolume* volume = r.froxels;
+            uint2 column = min(uint2((float2(pixel) + 0.5) / froxel_spacing(r.gbuffer.extent, volume.grid.xy) + 0.5), volume.grid.xy - 1);
+            float end = volume.eye[column.y * volume.grid.x + column.x].end;
+            Sampler rng = path_sampler(r, pixel);
+            float sampled = free_flight(im.sigma_t, rng);
+            if (sampled < min(end - length(s.origin - r.view.eye_render.xyz), s.t_max))
+            {
+                start_path(r, slot, pixel, at, cold, 1.0, true, false);
+                uint4 w0 = load_coherent(at);
+                store_coherent(at, uint4(w0.xyz, hot_flags((w0.w & ~HOT_INTERIOR_HELD) | HOT_INTERIOR, rng.dimension)));
+                Payload p;
+                p.words = uint4(asuint(sampled), MEDIUM_SCATTERS, 0, 0);
+                call(CALL_MEDIUM, p);
+                trail.chain = true;
+                return true;
+            }
+        }
+        if (gbuffer_depth(r, pixel) == 0.0)
+        {
+            store_coherent(at, uint4(0));
+            return false;
+        }
+    }
+    start_path(r, slot, pixel, at, cold, 1.0, false, layered(r, pixel));
+    trail.first(r, slot);
+    return true;
 }
 
 // The raygen of the first vertices of a view's paths, or of its update paths, where a launch of
@@ -2529,30 +2708,21 @@ public void first_vertices(PathRoot r)
     if (slot >= r.slice_count)
         return;
     uint2 pixel = full_launch(r) ? start_full_pixel(r, slot) : slot_pixel(r, slot);
-    if (from_update(r))
-    {
-        if (!starts_update(r, pixel))
-            return;
-        start_update(r, slot, pixel);
-    }
-    else
-    {
-        if (!launch_runs(r, pixel) || !starts_first(r, pixel, gbuffer_depth(r, pixel)))
-            return;
-        store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
-        start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
-        start_feeds(r, slot, path_hot(r, slot), full_feeds(r, pixel));
-    }
     PathTrail trail = {};
-    trail.first(r, slot);
     if (from_update(r))
     {
         // `update_paths` runs the gather, once it has recorded the vertex.
-        if (trail.gathers)
+        if (starts_update(r, pixel) && start_update(r, slot, pixel, trail) && trail.gathers)
             store_coherent(path_record(r, slot) + UPDATE_CELL_AT, uint4(0, 0, 0, 1));
+        return;
     }
-    else
-        trail.gather();
+    if (!launch_runs(r, pixel) || !starts_first(r, pixel, gbuffer_depth(r, pixel)))
+        return;
+    store_coherent(path_record(r, slot), reinterpret<uint4>(new_view_lights(r, pixel)));
+    start_path(r, slot, pixel, path_hot(r, slot), path_cold(r, slot), 1.0 / r.pixel_fraction, false, false, splits_wavelengths(r));
+    start_feeds(r, slot, path_hot(r, slot), full_feeds(r, pixel));
+    trail.first(r, slot);
+    trail.gather();
 }
 
 // The slots of the paths that go on past bounce `bounce`, which `end_bounces` lists and the
@@ -2881,7 +3051,9 @@ public void view_paths<M : IMedium>(PathRoot r)
         // The reference's RGBA32F target takes every sample as it is, so a NaN or one past the
         // ceiling shows in the image.
         bool exact = path_reference(r);
-        float3 lit = pre_exposure * radiance;
+        // One draw of what geometry blocks of the sky's light (`sky_blocked`) can be over the light
+        // a channel of the environment brought; the reference's mean takes such draws as they are.
+        float3 lit = pre_exposure * (exact ? radiance : max(radiance, 0.0));
         kept = { walked, guide_luminance(walked) };
         float4 texel = float4(exact ? lit : apply_hdr_ceiling(lit), first_distance > 0.0 ? 1.0 : 0.0);
         if (may(MAY_DEBUG) && path_mode(r) == PATH_RAYS)
@@ -3131,7 +3303,7 @@ void froxel_walk_job(PathRoot r, uint slot, FroxelRoot* f, bool live, uint i)
                 straight = t * exp(-depth) * (point ? rays.radiance() : float3(1.0));
         }
         float chance = rays.seeding();
-        store_coherent(words + FROXEL_SEED_WORD, uint4(asuint(chance > 0.0 ? 1.0 / chance : 0.0), asuint(float(rays.walk_weight())), 0, 0));
+        store_coherent(words + FROXEL_SEED_WORD, uint4(asuint(chance > 0.0 ? 1.0 / chance : 0.0), asuint(float(rays.walk_weight())), asuint(rays.reads_cells() ? 1.0 : 0.0), 0));
         store_coherent(words + MANIFOLD_BENT_WORD, asuint(float4(straight, 0.0)));
         store_coherent(words + MANIFOLD_BENT_WORD + 1, asuint(float4(dir, luminance_rec2020(straight))));
         store_coherent(words + FROXEL_CHAIN_WORD, uint4(NO_CHAIN, 0, 0, 0));
@@ -3338,10 +3510,11 @@ public void update_paths(PathRoot r)
     PathTrail trail = {};
     if (own && splits_first())
         trail.gathers = may(MAY_CAUSTICS) && load_coherent(record + UPDATE_CELL_AT).w != 0;
-    else if (own)
+    else if (own && !start_update(r, slot, pixel, trail))
     {
-        start_update(r, slot, pixel);
-        trail.first(r, slot);
+        if (!UNIFORM_REORDER)
+            return;
+        own = false;
     }
     bool live = own;
     Traced h;
@@ -3359,11 +3532,20 @@ public void update_paths(PathRoot r)
                 // The vertex the path's last shader left, with the radiance the path arrived with.
                 uint4 a = load_coherent(record + UPDATE_VERTEX_AT);
                 uint4 b = load_coherent(record + UPDATE_VERTEX_AT + 1);
+                uint kind = may(MAY_SCATTERING) ? load_coherent(record + UPDATE_VERTEX_AT + 2).x : UPDATE_AT_SURFACE;
                 state = pcg(state);
                 uint3 fed;
-                if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), cache_normal_decode(a.w), asfloat(load_coherent(at + 3).xyz), unit_float(state), fed))
+                float4 gathered = asfloat(load_coherent(at + 3));
+                if (may(MAY_SCATTERING) && kind == UPDATE_AT_END)
+                {
+                    update.reached(gathered.xyz);
+                    store_coherent(at + 3, asuint(float4(gathered.xyz + asfloat(b.xyz), gathered.w)));
+                }
+                else if (update.vertex(r, asfloat(b.xyz), b.w, asfloat(a.xyz), cache_normal_decode(a.w), gathered.xyz, unit_float(state), may(MAY_SCATTERING) && kind == UPDATE_AT_SCATTER ? a.w : MATERIAL_NONE, fed))
                     store_coherent(record + UPDATE_CELL_AT, uint4(fed, 0));
-                store_coherent(at, uint4(w0.xyz, w0.w & ~HOT_ARRIVED));
+                // The ray's stretch through a medium stores the flags it is handed.
+                w0.w &= ~HOT_ARRIVED;
+                store_coherent(at, w0);
             }
             // Past the vertex's record, so that its cell takes the caustic photons' light.
             trail.gather();
@@ -3372,6 +3554,13 @@ public void update_paths(PathRoot r)
             trail.exterior = 0.0;
         }
         run_shadow_walk(r, slot, walk);
+        if (may(MAY_SCATTERING) && may2(MAY2_MANIFOLDS) && live && walk.walks)
+        {
+            // A layer the path meets next may leave a job that walks too, whose light is no stray.
+            uint4* kept = record + UPDATE_VERTEX_AT + 2;
+            update.strayed(asfloat(load_coherent(kept).yzw));
+            store_coherent(kept, uint4(0));
+        }
         if (live && (w0.w & HOT_RAY) == 0)
         {
             if (!UNIFORM_REORDER)
@@ -3383,6 +3572,9 @@ public void update_paths(PathRoot r)
         if (live)
         {
             trace_ray<NoMedium, false, false>(r, slot, at, w0, trail, h, p, invokes);
+            // The froxels leave the environment's light to the cells.
+            if (may(MAY_SCATTERING) && invokes && h.miss())
+                update.reached(asfloat(load_coherent(at + 3).xyz));
             // What covered the ray in front of its hit may have ended the path.
             if (!invokes)
             {

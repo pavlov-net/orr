@@ -2034,7 +2034,7 @@ void list_clas(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     uint i = grid_index(group) * 64 + thread;
     uint n = cut.counters[CUT_CLAS];
     if (i < n)
-        cut.clas[i] = root.scene.clusters[sorted_list(cut.order, n)[i].z].clas;
+        cut.clas[i] = root.scene.cluster_clas[sorted_list(cut.order, n)[i].z];
 }
 
 // One thread per BLAS built this frame: its cluster BLAS record.

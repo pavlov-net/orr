@@ -22,7 +22,7 @@ import orr_scene.visibility;
 // Its taps drive texture streaming and decode the neural sets that stand in for textures.
 export static const bool TEXTURE_FEEDBACK = true;
 export static const bool NEURAL_TEXTURES = true;
-// Its pipelines are made for what a scene's surfaces and hits may meet (`path_may2`).
+// Its pipelines are made for what a scene's surfaces and hits may meet (`path_may2`, `path_may3`).
 export static const bool PATH_SPECIALIZES = true;
 
 extern struct Surface : ISurfaces = StandardSurface;
@@ -31,17 +31,6 @@ extern struct Drawn : IDrawn = NoDrawn;
 ORR_ROOT(RasterRoot);
 
 groupshared uint bins_used[8];
-
-uint surface_bin(RasterGpu* r, uint surface)
-{
-    return surface < r.bins ? surface : 0;
-}
-
-// The bin of the back of `m`, which a pixel's hit may turn out to show; that of `m` without one.
-uint back_bin(SceneRoot* s, RasterGpu* r, MaterialGpu* m)
-{
-    return surface_bin(r, (m.flags & MATERIAL_HAS_BACK) != 0 ? s.materials[m.back].surface : m.surface);
-}
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -75,11 +64,11 @@ void classify(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
         }
         else
         {
-            MaterialGpu* m = s.materials + r.gbuffer.clusters[visibility_cluster(w)].material;
-            uint bin = surface_bin(r, m.surface);
-            InterlockedOr(bins_used[bin >> 5], 1u << (bin & 31));
-            bin = back_bin(s, r, m);
-            InterlockedOr(bins_used[bin >> 5], 1u << (bin & 31));
+            uint2 bins;
+            if (!visibility_bins(w, bins))
+                bins = material_bins(s, r, visible_material(r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)]));
+            InterlockedOr(bins_used[bins.x >> 5], 1u << (bins.x & 31));
+            InterlockedOr(bins_used[bins.y >> 5], 1u << (bins.y & 31));
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -129,16 +118,24 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
         return;
     uint index = pixel.y * r.gbuffer.extent.x + pixel.x;
     uint64_t w = r.gbuffer.visibility[index];
+    // The record a camera ray left the pixel is read with the word, not after it.
+    VisibleClusterGpu c = VisibleClusterGpu();
+    if (r.gbuffer.traced != 0 && index < r.visible_capacity)
+        c = r.gbuffer.clusters[index];
     if (w == 0)
         return;
-    VisibleCluster vc = r.gbuffer.clusters[visibility_cluster(w)];
-    MaterialGpu* m = s.materials + vc.material;
-    if (surface_bin(r, m.surface) != bin && back_bin(s, r, m) != bin)
+    uint2 bins;
+    if (!visibility_bins(w, bins))
+    {
+        c = r.gbuffer.clusters[visibility_cluster(r.gbuffer, index, w)];
+        bins = material_bins(s, r, visible_material(c));
+    }
+    if (all(bins != bin))
         return;
 
+    VisibleCluster vc = load_visible(s, c);
     PrimaryHit hit = primary_hit<Drawn>(s, v, vc, visibility_triangle(w), float2(pixel) + 0.5);
-    m = s.materials + hit.input.material;
-    if (surface_bin(r, m.surface) != bin)
+    if (surface_bin(r, s.materials[hit.input.material].surface) != bin)
         return;
     uint entry;
     if (may2(MAY2_PIXEL_CHAINS) && !visible_producer(s, vc, entry))
@@ -155,7 +152,7 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     }
     else
     {
-        g = hit_surface<Surface>(s, hit.input, hit.origin, false, offset);
+        g = hit_surface<Surface>(s, hit.input, visible_drawn(vc) ? NO_CLUSTER : vc.id, hit.origin, false, offset);
     }
 
     float3 relative = hit.relative + hit.direction * offset;

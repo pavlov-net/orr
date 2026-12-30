@@ -645,8 +645,15 @@ fn steady(velocity: Vec2) -> Wind {
     }
 }
 
-/// Places the tree, which sways to `range` m, in a `wind` it has stood in for long.
+/// Places the tree, which sways to `range` m, in a `wind` it has stood in for long, and three more
+/// far from it.
 fn place_tree(w: &mut World, range: f32, wind: &Wind) -> SwayingTree {
+    let others = [500.0, 520.0, 540.0].map(|x| Vec3::X * x);
+    place_tree_among(w, range, wind, &others)
+}
+
+/// [`place_tree`] with the others at `others`.
+fn place_tree_among(w: &mut World, range: f32, wind: &Wind, others: &[Vec3]) -> SwayingTree {
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     let info = |name: &str| {
         let e = a.find(AssetId::from_name(name)).expect(name);
@@ -735,7 +742,7 @@ fn place_tree(w: &mut World, range: f32, wind: &Wind) -> SwayingTree {
         (range, places, poses)
     };
     let (range, group, pose) = plant(&[Vec3::ZERO]);
-    let (others, ..) = plant(&[500.0, 520.0, 540.0].map(|x| Vec3::X * x));
+    let (others, ..) = plant(others);
     drop(s);
     wait(f.end(&[]).unwrap());
     SwayingTree {
@@ -756,7 +763,7 @@ fn place_tree(w: &mut World, range: f32, wind: &Wind) -> SwayingTree {
 }
 
 /// What one frame of the wind writer at focus `at` leaves: the scene's root, the copy's slot
-/// state, its part level word (`RunStateGpu::part_level`) and its parts' pose entries.
+/// state, its part level word and its parts' pose entries.
 fn sway_frame(
     w: &mut World,
     t: &SwayingTree,
@@ -788,7 +795,7 @@ fn wake_frame(
     );
     let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
     let state = read_buffer(root.slot_state, u64::from(t.placed.count))[copies.first as usize];
-    let level = slot_runs(&root, &state).part_level;
+    let level = state.rt_flags >> RT_LEVEL_SHIFT;
     let group = read_buffer(root.groups.offset(u64::from(t.pose.0)), 1)[0];
     let poses = read_buffer(group.current.cast::<AffineRows>(), u64::from(t.parts))
         .into_iter()
@@ -930,6 +937,73 @@ fn parts_no_view_met_trace_where_the_wind_left_them() {
     wait(f.unwrap().end(&[]).unwrap());
     let rt = w.scenes.stats().rt;
     assert_eq!((rt.writes, rt.rebuilt, rt.deferred), (0, 0, 0));
+    assert_clean();
+}
+
+/// A swaying tree's part instances keep the pose of two frames ago from the frame after a view first
+/// asks for motion blur, and take no memory for it before.
+#[test]
+fn parts_keep_the_pose_of_two_frames_ago_where_a_view_blurs_motion() {
+    let _serial = serial();
+    let mut w = World::with_pack(&renderer_desc(), forest_pack());
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let wind = steady(Vec2::new(23.0, 0.0));
+    let t = place_tree(&mut w, 1e4, &wind);
+    let turns = orr_scene::turn_requests(EXTENT);
+    let mut poses = Vec::new();
+    for frame in 1..=6 {
+        let shot = Shot::at(DVec3::new(0.0, 2.0, 6.0), DVec3::Y * 2.0, frame);
+        let mut f = begin_shot(&mut w, &t.placed, &shot, |s| s.set_wind(&wind));
+        f.update_scenes(&mut |c| t.sway(c, &t.placed.ranges[..1], None))
+            .unwrap();
+        let desc = shot_view(&t.placed, &shot, t.placed.history);
+        let requests = if frame < 4 { &[][..] } else { &turns };
+        let view = f.raster_view_with(&desc, requests, None).unwrap();
+        wait(f.end(&[]).unwrap());
+        let root: SceneRoot = read_buffer(view.scene, 1)[0];
+        let state = read_buffer(root.slot_state, u64::from(t.placed.count));
+        let run = slot_runs(&root, &state[t.placed.ranges[0].first as usize]).runs[0];
+        let (first, count) = (u64::from(run.start & 0xff_ffff), u64::from(run.count));
+        let held = read_buffer(root.part_poses.offset(first), count);
+        poses.push(held.iter().map(|h| h.pose).collect::<Vec<_>>());
+        let kept = root.part_poses_before != GpuPtr::NULL;
+        assert_eq!(kept, frame > 4, "frame {frame}");
+        if kept {
+            let before = read_buffer(root.part_poses_before.offset(first), count);
+            let two_ago = &poses[poses.len() - 3];
+            let written = (0..held.len()).filter(|&i| held[i].frame == root.frame_index);
+            let moved = written
+                .inspect(|&i| assert_eq!(before[i], two_ago[i], "frame {frame}: instance {i}"))
+                .filter(|&i| held[i].pose != two_ago[i]);
+            assert!(moved.count() > BRANCHES, "frame {frame}: the parts sway");
+        }
+    }
+    assert_clean();
+}
+
+/// More trees than a scene's first table of run states holds start to sway at once, behind the
+/// camera and close enough that they would take most of their parts where it looks: those that wait
+/// for a run state take the few that the others do, and ask the pool for no more.
+#[test]
+fn trees_that_wait_for_a_run_state_take_as_few_parts_as_the_others() {
+    let _serial = serial();
+    let mut w = World::with_pack(&renderer_desc(), forest_pack());
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let wind = Vec2::new(12.0, 0.0);
+    let others: Vec<Vec3> = (0..5000)
+        .map(|i| Vec3::new(0.02 * (i % 50) as f32, 0.0, 49.0 + 0.015 * (i / 50) as f32))
+        .collect();
+    let t = place_tree_among(&mut w, 1e4, &steady(wind), &others);
+    let focus = DVec3::new(0.0, 2.0, 40.0);
+    let room = [1, 2].map(|frame| sway_frame(&mut w, &t, frame, focus, wind).0.part_capacity);
+    let rt = last_rt(&mut w, 2);
+    assert_eq!((rt.run_states, rt.parts_refused), (5001, 0), "{rt:?}");
+    assert!(rt.parts < 2 * rt.run_states, "{rt:?}");
+    assert!(
+        room.iter().all(|&r| r <= rt.parts + rt.parts / 4),
+        "room for {room:?} instances, {} held",
+        rt.parts
+    );
     assert_clean();
 }
 
@@ -1935,7 +2009,7 @@ fn family_members_trace_their_shared_cards_where_the_raster_draws_them_in_their_
         let Some(k) = (0..2).find(|&k| g.ids[i] == copy(k)) else {
             continue;
         };
-        if s.hit & 1 == 0 || !card(&meshes[k], s.triangle[0] >> 7) {
+        if s.hit & 1 == 0 || !card(&meshes[k], s.cluster) {
             continue;
         }
         counts[k][0] += 1;

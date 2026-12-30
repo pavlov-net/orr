@@ -1,9 +1,10 @@
 // A view's camera rays, in place of the cull and the raster. `camera_rays` traces a ray through
 // each pixel's center from the near plane to the nearest opaque or alpha-tested surface the camera
-// sees, and writes what the raster writes there: the pixel's visibility word, naming the pixel's own
-// visible cluster, which holds what the ray hit. The opaque hook then draws over it by depth, and the
-// resolve, the HZB and every later pass read it as they read a raster. `layer_rays` marks the layer
-// tiles where a dielectric or presence surface lies in front of what a pixel's word holds.
+// sees, and writes what the raster writes there: the pixel's own visible cluster, which holds what the
+// ray hit, and its visibility word, which names that cluster and the surface bins it resolves in. The
+// opaque hook then draws over it by depth, and the resolve, the HZB and every later pass read it as
+// they read a raster. `layer_rays` marks the layer tiles where a dielectric or presence surface lies in
+// front of what a pixel's word holds.
 #include "orr_root.h"
 import orr_shaders.packing;
 import orr_shaders.trace;
@@ -20,7 +21,7 @@ import orr_scene.visibility;
 
 extern struct Surface : ISurfaces = StandardSurface;
 
-// Its pipelines are made for what a scene's surfaces and hits may meet (`path_may2`).
+// Its pipelines are made for what a scene's surfaces and hits may meet (`path_may2`, `path_may3`).
 export static const bool PATH_SPECIALIZES = true;
 
 ORR_ROOT(RasterRoot);
@@ -53,14 +54,11 @@ struct CameraCoverage : IBoxHit
     }
 }
 
-// The visible cluster of hit `h` and the triangle in it; false where the hit shows nothing, on a
+// The visible cluster of hit `h`, and the triangle in it; false where the hit shows nothing, on a
 // section its copy hides or the back of a single-sided surface.
-bool hit_cluster(SceneRoot* s, Hit h, out VisibleCluster vc, out uint triangle)
+bool hit_cluster(SceneRoot* s, Hit h, out VisibleClusterGpu vc, out uint triangle)
 {
-    vc = VisibleCluster();
-    vc.instance = h.instance_index;
-    vc.element = NO_ELEMENT;
-    vc.traced = TRACED_HIT;
+    vc = VisibleClusterGpu();
     triangle = h.primitive_index;
     uint cluster = uint(h.cluster_id);
     bool back = h.triangle && !h.front_face;
@@ -70,36 +68,30 @@ bool hit_cluster(SceneRoot* s, Hit h, out VisibleCluster vc, out uint triangle)
         ProducerGpu p = s.producers[entry];
         if (may2(MAY2_SPLATS) && h.class_id == CLASS_SPLAT)
         {
-            vc.cluster = h.primitive_index;
-            vc.material = p.materials[0];
+            vc = visible_cluster(h.instance_index, h.primitive_index, p.materials[0], NO_ELEMENT, VISIBLE_TRACED);
             triangle = 0;
             return true;
         }
-        vc.cluster = cluster;
         if (may2(MAY2_STRANDS) && p.strands != 0)
         {
             uint segment = strand_segment(cluster, h.primitive_index);
-            vc.cluster = segment / STRAND_GROUP;
             triangle = 2 * (segment % STRAND_GROUP);
-            vc.material = strand_material(p);
-            return vc.material != MATERIAL_NONE;
+            uint material = strand_material(p);
+            vc = visible_cluster(h.instance_index, segment / STRAND_GROUP, material, NO_ELEMENT, VISIBLE_TRACED);
+            return material != MATERIAL_NONE;
         }
-        vc.material = traced_material(s, h.instance_index, cluster);
-        return side_shown(s, vc.material, back);
+        uint material = traced_material(s, h.instance_index, cluster);
+        vc = visible_cluster(h.instance_index, cluster, material, NO_ELEMENT, VISIBLE_TRACED);
+        return side_shown(s, material, back);
     }
     uint copy;
     if (!hit_copy(s, h.instance_index, copy))
         return false;
-    ClusterRef r;
+    uint element;
     uint pool;
-    vc.material = traced_cluster(s, h.instance_index, cluster, copy, r, vc.element, pool);
-    // NO_POOL gives 0.
-    vc.traced |= (pool + 1) << TRACED_POOL_SHIFT;
-    vc.page = r.page;
-    vc.instance = copy;
-    vc.cluster = r.mesh_cluster;
-    vc.local = r.local;
-    return side_shown(s, vc.material, back);
+    uint material = traced_cluster(s, h.instance_index, cluster, copy, element, pool);
+    vc = visible_cluster(h.instance_index, cluster, material, element, VISIBLE_TRACED | (pool != NO_POOL ? VISIBLE_POSED : 0));
+    return side_shown(s, material, back);
 }
 
 [shader("compute")]
@@ -143,7 +135,7 @@ void camera_rays(uint3 id: SV_DispatchThreadID)
             h.primitive_index = coverage.splats.splat;
             h.cluster_id = -1;
         }
-        VisibleCluster vc;
+        VisibleClusterGpu vc;
         uint triangle;
         if (h.hit && !layer_class(h.class_id) && hit_cluster(s, h, vc, triangle))
         {
@@ -152,7 +144,7 @@ void camera_rays(uint3 id: SV_DispatchThreadID)
             if (may2(MAY2_SPLATS) && h.class_id == CLASS_SPLAT && hit_producer(s, h.instance_index, entry) && producer_render_placement(s, s.producers[entry], pl))
                 vc.element = pack_rgb9e5(splat_blend(coverage.splats, entry, end, splat_eye(pl, v.eye_render.xyz)));
             r.gbuffer.clusters[index] = vc;
-            r.gbuffer.visibility[index] = visibility_word(relative_depth(v, (from + h.t) * ray.Direction), index, triangle);
+            r.gbuffer.visibility[index] = camera_word(relative_depth(v, (from + h.t) * ray.Direction), triangle, material_bins(s, r, visible_material(vc)));
             if (may2(MAY2_PIXEL_CHAINS))
                 count_traced_pixel(s, h.instance_index, pixel);
             return;

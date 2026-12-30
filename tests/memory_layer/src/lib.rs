@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_void};
 use std::mem::transmute;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use lye::vk;
 use lye::vk::Handle;
@@ -23,11 +23,8 @@ static LEFT: Mutex<Option<u32>> = Mutex::new(None);
 thread_local! {
     /// Whether this thread's allocations count.
     static COUNTED: Cell<bool> = const { Cell::new(false) };
-    /// The command buffers this thread has open. orr_gpu's stand-ins for cluster structures
-    /// allocate as they record, which can't fail there.
-    static OPEN: Cell<i32> = const { Cell::new(0) };
-    /// Whether the next command buffer this thread begins is the first of its pool. The stand-ins
-    /// begin more, which can't fail either.
+    /// Whether the next command buffer this thread begins is the first of its pool. orr_gpu's
+    /// stand-ins for cluster structures begin more, which can't fail.
     static FIRST: Cell<bool> = const { Cell::new(false) };
 }
 static ALL_COUNTED: AtomicBool = AtomicBool::new(false);
@@ -37,8 +34,10 @@ static COMMANDS_COUNTED: AtomicBool = AtomicBool::new(false);
 /// The command pools there are.
 static POOLS: AtomicU32 = AtomicU32::new(0);
 
-/// Gives this thread, or the threads that aren't recording commands if `everywhere`, memory for
-/// `takes` more allocations: the one after fails, and those after it succeed. Beginning a command
+/// The most bytes a heap's budget says.
+static BUDGET: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Gives this thread, or every thread if `everywhere`, memory for `takes` more allocations: the one after fails, and those after it succeed. Beginning a command
 /// buffer and a submit take memory too if `commands`.
 #[unsafe(no_mangle)]
 pub extern "C" fn shortage_begin(takes: u32, everywhere: bool, commands: bool) {
@@ -56,6 +55,12 @@ pub extern "C" fn shortage_end() -> bool {
     LEFT.lock().unwrap().take().is_none()
 }
 
+/// Has each heap's budget say at most `bytes`, however much it has, from the next frame on.
+#[unsafe(no_mangle)]
+pub extern "C" fn memory_budget(bytes: u64) {
+    BUDGET.store(bytes, Ordering::Relaxed);
+}
+
 /// The command pools there are.
 #[unsafe(no_mangle)]
 pub extern "C" fn command_pools() -> u32 {
@@ -67,11 +72,7 @@ fn no_memory_for_commands() -> bool {
 }
 
 fn runs_out() -> bool {
-    let counted = match ALL_COUNTED.load(Ordering::Relaxed) {
-        true => OPEN.get() == 0,
-        false => COUNTED.get(),
-    };
-    if !counted {
+    if !ALL_COUNTED.load(Ordering::Relaxed) && !COUNTED.get() {
         return false;
     }
     let mut left = LEFT.lock().unwrap();
@@ -269,23 +270,12 @@ unsafe extern "system" fn begin_commands(
     if FIRST.replace(false) && no_memory_for_commands() {
         return vk::Result::ERROR_OUT_OF_DEVICE_MEMORY;
     }
-    OPEN.set(OPEN.get() + 1);
     // SAFETY: the caller's arguments, handed on. A command buffer has its device's table.
     unsafe {
         let device = next(table(commands)).device;
         let begin: vk::PFN_vkBeginCommandBuffer =
             transmute(of_device(device, c"vkBeginCommandBuffer"));
         begin(commands, info)
-    }
-}
-
-unsafe extern "system" fn end_commands(commands: vk::CommandBuffer) -> vk::Result {
-    OPEN.set(OPEN.get() - 1);
-    // SAFETY: as in `begin_commands`.
-    unsafe {
-        let device = next(table(commands)).device;
-        let end: vk::PFN_vkEndCommandBuffer = transmute(of_device(device, c"vkEndCommandBuffer"));
-        end(commands)
     }
 }
 
@@ -356,7 +346,7 @@ unsafe extern "system" fn destroy_command_pool(
     }
 }
 
-/// The budget of each heap is all of it: the driver's is what the machine has left, which other
+/// The budget of each heap is all of it, or [`BUDGET`]: the driver's is what the machine has left, which other
 /// tests and programs change.
 unsafe extern "system" fn memory_properties(
     physical: vk::PhysicalDevice,
@@ -373,7 +363,9 @@ unsafe extern "system" fn memory_properties(
         while let Some(s) = at.as_mut() {
             if s.s_type == vk::StructureType::PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT {
                 let budget = at.cast::<vk::PhysicalDeviceMemoryBudgetPropertiesEXT<'_>>();
-                (*budget).heap_budget = (*out).memory_properties.memory_heaps.map(|h| h.size);
+                let most = BUDGET.load(Ordering::Relaxed);
+                let heaps = (*out).memory_properties.memory_heaps;
+                (*budget).heap_budget = heaps.map(|h| h.size.min(most));
             }
             at = s.p_next;
         }
@@ -412,7 +404,6 @@ unsafe extern "system" fn get_device_proc(
             b"vkCreateBuffer" => create_buffer as *const (),
             b"vkCreateImage" => create_image as *const (),
             b"vkBeginCommandBuffer" => begin_commands as *const (),
-            b"vkEndCommandBuffer" => end_commands as *const (),
             b"vkCreateCommandPool" => create_command_pool as *const (),
             b"vkResetCommandPool" => reset_command_pool as *const (),
             b"vkDestroyCommandPool" => destroy_command_pool as *const (),

@@ -857,10 +857,10 @@ public float3 material_normal_frame(MaterialGpu* m, uint slot, float3 v)
 /// `MaterialGpu.tangent_set` of a frame that follows uvs a mesh doesn't carry.
 public static const uint TANGENT_SET_OTHER = 2;
 
-/// The uv set `slot` reads, 0 or 1.
+/// The uv set `slot` reads, 0 or 1: always 0 without MAY3_SECOND_UVS.
 public uint material_uv_set(MaterialGpu* m, uint slot)
 {
-    return (m.samplers[slot].modes & TEXTURE_UV_SET) != 0 ? 1 : 0;
+    return may3(MAY3_SECOND_UVS) && (m.samplers[slot].modes & TEXTURE_UV_SET) != 0 ? 1 : 0;
 }
 
 /// Whether `slot`, a bound one, reads a texture at `f.uv`, that texture being `t`. A tile set moves

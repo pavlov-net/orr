@@ -39,7 +39,13 @@
 //
 // Past `near_range`, `aerial_build` writes the aerial-perspective LUT (`media`'s layout) from
 // the linked medium and the directional lights, unshadowed; media apply composes surfaces
-// beyond `near_range` through it to the view's `ap_range` and marches the rest.
+// beyond `near_range` through it to the view's `ap_range` and marches the rest. That light changes
+// slowly across the view, but its shadows do not, so they are kept apart, at the froxels' columns
+// (`media`'s far shadows): `far_light` writes what each shell of a coarse column would send
+// straight from each shadowed light and of the light the medium scattered before, `far_trace` the
+// share of each that reaches each shell, by a shadow ray a frame blended over frames, and
+// `far_integrate` adds up along each column what is blocked, which every lookup of the light past
+// `near_range` takes out of it (`far_fog`), the sky's among them (`far_sky_blocked`).
 module froxels;
 
 import orr_shaders.abi;
@@ -60,6 +66,7 @@ import orr_lighting.media;
 import orr_lighting.environment;
 import orr_lighting.light_sampling;
 import orr_lighting.shadow;
+import orr_lighting.world_cache;
 import orr_lighting.interiors;
 import orr_lighting.rays;
 import orr_lighting.specialize;
@@ -158,7 +165,22 @@ public struct FroxelRoot
     WImage3D<float4> aerial_rgb;         // `volume.aerial_rgb`
     float ap_range;                      // m, the view's; the LUT's far end
     uint camera_medium;                  // the view's, MATERIAL_NONE for none
-    uint _pad0;
+    uint far_held;                       // 1 where the far shadows' history holds the last frame's
+    // The scene's, null where it has none or the view's paths take no bounces.
+    WorldCacheGpu* cache;
+    // Per shell of AERIAL_SIZE x AERIAL_SIZE columns, what it sends to `near_range` of the light
+    // the medium scattered before, pre-exposed, RGBA16F with the luminance of what of it the
+    // environment holds in a, and past those shells along z what it sends straight from each light
+    // of the far shadows, one light's shells after another's.
+    WImage3D<float4> far_light;
+    TextureIndex far_light_read;
+    // Per column and shell, RGBA8: the frames behind it over FAR_AGE in r, the share of the light
+    // the medium scattered before that reaches it in g, and of each light of the far shadows in the
+    // rest.
+    WImage3D<float4> far_visibility;
+    TextureIndex far_visibility_read;
+    TextureIndex far_visibility_history;
+    WImage3D<float4> blocked;            // `volume.blocked`
     // Per shadowed light, the unit direction its chain arrives along toward it in rgb and the m it
     // spends in the column's interior in a, each times its visibility, RGBA16F; light j's slices
     // follow light j - 1's along z (`arrival_texel`). NONE until the view needs it.
@@ -230,10 +252,23 @@ public float2 column_pixel(FroxelRoot r, float2 c)
     return c * column_spacing(r);
 }
 
+// The texture coordinates of image point `p`, in render pixels, in a `grid` of columns over an
+// `extent` image.
+float2 grid_coord(uint2 extent, uint2 grid, float2 p)
+{
+    return (p / froxel_spacing(extent, grid) + 0.5) / float2(grid);
+}
+
 // The froxel texture coordinates of image point `p` in render pixels.
 float2 column_coord(FroxelRoot r, float2 p)
 {
-    return (p / column_spacing(r) + 0.5) / float2(r.volume.grid.xy);
+    return grid_coord(r.view.extent, r.volume.grid.xy, p);
+}
+
+// The ray of column `column` of the aerial-perspective LUT.
+float3 aerial_direction(ViewConstants* v, uint2 column)
+{
+    return unjittered_direction(v, float2(column) * froxel_spacing(v.extent, uint2(AERIAL_SIZE)));
 }
 
 // The ray of froxel column `column`.
@@ -274,16 +309,16 @@ Sampler froxel_sampler(FroxelRoot r, uint3 f)
     return Sampler(uint2(f.x, f.y * r.volume.grid.z + f.z), index, r.seed ^ FROXEL_STREAM);
 }
 
-// Whether the point `t` m along the ray through image point `p` of view `v`, in render pixels,
-// lies in front of the opaque surface the G-buffer `g` holds at that pixel: the plane through the
-// point its depth holds, at the pixel's center, with its geometric normal, which the ray through
-// `p` meets where the surface's slope across the pixel puts it.
-bool in_front_of_surface(GBufferGpu* g, ViewConstants* v, float2 p, float t)
+// How far along the ray through image point `p` of view `v`, in render pixels, points lie in front
+// of the opaque surface the G-buffer `g` holds at that pixel, +inf where it holds none: up to the
+// plane through the point its depth holds, at the pixel's center, with its geometric normal, which
+// the ray through `p` meets where the surface's slope across the pixel puts it.
+float front_distance(GBufferGpu* g, ViewConstants* v, float2 p)
 {
     int2 pixel = clamp(int2(p), int2(0), int2(g.extent) - 1);
     float depth = g.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
     if (!(depth > 0.0))
-        return true;
+        return positive_infinity();
     float3 center = view_position(v, (float2(pixel) + 0.5) / float2(g.extent), depth);
     float3x4 rotation = v.view_from_world_rotation;
     uint2 b = g.b.get<Texture2D<uint2>>().Load(int3(pixel, 0));
@@ -292,9 +327,9 @@ bool in_front_of_surface(GBufferGpu* g, ViewConstants* v, float2 p, float t)
     // A ray that never meets the plane ahead of the eye stays in front of it.
     float s = dot(center, n) / dot(ray, n);
     if (!(s > 0.0) || isinf(s))
-        return true;
+        return positive_infinity();
     float surface = s * length(ray);
-    return t < surface - ray_clearance(surface);
+    return surface - ray_clearance(surface);
 }
 
 // Lateral draws of `froxel_sample`, its column's ray last.
@@ -316,7 +351,7 @@ float3 froxel_sample(FroxelRoot r, uint3 f, inout Sampler rng)
     {
         float2 draw = i == 0 ? u.xy : i == 1 ? more.xy : i == 2 ? more.zw : float2(0.5);
         float2 q = column_pixel(r, float2(f.xy) + draw - 0.5);
-        if (in_front_of_surface(r.gbuffer, v, q, t))
+        if (t < front_distance(r.gbuffer, v, q))
         {
             p = q;
             break;
@@ -358,21 +393,32 @@ float farthest_surface(FroxelRoot r, uint2 column)
     return axial * sqrt(1.0 + dot(far, far));
 }
 
+// Where the point `from_eye` from the eye lay in the last frame's view: the froxel columns' texture
+// coordinates and its distance `t` from that eye; false behind it.
+bool history_column(FroxelRoot r, float3 from_eye, out float2 xy, out float t)
+{
+    ViewConstants* v = r.view;
+    float3 relative = from_eye + v.eye_motion.xyz;
+    float3 view = mul(v.prev_view_from_world_rotation, float4(relative, 0.0));
+    float4 clip = mul(v.prev_clip_from_view, float4(view, 1.0));
+    xy = float2(0.0);
+    t = length(relative);
+    if (!(clip.w > 0.0))
+        return false;
+    xy = column_coord(r, (clip.xy / clip.w * 0.5 + 0.5) * float2(v.extent));
+    return true;
+}
+
 // Where the render-space point `p` of this frame lay in the last frame's froxel volume, as
 // texture coordinates; false outside it.
 bool froxel_history_coord(FroxelRoot r, float3 p, out float3 coord)
 {
-    ViewConstants* v = r.view;
-    float3 relative = p - v.eye_render.xyz + v.eye_motion.xyz;
-    float3 view = mul(v.prev_view_from_world_rotation, float4(relative, 0.0));
-    float4 clip = mul(v.prev_clip_from_view, float4(view, 1.0));
+    float t;
     coord = float3(0.0);
-    if (!(clip.w > 0.0))
+    if (!history_column(r, p - r.view.eye_render.xyz, coord.xy, t))
         return false;
-    float2 uv = clip.xy / clip.w * 0.5 + 0.5;
-    coord.xy = column_coord(r, uv * float2(v.extent));
-    coord.z = froxel_slice(length(relative), r.volume.grid.z, r.scene.near_range) / float(r.volume.grid.z);
-    return all(coord >= 0.0) && all(coord <= 1.0) && length(relative) <= r.scene.near_range;
+    coord.z = froxel_slice(t, r.volume.grid.z, r.scene.near_range) / float(r.volume.grid.z);
+    return all(coord >= 0.0) && all(coord <= 1.0) && t <= r.scene.near_range;
 }
 
 // Whether proxy `p`'s box can reach view `v`'s image: false when all its corners lie outside
@@ -678,6 +724,20 @@ bool froxel_keeps_arrival(FroxelRoot r, EyeColumn c, uint3 f)
     return r.arrival.index != IMAGE_NONE && eye_holds(c, f.z, r.volume.grid.z, r.scene.near_range);
 }
 
+// Whether froxel `f`, whose column's interior is `c`, takes from the world cache all
+// the light that reaches it but the lights' along the straight way or the chain its own walks find:
+// what the interior scatters more than once or its surfaces send back, the environment's, which they
+// bend, and the lights' other chains, which one froxel's seeds find too rarely to show evenly. Update
+// paths bring the cells these (`CacheUpdate`) where the interior scatters and cells resolve it at
+// the eye, which they start from (`path_scatters`).
+bool froxel_reads_cells(FroxelRoot r, EyeColumn c, uint3 f)
+{
+    if (!may(MAY_SCATTERING) || r.cache == nullptr || !froxel_keeps_arrival(r, c, f))
+        return false;
+    InteriorMedium im = interior_medium(r.scene, c.interior.innermost());
+    return any(im.sigma_s > 0.0) && cache_medium_resolves(r.cache, r.scene, r.view.eye_render.xyz, im.sigma_t);
+}
+
 // The Henyey-Greenstein anisotropy of a froxel's smoke from the luminance of its scatter words
 // and its anisotropy word: 0 for no scatter. The words round apart, so the ratio can stray past
 // ±1 by their rounding; it is kept in a particle's range (`particle_anisotropy`).
@@ -741,8 +801,9 @@ struct FroxelLocal
 // multiplies it: FROXEL_TILE_CANDIDATES tile samples, one direction of the environment drawn
 // uniformly over the sphere and one unshadowed directional light by selection weight, resampled
 // by luminance. The tiles draw the environment where it is brighter than its mean alone, which
-// the uniform direction covers; the two weigh the environment by the balance heuristic.
-FroxelLocal froxel_local(FroxelRoot r, uint3 f, float3 x, inout Sampler rng)
+// the uniform direction covers; the two weigh the environment by the balance heuristic. A froxel
+// that takes the environment from the world cache draws none of it (`cells`).
+FroxelLocal froxel_local(FroxelRoot r, uint3 f, float3 x, bool cells, inout Sampler rng)
 {
     FroxelLocal local;
     local.chosen = no_candidate();
@@ -771,7 +832,7 @@ FroxelLocal froxel_local(FroxelRoot r, uint3 f, float3 x, inout Sampler rng)
         float target = c.pdf > 0.0 ? luminance_rec2020(c.radiance) : 0.0;
         bool environment = c.kind == LIGHT_SAMPLE_ENVIRONMENT && sky;
         float w = target / (float(FROXEL_TILE_CANDIDATES) * c.pdf + (environment ? INV_FOUR_PI : 0.0));
-        if (!(w > 0.0) || !isfinite(w))
+        if (!(w > 0.0) || !isfinite(w) || (cells && c.kind == LIGHT_SAMPLE_ENVIRONMENT))
             continue;
         sum += w;
         if (u_choose * sum < w)
@@ -782,7 +843,7 @@ FroxelLocal froxel_local(FroxelRoot r, uint3 f, float3 x, inout Sampler rng)
     }
     float2 u_sky = rng.next2();
     float u_sky_choose = rng.next();
-    if (sky)
+    if (sky && !cells)
     {
         ResolvedLightSample c = no_candidate();
         c.dir = sample_uniform_sphere(u_sky);
@@ -1191,16 +1252,16 @@ public struct FroxelRays
     float scale;
     float peak;          // the largest component of the winner's radiance
     uint tint_xy;        // the radiance over `peak` as halves
-    uint tint_z;         // the last of them; `seeding` times 255 from bit 16; `walk_weight` from bit 24
+    uint tint_z;         // the last of them; `seeding` times 255 from bit 16; `walk_weight` from bit 24; `reads_cells` in bit 31
 
-    public __init(uint winner, float scale, float3 radiance, float seeding, uint walk_weight)
+    public __init(uint winner, float scale, float3 radiance, float seeding, uint walk_weight, bool reads_cells)
     {
         this.winner = winner;
         this.scale = scale;
         peak = max_component(radiance);
         float3 tint = peak > 0.0 ? radiance / peak : float3(0.0);
         tint_xy = pack_half2x16(tint.xy);
-        tint_z = pack_half(tint.z) | (pack_unorm8(seeding) << 16) | (walk_weight << 24);
+        tint_z = pack_half(tint.z) | (pack_unorm8(seeding) << 16) | (walk_weight << 24) | (reads_cells ? 1u << 31 : 0);
     }
 
     // The winner's radiance.
@@ -1218,7 +1279,13 @@ public struct FroxelRays
     // `walk_weight` of its froxel.
     public uint walk_weight()
     {
-        return tint_z >> 24;
+        return (tint_z >> 24) & 0x7f;
+    }
+
+    // `froxel_reads_cells` of its froxel.
+    public bool reads_cells()
+    {
+        return (tint_z >> 31) != 0;
     }
 }
 
@@ -1390,6 +1457,7 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
     float scale = 0.0;
     float chance = 0.0;
     uint weight = 0;
+    bool cells = false;
     RayJob winner = RayJob();
     bool traced = false;
     bool inside = false;
@@ -1399,24 +1467,27 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         uint3 f = indexed_froxel(r, r.lit[k]);
         Sampler rng = froxel_sampler(r, f);
         float3 x = froxel_sample(r, f, rng);
-        FroxelLocal local = froxel_local(r, f, x, rng);
+        EyeColumn column = r.volume.eye[f.y * r.volume.grid.x + f.x];
+        cells = froxel_reads_cells(r, column, f);
+        FroxelLocal local = froxel_local(r, f, x, cells, rng);
         // Whether the froxel's jobs walk and it lies in an interior, as the walk kernel found.
         uint walking = may(MAY_INTERIORS) && r.around != nullptr ? r.rays[k].winner : r.walks != nullptr ? FROXEL_WALKS : 0;
         walks = (walking & FROXEL_WALKS) != 0;
         inside = (walking & FROXEL_INSIDE) != 0;
         // Its seeded walks run this frame by their chance (`seed_chance`), outside every interior
         // where they walk where no walk of the froxel's own would, and inside one after each job's
-        // own walk. Inside the interior the eye's column lies in, they always run: there the
-        // froxel keeps the distance each chain spends in the interior over its visibility
-        // (`FroxelRoot.arrival`), whose ratio a chain a seed meets rarely, weighing more in the
-        // frames it meets it, would sway. In a frame the froxel doesn't walk at none run.
+        // own walk. Inside the interior the eye's column lies in, they run only where the world cache
+        // brings no light of the chains they find, and then always: there the froxel keeps the
+        // distance each chain spends in the interior over its visibility (`FroxelRoot.arrival`),
+        // whose ratio a chain a seed meets rarely, weighing more in the frames it meets it, would
+        // sway. In a frame the froxel doesn't walk at none run.
         bool seeding = false;
         float3 coord = float3(0.0);
         bool held = walks && froxel_was_held(r, f, coord);
         weight = walks ? walk_weight(r, f, held) : 0;
         if (weight > 0)
         {
-            chance = froxel_keeps_arrival(r, r.volume.eye[f.y * r.volume.grid.x + f.x], f) ? 1.0 : seed_chance(r, held, coord);
+            chance = cells ? 0.0 : froxel_keeps_arrival(r, column, f) ? 1.0 : seed_chance(r, held, coord);
             seeding = unit_float(pcg3d(uint3(r.lit[k], r.frame, r.seed ^ SEED_RUN_STREAM)).x) < chance;
             chance = seeding ? chance : 0.0;
         }
@@ -1491,7 +1562,7 @@ void froxel_sample_rays<S : ISurfaces>(FroxelRoot r, uint k, bool valid)
         job = count * active + at;
         r.trace.jobs[job] = winner;
     }
-    r.rays[k] = FroxelRays(job, scale, radiance, chance, weight);
+    r.rays[k] = FroxelRays(job, scale, radiance, chance, weight, cells);
 }
 
 // Retraces job `i`, which the thin tracer flagged, with the full handling from the interiors around
@@ -1630,7 +1701,13 @@ void froxel_accumulate<M : IMedium>(FroxelRoot r, uint k)
     if (rays.seeding() > 0.0)
         yield = lerp(yield, took ? 1.0 : 0.0, a);
     // A walk stands for the frames its froxel doesn't walk at too, so the limit is of its light in one.
-    incident.rgb = limit_incident(lerp(incident.rgb, limit_incident(l / stands) * stands, a));
+    l = limit_incident(l / stands) * stands;
+    if (rays.reads_cells())
+    {
+        Sampler rng = froxel_sampler(r, f);
+        l += cache_medium_indirect(r.cache, r.scene, froxel_sample(r, f, rng), eye_column.interior.innermost());
+    }
+    incident.rgb = limit_incident(lerp(incident.rgb, l, a));
     incident.a = lerp(incident.a, vis[0], a_vis);
     more = lerp(more, float4(vis[1], vis[2], vis[3], 1.0), a_vis);
     for (uint j = 0; j < MAX_FROXEL_SHADOWED_LIGHTS; j++)
@@ -1754,6 +1831,193 @@ static const float MARCH_DEPTH = 7.0;
 // The length, m, from which a segment lies under the open sky, whatever shades a point of it.
 static const float OPEN_SEGMENT = 500.0;
 
+// What the scene's surfaces and proxies let through to `x` from `t_max` along unit `dir`. The thin
+// tracer alone keeps its callers small: what it flags, solid glass and medium proxies with a
+// volume, passes the light. It stops at the first solid glass it commits, so a second trace looks
+// for what blocks the light past it, taking everything as non-opaque.
+float3 thin_visibility<S : ISurfaces>(LightSetGpu* set, ViewConstants* v, float3 x, float3 dir, float t_max)
+{
+    uint ray_flags = SHADOW_JOB_FLAGS;
+    ShadowResult r;
+    for (uint pass = 0; pass < 2; pass++)
+    {
+        r = trace_shadow<S>(set.scene, v, x, dir, t_max, ray_flags, false, set.shadow_overflows);
+        if (r.status() != SHADOW_FLAGGED)
+            break;
+        ray_flags |= RAY_FLAG_FORCE_NON_OPAQUE;
+    }
+    return r.status() == SHADOW_FLAGGED ? float3(1.0) : r.transmittance();
+}
+
+// How far `scattered_ray` looks for what blocks a ray, m.
+static const float SCATTERED_RANGE = 128000.0;
+
+// Draws of `scattered_ray`, half from the environment and half from the medium's phase function.
+static const uint SCATTERED_DRAWS = 4;
+
+// A ray from `x` in the linked medium `M`, sampled as `m`, toward light that the medium scattered
+// before and `x` scatters toward a view along unit `dir`: its direction by the light the
+// environment `E` shows there times the phase function, and in `t_max` how far that light has come
+// since it last scattered, a free flight, so that air in front of what blocks the ray sends its
+// share, or SCATTERED_RANGE where it came straight through all of that. Light from a ground whose
+// light `E` holds leaves `x` level with that ground, as far as the ground lies: what stands on it
+// blocks the ray, and the ground itself does not. False where no such light arrives.
+bool scattered_ray<M : IMedium, E : IEnvironment>(LightSetGpu* set, MediumPoint m, float3 x, float3 dir, inout Sampler rng, out float3 to_light, out float t_max)
+{
+    uint64_t data = set.scene.medium;
+    to_light = float3(0.0);
+    t_max = 0.0;
+    float total = 0.0;
+    bool environment = set.environment_probability > 0.0;
+    float4 pick = rng.next4();
+    for (uint i = 0; i < SCATTERED_DRAWS; i++)
+    {
+        float3 u = rng.next4().xyz;
+        float pdf;
+        bool by_environment = (i & 1) == 0 && environment;
+        float3 d = by_environment ? environment_sample(set.environment, u, pdf) : M.sample_phase(data, m, dir, u, pdf);
+        float cos_theta = dot(d, dir);
+        // The other technique's density, where there are two.
+        float other = by_environment ? M.phase_pdf(data, m, cos_theta) : environment ? environment_pdf(set.environment, d) : pdf;
+        float density = 0.5 * (pdf + other);
+        if (!(density > 0.0))
+            continue;
+        float w = luminance_rec2020(environment_map(set.environment, d) * M.phase(data, m, cos_theta)) / density;
+        if (!(w > 0.0))
+            continue;
+        total += w;
+        if (pick[i] * total < w)
+            to_light = d;
+    }
+    if (!(total > 0.0))
+        return false;
+    float2 u = rng.next2();
+    t_max = min(SCATTERED_RANGE, M.distance(data, x, to_light, SCATTERED_RANGE, min(uint(u.x * 3.0), 2u), -log(1.0 - u.y)));
+    float3 ground;
+    float end = E.medium_end(set.scene.environment, x, to_light, ground);
+    if (any(ground != 0.0))
+    {
+        t_max = end < t_max ? min(end, SCATTERED_RANGE) : t_max;
+        to_light = safe_normalize(to_light - ground * dot(to_light, ground));
+    }
+    return true;
+}
+
+// Where the steps of `sky_blocked` stop growing evenly with distance and grow with its logarithm,
+// m.
+static const float SKY_BLOCKED_NEAR = 100.0;
+
+// The directional light that sent what the linked medium `M` scatters at `x` along unit `dir`, or
+// NO_LIGHT for light the medium scattered before: drawn by `u` by what each brings there
+// unshadowed that the environment `E` holds.
+uint light_scattered<M : IMedium, E : IEnvironment>(LightSetGpu* set, float3 x, float3 dir, float u)
+{
+    MediumPoint m = M.sample(set.scene.medium, x);
+    uint light = NO_LIGHT;
+    float before = 0.0;
+    float sum = 0.0;
+    for (uint j = 0; j < set.directional_count; j++)
+    {
+        uint id = set.directional_ids[j];
+        float3 multiple;
+        float share = E.light_share(set.scene.environment, id);
+        float w = share * luminance_rec2020(directional_source<M>(set, m, x, dir, x, id, multiple));
+        before += share * luminance_rec2020(multiple);
+        if (w > 0.0 && pick_takes(u, w, sum))
+            light = id;
+    }
+    return u * (sum + before) < before ? NO_LIGHT : light;
+}
+
+// What the scene's geometry blocks of the light that the linked medium `M` scatters toward `origin`
+// along unit `dir`, straight from the directional lights and what it scattered before, over the
+// first `range` m of what the environment `E` holds of the medium there (`shaded_sky_end`): what
+// `E` shows too much of along a ray that leaves the scene. One draw: a step and a light, picked out
+// of `steps` steps by what they add, whose shadow rays follow light the medium scattered before
+// back over up to `scatters` scatterings.
+public float3 sky_blocked<S : ISurfaces, M : IMedium, E : IEnvironment>(ViewConstants* v, LightSetGpu* set, float3 origin, float3 dir, float range, uint steps, uint scatters, inout Sampler rng)
+{
+    uint64_t data = set.scene.medium;
+    float end = shaded_sky_end<E>(set.scene.environment, origin, dir, range);
+    if (!(end > 0.0))
+        return float3(0.0);
+    steps = max(steps, 1u);
+    float2 u = rng.next2();
+    float grows = log(1.0 + end / SKY_BLOCKED_NEAR);
+    float3 picked = float3(0.0);
+    float weights = 0.0;
+    float3 from = float3(0.0);
+    // The directional light picked, or NO_LIGHT for the light the medium scattered before.
+    uint light = NO_LIGHT;
+    for (uint k = 0; k < steps; k++)
+    {
+        float e = exp(grows * (float(k) + u.x) / float(steps));
+        float s = SKY_BLOCKED_NEAR * (e - 1.0);
+        float ds = SKY_BLOCKED_NEAR * grows * e / float(steps);
+        float3 x = origin + dir * s;
+        MediumPoint m = M.sample(data, x);
+        if (!any(m.sigma_s > 0.0))
+            continue;
+        float3 weight = medium_transmittance<M>(data, origin, dir, s) * ds;
+        float3 before = float3(0.0);
+        for (uint j = 0; j <= set.directional_count; j++)
+        {
+            bool scattered = j == set.directional_count;
+            uint id = NO_LIGHT;
+            float3 c = weight * before;
+            if (!scattered)
+            {
+                id = set.directional_ids[j];
+                float3 multiple;
+                float share = E.light_share(set.scene.environment, id);
+                c = weight * share * directional_source<M>(set, m, x, dir, origin, id, multiple);
+                before += share * multiple;
+            }
+            float w = luminance_rec2020(c);
+            if (!(w >= F32_MIN_NORMAL))
+                continue;
+            if (pick_takes(u.y, w, weights))
+            {
+                picked = c / w;
+                from = x;
+                light = id;
+            }
+        }
+    }
+    if (!(weights > 0.0))
+        return float3(0.0);
+    float3 passes = float3(1.0);
+    for (uint i = 0; i < scatters; i++)
+    {
+        float3 to_light;
+        float t_max = positive_infinity();
+        float pdf;
+        if (light != NO_LIGHT)
+            to_light = directional_sample(set.scene.lights[light], rng.next2(), pdf);
+        else if (!scattered_ray<M, E>(set, M.sample(data, from), from, dir, rng, to_light, t_max))
+            break;
+        passes *= thin_visibility<S>(set, v, from, to_light, t_max);
+        if (light != NO_LIGHT || !(t_max < SCATTERED_RANGE) || !any(passes > 0.0) || i + 1 == scatters)
+            break;
+        from += to_light * t_max;
+        dir = -to_light;
+        light = light_scattered<M, E>(set, from, dir, rng.next());
+    }
+    return picked * weights * (1.0 - passes);
+}
+
+// One step of picking an item by its weight `w` > 0 with one uniform number `u`, which keeps what
+// the step leaves of it: whether this item takes the place of the last pick, `sum` holding the
+// weights.
+bool pick_takes(inout float u, float w, inout float sum)
+{
+    sum += w;
+    float p = w / sum;
+    bool takes = u < p;
+    u = takes ? u / p : (u - p) / (1.0 - p);
+    return takes;
+}
+
 // The light the linked medium `M` scatters toward `origin` along the `t` m segment from it along
 // unit `dir`, and the segment's `transmittance`, marched in `steps` steps offset by `u.x` as far as
 // light comes through (MARCH_DEPTH). Steps in the lit froxels of `volume`, those of view `v`, take
@@ -1829,38 +2093,19 @@ public float3 froxel_segment_inscatter<S : ISurfaces, M : IMedium>(FroxelVolume*
                     float w = luminance_rec2020(e);
                     if (!(w >= F32_MIN_NORMAL))
                         continue;
-                    weights += w;
-                    float p = w / weights;
-                    if (u.y < p)
+                    if (pick_takes(u.y, w, weights))
                     {
                         picked = e / w;
                         from = x;
                         light = id;
-                        u.y /= p;
                     }
-                    else
-                        u.y = (u.y - p) / (1.0 - p);
                 }
             }
         }
         march_step(m.sigma_t, source * passed, dt, inscatter, through);
     }
     if (light != NO_LIGHT)
-    {
-        // The thin tracer alone keeps the callable small: what it flags, solid glass and medium
-        // proxies with a volume, passes the light. It stops at the first solid glass it commits, so
-        // a second trace looks for what blocks the light past it, taking everything as non-opaque.
-        uint ray_flags = SHADOW_JOB_FLAGS;
-        ShadowResult r;
-        for (uint pass = 0; pass < 2; pass++)
-        {
-            r = trace_shadow<S>(scene, v, from, scene.lights[light].direction, positive_infinity(), ray_flags, false, set.shadow_overflows);
-            if (r.status() != SHADOW_FLAGGED)
-                break;
-            ray_flags |= RAY_FLAG_FORCE_NON_OPAQUE;
-        }
-        inscatter += picked * weights * (r.status() == SHADOW_FLAGGED ? float3(1.0) : r.transmittance());
-    }
+        inscatter += picked * weights * thin_visibility<S>(set, v, from, scene.lights[light].direction, positive_infinity());
     return inscatter;
 }
 
@@ -1935,7 +2180,7 @@ public void froxel_integrate<M : IMedium>(FroxelRoot r, uint2 column)
 public float3 integrated_fog(FroxelVolume* volume, SamplerIndex sampler, uint2 extent, float near_range, float2 p, float t, out float3 transmittance)
 {
     uint3 grid = volume.grid;
-    float2 xy = (p / froxel_spacing(extent, grid.xy) + 0.5) / float2(grid.xy);
+    float2 xy = grid_coord(extent, grid.xy, p);
     return shell_fog(volume.integrated, volume.integrated_rgb, sampler, xy, froxel_slice(t, grid.z, near_range), grid.z, transmittance);
 }
 
@@ -2066,10 +2311,11 @@ public Fog eye_fog(FroxelVolume* volume, uint2 extent, float near_range, float2 
 
 // The in-scatter (pre-exposed) and transmittance from the scene's `near_range` to distance
 // `t` (clamped to [near_range, ap_range]) along the ray through image point `p`, in render
-// pixels, of a view of `extent`, from `volume`'s LUT read through linear sampler `sampler`.
-public float3 aerial_fog(FroxelVolume* volume, SamplerIndex sampler, uint2 extent, float near_range, float ap_range, float2 p, float t, out float3 transmittance)
+// pixels, of a view of `extent`, from `volume`'s LUT read through linear sampler `sampler`,
+// unshadowed: `far_fog` is what a view sees.
+float3 aerial_fog(FroxelVolume* volume, SamplerIndex sampler, uint2 extent, float near_range, float ap_range, float2 p, float t, out float3 transmittance)
 {
-    float2 xy = (p / froxel_spacing(extent, uint2(AERIAL_SIZE)) + 0.5) / float(AERIAL_SIZE);
+    float2 xy = grid_coord(extent, uint2(AERIAL_SIZE), p);
     return shell_fog(volume.aerial, volume.aerial_rgb, sampler, xy, aerial_slice(t, near_range, ap_range), AERIAL_SIZE, transmittance);
 }
 
@@ -2086,7 +2332,7 @@ public void aerial_build<M : IMedium>(FroxelRoot r, uint2 column)
     ViewConstants* v = r.view;
     uint64_t data = r.scene.medium;
     float near_range = r.scene.near_range;
-    float3 dir = unjittered_direction(v, float2(column) * froxel_spacing(v.extent, uint2(AERIAL_SIZE)));
+    float3 dir = aerial_direction(v, column);
     float3 start = v.eye_render.xyz + dir * near_range;
     float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
     float3 inscatter = float3(0.0);
@@ -2110,4 +2356,252 @@ public void aerial_build<M : IMedium>(FroxelRoot r, uint2 column)
             r.aerial_rgb.store(texel, float4(quantize_half(transmittance, 0.5), 1.0));
         d0 = d1;
     }
+}
+
+// March steps per far shell.
+static const uint FAR_STEPS = 2;
+
+// Frames of a far shadow's history whose count its age holds: past it a new ray weighs 1 / FAR_AGE.
+static const float FAR_AGE = 16.0;
+
+// Separates the far shadows' samples from the froxels'.
+static const uint FAR_STREAM = 0x5BD1E995;
+
+// The `froxel_round` texel of the far shadows, past those `froxel_store` rounds.
+static const uint FAR_ROUND = 3 + 2 * MAX_FROXEL_SHADOWED_LIGHTS;
+
+// The texel that holds `light`, whose a is the luminance of what of it the environment holds.
+float4 far_texel(float4 light)
+{
+    float3 c = apply_hdr_ceiling(light.rgb);
+    float y = luminance_rec2020(light.rgb);
+    return quantize_half(float4(c, y > 0.0 ? light.a / y * luminance_rec2020(c) : 0.0), float4(0.5));
+}
+
+// The lights of the far shadows this frame: the first of the froxels' shadowed lights.
+uint far_lights(FroxelRoot r)
+{
+    return min(r.volume.lights.count, MAX_FAR_LIGHTS);
+}
+
+// What each far shell of coarse column `column`, spread as the aerial-perspective LUT's are, sends
+// to the scene's `near_range` of the light the medium scattered before and straight from each light
+// of the far shadows, unshadowed, with what of each the environment `E` holds.
+public void far_light<M : IMedium, E : IEnvironment>(FroxelRoot r, uint2 column)
+{
+    ViewConstants* v = r.view;
+    uint64_t data = r.scene.medium;
+    float near_range = r.scene.near_range;
+    float shadow_range = r.volume.shadow_range;
+    float3 eye = v.eye_render.xyz;
+    float3 dir = aerial_direction(v, column);
+    float3 start = eye + dir * near_range;
+    float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
+    uint lights = far_lights(r);
+    float t0 = near_range;
+    for (uint k = 0; k < FAR_SHELLS; k++)
+    {
+        float4 light[MAX_FAR_LIGHTS + 1];
+        for (uint j = 0; j <= MAX_FAR_LIGHTS; j++)
+            light[j] = float4(0.0);
+        for (uint i = 0; i < FAR_STEPS; i++)
+        {
+            float t1 = far_distance(float(k) + float(i + 1) / float(FAR_STEPS), near_range, shadow_range);
+            float3 x = eye + dir * (0.5 * (t0 + t1));
+            MediumPoint m = M.sample(data, x);
+            float3 through = medium_transmittance<M>(data, start, dir, t0 - near_range) * attenuated_length(m.sigma_t, t1 - t0) * pre_exposure;
+            for (uint n = 0; n < r.set.directional_count; n++)
+            {
+                uint id = r.set.directional_ids[n];
+                float share = E.light_share(r.scene.environment, id);
+                float3 multiple;
+                float3 direct = through * directional_source<M>(r.set, m, x, dir, start, id, multiple);
+                multiple *= through;
+                light[0] += float4(multiple, share * luminance_rec2020(multiple));
+                for (uint j = 0; j < lights; j++)
+                {
+                    if (r.volume.lights.ids[j] == id)
+                        light[j + 1] += float4(direct, share * luminance_rec2020(direct));
+                }
+            }
+            t0 = t1;
+        }
+        for (uint j = 0; j <= lights; j++)
+            r.far_light.store(uint3(column, k + j * FAR_SHELLS), far_texel(light[j]));
+    }
+}
+
+// Where the point `from_eye` from the eye lay in the last frame's far shadows, as texture
+// coordinates, the first shell's where it lies in front of them; false outside the view.
+bool far_history_coord(FroxelRoot r, float3 from_eye, out float3 coord)
+{
+    float t;
+    coord = float3(0.0);
+    if (r.far_held == 0 || r.volume.lights.changed != 0 || !history_column(r, from_eye, coord.xy, t))
+        return false;
+    coord.z = far_shell(t, r.scene.near_range, r.volume.shadow_range) / float(FAR_SHELLS);
+    return all(coord.xy >= 0.0) && all(coord.xy <= 1.0);
+}
+
+// The share of the light the linked medium `M` scatters at `x` along unit `dir` that reached `x` in
+// the last frame's far shadows; 1 outside the view.
+float far_lit<M : IMedium>(FroxelRoot r, float3 x, float3 dir)
+{
+    float3 coord;
+    if (!far_history_coord(r, x - r.view.eye_render.xyz, coord))
+        return 1.0;
+    float4 held = r.far_visibility_history.get<Texture3D<float4>>().SampleLevel(r.sampler.get(), coord, 0.0);
+    float least = held.y;
+    for (uint j = 0; j < far_lights(r); j++)
+        least = min(least, held[j + 2]);
+    // Never traced there, or all lit.
+    if (!(held.x > 0.0) || least >= 1.0)
+        return 1.0;
+    MediumPoint m = M.sample(r.scene.medium, x);
+    float w = luminance_rec2020(m.sigma_s * multiple_scattered<M>(r.set, x, dir));
+    float lit = w * held.y;
+    for (uint j = 0; j < far_lights(r); j++)
+    {
+        float3 multiple;
+        float direct = luminance_rec2020(directional_source<M>(r.set, m, x, dir, x, r.volume.lights.ids[j], multiple));
+        w += direct;
+        lit += direct * held[j + 2];
+    }
+    return w > 0.0 ? lit / w : 1.0;
+}
+
+// The share of each far light, and of the light the medium scattered before, that reaches shell
+// `f.z` of froxel column `f.xy`: a shadow ray toward each from a point of the shell in front of the
+// surface the point's pixel sees, blended with the last frames'. A shell with a full history takes
+// its rays every other frame, as froxels do, and one behind every surface seen through its column
+// takes none.
+public void far_trace<S : ISurfaces, M : IMedium, E : IEnvironment>(FroxelRoot r, uint3 f)
+{
+    ViewConstants* v = r.view;
+    float near_range = r.scene.near_range;
+    float shadow_range = r.volume.shadow_range;
+    uint lights = far_lights(r);
+    float t0 = far_distance(float(f.z), near_range, shadow_range);
+    float t1 = far_distance(float(f.z + 1), near_range, shadow_range);
+    float3 coord;
+    float4 held = float4(0.0, 1.0, 1.0, 1.0);
+    if (far_history_coord(r, column_direction(r, f.xy) * far_distance(float(f.z) + 0.5, near_range, shadow_range), coord))
+        held = r.far_visibility_history.get<Texture3D<float4>>().SampleLevel(r.sampler.get(), coord, 0.0);
+    float age = held.x * FAR_AGE;
+    bool seen = t0 < r.volume.eye[f.y * r.volume.grid.x + f.x].seen;
+    bool traces = lights > 0 && seen && (froxel_turn(r, f) || age < FAR_AGE - 1.0);
+    if (!seen)
+        age = 0.0;
+    if (traces)
+    {
+        Sampler rng = Sampler(uint2(f.x, f.y * FAR_SHELLS + f.z), r.frame, r.seed ^ FAR_STREAM);
+        float4 u = rng.next4();
+        float2 more = rng.next2();
+        float2 p = float2(0.0);
+        float front = 0.0;
+        // A point off the column's ray may see a surface in front of the shell where others do not.
+        for (uint i = 0; i < 3 && !(front > t0); i++)
+        {
+            p = column_pixel(r, float2(f.xy) + (i == 0 ? u.xy - 0.5 : i == 1 ? more - 0.5 : float2(0.0)));
+            front = front_distance(r.gbuffer, v, p);
+        }
+        if (front > t0)
+        {
+            float t = lerp(t0, min(t1, front), u.z);
+            float3 dir = unjittered_direction(v, p);
+            float3 x = v.eye_render.xyz + dir * t;
+            float share = 1.0 / (min(age, FAR_AGE - 1.0) + 1.0);
+            // Each light, then what the medium scattered before: one call site traces them all.
+            for (uint j = 0; j <= lights; j++)
+            {
+                bool scattered = j == lights;
+                if (scattered && !any(multiple_scattered<M>(r.set, x, dir) > 0.0))
+                    break;
+                float3 to_light;
+                float t_max = positive_infinity();
+                bool sends = true;
+                if (scattered)
+                    sends = scattered_ray<M, E>(r.set, M.sample(r.scene.medium, x), x, dir, rng, to_light, t_max);
+                else
+                {
+                    float pdf;
+                    to_light = directional_sample(r.scene.lights[r.volume.lights.ids[j]], rng.next2(), pdf);
+                }
+                float3 vis = float3(1.0);
+                if (sends)
+                    vis = thin_visibility<S>(r.set, v, x, to_light, t_max);
+                // Light the air at the ray's end scattered is as shaded as that air.
+                if (scattered && sends && t_max < SCATTERED_RANGE)
+                    vis *= far_lit<M>(r, x + to_light * t_max, -to_light);
+                uint channel = scattered ? 1 : j + 2;
+                held[channel] = lerp(held[channel], (vis.x + vis.y + vis.z) / 3.0, share);
+            }
+            age = min(age + 1.0, FAR_AGE);
+        }
+    }
+    held.x = age / FAR_AGE;
+    // Rounded at random, as `froxel_store` rounds, so that a small share moves an 8-bit history.
+    if (traces)
+        held = floor(held * 255.0 + froxel_round(r, f, FAR_ROUND)) / 255.0;
+    r.far_visibility.store(f, held);
+}
+
+// What the scene's geometry blocks along froxel column `column` from `near_range` to the far end of
+// each far shell.
+public void far_integrate(FroxelRoot r, uint2 column)
+{
+    float2 xy = grid_coord(r.view.extent, uint2(AERIAL_SIZE), column_pixel(r, float2(column)));
+    uint lights = far_lights(r);
+    uint slabs = min(r.shadowed, MAX_FAR_LIGHTS) + 1;
+    SamplerState s = r.sampler.get();
+    Texture3D<float4> light = r.far_light_read.get<Texture3D<float4>>();
+    Texture3D<float4> visibility = r.far_visibility_read.get<Texture3D<float4>>();
+    float4 blocked = float4(0.0);
+    for (uint k = 0; k < FAR_SHELLS; k++)
+    {
+        float4 vis = visibility.Load(int4(column, k, 0));
+        for (uint j = 0; j <= lights; j++)
+        {
+            float shaded = 1.0 - vis[j + 1];
+            if (shaded > 0.0)
+                blocked += shaded * light.SampleLevel(s, float3(xy, (float(k + j * FAR_SHELLS) + 0.5) / float(slabs * FAR_SHELLS)), 0.0);
+        }
+        r.blocked.store(uint3(column, k), far_texel(blocked));
+    }
+}
+
+// The light (pre-exposed) that the scene's geometry blocks between the scene's `near_range` and
+// distance `t` along the ray through image point `p`, in render pixels, of a view of `extent`, as
+// it would reach `near_range`, and in a the luminance of what of it the environment holds.
+float4 far_blocked(FroxelVolume* volume, SamplerIndex sampler, uint2 extent, float near_range, float2 p, float t)
+{
+    if (volume.blocked.index == IMAGE_NONE || !(t > near_range))
+        return float4(0.0);
+    float2 xy = grid_coord(extent, volume.grid.xy, p);
+    float c = far_shell(t, near_range, volume.shadow_range);
+    // Texel k holds the far end of shell k, and nothing is blocked where the first begins.
+    return min(c, 1.0) * volume.blocked.get<Texture3D<float4>>().SampleLevel(sampler.get(), float3(xy, (max(c, 1.0) - 0.5) / float(FAR_SHELLS)), 0.0);
+}
+
+// What an environment that holds the medium to `t` m has too much of along that ray: of
+// `far_blocked`, the lights the environment holds.
+public float3 far_sky_blocked(FroxelVolume* volume, SamplerIndex sampler, uint2 extent, float near_range, float2 p, float t)
+{
+    float4 blocked = far_blocked(volume, sampler, extent, near_range, p, t);
+    float y = luminance_rec2020(blocked.rgb);
+    return y > 0.0 ? blocked.rgb * (blocked.a / y) : float3(0.0);
+}
+
+// The in-scatter (pre-exposed), less what the scene's geometry blocks of it, and the transmittance
+// from the scene's `near_range` to distance `t` along the ray through image point `p`, as
+// `aerial_fog` takes them. Past `ap_range` the LUT holds neither: `past` is what the caller marched
+// from there to `t`, pre-exposed, and `transmittance` reaches `ap_range`.
+public float3 far_fog(FroxelVolume* volume, SamplerIndex sampler, uint2 extent, float near_range, float ap_range, float2 p, float t, float3 past, out float3 transmittance)
+{
+    transmittance = float3(1.0);
+    float3 inscatter = float3(0.0);
+    if (ap_range > near_range)
+        inscatter = aerial_fog(volume, sampler, extent, near_range, ap_range, p, t, transmittance);
+    inscatter += transmittance * past;
+    return max(inscatter - far_blocked(volume, sampler, extent, near_range, p, t).rgb, 0.0);
 }

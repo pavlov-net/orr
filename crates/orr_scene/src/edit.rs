@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use orr_gpu::{
-    Allocation, CommandList, Device, GpuAddress, GpuPtr, Hazards, MemoryKind, Micromap, RtasIo,
-    RtasOp, RtasOpDesc, Stages, TimelinePoint,
+    Allocation, CommandList, Device, GpuAddress, GpuPtr, Hazards, MemoryKind, MemoryPriority,
+    Micromap, RtasIo, RtasOp, RtasOpDesc, Stages, TimelinePoint,
 };
 use orr_math::Vec3;
 use orr_pack::Aabb;
@@ -37,10 +37,9 @@ use crate::scene::ModelId;
 use crate::shaders::accel::{AccelRoot, AddressJob};
 use crate::shaders::edit::{EditJob, EditRoot};
 use crate::shaders::tables::NO_ELEMENT;
+use crate::shares::scene_malloc;
 use crate::stream::StreamedPage;
-use crate::{
-    ClusterRef, EditGpu, EditGroupGpu, ElementGpu, Error, MaskGpu, PartGpu, Result, SkinMeshGpu,
-};
+use crate::{EditGpu, EditGroupGpu, ElementGpu, Error, MaskGpu, PartGpu, Result, SkinMeshGpu};
 
 /// Spheres an edit tests its groups against one by one; more pin the whole mesh.
 pub(crate) const EDIT_SPHERES: usize = 64;
@@ -293,13 +292,14 @@ pub(crate) struct EditDone {
 /// A finished edit, handed to the render thread once its copies have landed.
 pub(crate) struct EditBatch {
     pub(crate) id: EditId,
-    pub(crate) point: Option<TimelinePoint>,
+    /// What its copies and its pages' micromaps signal.
+    pub(crate) points: Vec<TimelinePoint>,
     pub(crate) result: Result<EditLoaded, Arc<Error>>,
 }
 
 impl EditBatch {
     pub(crate) fn landed(&self, device: &Device) -> bool {
-        landed(device, self.point)
+        landed(device, &self.points)
     }
 }
 
@@ -427,8 +427,8 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<EditTask>) {
         None if canceled => Err(Error::UnknownEdit(task.id)),
         None => stage(device, &pages),
     };
-    let (result, point) = match staged {
-        Err(e) => (Err(Arc::new(e)), None),
+    let (result, points) = match staged {
+        Err(e) => (Err(Arc::new(e)), Vec::new()),
         Ok((block, staging, addresses)) => {
             let pages_bytes = block.size() / 2;
             let copies = [StagedCopy::Buffer {
@@ -439,10 +439,10 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<EditTask>) {
                 let pages: Vec<(u64, Option<PageMicromap>)> =
                     addresses.iter().copied().zip(regions).collect();
                 accel::page_micromaps(device, &pages, task.micromaps_per_submit, copied)
-                    .map(|(m, point)| (m, point.or(copied)))
+                    .map(|(m, built)| (m, copied.into_iter().chain(built).collect()))
             });
             match built {
-                Ok((micromaps, point)) => (
+                Ok((micromaps, points)) => (
                     Ok(EditLoaded {
                         block,
                         pages_bytes,
@@ -450,15 +450,15 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<EditTask>) {
                         clusters,
                         micromaps,
                     }),
-                    point,
+                    points,
                 ),
-                Err(e) => (Err(Arc::new(e)), None),
+                Err(e) => (Err(Arc::new(e)), Vec::new()),
             }
         }
     };
     loading.push_edit(EditBatch {
         id: task.id,
-        point,
+        points,
         result,
     });
 }
@@ -476,7 +476,7 @@ fn stage(device: &Device, pages: &[Vec<u8>]) -> Result<(Allocation<u8>, Staged, 
         })
         .collect();
     let bytes = at.max(16);
-    let block = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, 2 * bytes, "mesh edit pages")?;
+    let block = scene_malloc::<u8>(device, MemoryPriority::Normal, 2 * bytes, "mesh edit pages")?;
     let staging = Staged::new(device, MemoryKind::Upload, bytes)?;
     for (p, &o) in pages.iter().zip(&places) {
         staging.write(o, p);
@@ -859,7 +859,7 @@ impl EditClas {
             push_builds(device, members, build, i.clas_triangles, &mut bytes, list);
         }
         let block = (bytes > 0)
-            .then(|| device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, bytes, "mesh edit CLAS"))
+            .then(|| scene_malloc::<u8>(device, MemoryPriority::Normal, bytes, "mesh edit CLAS"))
             .transpose()?;
         let triangles = edited.iter().map(|b| b.batch.triangles).sum();
         Ok(Self {
@@ -880,7 +880,7 @@ pub(crate) struct EditRecorder<'a> {
     pub(crate) device: &'a Device,
     pub(crate) window: &'a UploadWindow,
     pub(crate) kernels: &'a AccelKernels,
-    pub(crate) clusters: GpuPtr<ClusterRef>,
+    pub(crate) clas: GpuPtr<u64>,
     /// `SceneRoot::elements`, whose rows place the placed element clusters.
     pub(crate) elements: GpuPtr<ElementGpu>,
 }
@@ -970,7 +970,7 @@ impl EditRecorder<'_> {
                 d,
                 &EditRoot {
                     jobs: self.window.put_slice(d, jobs)?,
-                    clusters: self.clusters,
+                    clas: self.clas,
                     addresses: GpuPtr::NULL,
                     templates: GpuPtr::NULL,
                     count: n,
@@ -1003,7 +1003,7 @@ impl EditRecorder<'_> {
                     d,
                     &EditRoot {
                         jobs,
-                        clusters: self.clusters,
+                        clas: self.clas,
                         addresses,
                         templates: t.templates,
                         count: n,
@@ -1101,7 +1101,7 @@ impl EditRecorder<'_> {
                 d,
                 &EditRoot {
                     jobs: GpuPtr::NULL,
-                    clusters: self.clusters,
+                    clas: self.clas,
                     addresses: clas,
                     templates: GpuPtr::NULL,
                     count: n,

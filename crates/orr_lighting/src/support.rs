@@ -14,7 +14,7 @@ use crate::mask_sets::{Late, driver_cost};
 use crate::media::links_medium;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
-use crate::shaders::media::{apply, apply_reference, froxel_light, smoke};
+use crate::shaders::media::{apply, apply_reference, far_shadow, froxel_light, smoke};
 use crate::shaders::path::{resolve_companions, restir_initial, restir_spatial};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
@@ -32,6 +32,7 @@ pub(crate) enum Masked {
     ShadowTrace,
     FroxelRetrace,
     FroxelAccumulate,
+    FarShadow,
     MediaApply,
     MediaReference,
     Companions,
@@ -39,7 +40,7 @@ pub(crate) enum Masked {
     ReuseSpatial,
 }
 
-const MASKED: [Masked; 14] = [
+const MASKED: [Masked; 15] = [
     Masked::Guides,
     Masked::LayerGuides,
     Masked::FroxelSmoke,
@@ -49,6 +50,7 @@ const MASKED: [Masked; 14] = [
     Masked::ShadowTrace,
     Masked::FroxelRetrace,
     Masked::FroxelAccumulate,
+    Masked::FarShadow,
     Masked::MediaApply,
     Masked::MediaReference,
     Masked::Companions,
@@ -121,6 +123,13 @@ impl Masked {
             ),
             Self::FroxelRetrace => froxel("retrace_main", "froxel retrace"),
             Self::FroxelAccumulate => froxel("accumulate_main", "froxel accumulate"),
+            Self::FarShadow => (
+                &far_shadow::MODULE,
+                far_shadow::Spec::ENTRIES,
+                far_shadow::Spec::default().bytes().to_vec(),
+                "main",
+                "far shadows",
+            ),
             Self::Companions => (
                 &resolve_companions::MODULE,
                 resolve_companions::Spec::ENTRIES,
@@ -168,13 +177,17 @@ fn compile(
     may: u128,
 ) -> Result<ComputePipeline, Error> {
     let (own, entries, mut bytes, entry, name) = kernel.source();
-    // The mask's low word is `path_may`, which every masked kernel takes, and the next
-    // `path_may2`, which a kernel takes where it evaluates surfaces or resolves hits.
+    // The mask's low word is `path_may`, which every masked kernel takes, and the next two
+    // `path_may2` and `path_may3`, which a kernel takes where it evaluates surfaces or resolves
+    // hits.
     let word = |id| entries.iter().find(|e| e.constant_id == id);
     let at = word(PATH_MAY_ID).expect("a masked support kernel takes the mask");
     bytes[at.offset as usize..][..4].copy_from_slice(&(may as u32).to_le_bytes());
-    if let Some(at) = word(SceneFeatures::SURFACE_MAY_ID) {
-        bytes[at.offset as usize..][..4].copy_from_slice(&((may >> 32) as u32).to_le_bytes());
+    for (id, shift) in SceneFeatures::SURFACE_MAY_IDS.into_iter().zip([32, 64]) {
+        if let Some(at) = word(id) {
+            bytes[at.offset as usize..][..4]
+                .copy_from_slice(&((may >> shift) as u32).to_le_bytes());
+        }
     }
     let spec = SpecData {
         entries,
@@ -198,6 +211,7 @@ pub(crate) struct Runs {
     pub(crate) layer_guides: bool,
     pub(crate) froxel_smoke: bool,
     pub(crate) froxel_light: bool,
+    pub(crate) far_shadow: bool,
     pub(crate) media_apply: bool,
     /// Media apply of a reference view, in place of `media_apply`.
     pub(crate) media_reference: bool,
@@ -211,6 +225,7 @@ impl Runs {
         layer_guides: true,
         froxel_smoke: true,
         froxel_light: true,
+        far_shadow: true,
         media_apply: true,
         media_reference: false,
         companions: true,
@@ -228,6 +243,7 @@ impl Runs {
             | Masked::ShadowTrace
             | Masked::FroxelRetrace
             | Masked::FroxelAccumulate => self.froxel_light,
+            Masked::FarShadow => self.far_shadow,
             Masked::MediaApply => self.media_apply,
             Masked::MediaReference => self.media_reference,
             Masked::Companions => self.companions,

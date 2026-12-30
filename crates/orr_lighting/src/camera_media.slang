@@ -1,10 +1,11 @@
 // Media apply: every pixel's camera segment composed with its radiance. The froxels hold the
 // linked medium to the scene's `near_range`, the aerial-perspective LUT and a march hold it past
-// that. Medium proxies the camera ray crosses are marched per pixel over its spans inside them,
-// each step lit by the froxels' isotropic light (past them, the world cache's) and by shadow rays
-// from a few points of the span, and seen through the linked medium in front of it. Smoke comes
-// with the froxels to `near_range`, and past it from one ray per pixel; the reference takes each
-// smoke triangle on the ray in turn.
+// that, lit as if nothing blocked the light, and the far shadows what geometry blocks of it there,
+// also of what a sky pixel's environment holds. Medium proxies the camera ray crosses are marched
+// per pixel over its spans inside them, each step lit by the froxels' isotropic light (past them,
+// the world cache's) and by shadow rays from a few points of the span, and seen through the linked
+// medium in front of it. Smoke comes with the froxels to `near_range`, and past it from one ray per
+// pixel; the reference takes each smoke triangle on the ray in turn.
 module camera_media;
 
 import orr_shaders.abi;
@@ -20,6 +21,7 @@ import orr_scene.gbuffer;
 import orr_scene.hit;
 import orr_scene.visibility;
 import orr_lighting.media;
+import orr_lighting.environment;
 import orr_lighting.light_sampling;
 import orr_lighting.path;
 import orr_lighting.shadow;
@@ -57,7 +59,7 @@ public struct MediaApplyRoot
 
 // The linked medium's in-scatter and transmittance from the eye to `t` m along unit `dir`, the
 // ray through `pixel`: the froxels to the scene's `near_range`, then the aerial-perspective LUT
-// to `ap_range` and `segment_inscatter` past it.
+// to `ap_range` and `segment_inscatter` past it, less what the far shadows block of the two.
 Fog linked_fog<M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, float t)
 {
     ViewConstants* v = f.view;
@@ -75,20 +77,17 @@ Fog linked_fog<M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3
     if (!(t > near_range))
         return g;
     float ap_range = max(f.ap_range, near_range);
-    float3 through = float3(1.0);
-    float3 inscatter = float3(0.0);
-    if (ap_range > near_range)
-        inscatter = aerial_fog(f.volume, f.sampler, v.extent, near_range, ap_range, float2(pixel) + 0.5, t, through);
+    float3 past = float3(0.0);
+    float3 more = float3(1.0);
     if (t > ap_range)
     {
         Sampler rng = Sampler(pixel, f.frame, f.seed ^ MEDIA_STREAM);
-        float3 more;
-        float3 past = segment_inscatter<M>(f.set, v.eye_render.xyz + dir * ap_range, dir, t - ap_range, r.segment_steps, rng.next(), more);
-        inscatter += through * past * v.exposure[v.exposure_slot].pre_exposure;
-        through *= more;
+        past = segment_inscatter<M>(f.set, v.eye_render.xyz + dir * ap_range, dir, t - ap_range, r.segment_steps, rng.next(), more)
+            * v.exposure[v.exposure_slot].pre_exposure;
     }
-    g.inscatter += g.transmittance * inscatter;
-    g.transmittance *= through;
+    float3 through;
+    g.inscatter += g.transmittance * far_fog(f.volume, f.sampler, v.extent, near_range, ap_range, float2(pixel) + 0.5, t, past, through);
+    g.transmittance *= through * more;
     return g;
 }
 
@@ -750,8 +749,9 @@ Fog smoky_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2
 // pixels whose path carried the segment through an interior nothing. Marked pixels of the
 // background layer take the same over the segment to their layer's depth. One ray finds the
 // pixel's proxy spans for both. With `REFERENCE` it marches the segment as the reference
-// (`reference_fog`).
-public void media_apply<S : ISurfaces, M : IMedium, let REFERENCE : bool>(MediaApplyRoot r, uint2 pixel)
+// (`reference_fog`), whose paths take out of the environment `E` what geometry blocks of the
+// medium's light in it; elsewhere sky pixels take that out here, by the far shadows.
+public void media_apply<S : ISurfaces, M : IMedium, E : IEnvironment, let REFERENCE : bool>(MediaApplyRoot r, uint2 pixel)
 {
     FroxelRoot* f = r.froxels;
     ViewConstants* v = f.view;
@@ -772,6 +772,15 @@ public void media_apply<S : ISurfaces, M : IMedium, let REFERENCE : bool>(MediaA
     layered = b.a >= 0.0;
     float tb = end < 0.0 ? 0.0 : b.a > 0.0 ? length(view_position(v, uv, b.a)) : positive_infinity();
     ProxySpans spans = camera_spans(f, dir, layered ? max(t, tb) : t);
+    if (!REFERENCE && (isinf(t) || layered && isinf(tb)))
+    {
+        float held = shaded_sky_end<E>(f.scene.environment, v.eye_render.xyz, dir, f.volume.shadow_range);
+        float3 blocked = far_sky_blocked(f.volume, f.sampler, v.extent, f.scene.near_range, float2(pixel) + 0.5, held);
+        if (isinf(t))
+            l.rgb = max(l.rgb - blocked, 0.0);
+        if (layered && isinf(tb))
+            b.rgb = max(b.rgb - blocked, 0.0);
+    }
 
     // One call site: a linked surface and shadow ray compile once per call.
     for (uint layer = 0; layer < (layered ? 2u : 1u); layer++)

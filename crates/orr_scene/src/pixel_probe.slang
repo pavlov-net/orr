@@ -275,7 +275,7 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
     o.parent_error = cl.parent_error;
     o.mesh_page = cluster_page(mesh, vc.cluster);
     o.page_address = mesh_page(s, mesh, o.mesh_page);
-    o.cluster_id = mesh_cluster_id(s, mesh, vc.cluster);
+    o.cluster_id = vc.id;
 
     // The thresholds as the traversal's `slot_lod` takes them.
     uint d = own.edit != nullptr ? 0 : inst.debug_lod;
@@ -470,9 +470,9 @@ void probe(uint3 id: SV_DispatchThreadID)
         return;
     }
     o.flags |= PROBE_GEOMETRY;
-    o.visible = visibility_cluster(w);
+    o.visible = visibility_cluster(r.gbuffer, index, w);
     o.triangle = visibility_triangle(w);
-    VisibleCluster vc = r.gbuffer.clusters[o.visible];
+    VisibleCluster vc = load_visible(s, r.gbuffer, o.visible);
     o.copy = vc.instance;
     o.cluster = vc.cluster;
     o.local = vc.local;

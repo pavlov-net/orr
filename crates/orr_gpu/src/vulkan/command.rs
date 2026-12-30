@@ -3,6 +3,7 @@
 use std::ffi::CString;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytemuck::Pod;
 use lye::vk;
@@ -69,6 +70,8 @@ pub(super) struct Finished {
     pub(super) discards: Vec<Discard>,
     /// The list's sequence number in the device's open lists.
     pub(super) seq: u64,
+    /// Set when no submit runs the list.
+    pub(super) lost: Vec<Arc<AtomicBool>>,
 }
 
 /// A one-shot command list for one queue. Record on any thread, then hand it to the queue's
@@ -101,6 +104,10 @@ pub struct CommandList<'q> {
     discards: Vec<Discard>,
     /// The list's sequence number in the device's open lists, until a submit takes it.
     seq: Option<u64>,
+    /// Why what was recorded is not whole.
+    failed: Option<Error>,
+    /// Set when the list ends without a submit that runs it.
+    lost: Vec<Arc<AtomicBool>>,
 }
 
 impl<'q> CommandList<'q> {
@@ -121,6 +128,8 @@ impl<'q> CommandList<'q> {
             compact_queries: 0,
             discards: Vec::new(),
             seq: Some(seq),
+            failed: None,
+            lost: Vec::new(),
         }
     }
 
@@ -251,7 +260,24 @@ impl<'q> CommandList<'q> {
             marks: std::mem::take(&mut self.marks),
             discards: std::mem::take(&mut self.discards),
             seq: self.seq.take().expect("a list is finished once"),
+            lost: std::mem::take(&mut self.lost),
         })
+    }
+
+    /// Notes that `e` kept something from being recorded. The list's submit fails with the first
+    /// such error; in a CPU step's list, which runs all the same, the submit's point keeps it.
+    pub(crate) fn fail(&mut self, e: Error) {
+        self.failed.get_or_insert(e);
+    }
+
+    /// Takes the error [`Self::fail`] noted.
+    pub(super) fn failure(&mut self) -> Option<Error> {
+        self.failed.take()
+    }
+
+    /// Sets `flag` when the list ends without a submit that runs it.
+    pub(crate) fn when_lost(&mut self, flag: &Arc<AtomicBool>) {
+        self.lost.push(Arc::clone(flag));
     }
 
     /// Moves a swapchain image into `GENERAL` after its acquire (`acquired`), or into
@@ -1299,6 +1325,9 @@ impl Drop for CommandList<'_> {
         }
         if let Some(seq) = self.seq.take() {
             shared.lists.lock().unwrap().dropped(seq);
+        }
+        for lost in &self.lost {
+            lost.store(true, Ordering::Relaxed);
         }
     }
 }

@@ -121,9 +121,9 @@ pub struct ViewLighting {
     /// The full paths fill the cache in place of the update paths: each adds the light it gathers
     /// to the cells of its first four opaque surfaces and the two cells above each, and ends in
     /// the cache at its third surface at the earliest. Update paths still run where
-    /// [`Self::pixel_fraction`] is below 1, in scenes with hair, or where paths may split by
-    /// wavelength, since a path that adds to a cell doesn't split past it and one that split adds to
-    /// none. Where light may reach a path through the surfaces of solid glass, one pixel of each
+    /// [`Self::pixel_fraction`] is below 1, in scenes with hair or an interior that scatters, or
+    /// where paths may split by wavelength, since a path that adds to a cell doesn't split past it
+    /// and one that split adds to none. Where light may reach a path through the surfaces of solid glass, one pixel of each
     /// 2 x 2 block takes that light for the block, and one in four of those runs its full path.
     ///
     /// Pixels that report texture footprints and the extra wavelengths of a split path run as
@@ -400,7 +400,10 @@ pub enum GuideKind {
 /// scatter in it as often as it scatters them, to each ray's hit or, where a ray escapes, to the
 /// scene's [`near_range`](crate::SceneLightingSettings::near_range), and take the environment by
 /// their rays alone, at its exact radiance (`IEnvironment::reference_radiance`), which an
-/// atmosphere draws by path tracing its own medium. Each frame the view traces caustic photons of
+/// atmosphere draws by path tracing its own medium. Of an environment that holds the medium an
+/// escaping ray takes out the share that the scene's geometry blocks within 32 km, by shadow rays
+/// that follow its light back through its scatterings; light the geometry reflects into the medium
+/// there is left out. Each frame the view traces caustic photons of
 /// its own into a map that holds that frame's alone, gathered within a radius that shrinks every
 /// frame as progressive photon mapping's.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1535,8 +1538,8 @@ impl<T: Send + 'static> JobState for JobResult<T> {
 }
 
 /// The path pipelines a view's frame ran, by what they hold, in words of 32 bits:
-/// [`path_may`](crate::path_may)'s bits in the lowest, then [`orr_scene::path_may2`]'s and
-/// [`orr_scene::stage_may`]'s.
+/// [`path_may`](crate::path_may)'s bits in the lowest, then [`orr_scene::path_may2`]'s, then
+/// [`orr_scene::path_may3`]'s and [`orr_scene::stage_may`]'s in words of their own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathsRan {
     /// What the view asked its pipelines to hold: what its scene and settings say its paths
@@ -1874,7 +1877,7 @@ fn support_may(
         | MAY_CACHE;
     let reference = lighting.reference.is_some();
     let froxels = !reference && fogged(linked_medium, features, lighting);
-    // The scene decides `path_may2` whole. No support kernel has hit groups.
+    // The scene decides `path_may2` and `path_may3` whole. No support kernel has hit groups.
     (u128::from(u32::MAX) & !DECIDED)
         | MAY_STAGES
         | scene_may(features)
@@ -1912,6 +1915,10 @@ fn support_runs(
             || reference && features.contains(SceneFeatures::INTERIORS),
         froxel_smoke: readers.fogged && features.contains(SceneFeatures::SMOKE),
         froxel_light: readers.lit,
+        far_shadow: masked.linked_medium()
+            && !reference
+            && lighting.media.froxel_shadowed_lights > 0
+            && lighting.media.shadow_range > 0.0,
         media_apply: shows && !reference,
         media_reference: shows && reference,
         companions: disperses(features, lighting) && !reference,
@@ -2499,11 +2506,12 @@ impl LightingKernels {
     /// linked medium into the froxels, the light reaching those in front of the view's surfaces
     /// (blended with their reprojected history) and each column's in-scatter and transmittance,
     /// then the aerial-perspective LUT from
-    /// [`near_range`](crate::SceneLightingSettings::near_range) to [`MediaSettings::ap_range`]. The
-    /// outputs are visible to later compute and ray stages. Makes the view's froxel targets at its
-    /// first call and when the extent or the media settings that shape them change; a history
-    /// reset, a new `near_range` and new targets
-    /// restart the froxel history.
+    /// [`near_range`](crate::SceneLightingSettings::near_range) to [`MediaSettings::ap_range`],
+    /// and, where the kernels link a medium, what the scene's geometry blocks of the light past it
+    /// to [`MediaSettings::shadow_range`]. The outputs are visible to later compute and ray stages.
+    /// Makes the view's froxel targets at its first call and when the extent or the media settings
+    /// that shape them change; a history reset, a new `near_range` and new targets restart the
+    /// froxel history.
     ///
     /// A pass runs only where something reads what it writes. A camera segment can hold a medium,
     /// which the froxels' medium, their integration, the aerial-perspective LUT and media apply
@@ -2593,8 +2601,9 @@ impl LightingKernels {
     /// wrote the radiance: each pixel's radiance $\times$ the transmittance over its camera segment
     /// to its surface, plus the in-scatter over it, from the froxels to the scene's
     /// [`near_range`](crate::SceneLightingSettings::near_range), the aerial-perspective LUT to
-    /// [`MediaSettings::ap_range`] and a march past it. Sky pixels take the froxels' whole range;
-    /// the environment carries the medium beyond. Medium proxies the camera ray crosses, at most
+    /// [`MediaSettings::ap_range`] and a march past it, less what the far shadows block. Sky pixels
+    /// take the froxels' whole range; the environment carries the medium beyond, and loses what the
+    /// far shadows block of it. Medium proxies the camera ray crosses, at most
     /// the nearest 4 per pixel, are marched per pixel at their voxel spacing, lit by the froxels'
     /// isotropic light and [`MediaSettings::proxy_shadow_rays`] shadow rays. Smoke producers come
     /// through the froxels inside `near_range` and as one lit layer per pixel past it. The
@@ -2697,12 +2706,15 @@ impl LightingKernels {
         let pixel_fraction = lighting.pixel_fraction.clamp(MIN_PIXEL_FRACTION, 1.0);
         // The full paths of sparse paths feed the world cache as update paths do, but where only
         // some run or a layer before the first surface may split them by wavelength, and not deep in
-        // hair, where only update paths do.
+        // hair, where only update paths do. The light in an interior that scatters comes from update
+        // paths alone, and any pixel's near-plane point may lie in one, whatever holds the eye.
+        let murky = (pass.scene_features).contains(SceneFeatures::SCATTERING_INTERIORS);
         let updates = !reference
             && scene.updates_cache(view.fed)
             && !(sparse_paths
                 && pixel_fraction >= 1.0
                 && !pass.scene_features.contains(SceneFeatures::HAIR)
+                && !murky
                 && !disperses(pass.scene_features, lighting));
         if updates {
             view.fed = Some(pass.frame);
@@ -2728,6 +2740,7 @@ impl LightingKernels {
             let root = view.local_roots.write(
                 slot,
                 local::Root {
+                    scene: pass.scene,
                     view: pass.view,
                     gbuffer: pass.gbuffer,
                     set: scene.light_set(),
@@ -2740,6 +2753,8 @@ impl LightingKernels {
                     seed: pass.seed,
                     fed_lights: view.feedback[1 - written].tables.lights,
                     fed_entries: view.feedback[1 - written].tables.entries,
+                    _pad0: 0,
+                    _pad1: 0,
                 },
             );
             let [w, h] = view.local_tiles;

@@ -26,10 +26,11 @@ use crate::memory::UploadWindow;
 use crate::pipelines::{Made, PipelineId, Pipelines, Recipe};
 pub(crate) use crate::shaders::visibility::GRID_X;
 use crate::shaders::{camera, cull, hzb, raster, resolve};
+use crate::shares::scene_malloc;
 use crate::transparency::ParticleDraws;
 use crate::{
     ClusterWork, GBufferGpu, Hzb, RasterGpu, RasterRoot, Result, SceneFeatures, SceneId, SceneRoot,
-    ViewConstants, VisibleCluster,
+    ViewConstants, VisibleClusterGpu,
 };
 
 /// `RasterGpu.flags` (`visibility.slang`).
@@ -116,9 +117,9 @@ const MASKED_IDLE: Duration = Duration::from_secs(1);
 /// How long a pipeline no view asks for is kept: a view that pauses finds it again.
 const MASKED_KEEP: Duration = Duration::from_secs(10);
 
-/// A kernel made for one value of `path_may2`, compiled as a job on the loading side.
+/// A kernel made for one [`SceneFeatures::surface_may`], compiled as a job on the loading side.
 struct Masked {
-    may2: u32,
+    may: u64,
     /// The hot reload of the kernel's module it compiles from; none for the build's.
     code: Option<Arc<Code>>,
     job: Option<JobResult<Result<Made>>>,
@@ -136,13 +137,13 @@ impl Masked {
         self.job = None;
         match result {
             Ok(Ok(made)) => self.made = Some(made),
-            Ok(Err(e)) => log::warn!("a kernel for {:#x} failed to compile: {e}", self.may2),
-            Err(message) => log::warn!("a kernel for {:#x} panicked: {message}", self.may2),
+            Ok(Err(e)) => log::warn!("a kernel for {:#x} failed to compile: {e}", self.may),
+            Err(message) => log::warn!("a kernel for {:#x} panicked: {message}", self.may),
         }
     }
 }
 
-/// The pipelines of one kernel made per value of `path_may2`, beside the one made for everything.
+/// The pipelines of one kernel made per [`SceneFeatures::surface_may`], beside the one made for everything.
 pub(crate) struct PerMask {
     /// The kernel's module, which they compile from.
     module: &'static ShaderModule,
@@ -162,7 +163,7 @@ impl PerMask {
         }
     }
 
-    /// Asks for the one made for exactly `may2`: starts its compile, unless that is everything,
+    /// Asks for the one made for exactly `may`: starts its compile, unless that is everything,
     /// where none has started or its module has reloaded since, as a job behind everything else
     /// on `loading`; with `wait`, waits for it, running queued jobs on this thread meanwhile. Lets
     /// go of those no view has asked for or run for a while.
@@ -171,7 +172,7 @@ impl PerMask {
         device: &Device,
         pipelines: &Pipelines,
         loading: &Loading,
-        may2: u32,
+        may: u64,
         wait: bool,
     ) {
         let now = Instant::now();
@@ -189,15 +190,15 @@ impl PerMask {
                 MASKED_IDLE
             };
             let running = m.job.as_ref().is_some_and(JobResult::started);
-            current(&m.code) && (m.may2 == may2 || running || now.duration_since(m.seen) <= keep)
+            current(&m.code) && (m.may == may || running || now.duration_since(m.seen) <= keep)
         });
-        if may2 == u32::MAX {
+        if may == u64::MAX {
             return;
         }
-        let exact = match self.made.iter().position(|m| m.may2 == may2) {
+        let exact = match self.made.iter().position(|m| m.may == may) {
             Some(i) => i,
             None => {
-                let bytes = may2.to_le_bytes();
+                let bytes = may.to_le_bytes();
                 let spec = SpecData {
                     entries: &SURFACE_MAY,
                     bytes: &bytes,
@@ -209,7 +210,7 @@ impl PerMask {
                     recipe.create(&device, from.as_deref())
                 });
                 self.made.push(Masked {
-                    may2,
+                    may,
                     code,
                     job: Some(job),
                     made: None,
@@ -225,23 +226,23 @@ impl PerMask {
             job.wait_at(loading, Urgency::Needed);
             m.settle();
         }
-        if let Some(i) = self.nearest(may2) {
+        if let Some(i) = self.nearest(may) {
             self.made[i].seen = now;
         }
     }
 
-    /// Of those ready, the one made for the least that holds `may2`; none where only the kernel
+    /// Of those ready, the one made for the least that holds `may`; none where only the kernel
     /// made for everything does.
-    fn least(&self, may2: u32) -> Option<&Made> {
-        self.made[self.nearest(may2)?].made.as_ref()
+    fn least(&self, may: u64) -> Option<&Made> {
+        self.made[self.nearest(may)?].made.as_ref()
     }
 
-    fn nearest(&self, may2: u32) -> Option<usize> {
+    fn nearest(&self, may: u64) -> Option<usize> {
         self.made
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.made.is_some() && m.may2 & may2 == may2)
-            .min_by_key(|(_, m)| m.may2.count_ones())
+            .filter(|(_, m)| m.made.is_some() && m.may & may == may)
+            .min_by_key(|(_, m)| m.may.count_ones())
             .map(|(i, _)| i)
     }
 }
@@ -306,7 +307,7 @@ impl RasterPipelines {
             Ok::<_, crate::Error>(device.create_mesh_pipeline(&desc, mesh)?)
         };
         let none = SpecData::default;
-        let all = u32::MAX.to_le_bytes();
+        let all = u64::MAX.to_le_bytes();
         let everything = SpecData {
             entries: &SURFACE_MAY,
             bytes: &all,
@@ -383,10 +384,10 @@ impl RasterPipelines {
         })
     }
 
-    /// The resolve made for scenes whose surfaces and hits may meet `may2`
+    /// The resolve made for scenes whose surfaces and hits may meet `may`
     /// ([`SceneFeatures::surface_may`]), or that comes nearest it.
-    pub(crate) fn resolve_run<'a>(&'a self, pipelines: &'a Pipelines, may2: u32) -> ResolveRun<'a> {
-        match (self.resolve, self.resolves.least(may2)) {
+    pub(crate) fn resolve_run<'a>(&'a self, pipelines: &'a Pipelines, may: u64) -> ResolveRun<'a> {
+        match (self.resolve, self.resolves.least(may)) {
             (Resolve::Recorded(general), None) => ResolveRun::Recorded(pipelines.get(general)),
             (Resolve::Generated { sequences, set }, None) => ResolveRun::Generated {
                 sequences: pipelines.get(sequences),
@@ -402,9 +403,9 @@ impl RasterPipelines {
     }
 
     /// The camera ray pipelines, as [`Self::resolve_run`] picks the resolve.
-    pub(crate) fn camera_rays<'a>(&'a self, pipelines: &'a Pipelines, may2: u32) -> CameraRays<'a> {
+    pub(crate) fn camera_rays<'a>(&'a self, pipelines: &'a Pipelines, may: u64) -> CameraRays<'a> {
         CameraRays {
-            rays: match self.cameras.least(may2) {
+            rays: match self.cameras.least(may) {
                 Some(Made::Pipeline(p)) => p,
                 _ => pipelines.get(self.camera),
             },
@@ -484,10 +485,6 @@ pub(crate) struct ListSizes {
     pub(crate) work: u32,
 }
 
-/// Visible clusters a view's list holds at most: a visibility buffer word names one in 25 bits
-/// (`VISIBLE_CLUSTER_MAX`, `gbuffer.slang`).
-pub(crate) const VISIBLE_CLUSTER_LIMIT: u32 = 1 << 25;
-
 /// A view's cluster lists, each in memory of its own, so that a change of capacity leaves the
 /// view's other targets as they are. The lists a frame's visible clusters size and the work
 /// list are sized apart: a change of one keeps the other's memory.
@@ -504,7 +501,7 @@ struct VisibleLists {
     /// Mesh draws over each list they take, and the entries one covers at most.
     draws: u32,
     draw_groups: u32,
-    clusters: Allocation<VisibleCluster>,
+    clusters: Allocation<VisibleClusterGpu>,
     opaque: Allocation<u32>,
     alpha: Allocation<u32>,
     software: Allocation<u32>,
@@ -835,7 +832,7 @@ impl ViewTargets {
         self.replaced.retain(|&(replaced, _)| replaced == frame);
         if slots > self.slots {
             let n = u64::from(slots);
-            let new = device.gpu_malloc(MemoryKind::DeviceLocal, n, "slot visibility")?;
+            let new = scene_malloc(device, MemoryPriority::Normal, n, "slot visibility")?;
             let old = self.slot_visibility.replace(new);
             self.replaced.extend(old.map(|old| (frame, old)));
             self.slots = slots;

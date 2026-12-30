@@ -1276,11 +1276,21 @@ public float wavelength_sample(PathRoot r, uint2 pixel)
 }
 
 // The incident radiance the last point of a path in an interior, or at a layer past its dielectric
-// depth, takes from the world cache at `p`: the mean of its cells facing along and against `dir`.
-// Draws eight sampler dimensions.
-public float3 interior_ambient(PathRoot r, float3 p, float3 dir, inout Sampler rng)
+// depth, takes from the world cache at `p`: that of the cell of the interior of material `medium`
+// there, or the mean of the surface cells facing along and against `dir` where none holds any,
+// the point lies in no interior (MATERIAL_NONE) or the view asks for no bounces, as its froxels
+// take none of a medium's cells then. Draws twelve sampler dimensions.
+public float3 interior_ambient(PathRoot r, float3 p, uint medium, float3 dir, inout Sampler rng)
 {
     float3 sum = float3(0.0);
+    float4 u = rng.next4();
+    if (may(MAY_SCATTERING) && medium != MATERIAL_NONE && max_bounces(r) > 0)
+    {
+        CacheCell cell = cache_medium_cell(r.cache, r.scene, p, medium, u, true);
+        if (cache_read_medium(r.cache, r.scene, cell.key, cell.carry, true, sum))
+            return sum;
+        sum = float3(0.0);
+    }
     for (uint k = 0; k < 2; k++)
     {
         float3 n = k == 0 ? dir : -dir;
@@ -1323,7 +1333,8 @@ public Walk walk_interior(float3 from, float3 dir, InteriorMedium im, float ior,
 
 // An update path: it resamples the cache from its second opaque vertex on, where its ray reached
 // past CACHE_MIN_RAY_CELLS voxels as a view path's must, and adds to the cell of each of its first
-// `UPDATE_VERTICES` opaque vertices the light that vertex scattered, over its albedo.
+// `UPDATE_VERTICES` opaque vertices the light that vertex scattered, over its albedo, and to those of
+// its scatters in a medium the light that reached them.
 public struct CacheUpdate
 {
     uint count;
@@ -1338,11 +1349,20 @@ public struct CacheUpdate
     // came straight off a strand like it, which this divides by, so that cells in dark hair settle
     // after as many samples as others.
     private uint deep_parts;
+    // Of the vertices that are scatters in a medium (`scatters`), the path's radiance at arrival and
+    // what it gathered since that the froxels take themselves: the lights' along the straight way or
+    // the chain an estimate's own walk finds. Whether the path has `gone` on from its last vertex, to
+    // the next, the environment or a cell, as before its first.
+    private float3 direct[UPDATE_VERTICES];
+    private uint scatters;
+    private bool gone;
 
     __init()
     {
         count = 0;
         deep_parts = 0;
+        scatters = 0;
+        gone = true;
         for (uint i = 0; i < UPDATE_VERTICES; i++)
         {
             keys[i] = 0;
@@ -1350,17 +1370,20 @@ public struct CacheUpdate
             carry[i] = 0;
             scale[i] = float3(0.0);
             before[i] = float3(0.0);
+            direct[i] = float3(0.0);
         }
     }
 
     // The path reached a vertex at `position` with geometric normal `normal` whose albedo, as the
     // cache holds light by it, times the path's throughput is `weight`, the albedo itself
     // `albedo` (`pack_rgb9e5`), with `radiance` gathered, and drew `u` for it: whether it adds to
-    // a cell for the vertex, and that cell's key and `CacheCell.carry` in `fed`.
+    // a cell for the vertex, and that cell's key and `CacheCell.carry` in `fed`. A scatter's
+    // `medium` is its interior's material, MATERIAL_NONE at a surface.
     [mutating]
-    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, out uint3 fed)
+    bool vertex(PathRoot r, float3 weight, uint albedo, float3 position, float3 normal, float3 radiance, float u, uint medium, out uint3 fed)
     {
         fed = uint3(0);
+        reached(radiance);
         if (count >= UPDATE_VERTICES || !any(weight > 1e-6))
             return false;
         // View paths end at the first strand they meet off another, so only that one feeds deep cells.
@@ -1375,7 +1398,15 @@ public struct CacheUpdate
                 deep_parts = uint(ceil(share * float(CACHE_SAMPLE_PARTS)));
             }
         }
-        CacheCell cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
+        CacheCell cell;
+        if (may(MAY_SCATTERING) && medium != MATERIAL_NONE)
+        {
+            cell = cache_medium_cell(r.cache, r.scene, position, medium, float4(float3(0.5), u), false);
+            scatters |= 1u << count;
+        }
+        else
+            cell = cache_cell(r.cache, r.scene, position, normal, float3(0.5, 0.5, u), false);
+        gone = false;
         fed = uint3(cell.key, cell.carry);
         keys[count] = cell.key;
         carry[count] = cell.carry;
@@ -1386,14 +1417,41 @@ public struct CacheUpdate
         return true;
     }
 
+    // The seeded walks of the last vertex's job brought the path `radiance`.
+    [mutating]
+    void strayed(float3 radiance)
+    {
+        if (!gone)
+            direct[count - 1] -= radiance;
+    }
+
+    // The path reached a vertex, the environment, or its end in a cell, with `radiance` gathered.
+    [mutating]
+    void reached(float3 radiance)
+    {
+        if (!may(MAY_SCATTERING) || gone)
+            return;
+        gone = true;
+        direct[count - 1] += radiance;
+    }
+
     // The path ended with `radiance`.
     [mutating]
     void finish(PathRoot r, float3 radiance)
     {
+        reached(radiance);
         for (uint i = 0; i < count; i++)
         {
             float3 sample = (radiance - before[i]) * scale[i];
-            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]), i == 0, cache_deep_key(keys[i]) ? deep_parts : CACHE_SAMPLE_PARTS);
+            bool in_medium = may(MAY_SCATTERING) && (scatters & (1u << i)) != 0;
+            // A medium's light is the same from every side it is seen from.
+            bool fills = i == 0 && !in_medium;
+            cache_add_up(r.cache, r.scene, keys[i], carry[i], r.frame, sample, unpack_rgb9e5(albedo[i]), fills, cache_deep_key(keys[i]) ? deep_parts : CACHE_SAMPLE_PARTS);
+            if (in_medium)
+            {
+                float3 indirect = (radiance - direct[i]) * scale[i];
+                cache_add_up(r.cache, r.scene, cache_medium_indirect_key(keys[i]), carry[i], r.frame, indirect, float3(1.0), false);
+            }
         }
     }
 }
@@ -1423,7 +1481,7 @@ public struct PathStart
 public bool gbuffer_vertex(SceneRoot* s, ViewConstants* v, GBufferGpu* gbuffer, uint2 pixel, out PathVertex x)
 {
     x = PathVertex();
-    GSurface g = load_gsurface(v, gbuffer, pixel);
+    GSurface g = load_gsurface(s, v, gbuffer, pixel);
     if (g.material == MATERIAL_NONE)
         return false;
     x.surface = g;
@@ -1703,8 +1761,7 @@ public bool surface_chains(PathRoot r, GSurface g, bool drawn)
     MeshGpu* mesh = cluster_mesh(s, model, g.element).mesh;
     if (mesh.casters.count == 0 || inst.first_emissive == NO_EMISSIVE)
         return false;
-    uint id = mesh_cluster_id(s, mesh, g.cluster);
-    ClusterRef cr = s.clusters[id];
+    ClusterRef cr = s.clusters[g.cluster];
     Cluster c = load_cluster(cr.page, cr.local);
     uint rank = mesh.casters.ranks[c.section];
     if (rank == NO_RANK || mesh.emissive.count + rank >= inst.emissive_count)
@@ -1712,7 +1769,7 @@ public bool surface_chains(PathRoot r, GSurface g, bool drawn)
     if ((s.materials[section_material(s, inst, model, c.section)].flags & MATERIAL_CASTER) == 0)
         return false;
     EmissiveSelection e = source.entries[inst.first_emissive + mesh.emissive.count + rank];
-    uint p = list_position(e, id, g.cluster);
+    uint p = list_position(e, g.cluster, cr.mesh_cluster);
     return p < e.count && list_step(e, p) > 0.0;
 }
 

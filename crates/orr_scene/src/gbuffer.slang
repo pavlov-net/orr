@@ -15,6 +15,7 @@ import orr_shaders.turn;
 import orr_pack.mesh;
 import orr_scene.material;
 import orr_scene.scene_may;
+import orr_scene.tables;
 import orr_scene.view;
 
 /// `BsdfParams.flags`.
@@ -98,7 +99,7 @@ public struct GSurface
     float raster_error;      ///< m: an upper bound on the raster LOD error; 0 = none
     uint flags;              ///< GBUFFER_* and the origin policy
     uint instance;           ///< the visible triangle: instance slot,
-    uint cluster;            ///< mesh cluster index, NO_CLUSTER on a drawn triangle,
+    uint cluster;            ///< its id in `SceneRoot.clusters`, a producer entry's cluster (at a ray's hit on a strand the segment), or NO_CLUSTER on a drawn triangle,
     uint element;            ///< the element of the copy's mesh that places the cluster, NO_ELEMENT for others,
     uint primitive;          ///< triangle in the cluster
     uint material;           ///< its MaterialId, or MATERIAL_NONE
@@ -107,60 +108,105 @@ public struct GSurface
     float3 strand;
 }
 
-/// A cluster the raster drew this view: the visibility buffer names it by its index here.
-public struct VisibleCluster
+/// A cluster the raster drew this view, or what a pixel's camera ray hit: the visibility buffer
+/// names it by its index in `GBufferGpu.clusters`. `load_visible` reads it.
+public struct VisibleClusterGpu
 {
-    uint8_t* page;           ///< its resident page
-    uint instance;           ///< its instance slot
-    uint cluster;            ///< mesh cluster index; a drawn record's word
-    uint local;              ///< index in the page; a producer cluster's VISIBLE_* flags
-    uint material;           ///< its MaterialId
+    uint instance;           ///< the slot copy or the producer entry's PTLAS index; with VISIBLE_TRACED the PTLAS instance hit
+    uint cluster;            ///< its id in `SceneRoot.clusters`; a producer entry's cluster, splat or group of strands; a drawn record's word
+    uint material;           ///< its MaterialId in the bits of VISIBLE_MATERIAL, and VISIBLE_* flags
     uint element;            ///< the element of its copy's mesh that places it, a shape's cluster; NO_ELEMENT for others, and for a splat its light (`splat_blend`) as rgb9e5
-    uint traced;             ///< TRACED_*; 0 where the raster drew it
 }
 
-/// `VisibleCluster.traced`: a camera ray's hit, on the record rays trace of its copy.
-public static const uint TRACED_HIT = 1;
-/// With TRACED_HIT, the bits from this one up: one more than the index in the pool of the PTLAS
-/// instance hit where it holds the cluster posed, else 0.
-public static const uint TRACED_POOL_SHIFT = 1;
-
-/// `VisibleCluster.local` of producer clusters: both raster paths draw the cluster, the
-/// software raster its triangles whose screen rect fits `software_limit` and the hardware
-/// path the others.
-public static const uint VISIBLE_BY_SIZE = 1;
+/// The bits of `VisibleClusterGpu.material` that hold the MaterialId.
+[Host] public static const uint VISIBLE_MATERIAL = (1u << 27) - 1;
+/// Of a producer cluster: both raster paths draw it, the software raster its triangles whose screen
+/// rect fits `software_limit` and the hardware path the others.
+[Host] public static const uint VISIBLE_BY_SIZE = 1u << 27;
 /// A drawn entry's record (`orr_scene.drawn_raster`): no cluster of its batch.
-public static const uint VISIBLE_DRAWN = 2;
+public static const uint VISIBLE_DRAWN = 1u << 28;
 /// A strand cluster wide enough on screen that its ribbons keep only the pixels whose rays meet the
 /// strand, each at the depth it meets it at.
-public static const uint VISIBLE_WIDE = 4;
+public static const uint VISIBLE_WIDE = 1u << 29;
+/// A camera ray's hit, on the record rays trace of its copy.
+[Host] public static const uint VISIBLE_TRACED = 1u << 30;
+/// With VISIBLE_TRACED: the PTLAS instance hit holds the cluster posed.
+public static const uint VISIBLE_POSED = 1u << 31;
+
+/// The visible cluster `cluster` of `instance`, with VISIBLE_* `flags`.
+public VisibleClusterGpu visible_cluster(uint instance, uint cluster, uint material, uint element, uint flags)
+{
+    VisibleClusterGpu c;
+    c.instance = instance;
+    c.cluster = cluster;
+    c.material = (material & VISIBLE_MATERIAL) | flags;
+    c.element = element;
+    return c;
+}
+
+/// The slot copy of visible cluster `c`, or its producer entry's PTLAS index.
+public uint visible_instance(SceneRoot* s, VisibleClusterGpu c)
+{
+    uint copy = c.instance;
+    if ((c.material & VISIBLE_TRACED) != 0)
+        hit_copy(s, c.instance, copy);
+    return copy;
+}
+
+/// The MaterialId of visible cluster `c`.
+public uint visible_material(VisibleClusterGpu c)
+{
+    return c.material & VISIBLE_MATERIAL;
+}
 
 /// `GSurface.cluster` of a drawn triangle, which no cluster holds.
 public static const uint NO_CLUSTER = 0xffffffffu;
 
-/// Whether `vc` is a drawn entry's record.
-public bool visible_drawn(VisibleCluster vc)
+/// Visibility buffer words: reverse-Z f32 depth in the high word, and in the low one the triangle
+/// (7 bits) below what the pixel shows (25 bits). From VISIBILITY_DRAWN on that is a visible cluster
+/// the raster drew, by its place among the drawn ones. Below, it is what the pixel's own camera ray
+/// hit, whose visible cluster is the pixel's, by the surface bins of the front and the back of its
+/// material (8 bits each). 0 = no geometry.
+[Host] static const uint VISIBLE_CLUSTER_SHIFT = 7;
+/// The 25 bits of the first visible cluster the raster drew: above every camera ray's, so that a
+/// drawn cluster wins a pixel from a ray's hit at the same depth.
+[Host] static const uint VISIBILITY_DRAWN = 1u << 16;
+/// How many of a view's drawn visible clusters the words can name.
+[Host] public static const uint VISIBLE_DRAWN_MAX = (1u << 25) - VISIBILITY_DRAWN;
+
+uint64_t depth_word(float depth, uint shown)
 {
-    return vc.page == nullptr && (vc.local & VISIBLE_DRAWN) != 0;
+    return (uint64_t(asuint(depth)) << 32) | uint64_t(shown);
 }
 
-/// Whether `vc` is a strand cluster whose ribbons test each pixel.
-public bool visible_wide(VisibleCluster vc)
+/// The first visible cluster the raster draws in a view of G-buffer `g`: the ones before it are a
+/// traced view's pixels'.
+public uint first_drawn(GBufferGpu g)
 {
-    return vc.page == nullptr && (vc.local & VISIBLE_WIDE) != 0;
+    return g.traced != 0 ? g.extent.x * g.extent.y : 0;
 }
 
-/// Visibility buffer words: reverse-Z f32 depth in the high word, then the visible cluster
-/// (25 bits) and the triangle (7 bits). 0 = no geometry.
-public static const uint VISIBLE_CLUSTER_SHIFT = 7;
-/// the largest visible cluster index a word holds
-public static const uint VISIBLE_CLUSTER_MAX = (1u << 25) - 1;
-
-/// The visibility word of a pixel at reverse-Z `depth` showing triangle `triangle` of visible
-/// cluster `visible`.
-public uint64_t visibility_word(float depth, uint visible, uint triangle)
+/// The visibility word of a pixel at reverse-Z `depth` showing triangle `triangle` of the view's
+/// drawn visible cluster `drawn`, counted from `first_drawn`.
+public uint64_t visibility_word(float depth, uint drawn, uint triangle)
 {
-    return (uint64_t(asuint(depth)) << 32) | uint64_t((visible << VISIBLE_CLUSTER_SHIFT) | triangle);
+    return depth_word(depth, ((VISIBILITY_DRAWN + drawn) << VISIBLE_CLUSTER_SHIFT) | triangle);
+}
+
+/// The visibility word of a pixel whose camera ray hit triangle `triangle` of the pixel's own visible
+/// cluster at reverse-Z `depth`, on a material whose front and back show surfaces of bins `bins`.
+public uint64_t camera_word(float depth, uint triangle, uint2 bins)
+{
+    return depth_word(depth, (((bins.y << 8) | bins.x) << VISIBLE_CLUSTER_SHIFT) | triangle);
+}
+
+/// The surface bins of the front and the back of the material that visibility word `w` shows; false
+/// where the raster drew it, whose visible cluster names the material.
+public bool visibility_bins(uint64_t w, out uint2 bins)
+{
+    uint shown = uint(w) >> VISIBLE_CLUSTER_SHIFT;
+    bins = uint2(shown, shown >> 8) & 0xff;
+    return shown < VISIBILITY_DRAWN;
 }
 
 /// The reverse-Z depth of visibility word `w`.
@@ -169,10 +215,12 @@ public float visibility_depth(uint64_t w)
     return asfloat(uint(w >> 32));
 }
 
-/// The visible cluster of visibility word `w`.
-public uint visibility_cluster(uint64_t w)
+/// The visible cluster, in `g.clusters`, of `w`, the visibility word of the pixel at `index` in rows
+/// of `g.extent.x`.
+public uint visibility_cluster(GBufferGpu g, uint index, uint64_t w)
 {
-    return uint(w) >> VISIBLE_CLUSTER_SHIFT;
+    uint shown = uint(w) >> VISIBLE_CLUSTER_SHIFT;
+    return shown < VISIBILITY_DRAWN ? index : first_drawn(g) + shown - VISIBILITY_DRAWN;
 }
 
 /// The triangle, in its visible cluster, of visibility word `w`.
@@ -192,7 +240,7 @@ public struct Hzb
 public struct GBufferGpu
 {
     uint64_t* visibility;    ///< one word per pixel in rows of extent.x
-    VisibleCluster* clusters; ///< the visible clusters `visibility` words name
+    VisibleClusterGpu* clusters; ///< the visible clusters `visibility` words name
     uint* origins;           ///< `origin_word` per pixel in rows of extent.x, where it has geometry
     TextureIndex depth;      ///< D32, sampled
     TextureIndex a;           ///< core target `a`, RGBA32_UINT
@@ -636,12 +684,13 @@ public float3 lean_normal(float3 n, float3 v)
 
 /// The pixel's surface: render-space position from the depth target, the shading normal
 /// leaned so that $N \cdot V \ge 0.01$ unless it is hair's, the visible triangle and its material.
-/// A pixel with no geometry (depth 0) returns a surface whose material is MATERIAL_NONE.
-public GSurface load_gsurface(ViewConstants* view, GBufferGpu* g, uint2 pixel)
+/// A pixel with no geometry (depth 0) returns a surface whose material is MATERIAL_NONE. `scene` is
+/// the view's.
+public GSurface load_gsurface(SceneRoot* scene, ViewConstants* view, GBufferGpu* g, uint2 pixel)
 {
     GBufferWords w;
     GSurface s = GSurface();
-    if (!load_gwords(view, g, pixel, w, s))
+    if (!load_gwords(scene, view, g, pixel, w, s))
     {
         s.material = MATERIAL_NONE;
         return s;
@@ -680,22 +729,23 @@ public bool gbuffer_hair(GBufferGpu g, uint2 pixel)
 
 /// The words of `pixel`'s G-buffer surface, and in `at` its render-space position from the depth
 /// target, its visible triangle and material; false for a pixel with no geometry.
-bool load_gwords(ViewConstants* view, GBufferGpu* g, uint2 pixel, out GBufferWords w, out GSurface at)
+bool load_gwords(SceneRoot* scene, ViewConstants* view, GBufferGpu* g, uint2 pixel, out GBufferWords w, out GSurface at)
 {
     w = GBufferWords();
     at = GSurface();
-    uint64_t vis = g.visibility[pixel.y * g.extent.x + pixel.x];
+    uint index = pixel.y * g.extent.x + pixel.x;
+    uint64_t vis = g.visibility[index];
     if (vis == 0)
         return false;
-    VisibleCluster c = g.clusters[visibility_cluster(vis)];
+    VisibleClusterGpu c = g.clusters[visibility_cluster(*g, index, vis)];
     w = gbuffer_words(*g, pixel);
     float depth = g.depth.get<Texture2D<float>>().Load(int3(pixel, 0));
     float2 uv = (float2(pixel) + 0.5) / float2(g.extent);
     at.position = render_from_view(view, view_position(view, uv, depth));
-    at.instance = c.instance;
-    at.cluster = visible_drawn(c) ? NO_CLUSTER : c.cluster;
+    at.instance = visible_instance(scene, c);
+    at.cluster = (c.material & VISIBLE_DRAWN) != 0 ? NO_CLUSTER : c.cluster;
     at.element = c.element;
     at.primitive = visibility_triangle(vis);
-    at.material = c.material;
+    at.material = visible_material(c);
     return true;
 }

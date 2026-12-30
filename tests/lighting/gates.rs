@@ -19,9 +19,10 @@ use orr_scene::Light;
 use orr_scene::SceneFeatures;
 use tests::lighting::bed::{
     Analytic, BRUSHED_FLOOR, Bed, EXTENT, FLOOR, FrostGuide, GLOSSY_FLOOR, Gate, Item, MIRROR,
-    NEAR, OBJECT_NORMAL_FLOOR, Paths, SKY, SUN, Spec, StrandRow, WATER_BOX, WEIGHTED_FLOOR,
-    assert_gate, cubes_spec, glass_scene, light_bed, particle_bed, plume_bed, point_bed,
-    producer_slab_bed, reference, shaped_bed, slab_spec, splat_bed, unshadowed_bed,
+    NEAR, OBJECT_NORMAL_FLOOR, Paths, SECOND_UV_FLOOR, SKY, SUN, Spec, StrandRow, WATER_BOX,
+    WEIGHTED_FLOOR, assert_gate, cubes_spec, glass_scene, item_at, light_bed, particle_bed,
+    plume_bed, point_bed, producer_slab_bed, reference, shaped_bed, slab_spec, splat_bed,
+    unshadowed_bed,
 };
 use tests::lighting::{assert_clean, texture, upload};
 
@@ -34,8 +35,8 @@ struct Row {
     settings: ViewLighting,
 }
 
-/// The bit of `path_may2`, the second word, that `feature` decides.
-fn may2(feature: SceneFeatures) -> u128 {
+/// The bit of `path_may2` or `path_may3`, the second and third words, that `feature` decides.
+fn scene_bit(feature: SceneFeatures) -> u128 {
     u128::from(!SceneFeatures(!feature.0).surface_may()) << 32
 }
 
@@ -63,11 +64,11 @@ fn floor_bed(model: &'static str, linear: Mat3, environment: Option<[f32; 3]>) -
     Bed::with_features(spec, &[])
 }
 
-/// The code of the path tracer that not every scene runs, by the `path_may` and
-/// `path_may2` bits it sits behind, each with a scene whose paths run it.
+/// The code of the path tracer that not every scene runs, by the `path_may`, `path_may2` and
+/// `path_may3` bits it sits behind, each with a scene whose paths run it.
 fn gates() -> Vec<Row> {
     let view = u128::from(MAY_VIEW);
-    let manifolds = may2(SceneFeatures::INTERIORS | SceneFeatures::DIRECTIONAL_LIGHTS);
+    let manifolds = scene_bit(SceneFeatures::INTERIORS | SceneFeatures::DIRECTIONAL_LIGHTS);
     let sparse = u128::from(orr_scene::path_may2::MAY2_SPARSE_PATHS) << 32;
     let real_time = ViewLighting::default();
     let row = |what, held: &[u128], bed, setup, settings| Row {
@@ -171,7 +172,7 @@ fn gates() -> Vec<Row> {
             "coated emitter",
             &[view
                 | u128::from(MAY_EMISSIVE)
-                | may2(SceneFeatures::COATED_EMITTERS | SceneFeatures::EXTENDED)],
+                | scene_bit(SceneFeatures::COATED_EMITTERS | SceneFeatures::EXTENDED)],
             || Bed::with(slab_spec(true)),
             dim,
             real_time,
@@ -185,14 +186,14 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "elements a copy traces on a run",
-            &[view | may2(SceneFeatures::ELEMENTS) | may2(SceneFeatures::ZONES)],
+            &[view | scene_bit(SceneFeatures::ELEMENTS) | scene_bit(SceneFeatures::ZONES)],
             || Bed::with(cubes_spec()),
             dim,
             real_time,
         ),
         row(
             "thin panes",
-            &[view | u128::from(MAY_LAYERS) | may2(SceneFeatures::THIN_DIELECTRICS)],
+            &[view | u128::from(MAY_LAYERS) | scene_bit(SceneFeatures::THIN_DIELECTRICS)],
             || Bed::with(glass_scene("pane")),
             dim,
             real_time,
@@ -301,42 +302,42 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "a light a cone shapes",
-            &[view | u128::from(MAY_LOCAL_LIGHTS) | may2(SceneFeatures::SHAPED_LIGHTS)],
+            &[view | u128::from(MAY_LOCAL_LIGHTS) | scene_bit(SceneFeatures::SHAPED_LIGHTS)],
             shaped_bed,
             plain,
             real_time,
         ),
         row(
             "a light surfaces cast no shadow from",
-            &[view | u128::from(MAY_LOCAL_LIGHTS) | may2(SceneFeatures::UNSHADOWED_LIGHTS)],
+            &[view | u128::from(MAY_LOCAL_LIGHTS) | scene_bit(SceneFeatures::UNSHADOWED_LIGHTS)],
             unshadowed_bed,
             plain,
             real_time,
         ),
         row(
             "manifold walk through solid glass on a producer entry",
-            &[view | u128::from(MAY_LAYERS) | manifolds | may2(SceneFeatures::PRODUCERS)],
+            &[view | u128::from(MAY_LAYERS) | manifolds | scene_bit(SceneFeatures::PRODUCERS)],
             producer_slab_bed,
             dim,
             real_time,
         ),
         row(
             "points",
-            &[view | u128::from(MAY_PARTICLES) | may2(SceneFeatures::POINTS)],
+            &[view | u128::from(MAY_PARTICLES) | scene_bit(SceneFeatures::POINTS)],
             point_bed,
             plain,
             real_time,
         ),
         row(
             "splats",
-            &[view | may2(SceneFeatures::SPLATS)],
+            &[view | scene_bit(SceneFeatures::SPLATS)],
             splat_bed,
             plain,
             real_time,
         ),
         row(
             "a floor whose base weight a texture past the transmission slot sets",
-            &[view | may2(SceneFeatures::MORE_TEXTURES)],
+            &[view | scene_bit(SceneFeatures::MORE_TEXTURES)],
             || floor_bed(WEIGHTED_FLOOR, Mat3::IDENTITY, None),
             dim,
             real_time,
@@ -363,7 +364,7 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "strands of hair over a floor and in a mirror",
-            &[view | may2(SceneFeatures::HAIR)],
+            &[view | scene_bit(SceneFeatures::HAIR)],
             || {
                 let item = |model, at| Item {
                     model,
@@ -432,8 +433,29 @@ fn gates() -> Vec<Row> {
         ),
         row(
             "a turned floor with a normal map of mesh space directions",
-            &[view | may2(SceneFeatures::OBJECT_NORMALS)],
+            &[view | scene_bit(SceneFeatures::OBJECT_NORMALS)],
             || floor_bed(OBJECT_NORMAL_FLOOR, Mat3::from_rotation_y(0.6), Some(SKY)),
+            dim,
+            real_time,
+        ),
+        row(
+            "a floor with a texture on uv set 1 in a mirror",
+            &[view | scene_bit(SceneFeatures::SECOND_UVS)],
+            || {
+                let spec = Spec {
+                    copies: vec![
+                        item_at(SECOND_UV_FLOOR, Mat3::IDENTITY, Vec3::ZERO),
+                        item_at(MIRROR, Mat3::IDENTITY, Vec3::new(0.0, 1.0, -1.0)),
+                    ],
+                    lights: vec![Light::Directional(SUN)],
+                    environment: None,
+                    eye: Vec3::new(0.0, 1.0, 1.5),
+                    target: Vec3::new(0.0, 0.8, -1.0),
+                    fov_y: 0.8,
+                    focus: None,
+                };
+                Bed::with_features(spec, &[])
+            },
             dim,
             real_time,
         ),
@@ -489,4 +511,16 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
     gate_rows(27..gates().len());
+}
+
+/// Metal links a launch with the stages its raygen's reach names alone, where a call of any other
+/// goes through a null function.
+#[test]
+fn launches_of_first_vertices_reach_every_callable_they_call() {
+    let variant = orr_shaders::Variant::requested().unwrap();
+    // The scenes whose paths' first vertices have launches of their own.
+    let split = !u128::from(MAY_WALK | MAY_DEBUG | MAY_REFERENCE);
+    let calls = orr_lighting::first_launch_calls(&KernelSet::default(), split, variant).unwrap();
+    let missed: Vec<_> = calls.iter().filter(|(_, reached)| !reached).collect();
+    assert!(!calls.is_empty() && missed.is_empty(), "{missed:?}");
 }

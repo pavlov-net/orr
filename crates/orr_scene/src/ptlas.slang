@@ -163,7 +163,7 @@ static const uint COUNTER_GLOBAL_CLAIMS = 12;
 [Host] static const uint COUNTER_ZONE_SPILLED = 16; // zone instances in spill partitions
 [Host] static const uint COUNTER_ZONE_WIDEST = 17; // instances of the fullest node the cut holds
 [Host] static const uint COUNTER_ZONES_FAILED = 18; // nodes the probe found no zone partition for
-[Host] static const uint COUNTER_STATES_REFUSED = 19; // zone copies without a run state: the table was full
+[Host] static const uint COUNTER_STATES_REFUSED = 19; // copies that found no run state: the table was full
 [Host] static const uint COUNTER_ZONE_PARTITIONS = 20; // zone partitions the cut holds
 static const uint COUNTER_RUN_JOBS = 21;   // jobs in `run_jobs`
 static const uint COUNTER_MOVERS = 22;     // copies that would sit in the global partition while they move
@@ -182,7 +182,8 @@ static const uint COUNTER_PRODUCERS = 37;  // producer instances, all in the glo
 static const uint COUNTER_ZONE_SPILLED_LAST = 40; // COUNTER_ZONE_SPILLED of the frame before
 // COUNTER_MOVERS of the frame before; of a new PTLAS more than its global partition takes.
 static const uint COUNTER_MOVERS_LAST = 41;
-[Host] static const uint COUNTERS = 42;
+[Host] static const uint COUNTER_STATES = 42;     // run states the copies hold
+[Host] static const uint COUNTERS = 43;
 
 // `PtlasRoot.flags`.
 [Host] static const uint PTLAS_REBASE = 1;        // the render origin moved: mandatory work only
@@ -399,7 +400,8 @@ struct PtlasGpu
     uint* buckets;         // DISTANCE_BUCKETS costs in rebuilt instances
     uint* counters;        // COUNTER_*
     uint8_t* writes;
-    uint8_t* updates;
+    uint8_t* updates;      // the last `update_capacity` records of `writes`' memory, filled from its end:
+                           // an instance is written or updated in a frame, never both
     uint8_t* translates;   // the CPU's jobs, then the zone partitions'
     uint8_t* commands;
     uint* command_count;
@@ -614,8 +616,13 @@ uint2 instance_key(GroupGpu* g, InstanceGpu inst)
     return uint2(a, b);
 }
 
-bool moved(GroupGpu* g, uint index)
+// Whether copy `index` of group `g` moved this frame. Without the transforms of the last one, the
+// group's or those of the palette it hangs from, `rekeyed` tells: whether its key is another than
+// it was last written with.
+bool moved(GroupGpu* g, uint index, bool rekeyed)
 {
+    if (g.anew != 0 || (may2(MAY2_SKINNING) && group_palette(g).anew != 0))
+        return rekeyed;
     if (g.frame == 0 && g.previous == g.current)
         return false;
     float3x4 a = group_transform(g, index);
@@ -686,7 +693,7 @@ bool cut_blas(SceneRoot* s, uint slot, MeshGpu* mesh, ModelGpu* model, InstanceG
 bool pose_pending(SceneRoot* s, InstanceGpu inst, RunStateGpu* rs)
 {
     GroupGpu* g = s.groups + inst.pose_group;
-    return g.previous != g.current || rs.behind != 0;
+    return g.previous != g.current || g.anew != 0 || rs.behind != 0;
 }
 
 // Whether part `part` has another pose than `held`.
@@ -919,11 +926,22 @@ uint grant_row(SceneRoot* s, InstanceGpu base, bool kept)
     return kept ? KEPT_ROW : cell_bucket(s.groups[base.group].anchor_cell);
 }
 
-// Asks the pool for a run of class `c` in row `row`.
-void ask_run(uint c, uint row)
+// Asks the pool in row `row` for a run of `n` instances for the copy of run state `rs`. Its class.
+// A copy without a state can hold no run: it counts as refused, so the pool grows with the table of
+// states, and its class is NO_CLASS.
+uint ask_run(RunStateGpu* rs, uint n, uint row)
 {
-    if (c != NO_CLASS)
-        InterlockedAdd(root.ptlas.demand[c * GRANT_ROWS + row], 1);
+    PtlasGpu* t = root.ptlas;
+    uint c = pool_class(n);
+    if (c == NO_CLASS)
+        return NO_CLASS;
+    if (rs == nullptr)
+    {
+        InterlockedAdd(t.counters[COUNTER_POOL_REFUSED], t.classes[c].size);
+        return NO_CLASS;
+    }
+    InterlockedAdd(t.demand[c * GRANT_ROWS + row], 1);
+    return c;
 }
 
 // Counts the `n` instances a zone copy of record `base` takes this frame in the leaf of the grid
@@ -999,6 +1017,9 @@ void want(uint3 id: SV_DispatchThreadID)
     InstanceGpu base = s.instances[slot];
     SlotStateGpu* st = s.slot_state + slot;
     RunStateGpu* rs = run_state(s, st.runs);
+    bool stateless = (st.marks & MARK_REFUSED) != 0;
+    if (stateless)
+        InterlockedAdd(t.counters[COUNTER_STATES_REFUSED], 1);
     // A rebuild's PTLAS holds none of what the slot wrote before, and its pool none of its runs.
     bool kept = false;
     bool far_kept = false;
@@ -1076,7 +1097,8 @@ void want(uint3 id: SV_DispatchThreadID)
     bool parted_built = false;
     if (active)
     {
-        if (seen && moved(g, inst.group_index))
+        op.key = instance_key(g, inst);
+        if (seen && moved(g, inst.group_index, written && any(st.rt_key != op.key)))
             stable = 0;
         else if (written || holds_runs)
             stable = min(uint(st.stable_frames) + 1, 255u);
@@ -1096,7 +1118,6 @@ void want(uint3 id: SV_DispatchThreadID)
         cut = RT_CUT_BUILT;
         op.rest = skinned_blas;
         op.blas = skinned_blas;
-        op.key = instance_key(g, inst);
     }
     else if (active)
     {
@@ -1107,7 +1128,6 @@ void want(uint3 id: SV_DispatchThreadID)
         // nothing.
         active = ready && (op.rest != 0 || parted_built || (holder && run_elements(mesh, cut) != 0));
         op.blas = op.rest;
-        op.key = instance_key(g, inst);
     }
     active = active && copy_traced(mesh, inst.flags, in_range);
     st.stable_frames = uint8_t(stable);
@@ -1126,7 +1146,7 @@ void want(uint3 id: SV_DispatchThreadID)
         && (parted_built || elements != 0 || (!built && mesh.rt_cuts[cut].parts != nullptr))
         && (mesh.animated_sections & ~hidden) != 0;
     bool runs = posed || (holder && active && elements != 0);
-    uint size = runs ? run_size(mesh, held_part_level(s, st.runs), cut, hidden, posed) : 0;
+    uint size = runs ? run_size(mesh, held_part_level(*st), cut, hidden, posed) : 0;
 
     // A copy the CPU took out of its cell partition, as a moved group's re-placement does,
     // leaves one that may be handed to another cell once this frame has completed.
@@ -1207,6 +1227,31 @@ void want(uint3 id: SV_DispatchThreadID)
         update = true;
     }
 
+    // The far run of a fading copy: of the class that holds the farther step's cut, taken when the
+    // fade starts, rewritten with the slot's instance or a new cut, released when it ends elsewhere
+    // than at its step.
+    bool far = false;
+    bool far_moved = false;
+    uint far_cut = 0;
+    uint far_count = 0;
+    if (holder && fading)
+    {
+        uint far_step = chain_far(st);
+        InstanceGpu far_record = traced_step_record(s, base, far_step);
+        MeshGpu* far_mesh = s.meshes + s.models[far_record.model].mesh;
+        far = far_mesh.rt_cut_count > 0;
+        far_cut = far ? s.cut.slots[slot].far_cut : 0;
+        far_count = far ? 1 + run_elements(far_mesh, far_cut) : 0;
+        // A fade can turn to another far step, or its chain replace the far step's model, or
+        // the far step's row of hit records change, while the near one stays.
+        far_moved = (op.op & OP_WRITE) != 0 || far_cut != run_cut(far_held) || run_step(far_held) != far_step
+            || far_record.model != far_held.model || copy_run(s, far_record) != far_held.run
+            || far_count != far_held.count || (far_held.flags & RUN_STALE) != 0;
+    }
+    bool far_keep = far && far_held.count != 0 && run_class(far_held) == pool_class(far_count);
+    bool far_release = far_held.count != 0 && !far;
+    bool far_take = far && !far_keep;
+
     // The near run: of the class that holds what the copy's cut traces, rewritten every frame the
     // copy changes, and its pose where the views met some of it (`parts_seen`). A run of another
     // class asks for one of that class, and stays until the pool grants it where it still holds
@@ -1215,12 +1260,15 @@ void want(uint3 id: SV_DispatchThreadID)
     bool keep = runs && held.count != 0 && run_class(held) == pool_class(holding);
     bool release = held.count != 0 && !runs;
     bool take = runs && !keep;
-    uint near_class = NO_CLASS;
-    if (take && rs != nullptr)
+    if (take || far_take)
     {
-        near_class = pool_class(size);
-        ask_run(near_class, grant_row(s, base, kept));
+        rs = take_run_state(s, st);
+        if (rs == nullptr && !stateless)
+            InterlockedAdd(t.counters[COUNTER_STATES_REFUSED], 1);
     }
+    uint near_class = NO_CLASS;
+    if (take)
+        near_class = ask_run(rs, size, grant_row(s, base, kept));
     op.size = size;
     bool reshaped = op.op != OP_NONE || update || swap || cut != run_cut(held) || held.count != holding
         || (held.flags & RUN_STALE) != 0 || (st.rt_flags & RT_RELEVEL) != 0 || posed != ((held.flags & RUN_POSED) != 0)
@@ -1246,41 +1294,12 @@ void want(uint3 id: SV_DispatchThreadID)
             InterlockedAdd(t.buckets[partition_bucket(target)], 1);
     }
 
-    // The far run of a fading copy: of the class that holds the farther step's cut, taken when the
-    // fade starts, rewritten with the slot's instance or a new cut, released when it ends elsewhere
-    // than at its step.
-    bool far = false;
-    bool far_moved = false;
-    uint far_cut = 0;
-    uint far_count = 0;
-    if (holder && fading)
-    {
-        uint far_step = chain_far(st);
-        InstanceGpu far_record = traced_step_record(s, base, far_step);
-        MeshGpu* far_mesh = s.meshes + s.models[far_record.model].mesh;
-        far = far_mesh.rt_cut_count > 0;
-        far_cut = far ? s.cut.slots[slot].far_cut : 0;
-        far_count = far ? 1 + run_elements(far_mesh, far_cut) : 0;
-        // A fade can turn to another far step, or its chain replace the far step's model, or
-        // the far step's row of hit records change, while the near one stays.
-        far_moved = (op.op & OP_WRITE) != 0 || far_cut != run_cut(far_held) || run_step(far_held) != far_step
-            || far_record.model != far_held.model || copy_run(s, far_record) != far_held.run
-            || far_count != far_held.count || (far_held.flags & RUN_STALE) != 0;
-    }
-    bool far_keep = far && far_held.count != 0 && run_class(far_held) == pool_class(far_count);
-    bool far_release = far_held.count != 0 && !far;
-    bool far_take = far && !far_keep;
     uint far_class = NO_CLASS;
-    if (far_take && rs != nullptr)
-    {
-        far_class = pool_class(far_count);
-        ask_run(far_class, grant_row(s, base, far_kept));
-    }
+    if (far_take)
+        far_class = ask_run(rs, far_count, grant_row(s, base, far_kept));
     op.op |= (far_take ? OP_FAR_TAKE | (far_kept ? OP_FAR_KEPT : 0) : 0) | (far_release ? OP_FAR_RELEASE : 0)
         | (far_held.count != 0 && !far_release && far_moved ? OP_FAR_WRITE : 0);
     op.cuts = pending_cuts(cut, far_cut, near_class, far_class);
-    if (holder && rs == nullptr && (runs || far))
-        InterlockedAdd(t.counters[COUNTER_STATES_REFUSED], 1);
 
     op.partition = target;
     if (in_tree)
@@ -1732,14 +1751,15 @@ void drop_run(PtlasGpu* t, RunStateGpu* rs, uint which)
 
 // Takes a run of class `c` in `r` for slot copy `copy` to trace `n` instances in `partition`, as
 // the copy asked in row `row`: where `grant` granted one, from the class's free list or else the
-// bump pointer. False when refused.
+// bump pointer. False when refused, or where `c` is NO_CLASS: a copy that found no run state.
 bool take_run(PtlasGpu* t, uint copy, uint row, uint c, uint n, uint partition, out HeldRun r)
 {
     r = HeldRun();
-    uint before = 0;
-    if (c != NO_CLASS)
-        InterlockedAdd(t.claimed[c * GRANT_ROWS + row], 1, before);
-    if (c == NO_CLASS || before >= t.granted[c * GRANT_ROWS + row])
+    if (c == NO_CLASS)
+        return false;
+    uint before;
+    InterlockedAdd(t.claimed[c * GRANT_ROWS + row], 1, before);
+    if (before >= t.granted[c * GRANT_ROWS + row])
     {
         InterlockedAdd(t.counters[COUNTER_RUNS_REFUSED], 1);
         return false;
@@ -1891,10 +1911,10 @@ uint64_t shape_blas(MeshGpu* shape, uint level, uint hidden)
 
 // Whether near run `r` of a copy with slot state `st` and sections `hidden` hidden ends in an
 // instance per part group, from `first_group` of its mesh's, rather than one per part.
-bool run_grouped(SceneRoot* s, SlotStateGpu* st, MeshGpu* mesh, HeldRun r, uint hidden, out uint first_group)
+bool run_grouped(SlotStateGpu* st, MeshGpu* mesh, HeldRun r, uint hidden, out uint first_group)
 {
     uint groups;
-    first_group = part_groups(mesh, held_part_level(s, st.runs), run_cut(r), hidden, groups);
+    first_group = part_groups(mesh, held_part_level(*st), run_cut(r), hidden, groups);
     return groups == r.count - run_body(r) - held_elements(mesh, r.flags);
 }
 
@@ -1911,7 +1931,7 @@ uint run_part(SceneRoot* s, SlotStateGpu* st, MeshGpu* mesh, HeldRun r, uint hid
         return mesh_element(s, mesh, i - body).part;
     uint j = i - body - elements;
     uint first_group;
-    if (run_grouped(s, st, mesh, r, hidden, first_group))
+    if (run_grouped(st, mesh, r, hidden, first_group))
         j = mesh.part_groups[first_group + j].part;
     return mesh.first_animated + j;
 }
@@ -1923,21 +1943,24 @@ void hold_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, uint po
     if (part == ELEMENT_BODY || kind == JOB_BOUNDS)
         return;
     HeldPoseGpu held;
+    float3x4 before = float3x4(0.0);
     // A run written whole may hold other parts than before.
     if (kind == JOB_REPOSE)
     {
         HeldPoseGpu was = s.part_poses[pool];
         held.previous = was.pose;
-        held.before = was.frame + 1 == s.frame_index ? was.previous : was.pose;
+        before = was.frame + 1 == s.frame_index ? was.previous : was.pose;
     }
     else
     {
         part_pose(s, inst, mesh, part, true, held.previous);
-        part_pose(s, inst, mesh, part, FRAME_BEFORE, held.before);
+        part_pose(s, inst, mesh, part, FRAME_BEFORE, before);
     }
     part_pose(s, inst, mesh, part, false, held.pose);
     held.frame = s.frame_index;
     s.part_poses[pool] = held;
+    if (s.part_poses_before != nullptr)
+        s.part_poses_before[pool] = before;
 }
 
 // The write of instance `i` of run `r` of slot copy `copy`, as the run was last written: a far
@@ -1984,7 +2007,7 @@ PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, Hel
         PartGpu part = mesh.parts[j];
         uint posed_part = j;
         uint64_t blas;
-        if (run_grouped(s, st, mesh, r, hidden, first_group))
+        if (run_grouped(st, mesh, r, hidden, first_group))
         {
             PartGroupGpu group = mesh.part_groups[first_group + j];
             part.bounds_min = group.bounds_min;
@@ -2209,7 +2232,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
             u.blas = blas;
             u.instance_index = slot;
             u.hit_group = contribution(st.rt_run);
-            store((uint64_t)t.updates, index, u);
+            store((uint64_t)t.updates, t.update_capacity - 1 - index, u);
             st.rt_blas = blas;
             st.rt_lod = uint8_t(cut);
         }
@@ -2528,6 +2551,8 @@ void commands(uint3 id: SV_DispatchThreadID)
             t.pool_state[POOL_TOPS + k] = 0;
     }
     c[COUNTER_POOL_BUMP] = t.pool_state[POOL_BUMP];
+    uint* free = root.scene.run_state_free;
+    c[COUNTER_STATES] = free[RUN_STATE_BUMP] - uint(max(int(free[RUN_STATE_TOP]), 0));
     uint writes = min(c[COUNTER_WRITES], t.write_capacity);
     uint updates = min(c[COUNTER_UPDATES], t.update_capacity);
     uint translates = root.translate_count + t.pool_state[POOL_TRANSLATES];
@@ -2542,7 +2567,7 @@ void commands(uint3 id: SV_DispatchThreadID)
     }
     if (updates > 0)
     {
-        cmd.args = (uint64_t)t.updates;
+        cmd.args = (uint64_t)t.updates + uint64_t(t.update_capacity - updates) * PTLAS_UPDATE_STRIDE;
         cmd.op = PTLAS_UPDATE;
         cmd.count = updates;
         store((uint64_t)t.commands, n++, cmd);

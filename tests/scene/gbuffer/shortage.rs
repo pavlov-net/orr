@@ -189,6 +189,29 @@ fn arenas_that_run_out_of_memory_leave_nothing() {
     assert_nothing_left(&before);
 }
 
+/// A block that a workspace makes smaller than usual where memory is short goes with the work that
+/// asked for it.
+#[test]
+fn a_small_block_of_work_memory_does_not_outlast_the_shortage() {
+    let _serial = serial();
+    let Some(layer) = shortage() else {
+        return;
+    };
+    // The device tries again once it has freed the blocks that earlier tests gave back, so those have
+    // to be gone: it keeps them for less than this.
+    std::thread::sleep(Duration::from_millis(500));
+    let before = taken();
+    let (made, short) = with_takes(layer, 0, false, false, || {
+        let mut work = device().workspace();
+        let bytes = (64 << 20) + 8;
+        work.allocate::<u8>(MemoryKind::Readback, bytes).map(drop)
+    });
+    made.unwrap();
+    assert!(short, "no allocation failed");
+    let after = taken();
+    assert!(!after.more_than(&before), "{after:?}, {before:?} before");
+}
+
 /// Whichever allocation of a view's first render fails, the next frame renders the view, with a copy
 /// where the frame that failed moved it, and in the end as if none had failed, in no more memory.
 #[test]
@@ -202,8 +225,6 @@ fn a_render_that_runs_out_of_memory_leaves_its_work_to_the_next_frame() {
         linear: Mat3::IDENTITY,
         at: Vec3::ZERO,
     });
-    // A mount that ran out of memory before this test may have left some.
-    let messages = device().validation_messages();
     // Without shortages it moves the copy as frame `like` of the other run did, the first there to
     // fail and the last to move it.
     let render = |like: Option<u32>| {
@@ -249,11 +270,63 @@ fn a_render_that_runs_out_of_memory_leaves_its_work_to_the_next_frame() {
     let (expected, before, _) = render(lost);
     assert!(rendered == expected, "the renders differ");
     assert!(!after.more_than(&before), "{after:?}, {before:?} without");
-    let reported = device().validation_messages() - messages;
-    assert_eq!(reported, 0, "validation messages (see the log)");
+    assert_clean();
 }
 
-/// Whichever allocation of a mount and of its meshes' loads fails, the mount becomes ready or
+/// A table that grows past the memory budget is refused by name, and the frame says so. Once the
+/// budget has room again, frames go on.
+#[test]
+fn a_scene_table_past_the_memory_budget_is_refused_by_name() {
+    let _serial = serial();
+    let Some(layer) = shortage() else {
+        return;
+    };
+    // SAFETY: the type tests/memory_layer gives it.
+    let budget: Symbol<'_, extern "C" fn(u64)> = unsafe { layer.get("memory_budget") }.unwrap();
+    let copy = Item {
+        model: "ball",
+        linear: Mat3::IDENTITY,
+        at: Vec3::ZERO,
+    };
+    let mut w = World::new(&KernelSet::NONE);
+    let model = w.model(copy.model);
+    let scene = place(&mut w, &[copy]).scene;
+    let desc = FrameDesc {
+        time: time(0),
+        scenes: &[scene],
+        low_latency: None,
+    };
+    // More than the memory blocks there are could have free.
+    let blocks: u64 = (device().memory_report().heaps.iter())
+        .map(|h| h.block_bytes)
+        .sum();
+    let count = u32::try_from(blocks / size_of::<Affine3>() as u64).unwrap();
+    budget(1);
+    let f = w.scenes.begin_frame(&desc).unwrap();
+    let grown = f
+        .scene(scene)
+        .unwrap()
+        .create_transform_group(&TransformGroupDesc {
+            count,
+            writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
+            anchor: DVec3::ZERO,
+        });
+    budget(u64::MAX);
+    let why = grown.expect_err("a table past the budget").to_string();
+    let named = "memory budget: out of device memory for \"transforms\", ";
+    assert!(why.starts_with(named), "{why}");
+    f.end(&[]).unwrap();
+    let f = w.scenes.begin_frame(&desc).unwrap();
+    let mut s = f.scene(scene).unwrap();
+    place_copies(&mut s, &[copy], &[model], DVec3::ZERO, 100.0, None, None);
+    drop(s);
+    wait(f.end(&[]).unwrap());
+    assert_clean();
+}
+
+/// Whichever allocation of a mount and of its meshes' loads fails, of the many alike at the end one
+/// in a few, the mount becomes ready or
 /// fails, and leaves nothing taken once it is unmounted.
 #[test]
 fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
@@ -289,8 +362,11 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
             scenes.unmount(mount);
             failed
         });
+        // The frames that were on their way may still fail.
         for _ in 0..8 {
-            empty_frame(&mut scenes);
+            if let Err(e) = try_empty_frame(&mut scenes) {
+                assert!(short, "takes {takes}: {e}");
+            }
         }
         (failed, short)
     };
@@ -299,14 +375,70 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
         assert!(!mount(u32::MAX).0, "a mount with memory failed");
     }
     let before = taken();
-    for takes in 0.. {
+    let mut takes = 0;
+    loop {
         let (failed, short) = mount(takes);
         assert_nothing_left(&before);
         if !short {
-            // A submit that fails part way is an error of the next one, here the next mount's.
-            let failed = failed && mount(u32::MAX).0;
             assert!(!failed, "takes {takes}: a mount with memory failed");
             break;
         }
+        takes += 1 + takes / 64;
     }
+    assert_clean();
+}
+
+/// A copy placed and posed anew in a frame without memory to keep its transforms from before
+/// traces where the raster draws it and counts as moved, in that frame and those after it, or in
+/// the next where that one is dropped. It then rests.
+#[test]
+fn a_copy_moved_without_memory_for_its_motion_moves_what_traces() {
+    let _serial = serial();
+    let Some(layer) = shortage() else {
+        return;
+    };
+    // The other tests' failed allocations leave messages of their own.
+    let messages = device().validation_messages();
+    let (eye, target) = (DVec3::new(0.2, 0.0, 1.2), DVec3::new(0.2, 0.0, 0.0));
+    let shot = |frame| Shot::at(eye, target, frame);
+    let root = |g: &Frame| -> SceneRoot { read_buffer(g.view.scene, 1)[0] };
+    let parity = |g: &Frame, still: u8, what: &str| {
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        assert_parity(g, &r, 0.999, what);
+        let copy = read_buffer(root(g).slot_state, 1)[0];
+        assert_eq!(copy.stable_frames, still, "{what}");
+    };
+    for dropped in [false, true] {
+        let mut w = finest_world();
+        let (placed, pose) = place_door(&mut w, 0.0);
+        // The part's BLAS follows its cut, a frame or two after the copy first takes a pose.
+        for frame in 1..6 {
+            shoot(&mut w, &placed, &shot(frame));
+        }
+        let moved = Shot {
+            moved: vec![(0, Affine3::from_translation(Vec3::Y * 0.02))],
+            ..shot(6)
+        };
+        let mut f = begin_shot(&mut w, &placed, &moved, |s| {
+            s.transforms(pose, 1, 1).unwrap()[0] = Affine3::from_translation(Vec3::X * 0.4).into();
+        });
+        let (updated, short) = with_takes(layer, 0, false, false, || f.update_scenes(&mut |_| {}));
+        updated.unwrap();
+        assert!(short, "the pose took no memory");
+        if dropped {
+            drop(f);
+        } else {
+            let view = f
+                .raster_view(&shot_view(&placed, &shot(6), placed.history))
+                .unwrap();
+            wait(f.end(&[]).unwrap());
+            parity(&read_back(&view), 0, "the frame without memory");
+        }
+        let next = shoot(&mut w, &placed, &shot(7));
+        parity(&next, (!dropped).into(), "the frame after");
+        let g = shoot(&mut w, &placed, &shot(8));
+        let group = read_buffer(root(&g).groups.offset(u64::from(pose.0)), 1)[0];
+        assert_eq!(group.anew, 0, "the pose rests");
+    }
+    assert_eq!(device().validation_messages(), messages, "see the log");
 }

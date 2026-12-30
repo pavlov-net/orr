@@ -87,13 +87,16 @@ jobs:
         with:
           cache: ${{ vars.BAZEL_CACHE }}
       # Compiling a path pipeline for the software driver can take more memory than a runner has, and
-      # orr keeps what it compiled there until the program ends.
-      - name: Add swap
+      # orr keeps what it compiled there until the program ends. The driver keeps device memory in
+      # /dev/shm, which by default holds half the machine's memory, and a test that fills it ends with
+      # a bus error.
+      - name: Add swap and shared memory
         run: |
           sudo fallocate -l 40G /mnt/more-swap
           sudo chmod 600 /mnt/more-swap
           sudo mkswap /mnt/more-swap
           sudo swapon /mnt/more-swap
+          sudo mount -o remount,size=32G /dev/shm
       - run: bazel test --test_timeout=19800 --test_output=streamed "$TARGET"
         env:
           TARGET: ${{ matrix.target }}

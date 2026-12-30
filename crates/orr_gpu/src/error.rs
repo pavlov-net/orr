@@ -1,8 +1,11 @@
 #[cfg(not(target_vendor = "apple"))]
 use std::fmt;
+use std::sync::Arc;
+
+use crate::MemoryKind;
 
 /// An orr_gpu failure.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum Error {
     /// The Vulkan loader could not be found or loaded.
     #[cfg(not(target_vendor = "apple"))]
@@ -34,15 +37,15 @@ pub enum Error {
     #[error(
         "{call}: out of {} memory{}",
         if *.device { "device" } else { "host" },
-        .kind.map_or_default(|k| format!(" ({k:?})"))
+        .refused.as_ref().map_or_default(|r| format!(" for {r}"))
     )]
     OutOfMemory {
-        /// The function that failed.
+        /// The function that failed, or the limit or budget the allocation passes.
         call: &'static str,
         /// Device memory ran out, not the driver's host memory.
         device: bool,
-        /// The memory an allocation failed in; `None` when the call doesn't say.
-        kind: Option<crate::MemoryKind>,
+        /// The allocation that failed; `None` when the call doesn't say.
+        refused: Option<Refused>,
     },
     /// A wait ran out of time.
     #[error("timed out")]
@@ -95,8 +98,20 @@ pub enum Error {
         /// The file.
         path: std::path::PathBuf,
         /// What went wrong.
-        source: std::io::Error,
+        source: Arc<std::io::Error>,
     },
+}
+
+/// An allocation that got no memory.
+#[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
+#[error("{name:?}, {bytes} bytes of {kind:?} memory")]
+pub struct Refused {
+    /// The name the call gave it.
+    pub name: Box<str>,
+    /// The bytes it asked for.
+    pub bytes: u64,
+    /// The memory it asked for.
+    pub kind: MemoryKind,
 }
 
 /// A Vulkan result code.
@@ -118,8 +133,22 @@ impl fmt::Debug for VkResult {
     }
 }
 
-#[cfg(not(target_vendor = "apple"))]
 impl Error {
+    /// An allocation of `bytes` bytes of `kind` memory for `name` that got none: `call` failed,
+    /// or names the limit or budget the allocation passes.
+    pub fn no_memory(call: &'static str, name: &str, bytes: u64, kind: MemoryKind) -> Self {
+        Self::OutOfMemory {
+            call,
+            device: true,
+            refused: Some(Refused {
+                name: name.into(),
+                bytes,
+                kind,
+            }),
+        }
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
     pub(crate) fn vk(call: &'static str) -> impl FnOnce(lye::vk::Result) -> Error {
         move |r| match r {
             lye::vk::Result::ERROR_DEVICE_LOST => Error::DeviceLost,
@@ -128,12 +157,12 @@ impl Error {
             lye::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => Error::OutOfMemory {
                 call,
                 device: true,
-                kind: None,
+                refused: None,
             },
             lye::vk::Result::ERROR_OUT_OF_HOST_MEMORY => Error::OutOfMemory {
                 call,
                 device: false,
-                kind: None,
+                refused: None,
             },
             r => Error::Vulkan {
                 call,

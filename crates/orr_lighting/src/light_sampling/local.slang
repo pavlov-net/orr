@@ -41,6 +41,7 @@ static const float IMPORTANCE_FLOOR = 0.05;
 
 struct Root
 {
+    SceneRoot* scene;
     ViewConstants* view;
     GBufferGpu* gbuffer;
     LightSetGpu* set;
@@ -60,6 +61,8 @@ struct Root
     uint seed;
     uint fed_lights;
     uint fed_entries;
+    uint _pad0;
+    uint _pad1;
 }
 ORR_ROOT(Root);
 
@@ -348,7 +351,7 @@ void main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID, uint lane: SV
     float3 normal = float3(0.0);
     if (surface)
     {
-        GSurface g = load_gsurface(root.view, root.gbuffer, pixel);
+        GSurface g = load_gsurface(root.scene, root.view, root.gbuffer, pixel);
         position = g.position;
         normal = g.normal;
     }

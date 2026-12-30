@@ -8,12 +8,14 @@
 //! allocation, which is freed once the submit that moved the table has completed. The next
 //! frame moves the table again where that one was never submitted.
 
+use std::ops::Range;
 use std::sync::Mutex;
 
 use bytemuck::Pod;
 use orr_gpu::{Allocation, Device, GpuPtr, MemoryKind, MemoryPriority};
 
 use crate::memory::RangeAllocator;
+use crate::shares::scene_malloc;
 use crate::upload::Record;
 use crate::{Error, Result};
 
@@ -24,6 +26,27 @@ pub(crate) type TableCopy = (GpuPtr<u8>, GpuPtr<u8>, u64);
 /// so the entries it copies across its grows stay within twice what it ends up holding, and
 /// `limit` at most. Fails when `limit` holds no `count` more.
 pub(crate) fn grown(what: &'static str, capacity: u32, count: u32, limit: u32) -> Result<u32> {
+    grown_by(what, capacity, count, limit, capacity)
+}
+
+/// The most entries that [`grown_large`] doubles a table at.
+const LARGE: u32 = 1 << 16;
+
+/// As [`grown`], for a table that may hold millions of entries: past [`LARGE`] it grows by as
+/// many, or by a quarter where that is more, which leaves less of it empty and copies up to four
+/// times what it ends up holding. [`Column::grow_with`] frees what it outgrows within a frame.
+pub(crate) fn grown_large(
+    what: &'static str,
+    capacity: u32,
+    count: u32,
+    limit: u32,
+) -> Result<u32> {
+    let step = capacity.min(LARGE).max(capacity / 4);
+    grown_by(what, capacity, count, limit, step)
+}
+
+/// `capacity` and `count` more, or `step` more where that is more and `limit` holds it.
+fn grown_by(what: &'static str, capacity: u32, count: u32, limit: u32, step: u32) -> Result<u32> {
     let wanted = capacity
         .checked_add(count)
         .filter(|&n| n <= limit)
@@ -31,7 +54,53 @@ pub(crate) fn grown(what: &'static str, capacity: u32, count: u32, limit: u32) -
             what,
             capacity: limit,
         })?;
-    Ok(wanted.max(capacity.saturating_mul(2).min(limit)))
+    Ok(wanted.max(capacity.saturating_add(step).min(limit)))
+}
+
+/// The entries a table of `capacity` grows to for `count` more, as [`grown`] says, and what
+/// `make` makes for them. Where memory has no room for that, it grows by an eighth beyond what it
+/// needs, or to that alone.
+pub(crate) fn grow<R>(
+    what: &'static str,
+    capacity: u32,
+    count: u32,
+    limit: u32,
+    make: impl FnMut(u32) -> Result<R>,
+) -> Result<(u32, R)> {
+    let entries = grown(what, capacity, count, limit)?;
+    grow_within_memory(entries, capacity, count, make)
+}
+
+/// As [`grow`], but to the entries that [`grown_large`] says.
+pub(crate) fn grow_large<R>(
+    what: &'static str,
+    capacity: u32,
+    count: u32,
+    limit: u32,
+    make: impl FnMut(u32) -> Result<R>,
+) -> Result<(u32, R)> {
+    let entries = grown_large(what, capacity, count, limit)?;
+    grow_within_memory(entries, capacity, count, make)
+}
+
+/// `entries`, or fewer as [`grow`] says, and what `make` makes for them.
+fn grow_within_memory<R>(
+    entries: u32,
+    capacity: u32,
+    count: u32,
+    mut make: impl FnMut(u32) -> Result<R>,
+) -> Result<(u32, R)> {
+    let needed = capacity + count;
+    for entries in [entries, entries.min(needed.saturating_add(capacity / 8))] {
+        if entries <= needed {
+            break;
+        }
+        match make(entries) {
+            Err(e) if e.is_out_of_memory() => {}
+            made => return Ok((entries, made?)),
+        }
+    }
+    Ok((needed, make(needed)?))
 }
 
 /// The entries a table of `capacity`, which holds no entry `id`, grows to for it, as [`grown`]
@@ -55,6 +124,21 @@ fn bytes<T>(n: u32) -> u64 {
     u64::from(n) * size_of::<T>() as u64
 }
 
+/// The addresses of the first `n` entries of `a`.
+fn span<T>(a: &Allocation<T>, n: u32) -> Range<u64> {
+    let start = a.gpu().address().0;
+    start..start + bytes::<T>(n)
+}
+
+/// Has the `records` that write into one of the spans `old` write as far into the memory at `to`.
+fn follow(records: &mut [Record], old: &[Range<u64>], to: u64) {
+    for r in records {
+        if let Some(span) = old.iter().find(|span| span.contains(&r.dst)) {
+            r.dst = to + (r.dst - span.start);
+        }
+    }
+}
+
 /// The device memory of a table of `T`, whose owner names the entries.
 pub(crate) struct Column<T: 'static> {
     name: &'static str,
@@ -68,6 +152,9 @@ struct State<T: 'static> {
     /// Where records write entries from now on.
     current: Allocation<T>,
     capacity: u32,
+    /// Whether a command list may use `current`: an upload has moved the table there, or it is the
+    /// table's first.
+    used: bool,
     /// Allocations grown past, oldest first, with their entries: the GPU holds the first's,
     /// and a frame's upload moves them to `current`.
     passed: Vec<(Allocation<T>, u32)>,
@@ -95,6 +182,7 @@ impl<T: Pod> Column<T> {
                     name,
                 )?,
                 capacity: 0,
+                used: true,
                 passed: Vec::new(),
                 moved: 0,
             }),
@@ -129,8 +217,8 @@ impl<T: Pod> Column<T> {
         if capacity <= self.capacity() {
             return Ok(None);
         }
-        Ok(Some(device.gpu_malloc_with_priority(
-            MemoryKind::DeviceLocal,
+        Ok(Some(scene_malloc(
+            device,
             self.priority,
             u64::from(capacity),
             self.name,
@@ -146,6 +234,32 @@ impl<T: Pod> Column<T> {
         let old = std::mem::replace(&mut s.current, next);
         s.passed.push((old, s.capacity));
         s.capacity = capacity;
+        s.used = false;
+    }
+
+    /// As [`Self::grow`], given all the `records` that write the table's entries since an upload
+    /// last moved it. Where no upload has moved the table to the old allocation, they write the new
+    /// one from now on and the old one is freed at once: a table that grows many times in a frame
+    /// holds no more than its last two allocations and the one the GPU reads.
+    pub(crate) fn grow_with(
+        &self,
+        device: &Device,
+        room: Option<Allocation<T>>,
+        capacity: u32,
+        records: &mut [Record],
+    ) {
+        let Some(next) = room else {
+            return;
+        };
+        let s = &mut *self.state.lock().unwrap();
+        let old = std::mem::replace(&mut s.current, next);
+        let entries = std::mem::replace(&mut s.capacity, capacity);
+        if std::mem::replace(&mut s.used, false) {
+            s.passed.push((old, entries));
+        } else {
+            follow(records, &[span(&old, entries)], s.current.gpu().address().0);
+            device.gpu_free_unused(old);
+        }
     }
 
     /// Gives the table room for `capacity` entries, at most [`Self::limit`], when it holds
@@ -172,17 +286,8 @@ impl<T: Pod> Column<T> {
                 bytes::<T>(entries),
             ));
         }
-        let old: Vec<(u64, u64)> = (s.passed.iter())
-            .map(|&(ref a, n)| (a.gpu().address().0, bytes::<T>(n)))
-            .collect();
-        for r in records.iter_mut() {
-            if let Some(&(start, _)) = old
-                .iter()
-                .find(|&&(start, len)| (start..start + len).contains(&r.dst))
-            {
-                r.dst = to + (r.dst - start);
-            }
-        }
+        let old: Vec<Range<u64>> = s.passed.iter().map(|&(ref a, n)| span(a, n)).collect();
+        follow(records, &old, to);
         if self.zeroed {
             // Sequence 0 applies before every write.
             records.push(Record::fill(
@@ -193,6 +298,7 @@ impl<T: Pod> Column<T> {
             ));
         }
         s.moved = s.passed.len();
+        s.used = true;
     }
 
     /// The upload that [`Self::land`] moved the table in was submitted.
@@ -258,7 +364,7 @@ impl<T: Pod> Table<T> {
     }
 
     /// The first of `count` consecutive free ids. Without a free run that long the table grows
-    /// as [`grown`] says. Fails past the table's limit or without device memory for the grown
+    /// as [`grow`] says. Fails past the table's limit or without device memory for the grown
     /// table, leaving the table as it was.
     pub(crate) fn alloc(&self, device: &Device, count: u32) -> Result<u32> {
         // A run of no ids takes none, and its start names no entry.
@@ -270,8 +376,11 @@ impl<T: Pod> Table<T> {
             return Ok(id);
         }
         let capacity = self.column.capacity();
-        let grown = grown(self.name, capacity, count, self.limit)?;
-        self.column.reserve(device, grown)?;
+        let column = &self.column;
+        let (grown, room) = grow(self.name, capacity, count, self.limit, |entries| {
+            column.room(device, entries)
+        })?;
+        column.grow(room, grown);
         ids.grow(capacity, grown);
         Ok(ids
             .alloc(count)
@@ -299,7 +408,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_table_grows_to_twice_its_entries_or_what_it_needs_within_its_limit() {
+    fn a_table_grows_to_twice_its_entries_or_what_it_needs_within_its_limit_and_memory() {
         let g = |capacity, count, limit| grown("entries", capacity, count, limit).ok();
         assert_eq!(g(0, 3, u32::MAX), Some(3));
         assert_eq!(g(4, 1, u32::MAX), Some(8));
@@ -310,10 +419,32 @@ mod tests {
         assert_eq!(g(6, 5, 10), None);
         assert_eq!(g(u32::MAX - 1, 1, u32::MAX), Some(u32::MAX));
         assert_eq!(g(u32::MAX - 1, 2, u32::MAX), None);
+        let short = |room| {
+            grow("entries", 100, 7, 150, |n| match n <= room {
+                true => Ok(()),
+                false => Err(orr_gpu::Error::no_memory("test", "t", 0, MemoryKind::Upload).into()),
+            })
+        };
+        assert_eq!(short(150).unwrap().0, 150);
+        assert_eq!(short(149).unwrap().0, 119);
+        assert_eq!(short(118).unwrap().0, 107);
+        assert!(short(106).is_err());
         let h = |capacity, id, limit| grown_to_hold("entries", capacity, id, limit).ok();
         assert_eq!(h(0, 5, u32::MAX), Some(6));
         assert_eq!(h(6, 6, u32::MAX), Some(12));
         assert_eq!(h(6, 10, 10), None);
         assert_eq!(h(0, u32::MAX, u32::MAX), None);
+    }
+
+    #[test]
+    fn a_large_table_grows_by_a_quarter() {
+        let g = |capacity, count| grown_large("entries", capacity, count, 20 * LARGE).ok();
+        assert_eq!(g(4, 1), Some(8));
+        assert_eq!(g(LARGE, 1), Some(2 * LARGE));
+        assert_eq!(g(2 * LARGE, 1), Some(3 * LARGE));
+        assert_eq!(g(8 * LARGE, 1), Some(10 * LARGE));
+        assert_eq!(g(8 * LARGE, 3 * LARGE), Some(11 * LARGE));
+        assert_eq!(g(18 * LARGE, 1), Some(20 * LARGE));
+        assert_eq!(g(20 * LARGE, 1), None);
     }
 }

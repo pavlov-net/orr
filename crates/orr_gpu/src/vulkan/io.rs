@@ -24,7 +24,7 @@ impl Device {
         let _ = method;
         Err(Error::Io {
             path: path.to_owned(),
-            source: io::Error::new(io::ErrorKind::Unsupported, "Vulkan has no file loads"),
+            source: io::Error::new(io::ErrorKind::Unsupported, "Vulkan has no file loads").into(),
         })
     }
 

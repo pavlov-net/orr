@@ -42,9 +42,10 @@ use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
-    COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_STEP_SHIFT, RT_WRITTEN,
-    RUN_CUT_SHIFT, assert_clean, device, load_meshes, mount_pending, read_buffer, read_texture,
-    renderer_desc, table_entries, visible_clusters, wait,
+    COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT,
+    RT_WRITTEN, RUN_CUT_SHIFT, VisibleCluster, assert_clean, device, load_meshes, mount_pending,
+    read_buffer, read_texture, renderer_desc, table_entries, visibility_cluster,
+    visibility_triangle, visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
@@ -1866,30 +1867,24 @@ struct Frame {
     counts: Vec<u32>,
 }
 
+/// The visible cluster each pixel's word in `vis`, `view`'s visibility buffer, shows.
+fn shown_clusters(view: &RasterView, vis: &[u64]) -> Vec<Option<VisibleCluster>> {
+    let clusters = visible_clusters(view);
+    (vis.iter().enumerate())
+        .map(|(i, &w)| (w != 0).then(|| clusters[visibility_cluster(&view.targets, i, w)]))
+        .collect()
+}
+
 fn read_back(view: &RasterView) -> Frame {
     let pixels = u64::from(EXTENT[0] * EXTENT[1]);
     let vis: Vec<u64> = read_buffer(view.targets.visibility, pixels);
     let counts = read_buffer(view.counts, 16);
-    let clusters = visible_clusters(view);
-    let ids = vis
-        .iter()
-        .map(|&w| {
-            if w == 0 {
-                0
-            } else {
-                clusters[(w as u32 >> 7) as usize].instance + 1
-            }
-        })
+    let shown = shown_clusters(view, &vis);
+    let ids = (shown.iter())
+        .map(|c| c.map_or(0, |c| c.instance + 1))
         .collect();
-    let mesh_clusters = vis
-        .iter()
-        .map(|&w| {
-            if w == 0 {
-                0
-            } else {
-                clusters[(w as u32 >> 7) as usize].cluster + 1
-            }
-        })
+    let mesh_clusters = (shown.iter())
+        .map(|c| c.map_or(0, |c| c.cluster + 1))
         .collect();
     let motion: Vec<[f32; 2]> = texels::<[u16; 2]>(&view.motion)
         .iter()
@@ -2561,11 +2556,10 @@ fn load_gsurface_reads_the_visible_surface() {
         .unwrap();
     // The view's records stay in the frame's upload window until a later frame reuses it.
     root.as_mut_slice().unwrap()[0] = surface_at::Root {
+        scene: g.view.scene,
         view: g.view.view,
         gbuffer: g.view.gbuffer,
         out: out.gpu(),
-        pad0: 0,
-        pad1: 0,
     };
     let p = pipeline(&surface_at::MODULE, "main");
     let render = d.queue(QueueKind::Render).unwrap();
@@ -2574,19 +2568,18 @@ fn load_gsurface_reads_the_visible_surface() {
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     wait(render.submit(vec![list], &[]).unwrap());
     let vis: Vec<u64> = read_buffer(g.view.targets.visibility, n);
-    let clusters = visible_clusters(&g.view);
-    for (i, (a, &v)) in out.as_slice().unwrap().iter().zip(&vis).enumerate() {
-        if v == 0 {
+    let shown = shown_clusters(&g.view, &vis);
+    for (i, ((a, &v), c)) in (out.as_slice().unwrap().iter().zip(&vis).zip(shown)).enumerate() {
+        let Some(c) = c else {
             assert_eq!(a.material, u32::MAX, "pixel {i}: sky has no material");
             continue;
-        }
-        let c = clusters[(v as u32 >> 7) as usize];
+        };
         assert_eq!(
             (a.instance, a.material),
             (c.instance, c.material),
             "pixel {i}"
         );
-        assert_eq!(a.primitive, v as u32 & 127, "pixel {i}");
+        assert_eq!(a.primitive, visibility_triangle(v), "pixel {i}");
         assert!(a.nv >= 0.0099, "pixel {i}: N.V {} under the lean", a.nv);
     }
     assert_clean();
@@ -2650,14 +2643,11 @@ type Surfaces = Vec<Option<((u32, u32, u32), f32)>>;
 fn surfaces(view: &RasterView) -> (Surfaces, Vec<u32>) {
     let vis: Vec<u64> = read_buffer(view.targets.visibility, u64::from(EXTENT[0] * EXTENT[1]));
     let counts: Vec<u32> = read_buffer(view.counts, 8);
-    let clusters = visible_clusters(view);
-    let decoded = vis
-        .iter()
-        .map(|&w| {
-            (w != 0).then(|| {
-                let c = clusters[(w as u32 >> 7) as usize];
+    let decoded = (vis.iter().zip(shown_clusters(view, &vis)))
+        .map(|(&w, c)| {
+            c.map(|c| {
                 let depth = f32::from_bits((w >> 32) as u32);
-                ((c.instance, c.cluster, w as u32 & 127), depth)
+                ((c.instance, c.cluster, visibility_triangle(w)), depth)
             })
         })
         .collect();
@@ -4457,15 +4447,8 @@ fn model_materials(root: &SceneRoot, models: &[ModelId]) -> Vec<[u32; 2]> {
 fn pixel_materials(view: &RasterView) -> Vec<u32> {
     let pixels = u64::from(EXTENT[0] * EXTENT[1]);
     let vis: Vec<u64> = read_buffer(view.targets.visibility, pixels);
-    let clusters = visible_clusters(view);
-    vis.iter()
-        .map(|&w| {
-            if w == 0 {
-                u32::MAX
-            } else {
-                clusters[(w as u32 >> 7) as usize].material
-            }
-        })
+    (shown_clusters(view, &vis).iter())
+        .map(|c| c.map_or(u32::MAX, |c| c.material))
         .collect()
 }
 
@@ -5899,6 +5882,7 @@ fn place_rigs_of(
         spacing,
         stride,
         range,
+        DVec3::ZERO,
     )
 }
 
@@ -5913,6 +5897,7 @@ fn place_rigs_in(
     spacing: f32,
     stride: u32,
     range: f32,
+    focus: DVec3,
 ) -> Rigs {
     let scene = w.scenes.create_scene(desc).unwrap();
     let history = w.scenes.create_view_history().unwrap();
@@ -5939,7 +5924,7 @@ fn place_rigs_in(
         })
         .unwrap();
     let mut s = f.scene(scene).unwrap();
-    f.add_focus(scene, focus_at(DVec3::ZERO)).unwrap();
+    f.add_focus(scene, focus_at(focus)).unwrap();
     let group = s
         .create_transform_group(&TransformGroupDesc {
             count,
@@ -6402,7 +6387,7 @@ fn elements_refused_runs_trace_their_baked_level_where_the_raster_draws_them() {
         part_instances: Some(cap),
         ..SceneDesc::default()
     };
-    let rigs = place_rigs_in(&mut w, &desc, model, 1000, 40, 2.2, 0, 6.09);
+    let rigs = place_rigs_in(&mut w, &desc, model, 1000, 40, 2.2, 0, 6.09, DVec3::ZERO);
     let eye = DVec3::new(0.0, 7.0, 12.0);
     let target = DVec3::new(0.0, 0.0, 1.0);
     let focus = DVec3::new(0.3, 0.0, 2.1);
@@ -6788,6 +6773,63 @@ fn the_pool_grants_runs_to_the_copies_nearest_the_focus_first() {
     assert_clean();
 }
 
+/// More posed copies than a scene's run state table starts with room for: those that find no state
+/// trace at rest, where a pose at rest draws them, until the table has grown to hold each copy's.
+/// States held before a grow keep their runs across it, and copies out of their animation range
+/// give theirs back.
+#[test]
+fn run_states_grow_to_the_posed_copies_and_go_when_they_rest() {
+    const COPIES: u32 = 4500;
+    let _serial = serial();
+    let mut w = finest_world();
+    let model = w.model("rig");
+    let desc = SceneDesc {
+        part_instances: Some(8 * (RIG_PARTS - 1)),
+        ..SceneDesc::default()
+    };
+    let away = DVec3::new(3000.0, 0.0, 0.0);
+    let rigs = place_rigs_in(&mut w, &desc, model, COPIES, 75, 2.2, 0, 1000.0, away);
+    let (eye, target) = (DVec3::new(0.0, 7.0, 12.0), DVec3::new(0.0, 0.0, 1.0));
+    let mut frame = 1;
+    let mut waited = Vec::new();
+    for (focus, states) in [(DVec3::ZERO, COPIES), (away, 0), (DVec3::ZERO, COPIES)] {
+        let start = Instant::now();
+        let first = frame;
+        loop {
+            let mut shot = Shot::at(eye, target, frame);
+            shot.focus = Some(focus);
+            let g = shoot_rigs(&mut w, &rigs, &shot, "sway", 0.0, 0.0);
+            let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+            assert_parity(&g, &r, 0.995, &format!("frame {frame}, focus {focus}"));
+            let rt = last_rt(&mut w, frame);
+            let held = slot_states(&g, &rigs.placed);
+            let mut entries: Vec<u32> = held.iter().map(|h| h.0.runs).filter(|&e| e != 0).collect();
+            let parts: u32 = held.iter().map(|h| h.1.runs[0].count).sum();
+            assert_eq!(
+                (entries.len() as u32, parts),
+                (rt.run_states, rt.parts),
+                "frame {frame}: {rt:?}"
+            );
+            entries.sort_unstable();
+            entries.dedup();
+            assert_eq!(entries.len() as u32, rt.run_states, "copies share a state");
+            frame += 1;
+            if rt.run_states == states {
+                break;
+            }
+            assert!(start.elapsed() < tests::gpu::load_patience(), "{rt:?}");
+        }
+        waited.push(frame - first - 1);
+    }
+    assert!(
+        (1..8).contains(&waited[0]),
+        "short for {} frames",
+        waited[0]
+    );
+    assert_eq!(waited[2], 0, "the table keeps its room");
+    assert_clean();
+}
+
 /// 1000 copies of `model` posed or not as the focus crosses their field trace where the raster
 /// draws them, holding `parts(posed)` part instances with `posed` copies posed once the part
 /// pool has grown to what they ask.
@@ -7014,8 +7056,8 @@ def Xform "Door"
     path
 }
 
-/// The door moved `x` m along x by the pose of its part.
-fn place_door(w: &mut World, x: f32) -> Placed {
+/// The door moved `x` m along x by the pose of its part, and the group that holds the pose.
+fn place_door(w: &mut World, x: f32) -> (Placed, TransformGroupId) {
     let model = w.model("door");
     let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
     let history = w.scenes.create_view_history().unwrap();
@@ -7071,13 +7113,14 @@ fn place_door(w: &mut World, x: f32) -> Placed {
         .unwrap();
     drop(s);
     wait(f.end(&[]).unwrap());
-    Placed {
+    let placed = Placed {
         scene,
         ranges: vec![range],
         group,
         history,
         count: 1,
-    }
+    };
+    (placed, pose)
 }
 
 /// `hung`'s page, hung from a palette whose joint moves it `x` m along x.
@@ -7665,9 +7708,9 @@ fn a_rigid_model_with_an_empty_part_0_draws_and_traces_where_its_pose_says() {
         assert!(n > 100, "{n} pixels of the door");
         sum / f64::from(n)
     };
-    let still = place_door(&mut w, 0.0);
+    let (still, _) = place_door(&mut w, 0.0);
     let at_rest = shoot(&mut w, &still, &Shot::at(eye, target, 1));
-    let moved = place_door(&mut w, 0.4);
+    let (moved, _) = place_door(&mut w, 0.4);
     // The part's BLAS follows its cut, a frame or two after the copy first takes a pose.
     for frame in 2..6 {
         shoot(&mut w, &moved, &Shot::at(eye, target, frame));
@@ -7944,9 +7987,9 @@ fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold
 /// The tables a scene keeps by instance slot grow under frames in flight. One frame hides the
 /// first of two posed rigs, a write into the tables as they are, and then places rigs behind
 /// the camera that take more slots than the tables hold; the two frames after place more, so
-/// each move copies what the frame before it wrote. Every frame from the first on traces the
-/// surfaces the settled frames after do: nothing of the first rig, and the second posed as before
-/// on the part run it held.
+/// each move copies what the frame before it wrote, the last frame in groups that each outgrow
+/// the tables. Every frame from the first on traces the surfaces the settled frames after do:
+/// nothing of the first rig, and the second posed as before on the part run it held.
 #[test]
 fn slot_tables_grow_under_frames_in_flight_and_writes_before_a_grow_land_in_them() {
     fn bytes(traced: &[trace::Traced]) -> &[u8] {
@@ -7993,13 +8036,16 @@ fn slot_tables_grow_under_frames_in_flight_and_writes_before_a_grow_land_in_them
     assert!(hits(&shown, first) > 500 && hits(&shown, second) > 500);
 
     let mut later = Vec::new();
-    for (i, count) in [2, 8, 54].into_iter().enumerate() {
+    let placed: [&[u32]; 3] = [&[2], &[8], &[8, 16, 30]];
+    for (i, counts) in placed.into_iter().enumerate() {
         let write = &mut |s: &mut SceneWriter<'_>| {
             if i == 0 {
                 let hidden = InstanceRange { first, count: 1 };
                 s.set_instance_flags(hidden, InstanceFlags(0));
             }
-            rigs_behind(s, model, rigs.pose, count);
+            for &count in counts {
+                rigs_behind(s, model, rigs.pose, count);
+            }
         };
         later.push(next(&mut w, write).0);
     }
@@ -8662,8 +8708,8 @@ struct CutRead {
     slots: Vec<SlotCutGpu>,
     /// The CLAS of the ray-tracing cuts built this frame, as their BLAS take them.
     clas: Vec<u64>,
-    /// The scene's clusters, by cluster id.
-    clusters: GpuPtr<ClusterRef>,
+    /// The CLAS of the scene's clusters, by cluster id.
+    cluster_clas: GpuPtr<u64>,
 }
 
 /// The cut tables of the scene that `view` drew.
@@ -8677,7 +8723,7 @@ fn read_cut(view: &RasterView, slots: u32) -> CutRead {
         candidates: read_buffer(raster.candidates, u64::from(n.max(1)))[..n as usize].to_vec(),
         slots: read_buffer(cut.slots, u64::from(slots)),
         clas: read_buffer(cut.clas, u64::from(e.max(1)))[..e as usize].to_vec(),
-        clusters: root.clusters,
+        cluster_clas: root.cluster_clas,
         counters,
     }
 }
@@ -8726,9 +8772,10 @@ impl CutRead {
         let by_clas: HashMap<u64, u32> = (0..pages.len())
             .filter(|&p| pages[p] != 0)
             .flat_map(|p| {
-                let first = self.clusters.offset(u64::from(bases[p]));
-                let clusters = read_buffer(first, u64::from(count(p)));
-                clusters.into_iter().map(|c| c.clas).zip(m.firsts[p]..)
+                let first = self.cluster_clas.offset(u64::from(bases[p]));
+                read_buffer(first, u64::from(count(p)))
+                    .into_iter()
+                    .zip(m.firsts[p]..)
             })
             .collect();
         let owner = self.slots[s.owner as usize];
@@ -9142,7 +9189,9 @@ fn traced_dag_cuts_hit_what_the_raster_drew_and_close_without_cracks() {
     let placed = place(&mut w, &items);
     let eye = DVec3::new(0.3, 1.2, 4.0);
     let target = DVec3::new(0.0, 0.0, -10.0);
-    shoot(&mut w, &placed, &Shot::at(eye, target, 1));
+    // From afar the copies trace coarse cuts, which the next frame's updates replace.
+    let afar = target + 5.0 * (eye - target);
+    shoot(&mut w, &placed, &Shot::at(afar, target, 1));
     let g = shoot(&mut w, &placed, &Shot::at(eye, target, 2));
     let cuts = last_stats(&mut w, 3).cuts;
     assert!(cuts.rt_built >= 1, "built BLAS: {cuts:?}");
@@ -10649,12 +10698,15 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let (pages, bases, _) = mesh_pages(w, models[0]);
         let pinned = mesh.pinned_pages as usize;
-        let of_page: Vec<Vec<ClusterRef>> = Vec::from_fn(pages.len(), |p| {
+        let of_page: Vec<Vec<(ClusterRef, u64)>> = Vec::from_fn(pages.len(), |p| {
             if p < pinned || pages[p] == 0 {
                 return Vec::new();
             }
             let count = u64::from(firsts[p + 1] - firsts[p]);
-            read_buffer(root.clusters.offset(u64::from(bases[p])), count)
+            let first = u64::from(bases[p]);
+            let clas = read_buffer(root.cluster_clas.offset(first), count);
+            let refs = read_buffer(root.clusters.offset(first), count);
+            refs.into_iter().zip(clas).collect()
         });
         (pages, of_page)
     };
@@ -10728,11 +10780,11 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
         }
         moved += 1;
         assert_eq!(refs[p].len(), refs_before[p].len(), "page {p}");
-        for (now, was) in refs[p].iter().zip(&refs_before[p]) {
+        for ((now, now_clas), (was, was_clas)) in refs[p].iter().zip(&refs_before[p]) {
             assert_eq!(now.page.address().0, pages[p], "page {p}");
             assert_eq!(
-                (now.local, now.mesh_cluster, now.clas),
-                (was.local, was.mesh_cluster, was.clas),
+                (now.local, now.mesh_cluster, now_clas),
+                (was.local, was.mesh_cluster, was_clas),
                 "page {p}"
             );
         }

@@ -71,6 +71,8 @@ pub(crate) struct Shared {
     pub(super) non_coherent_atom: u64,
     /// `maxMemoryAllocationSize`.
     pub(super) max_allocation: u64,
+    /// `maxBufferSize`.
+    pub(super) max_buffer: u64,
     pub(super) mesh_fn: lye::ext::mesh_shader::Device,
     /// Pass statistics count task and mesh shader invocations.
     pub(super) mesh_queries: bool,
@@ -663,9 +665,9 @@ impl Device {
                     .append(true)
                     .create(true)
                     .open(path)
-                    .map_err(|source| Error::Io {
+                    .map_err(|e| Error::Io {
                         path: path.to_path_buf(),
-                        source,
+                        source: e.into(),
                     })
             })
             .transpose()?;
@@ -722,6 +724,7 @@ impl Device {
                 .then(|| lye::ext::external_memory_host::Device::load(&instance, &device)),
             non_coherent_atom: props.limits.non_coherent_atom_size,
             max_allocation: v11_props.max_memory_allocation_size,
+            max_buffer: v13_props.max_buffer_size,
             mesh_fn: lye::ext::mesh_shader::Device::load(&instance, &device),
             mesh_queries: optional.mesh_queries,
             rt_fn: optional

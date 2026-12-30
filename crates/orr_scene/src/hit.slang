@@ -179,7 +179,10 @@ public bool traced_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part
     HeldPoseGpu* held = s.part_poses + pool;
     // Held since `held.frame`, the poses stand that many frames nearer now.
     uint poses = max(frame, s.frame_index - held.frame) - (s.frame_index - held.frame);
-    pose = poses == FRAME_NOW ? held.pose : poses == FRAME_LAST ? held.previous : held.before;
+    if (poses == FRAME_BEFORE)
+        pose = s.part_poses_before != nullptr ? s.part_poses_before[pool] : float3x4(0.0);
+    else
+        pose = poses == FRAME_NOW ? held.pose : held.previous;
     return !palette_unset(pose);
 }
 
@@ -281,14 +284,6 @@ public uint cluster_instance(SceneRoot* s, uint slot, InstanceGpu inst, MeshGpu*
     if ((c.flags & CLUSTER_ANIMATED_PART) == 0 || (run.flags & RUN_POSED) == 0 || c.part < mesh.first_animated)
         return slot;
     return s.part_base + (run.start & RUN_START) + run_position(s, mesh, st, c.part - mesh.first_animated, hidden_sections(inst));
-}
-
-/// The producer entry of PTLAS instance or visible-cluster index `index`; false for slots
-/// and part instances.
-public bool hit_producer(SceneRoot* s, uint index, out uint entry)
-{
-    entry = index - s.producer_base;
-    return may2(MAY2_PRODUCERS) && index >= s.producer_base && index < s.proxy_base;
 }
 
 /// The scene's PTLAS, its candidates classed as the scene built them: a copy's cluster by the class
@@ -679,6 +674,12 @@ float4 mesh_tangent(Corners t, float3 w, float3x3 unit, float mirror)
     return float4(tangent, t.attributes[0].tangent().w * mirror);
 }
 
+// How many of a hit's uv sets the scene's materials may read.
+uint uv_sets()
+{
+    return may3(MAY3_SECOND_UVS) ? 2 : 1;
+}
+
 // The tangent across normal `n` along uv set `set` of triangle `t`, whose edges are `e1` and `e2`.
 float4 uv_tangent(Corners t, uint set, float3 e1, float3 e2, float3 n)
 {
@@ -698,13 +699,14 @@ float4 uv_tangent(Corners t, uint set, float3 e1, float3 e2, float3 n)
 }
 
 /// The geometry of `i` at barycentrics `b` of triangle `t` placed by `pl`, with `attributes`
-/// the mesh's MESH_* flags: both uv sets and their footprints from the barycentric steps `bx` and `by` of one footprint width, normals and
-/// tangent frame in render space (back faces turned toward the ray `d`, but for a dielectric's,
-/// which stay on its front so a ray knows the way it crosses),
-/// and the object-space position and normal. `material` is the section's, and the frame follows
-/// the material of the side `d` meets. Without mesh tangents on the uvs that frame follows, as
-/// where a copy's material replaces the section's, the tangent follows the triangle's uv in
-/// that set, as a coat's frame of its own does when the mesh's tangents follow the base's.
+/// the mesh's MESH_* flags: both uv sets (set 0 as both where `uv_sets` is 1) and their footprints
+/// from the barycentric steps `bx` and `by` of one footprint width, normals and tangent frame in
+/// render space (back faces turned toward the ray `d`, but for a dielectric's, which stay on its
+/// front so a ray knows the way it crosses), and the object-space position and normal. `material`
+/// is the section's, and the frame follows the material of the side `d` meets. Without mesh
+/// tangents on the uvs that frame follows, as where a copy's material replaces the section's, the
+/// tangent follows the triangle's uv in that set, as a coat's frame of its own does when the mesh's
+/// tangents follow the base's.
 public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, SceneRoot* scene, uint material, Placement pl, float2 b, float2 bx, float2 by, float3 d, float bias)
 {
     VertexAttributes a0 = t.attributes[0];
@@ -719,7 +721,7 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
     e1 *= size;
     e2 *= size;
 
-    for (uint s = 0; s < 2; s++)
+    for (uint s = 0; s < uv_sets(); s++)
     {
         float2 along1 = a1.uv[s] - a0.uv[s];
         float2 along2 = a2.uv[s] - a0.uv[s];
@@ -728,6 +730,8 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
         i.uv[s].dx = (bx.x * along1 + bx.y * along2) * bias;
         i.uv[s].dy = (by.x * along1 + by.y * along2) * bias;
     }
+    if (!may3(MAY3_SECOND_UVS))
+        i.uv[1] = i.uv[0];
 
     float3x3 normals = normal_matrix(pl.linear);
     float mirror = linear_mirror(pl.linear);
@@ -756,7 +760,7 @@ public void triangle_geometry(inout SurfaceInput i, Corners t, uint attributes, 
     // Uvs that neither the mesh nor its tangents have leave the frame to set 0.
     if ((uvs & ~2u) != 0)
         f.uv0 = uv_tangent(t, 0, e1, e2, n);
-    if ((uvs & 2) != 0)
+    if (may3(MAY3_SECOND_UVS) && (uvs & 2) != 0)
         f.uv1 = uv_tangent(t, 1, e1, e2, n);
     f.mesh_normal = frame;
     // A back is the same sheet seen from its other side, so the whole frame reverses: a normal
@@ -1132,22 +1136,6 @@ public float past(float t)
     return asfloat(max(asuint(t) + 1, 0x00800000u));
 }
 
-/// The slot copy of PTLAS instance `index`: slot instances name themselves, the instances of a
-/// near run their copy's slot, and those of a fading copy's far run its slot with COPY_FAR.
-/// False for producer entries (`hit_producer`).
-public bool hit_copy(SceneRoot* s, uint index, out uint copy)
-{
-    copy = index;
-    if (index < s.part_base)
-        return true;
-    if (index < s.producer_base)
-    {
-        copy = s.part_slots[index - s.part_base];
-        return true;
-    }
-    return false;
-}
-
 // Counts a camera ray's or first bounce's hit at `pixel` on slot copy `copy` towards its pixels,
 // where its chain is a pixel chain: 4 for each pixel with even coordinates. Its slot state, or null
 // where it counts none.
@@ -1210,21 +1198,20 @@ public uint traced_material(SceneRoot* s, uint instance_index, uint cluster_id)
     uint copy;
     if (!hit_copy(s, instance_index, copy))
         return MATERIAL_NONE;
-    ClusterRef r;
     uint element;
     uint pool;
-    return traced_cluster(s, instance_index, cluster_id, copy, r, element, pool);
+    return traced_cluster(s, instance_index, cluster_id, copy, element, pool);
 }
 
 /// The material of the hit on cluster `cluster_id` of PTLAS instance `instance_index`, which traces
-/// slot copy `copy`, or MATERIAL_NONE where the copy hides its section. In `r` the cluster, and in
-/// `element` and `pool` what `traced_element` says of it.
-public uint traced_cluster(SceneRoot* s, uint instance_index, uint cluster_id, uint copy, out ClusterRef r, out uint element, out uint pool)
+/// slot copy `copy`, or MATERIAL_NONE where the copy hides its section. In `element` and `pool` what
+/// `traced_element` says of it.
+public uint traced_cluster(SceneRoot* s, uint instance_index, uint cluster_id, uint copy, out uint element, out uint pool)
 {
     InstanceGpu inst = traced_record(s, copy);
     ModelGpu* model = s.models + inst.model;
     element = traced_element(s, instance_index, cluster_id, copy, s.meshes + model.mesh, pool);
-    r = s.clusters[cluster_id];
+    ClusterRef r = s.clusters[cluster_id];
     uint section = cluster_mesh(s, model, element).section(load_cluster(r.page, r.local).section);
     return section_material(s, inst, model, section);
 }
@@ -1237,6 +1224,7 @@ struct HitInput
     float error;       // m, mesh space: the cluster's LOD error, or a tube's (`tube_error`); 0 for producer clusters
     float origin_scale;// m: `coordinate_scale` of the hit's primitive
     uint origin;       // a producer entry's origin policy or ORIGIN_TUBE, else ORIGIN_DEFAULT
+    uint cluster;      // `GSurface.cluster`
     uint section;      // the section's material
 }
 
@@ -1564,6 +1552,7 @@ bool hit_input_by<M : ISectionMaterial, let TRACED : bool>(SceneRoot* s, ViewCon
     if (!traced_triangle_by(s, instance_index, cluster_id, primitive, previous, m, tri))
         return false;
     triangle_input(s, v, d, tri, primitive, bary, t, fetched, previous, sided, context, h);
+    h.cluster = cluster_id;
     if (TRACED)
     {
         traced.area = traced_area(tri, traced.normal);
@@ -1587,6 +1576,7 @@ bool hit_input_tri<M : ISectionMaterial, let TRACED : bool>(SceneRoot* s, ViewCo
     if (!traced_triangle_by(s, instance_index, cluster_id, primitive, previous, m, tri))
         return false;
     triangle_input(s, v, d, tri, primitive, bary, t, fetched, previous, sided, context, h);
+    h.cluster = cluster_id;
     if (TRACED)
     {
         traced.area = traced_area(tri, traced.normal);
@@ -1670,6 +1660,7 @@ bool strand_input(SceneRoot* s, ViewConstants* v, float3 d, uint instance_index,
     if (!load_segment(b, segment, false, g))
         return false;
     h.origin = p.origin;
+    h.cluster = segment;
     bool tube = may2(MAY2_STRAND_TUBES) && cluster_id != SWEPT_CLUSTER;
     if (tube || swept_hits_stray())
     {
@@ -1755,15 +1746,15 @@ float3 hit_triangle(inout SurfaceInput i, ViewConstants* v, float3 d, Corners co
 /// The surface at hit input `i` through `S`, with its depth offset (m along the view ray, at
 /// least 0): the surface evaluation the material resolve and every ray hit share, with the
 /// origin policy of material `i.material` and producer policy `origin` and the visible triangle
-/// set. Position and raster error are the caller's.
-public GSurface hit_surface<S : ISurfaces>(SceneRoot* s, SurfaceInput i, uint origin, bool report, out float depth_offset)
+/// set, of cluster `cluster` (`GSurface.cluster`). Position and raster error are the caller's.
+public GSurface hit_surface<S : ISurfaces>(SceneRoot* s, SurfaceInput i, uint cluster, uint origin, bool report, out float depth_offset)
 {
     GSurface g = S.surface(i, depth_offset, report);
     depth_offset = max(depth_offset, 0.0);
     MaterialGpu* m = s.materials + i.material;
     g.flags = (g.flags & ~GBUFFER_ORIGIN_MASK) | (hit_origin(m, origin) << GBUFFER_ORIGIN_SHIFT);
     g.instance = i.instance;
-    g.cluster = i.cluster;
+    g.cluster = cluster;
     g.element = i.element;
     g.primitive = i.primitive;
     g.material = i.material;
@@ -1801,7 +1792,7 @@ public SurfaceHit resolve_hit_traced<S : ISurfaces, M : ISectionMaterial, let TR
     if (!hit_input_by<M, TRACED>(s, v, d, instance_index, cluster_id, primitive, bary, t, true, previous, true, context, m, h, traced))
         return hit;
     float offset;
-    GSurface g = hit_surface<S>(s, h.input, h.origin, false, offset);
+    GSurface g = hit_surface<S>(s, h.input, h.cluster, h.origin, false, offset);
     // The back of a single-sided material emits nothing.
     if (h.input.back_face && (s.materials[h.section].flags & MATERIAL_DOUBLE_SIDED) == 0)
         g.bsdf.emission = float3(0.0);
@@ -1834,7 +1825,7 @@ public SurfaceHit resolve_hit_input<S : ISurfaces, M : ISectionMaterial, let TRA
     if (!hit_input_tri<M, TRACED>(s, v, d, instance_index, cluster_id, primitive, bary, t, true, previous, true, context, m, h, traced, tri))
         return hit;
     float offset;
-    GSurface g = hit_surface<S>(s, h.input, h.origin, false, offset);
+    GSurface g = hit_surface<S>(s, h.input, h.cluster, h.origin, false, offset);
     // The back of a single-sided material emits nothing.
     if (h.input.back_face && (s.materials[h.section].flags & MATERIAL_DOUBLE_SIDED) == 0)
         g.bsdf.emission = float3(0.0);
@@ -2213,7 +2204,7 @@ bool coverage_input<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uin
         }
     }
     float3 w = float3(1.0 - bary.x - bary.y, bary.x, bary.y);
-    for (uint set = 0; set < 2; set++)
+    for (uint set = 0; set < uv_sets(); set++)
     {
         float2 along1 = uv[1][set] - uv[0][set];
         float2 along2 = uv[2][set] - uv[0][set];
@@ -2221,6 +2212,8 @@ bool coverage_input<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 d, uin
         i.uv[set].inward = uv[0][set] + (along1 + along2) / 3.0 - i.uv[set].uv;
         i.uv[set].tap = context.tap;
     }
+    if (!may3(MAY3_SECOND_UVS))
+        i.uv[1] = i.uv[0];
     i.vertex_color = w.x * color[0] + w.y * color[1] + w.z * color[2];
     if ((reads & (COVERAGE_PLACE | COVERAGE_FACE)) != 0)
     {

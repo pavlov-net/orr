@@ -23,6 +23,17 @@ public struct HotSpot : IEnvironment
     {
         return HotSpot.radiance(data, dir, focus);
     }
+
+    static float medium_end(uint64_t data, float3 origin, float3 dir, out float3 ground)
+    {
+        ground = float3(0.0);
+        return 0.0;
+    }
+
+    static float light_share(uint64_t data, uint light)
+    {
+        return 0.0;
+    }
 }
 
 // A sample point of texel (100, 60) of the 256^2 bake.

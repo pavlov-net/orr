@@ -446,7 +446,10 @@ impl CommandList<'_> {
         if let ClassicGeometry::Instances { records, capacity } = &mut desc.geometry
             && let Some(tlas) = &b.dst.tlas
         {
-            *records = tlas.convert(self, b.dst.id(), *records, *capacity);
+            match tlas.convert(self, b.dst.id(), *records, *capacity) {
+                Ok(converted) => *records = converted,
+                Err(e) => return self.fail(e),
+            }
         }
         with_geometry(&desc, &shared.caps, |geometries, count| {
             let flags = classic_flags(desc.flags, &shared.caps);

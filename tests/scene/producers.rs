@@ -33,8 +33,8 @@ use orr_pack::AssetId;
 use orr_pack::groom::{GroomInfo, Strands as GroomStrands};
 use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_scene::testing::{
-    ORIGIN_STRAND, assert_clean, assert_clean_on, device, read_buffer, read_texture, renderer_desc,
-    visible_clusters, wait, wait_on,
+    ORIGIN_STRAND, VISIBLE_BY_SIZE, assert_clean, assert_clean_on, device, read_buffer,
+    read_texture, renderer_desc, visible_clusters, wait, wait_on,
 };
 use orr_scene::{
     ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroomDesc,
@@ -2484,8 +2484,10 @@ fn steep_cliffs_draw_stretched_diced_triangles_in_hardware_without_holes() {
         (depths(&view), clusters, counts)
     };
     let (split, clusters, counts) = render(8.0);
-    // `gbuffer.slang` VISIBLE_BY_SIZE.
-    let by_size = clusters.iter().filter(|c| c.local & 1 != 0).count();
+    let by_size = clusters
+        .iter()
+        .filter(|c| c.flags & VISIBLE_BY_SIZE != 0)
+        .count();
     assert!(by_size > 0, "no cluster split by size");
     assert!(counts[5] > 0 && counts[7] > 0, "draws {counts:?}");
     let (hardware, _, _) = render(0.0);

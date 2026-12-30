@@ -500,7 +500,17 @@ impl Shared {
         let placeable = matches!(kind, MemoryKind::DeviceLocal | MemoryKind::Upload);
         if placeable && size >= PLACEMENT_MIN_BYTES {
             offset_align = offset_align.max(pools.placement_align);
-            size = size.next_multiple_of(pools.placement_align);
+            size = size
+                .checked_next_multiple_of(pools.placement_align)
+                .unwrap_or(u64::MAX);
+        }
+        let limits = [
+            ("maxBufferSize", self.max_buffer),
+            ("maxMemoryAllocationSize", self.max_allocation),
+            ("memory heap size", self.memory.heap_size(kind)),
+        ];
+        if let Some((limit, _)) = limits.into_iter().find(|&(_, most)| size > most) {
+            return Err(Error::no_memory(limit, name, size, kind));
         }
         if kind == MemoryKind::Staging {
             offset_align = offset_align.max(STAGING_ALIGN);
@@ -538,11 +548,7 @@ impl Shared {
             orr_memory::Error::Vulkan {
                 call,
                 result: vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
-            } => Error::OutOfMemory {
-                call,
-                device: true,
-                kind: Some(kind),
-            },
+            } => Error::no_memory(call, name, size, kind),
             e => memory_error(e),
         })?;
         let mapped = allocation.mapped;
@@ -643,7 +649,12 @@ impl Shared {
                     .contains(vk::MemoryHeapFlags::DEVICE_LOCAL),
                 block_bytes: b.block_bytes,
                 budget: b.budget,
-                usage: b.usage,
+                // A CPU's driver reports what the whole machine uses, its file cache included.
+                usage: if self.caps.cpu {
+                    b.block_bytes
+                } else {
+                    b.usage
+                },
                 freeing: garbage.own_bytes(i),
             })
             .collect()
@@ -724,9 +735,21 @@ impl Device {
         crate::Workspace::new(&self.shared, &self.clusters.blocks, None)
     }
 
+    /// Frees the memory that workspaces gave back and that the GPU is done with, which the device
+    /// keeps for the next ones; returns whether there was any. An allocation that finds no memory
+    /// does so itself.
+    pub fn reclaim_workspaces(&self) -> bool {
+        self.clusters.blocks.reclaim(&self.shared)
+    }
+
     /// Frees `a` once `after` has completed.
     pub fn gpu_free<T>(&self, a: Allocation<T>, after: TimelinePoint) {
         a.free_at(Progress::at(after));
+    }
+
+    /// Frees `a` now. No command list, submitted or still recorded, may use it.
+    pub fn gpu_free_unused<T>(&self, a: Allocation<T>) {
+        self.shared.destroy(Item::Buffer(a.into_raw()));
     }
 
     /// Live allocations per kind, and blocks and the OS budget per heap.

@@ -5,6 +5,8 @@ sidebar:
   order: 9
 ---
 
+import Renders from "../../../components/Renders.astro";
+
 Foliage is hard on a path tracer. A tree has thousands of thin leaves. Ordinary simplification
 thins the canopy out as it shrinks, and a forest has more trees than a ray tracing structure can
 hold one by one. orr handles foliage by the method of van Antwerpen et al.,
@@ -18,6 +20,13 @@ hold one by one. orr handles foliage by the method of van Antwerpen et al.,
   every tree's proxy cards, which replaces the page's trees with a single instance.
 - A tree whose joints sway takes its pose from orr's wind writer on the GPU. Far trees merge
   joints into their parents, then stop swaying, as their swing drops under a pixel.
+
+<Renders
+  shots={[
+    { name: "forest", alt: "A forested valley with two tall pines in front, dense trees on both sides, and a hazy mountain ridge behind." },
+  ]}
+  caption="The nvidia-forest example: the plants of NVIDIA's forest ray tracing sample (MIT) on orr_terrain's ground, 5 km across."
+/>
 
 The cook does most of this. Your app turns it on per mesh, sets up the chain of models, and gives
 the wind.

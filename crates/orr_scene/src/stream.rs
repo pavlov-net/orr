@@ -67,12 +67,12 @@ use crate::accel::{
     PageMicromap,
 };
 use crate::clas_pool::{self, ClasPool, NO_UNIT, PageBuild, PoolBatch, PoolMicromap, Shortfall};
-use crate::clusters::ClusterTable;
+use crate::clusters::{ClusterEntries, ClusterTable};
 use crate::detail::LOW;
 use crate::edit::Mirror;
 use crate::loading::{
-    BlobSource, Decompressions, Loading, Msg, Queue, Resumable, decodes_on_gpu, landed, read_into,
-    read_stored_into, reads_straight, stored_room,
+    BlobSource, Decompressions, Loading, Msg, Queue, Resumable, decodes_on_gpu, failure, landed,
+    read_into, read_stored_into, reads_straight, stored_room,
 };
 use crate::memory::{Block, Pool, PoolSlot, SceneMemory};
 use crate::mount::{Apply, MeshPages, PageId, page_infos};
@@ -218,7 +218,7 @@ pub(crate) struct MeshStream {
     /// Its first entry of the mesh page table.
     pub(crate) entries: u32,
     /// The resident cluster table.
-    pub(crate) clusters: GpuPtr<ClusterRef>,
+    pub(crate) clusters: ClusterEntries,
     /// Sections whose every triangle is non-opaque.
     pub(crate) non_opaque: Vec<bool>,
     /// Its group table.
@@ -326,14 +326,14 @@ pub(crate) struct CutTask {
 pub(crate) struct CutBatch {
     /// Each one's mount, mesh and slot.
     slots: Vec<(MountId, u32, u32)>,
-    point: Option<TimelinePoint>,
+    points: Vec<TimelinePoint>,
     /// Their table records and memory.
     cuts: Result<Vec<(RtCutGpu, Box<FineCut>)>>,
 }
 
 impl CutBatch {
     pub(crate) fn landed(&self, device: &Device) -> bool {
-        landed(device, self.point)
+        landed(device, &self.points)
     }
 }
 
@@ -366,11 +366,15 @@ pub(crate) fn build_cuts<'a>(
             .map(|t| ((t.mount, t.mesh, t.slot), t.source))
             .unzip();
         let built = accel::build_fine_cuts(device, &accel.kernels, clas.as_deref(), sources).await;
-        let (cuts, point) = match built {
-            Ok((cuts, p)) => (Ok(cuts), Some(p)),
-            Err(e) => (Err(e), None),
+        let (cuts, points) = match built {
+            Ok((cuts, p)) => (Ok(cuts), vec![p]),
+            Err(e) => (Err(e), Vec::new()),
         };
-        loading.push_cuts(CutBatch { slots, point, cuts });
+        loading.push_cuts(CutBatch {
+            slots,
+            points,
+            cuts,
+        });
     })
 }
 
@@ -486,10 +490,10 @@ struct MeshPlaced {
 
 impl MeshPlaced {
     /// Its mesh page table entry and its clusters' entries in the resident cluster table.
-    fn entries(&self) -> (u32, GpuPtr<ClusterRef>, u32) {
+    fn entries(&self) -> (u32, ClusterEntries, u32) {
         (
             self.stream.entries + self.page,
-            self.stream.clusters.offset(u64::from(self.ids)),
+            self.stream.clusters.offset(self.ids),
             self.clusters(),
         )
     }
@@ -1341,8 +1345,10 @@ impl Streaming {
         w: &mut Apply<'_>,
     ) -> Result<Vec<TimelinePoint>> {
         let mut points = Vec::new();
-        for CutBatch { slots, point, cuts } in loading.take_cuts(w.device) {
-            points.extend(point);
+        for batch in loading.take_cuts(w.device) {
+            let failure = failure(w.device, &batch.points);
+            points.extend(batch.points);
+            let (slots, cuts) = (batch.slots, failure.map_or(batch.cuts, Err));
             let mut failed = false;
             let cuts = cuts.unwrap_or_else(|e| {
                 if e.is_out_of_memory() {
@@ -1961,6 +1967,12 @@ impl Streaming {
                     matches!(l.src, Src::File(..))
                 });
             }
+            // The CLAS batch is the task's last submit.
+            let last = batch.points.last();
+            let clas_failed = last.is_some_and(|&p| w.device.failure(p).is_some());
+            if let Some(e) = failure(w.device, &batch.points) {
+                batch.error = fail_loads(&mut batch.loads, e, |_| true).or(batch.error);
+            }
             points.extend(batch.points);
             self.carried.append(&mut batch.unbinds);
             match batch.error {
@@ -1998,7 +2010,7 @@ impl Streaming {
                     Some(Shortfall::Range) => true,
                     None => false,
                 };
-                clas = self.replay(c);
+                clas = self.replay(c, clas_failed);
                 // The range is as large as the mesh page budget, but beside the CLAS that
                 // budget counts it holds those of evicted pages until their frees apply and
                 // the pages reserved for batches, at the largest sizes their CLAS may build:
@@ -2080,10 +2092,13 @@ impl Streaming {
             let heap = self.pool_heaps[0];
             mine[heap][1] += self.tiles.lock().unwrap().plan_drain(over(heap));
         }
+        let spare = (0..mine.len())
+            .map(|h| self.residency.spare_on(h))
+            .collect();
         let heaps: Vec<HeapUse> = report
             .heaps
             .iter()
-            .zip(self.share.post(&mine))
+            .zip(self.share.post(&mine, spare))
             .map(|(h, [held, coming])| HeapUse {
                 usage: h.usage,
                 budget: h.budget,
@@ -2291,11 +2306,10 @@ impl Streaming {
                 self.retire_unit(k, slot, frame - 1);
             }
             Placed::MeshPage(p) => {
-                let (entry, refs, count) = p.entries();
-                let zeros = vec![bytemuck::Zeroable::zeroed(); count as usize];
+                let (entry, clusters, count) = p.entries();
                 let table = &self.mesh_pages.table;
                 w.put(table.entry(entry), &[0])?;
-                w.put(refs, &zeros)?;
+                clusters.clear(w, count);
                 if let Some(f) = self.fine.get_mut(&(k.mount, p.stream.mesh)) {
                     f.init.resident[p.page as usize] = None;
                 }
@@ -2474,11 +2488,15 @@ impl Streaming {
         let scratch = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, bytes, "tile moves");
         #[cfg(feature = "test-hooks")]
         let scratch = scratch.and_then(|s| match self.tile_scratch_fails {
-            true => Err(orr_gpu::Error::OutOfMemory {
-                call: "tile moves",
-                device: true,
-                kind: Some(MemoryKind::DeviceLocal),
-            }),
+            true => {
+                let kind = MemoryKind::DeviceLocal;
+                Err(orr_gpu::Error::no_memory(
+                    "test hook",
+                    "tile moves",
+                    bytes,
+                    kind,
+                ))
+            }
             false => Ok(s),
         });
         let scratch = match scratch {
@@ -2602,7 +2620,7 @@ impl Streaming {
             }
             Placed::MeshPage(mut p) => {
                 let from = p.address;
-                let (entry, refs, count) = p.entries();
+                let (entry, clusters, count) = p.entries();
                 let table = &self.mesh_pages.table;
                 w.put(table.entry(entry), &[at])?;
                 // Each cluster's entry names the page first; the rest of it stays.
@@ -2610,7 +2628,7 @@ impl Streaming {
                 for (word, value) in [(0, at as u32), (4, (at >> 32) as u32)] {
                     w.records.push(Record {
                         seq: w.seq.fetch_add(1, Ordering::Relaxed),
-                        dst: refs.address().0 + word,
+                        dst: clusters.refs.address().0 + word,
                         count,
                         stride,
                         op: Op::Fill(value),
@@ -2733,11 +2751,11 @@ impl Streaming {
         Ok(())
     }
 
-    /// Replays a landed batch's CLAS work on the pool's reference; returns the unit and the
-    /// unit count of each of its CLAS.
-    fn replay(&self, batch: PoolBatch) -> Vec<(u32, u32)> {
+    /// Replays a landed batch's CLAS work, whose submit `failed` or not, on the pool's
+    /// reference; returns the unit and the unit count of each of its CLAS.
+    fn replay(&self, batch: PoolBatch, failed: bool) -> Vec<(u32, u32)> {
         let pool = self.clas.as_ref().expect("a CLAS batch has its pool");
-        let (placed, held) = pool.replay(batch);
+        let (placed, held) = pool.replay(batch, failed);
         let mut staging = self.staging.lock().unwrap();
         for slot in held {
             staging.free(slot);
@@ -2919,26 +2937,28 @@ impl Streaming {
             self.free_now(p);
             return Ok(());
         }
-        let (entry, refs, count) = p.entries();
+        let (entry, clusters, count) = p.entries();
         let first = p.stream.pages[p.page as usize].first;
         let pool = self.clas.as_deref();
-        let entries: Vec<ClusterRef> = (0..count)
+        let refs: Vec<ClusterRef> = (0..count)
             .map(|i| ClusterRef {
                 // SAFETY: the page is resident in its slot until it is evicted, which writes
                 // these entries null first.
                 page: unsafe { GpuPtr::from_address(GpuAddress(l.gpu)) },
                 local: i,
                 mesh_cluster: first + i,
-                clas: match (pool, units.get(i as usize)) {
-                    (Some(pool), Some(&(u, _))) => pool.address(u),
-                    _ => 0,
-                },
+            })
+            .collect();
+        let clas: Vec<u64> = (0..count as usize)
+            .map(|i| match (pool, units.get(i)) {
+                (Some(pool), Some(&(u, _))) => pool.address(u),
+                _ => 0,
             })
             .collect();
         let (table, bases) = (&self.mesh_pages.table, &self.mesh_pages.bases);
         w.put(table.entry(entry), &[l.gpu])?;
         w.put(bases.entry(entry), &[p.ids])?;
-        w.put(refs, &entries)?;
+        clusters.put(w, &refs, &clas)?;
         for mirror in p.stream.mirrors.lock().unwrap().iter() {
             if !mirror.own[p.page as usize] {
                 let entry = mirror.entries + p.page;
@@ -2950,7 +2970,7 @@ impl Streaming {
         if let Some(f) = self.fine.get_mut(&(key.mount, p.stream.mesh)) {
             f.init.resident[p.page as usize] = Some(Box::new(PageClusters {
                 infos: infos.expect("a page that loaded has its clusters"),
-                clas: entries.iter().map(|e| e.clas).collect(),
+                clas,
             }));
         }
         self.page_blocks.insert(p.slot.block, key);
@@ -3320,7 +3340,7 @@ impl PageDecodes {
 
 impl StreamBatch {
     pub(crate) fn landed(&self, device: &Device) -> bool {
-        self.points.iter().all(|&p| landed(device, Some(p)))
+        landed(device, &self.points)
     }
 }
 
@@ -3891,7 +3911,8 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<StreamTask>)
             None
         }
     };
-    points.append(&mut loaded);
+    // The CLAS batch stays last.
+    points.splice(..0, loaded);
     loading.push_stream(StreamBatch {
         points,
         loads,
@@ -3945,9 +3966,9 @@ fn governs(governed: &[MemoryKind], e: &Error) -> bool {
 /// [`governs`], for the device's own error.
 fn governs_device(governed: &[MemoryKind], e: &orr_gpu::Error) -> bool {
     match e {
-        orr_gpu::Error::OutOfMemory { device, kind, .. } => {
-            kind.map_or(*device, |k| governed.contains(&k))
-        }
+        orr_gpu::Error::OutOfMemory {
+            device, refused, ..
+        } => (refused.as_ref()).map_or(*device, |r| governed.contains(&r.kind)),
         _ => false,
     }
 }
@@ -4169,9 +4190,8 @@ fn build_clas(
         &task.staging,
     )?;
     drop(builds);
-    let mut wait = points.clone();
-    wait.extend(&out.binds);
-    match queue.submit(vec![list], &wait) {
+    points.extend(&out.binds);
+    match queue.submit(vec![list], points) {
         Ok(p) => points.push(p),
         Err(e) => {
             out.abandon(pool, &mut side, &task.staging);
