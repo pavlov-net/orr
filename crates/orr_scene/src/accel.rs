@@ -537,7 +537,7 @@ pub(crate) struct AccelShared {
     pub(crate) clusters: ClusterTable,
 }
 
-/// The resident cluster table entries of a mesh's clusters; their CLAS once built.
+/// The resident cluster table entries of a mesh's clusters.
 pub(crate) fn cluster_refs(m: &MeshInput<'_>) -> Vec<ClusterRef> {
     m.clusters
         .iter()
@@ -547,7 +547,6 @@ pub(crate) fn cluster_refs(m: &MeshInput<'_>) -> Vec<ClusterRef> {
             page: unsafe { GpuPtr::from_address(GpuAddress(m.pages[c.page as usize])) },
             local: c.local,
             mesh_cluster,
-            clas: 0,
         })
         .collect()
 }
@@ -953,6 +952,7 @@ pub(crate) async fn build(
                 .iter()
                 .map(|m| MeshCuts {
                     animated: Animated::of(m.parts, m.elements),
+                    clas: vec![0; m.clusters.len()],
                     ..MeshCuts::default()
                 })
                 .collect(),

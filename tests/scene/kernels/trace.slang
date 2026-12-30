@@ -37,7 +37,8 @@ struct Seen
     float3 base_color[3];
     float roughness[3];
     uint material[3];
-    uint triangle[3];      // mesh cluster << 7 | primitive
+    uint cluster;          // the raster's mesh cluster
+    uint triangle[3];      // cluster << 7 | primitive, a cooked cluster by its id in the scene
     float footprint[3];    // the uv area of the first uv set's footprint
     uint hit;              // bits 0-2: each of the three found the point
 }
@@ -186,7 +187,7 @@ void same_point(uint3 id: SV_DispatchThreadID)
     uint64_t w = g.visibility[id.x];
     if (w != 0)
     {
-        VisibleCluster vc = g.clusters[visibility_cluster(w)];
+        VisibleCluster vc = load_visible(s, *g, visibility_cluster(*g, id.x, w));
         PrimaryHit p = primary_hit(s, v, vc, visibility_triangle(w), float2(pixel) + 0.5);
         float offset;
         GSurface a = Surface.surface(p.input, offset, false);
@@ -197,7 +198,8 @@ void same_point(uint3 id: SV_DispatchThreadID)
         o.base_color[0] = a.bsdf.base_color;
         o.roughness[0] = a.bsdf.specular_roughness;
         o.material[0] = vc.material;
-        o.triangle[0] = (vc.cluster << 7) | visibility_triangle(w);
+        o.cluster = vc.cluster;
+        o.triangle[0] = (vc.id << 7) | visibility_triangle(w);
         o.footprint[0] = uv_area(p.input.uv[0]);
         o.hit = 1;
 

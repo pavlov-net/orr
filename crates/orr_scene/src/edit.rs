@@ -38,9 +38,7 @@ use crate::shaders::accel::{AccelRoot, AddressJob};
 use crate::shaders::edit::{EditJob, EditRoot};
 use crate::shaders::tables::NO_ELEMENT;
 use crate::stream::StreamedPage;
-use crate::{
-    ClusterRef, EditGpu, EditGroupGpu, ElementGpu, Error, MaskGpu, PartGpu, Result, SkinMeshGpu,
-};
+use crate::{EditGpu, EditGroupGpu, ElementGpu, Error, MaskGpu, PartGpu, Result, SkinMeshGpu};
 
 /// Spheres an edit tests its groups against one by one; more pin the whole mesh.
 pub(crate) const EDIT_SPHERES: usize = 64;
@@ -890,7 +888,7 @@ pub(crate) struct EditRecorder<'a> {
     pub(crate) device: &'a Device,
     pub(crate) window: &'a UploadWindow,
     pub(crate) kernels: &'a AccelKernels,
-    pub(crate) clusters: GpuPtr<ClusterRef>,
+    pub(crate) clas: GpuPtr<u64>,
     /// `SceneRoot::elements`, whose rows place the placed element clusters.
     pub(crate) elements: GpuPtr<ElementGpu>,
 }
@@ -980,7 +978,7 @@ impl EditRecorder<'_> {
                 d,
                 &EditRoot {
                     jobs: self.window.put_slice(d, jobs)?,
-                    clusters: self.clusters,
+                    clas: self.clas,
                     addresses: GpuPtr::NULL,
                     templates: GpuPtr::NULL,
                     count: n,
@@ -1013,7 +1011,7 @@ impl EditRecorder<'_> {
                     d,
                     &EditRoot {
                         jobs,
-                        clusters: self.clusters,
+                        clas: self.clas,
                         addresses,
                         templates: t.templates,
                         count: n,
@@ -1111,7 +1109,7 @@ impl EditRecorder<'_> {
                 d,
                 &EditRoot {
                     jobs: GpuPtr::NULL,
-                    clusters: self.clusters,
+                    clas: self.clas,
                     addresses: clas,
                     templates: GpuPtr::NULL,
                     count: n,

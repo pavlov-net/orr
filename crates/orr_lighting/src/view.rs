@@ -1535,8 +1535,8 @@ impl<T: Send + 'static> JobState for JobResult<T> {
 }
 
 /// The path pipelines a view's frame ran, by what they hold, in words of 32 bits:
-/// [`path_may`](crate::path_may)'s bits in the lowest, then [`orr_scene::path_may2`]'s and
-/// [`orr_scene::stage_may`]'s.
+/// [`path_may`](crate::path_may)'s bits in the lowest, then [`orr_scene::path_may2`]'s, then
+/// [`orr_scene::path_may3`]'s and [`orr_scene::stage_may`]'s in words of their own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathsRan {
     /// What the view asked its pipelines to hold: what its scene and settings say its paths
@@ -1874,7 +1874,7 @@ fn support_may(
         | MAY_CACHE;
     let reference = lighting.reference.is_some();
     let froxels = !reference && fogged(linked_medium, features, lighting);
-    // The scene decides `path_may2` whole. No support kernel has hit groups.
+    // The scene decides `path_may2` and `path_may3` whole. No support kernel has hit groups.
     (u128::from(u32::MAX) & !DECIDED)
         | MAY_STAGES
         | scene_may(features)
@@ -2731,6 +2731,7 @@ impl LightingKernels {
             let root = view.local_roots.write(
                 slot,
                 local::Root {
+                    scene: pass.scene,
                     view: pass.view,
                     gbuffer: pass.gbuffer,
                     set: scene.light_set(),
@@ -2743,6 +2744,8 @@ impl LightingKernels {
                     seed: pass.seed,
                     fed_lights: view.feedback[1 - written].tables.lights,
                     fed_entries: view.feedback[1 - written].tables.entries,
+                    _pad0: 0,
+                    _pad1: 0,
                 },
             );
             let [w, h] = view.local_tiles;

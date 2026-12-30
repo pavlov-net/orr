@@ -43,8 +43,9 @@ use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
     COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT,
-    RT_WRITTEN, RUN_CUT_SHIFT, assert_clean, device, load_meshes, mount_pending, read_buffer,
-    read_texture, renderer_desc, table_entries, visible_clusters, wait,
+    RT_WRITTEN, RUN_CUT_SHIFT, VisibleCluster, assert_clean, device, load_meshes, mount_pending,
+    read_buffer, read_texture, renderer_desc, table_entries, visibility_cluster,
+    visibility_triangle, visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
@@ -1866,30 +1867,24 @@ struct Frame {
     counts: Vec<u32>,
 }
 
+/// The visible cluster each pixel's word in `vis`, `view`'s visibility buffer, shows.
+fn shown_clusters(view: &RasterView, vis: &[u64]) -> Vec<Option<VisibleCluster>> {
+    let clusters = visible_clusters(view);
+    (vis.iter().enumerate())
+        .map(|(i, &w)| (w != 0).then(|| clusters[visibility_cluster(&view.targets, i, w)]))
+        .collect()
+}
+
 fn read_back(view: &RasterView) -> Frame {
     let pixels = u64::from(EXTENT[0] * EXTENT[1]);
     let vis: Vec<u64> = read_buffer(view.targets.visibility, pixels);
     let counts = read_buffer(view.counts, 16);
-    let clusters = visible_clusters(view);
-    let ids = vis
-        .iter()
-        .map(|&w| {
-            if w == 0 {
-                0
-            } else {
-                clusters[(w as u32 >> 7) as usize].instance + 1
-            }
-        })
+    let shown = shown_clusters(view, &vis);
+    let ids = (shown.iter())
+        .map(|c| c.map_or(0, |c| c.instance + 1))
         .collect();
-    let mesh_clusters = vis
-        .iter()
-        .map(|&w| {
-            if w == 0 {
-                0
-            } else {
-                clusters[(w as u32 >> 7) as usize].cluster + 1
-            }
-        })
+    let mesh_clusters = (shown.iter())
+        .map(|c| c.map_or(0, |c| c.cluster + 1))
         .collect();
     let motion: Vec<[f32; 2]> = texels::<[u16; 2]>(&view.motion)
         .iter()
@@ -2561,11 +2556,10 @@ fn load_gsurface_reads_the_visible_surface() {
         .unwrap();
     // The view's records stay in the frame's upload window until a later frame reuses it.
     root.as_mut_slice().unwrap()[0] = surface_at::Root {
+        scene: g.view.scene,
         view: g.view.view,
         gbuffer: g.view.gbuffer,
         out: out.gpu(),
-        pad0: 0,
-        pad1: 0,
     };
     let p = pipeline(&surface_at::MODULE, "main");
     let render = d.queue(QueueKind::Render).unwrap();
@@ -2574,19 +2568,18 @@ fn load_gsurface_reads_the_visible_surface() {
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     wait(render.submit(vec![list], &[]).unwrap());
     let vis: Vec<u64> = read_buffer(g.view.targets.visibility, n);
-    let clusters = visible_clusters(&g.view);
-    for (i, (a, &v)) in out.as_slice().unwrap().iter().zip(&vis).enumerate() {
-        if v == 0 {
+    let shown = shown_clusters(&g.view, &vis);
+    for (i, ((a, &v), c)) in (out.as_slice().unwrap().iter().zip(&vis).zip(shown)).enumerate() {
+        let Some(c) = c else {
             assert_eq!(a.material, u32::MAX, "pixel {i}: sky has no material");
             continue;
-        }
-        let c = clusters[(v as u32 >> 7) as usize];
+        };
         assert_eq!(
             (a.instance, a.material),
             (c.instance, c.material),
             "pixel {i}"
         );
-        assert_eq!(a.primitive, v as u32 & 127, "pixel {i}");
+        assert_eq!(a.primitive, visibility_triangle(v), "pixel {i}");
         assert!(a.nv >= 0.0099, "pixel {i}: N.V {} under the lean", a.nv);
     }
     assert_clean();
@@ -2650,14 +2643,11 @@ type Surfaces = Vec<Option<((u32, u32, u32), f32)>>;
 fn surfaces(view: &RasterView) -> (Surfaces, Vec<u32>) {
     let vis: Vec<u64> = read_buffer(view.targets.visibility, u64::from(EXTENT[0] * EXTENT[1]));
     let counts: Vec<u32> = read_buffer(view.counts, 8);
-    let clusters = visible_clusters(view);
-    let decoded = vis
-        .iter()
-        .map(|&w| {
-            (w != 0).then(|| {
-                let c = clusters[(w as u32 >> 7) as usize];
+    let decoded = (vis.iter().zip(shown_clusters(view, &vis)))
+        .map(|(&w, c)| {
+            c.map(|c| {
                 let depth = f32::from_bits((w >> 32) as u32);
-                ((c.instance, c.cluster, w as u32 & 127), depth)
+                ((c.instance, c.cluster, visibility_triangle(w)), depth)
             })
         })
         .collect();
@@ -4457,15 +4447,8 @@ fn model_materials(root: &SceneRoot, models: &[ModelId]) -> Vec<[u32; 2]> {
 fn pixel_materials(view: &RasterView) -> Vec<u32> {
     let pixels = u64::from(EXTENT[0] * EXTENT[1]);
     let vis: Vec<u64> = read_buffer(view.targets.visibility, pixels);
-    let clusters = visible_clusters(view);
-    vis.iter()
-        .map(|&w| {
-            if w == 0 {
-                u32::MAX
-            } else {
-                clusters[(w as u32 >> 7) as usize].material
-            }
-        })
+    (shown_clusters(view, &vis).iter())
+        .map(|c| c.map_or(u32::MAX, |c| c.material))
         .collect()
 }
 
@@ -8725,8 +8708,8 @@ struct CutRead {
     slots: Vec<SlotCutGpu>,
     /// The CLAS of the ray-tracing cuts built this frame, as their BLAS take them.
     clas: Vec<u64>,
-    /// The scene's clusters, by cluster id.
-    clusters: GpuPtr<ClusterRef>,
+    /// The CLAS of the scene's clusters, by cluster id.
+    cluster_clas: GpuPtr<u64>,
 }
 
 /// The cut tables of the scene that `view` drew.
@@ -8740,7 +8723,7 @@ fn read_cut(view: &RasterView, slots: u32) -> CutRead {
         candidates: read_buffer(raster.candidates, u64::from(n.max(1)))[..n as usize].to_vec(),
         slots: read_buffer(cut.slots, u64::from(slots)),
         clas: read_buffer(cut.clas, u64::from(e.max(1)))[..e as usize].to_vec(),
-        clusters: root.clusters,
+        cluster_clas: root.cluster_clas,
         counters,
     }
 }
@@ -8789,9 +8772,10 @@ impl CutRead {
         let by_clas: HashMap<u64, u32> = (0..pages.len())
             .filter(|&p| pages[p] != 0)
             .flat_map(|p| {
-                let first = self.clusters.offset(u64::from(bases[p]));
-                let clusters = read_buffer(first, u64::from(count(p)));
-                clusters.into_iter().map(|c| c.clas).zip(m.firsts[p]..)
+                let first = self.cluster_clas.offset(u64::from(bases[p]));
+                read_buffer(first, u64::from(count(p)))
+                    .into_iter()
+                    .zip(m.firsts[p]..)
             })
             .collect();
         let owner = self.slots[s.owner as usize];
@@ -10714,12 +10698,15 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
         let (pages, bases, _) = mesh_pages(w, models[0]);
         let pinned = mesh.pinned_pages as usize;
-        let of_page: Vec<Vec<ClusterRef>> = Vec::from_fn(pages.len(), |p| {
+        let of_page: Vec<Vec<(ClusterRef, u64)>> = Vec::from_fn(pages.len(), |p| {
             if p < pinned || pages[p] == 0 {
                 return Vec::new();
             }
             let count = u64::from(firsts[p + 1] - firsts[p]);
-            read_buffer(root.clusters.offset(u64::from(bases[p])), count)
+            let first = u64::from(bases[p]);
+            let clas = read_buffer(root.cluster_clas.offset(first), count);
+            let refs = read_buffer(root.clusters.offset(first), count);
+            refs.into_iter().zip(clas).collect()
         });
         (pages, of_page)
     };
@@ -10793,11 +10780,11 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
         }
         moved += 1;
         assert_eq!(refs[p].len(), refs_before[p].len(), "page {p}");
-        for (now, was) in refs[p].iter().zip(&refs_before[p]) {
+        for ((now, now_clas), (was, was_clas)) in refs[p].iter().zip(&refs_before[p]) {
             assert_eq!(now.page.address().0, pages[p], "page {p}");
             assert_eq!(
-                (now.local, now.mesh_cluster, now.clas),
-                (was.local, was.mesh_cluster, was.clas),
+                (now.local, now.mesh_cluster, now_clas),
+                (was.local, was.mesh_cluster, was_clas),
                 "page {p}"
             );
         }

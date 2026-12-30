@@ -2009,7 +2009,7 @@ fn family_members_trace_their_shared_cards_where_the_raster_draws_them_in_their_
         let Some(k) = (0..2).find(|&k| g.ids[i] == copy(k)) else {
             continue;
         };
-        if s.hit & 1 == 0 || !card(&meshes[k], s.triangle[0] >> 7) {
+        if s.hit & 1 == 0 || !card(&meshes[k], s.cluster) {
             continue;
         }
         counts[k][0] += 1;

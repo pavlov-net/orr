@@ -1481,7 +1481,7 @@ public struct PathStart
 public bool gbuffer_vertex(SceneRoot* s, ViewConstants* v, GBufferGpu* gbuffer, uint2 pixel, out PathVertex x)
 {
     x = PathVertex();
-    GSurface g = load_gsurface(v, gbuffer, pixel);
+    GSurface g = load_gsurface(s, v, gbuffer, pixel);
     if (g.material == MATERIAL_NONE)
         return false;
     x.surface = g;
@@ -1761,8 +1761,7 @@ public bool surface_chains(PathRoot r, GSurface g, bool drawn)
     MeshGpu* mesh = cluster_mesh(s, model, g.element).mesh;
     if (mesh.casters.count == 0 || inst.first_emissive == NO_EMISSIVE)
         return false;
-    uint id = mesh_cluster_id(s, mesh, g.cluster);
-    ClusterRef cr = s.clusters[id];
+    ClusterRef cr = s.clusters[g.cluster];
     Cluster c = load_cluster(cr.page, cr.local);
     uint rank = mesh.casters.ranks[c.section];
     if (rank == NO_RANK || mesh.emissive.count + rank >= inst.emissive_count)
@@ -1770,7 +1769,7 @@ public bool surface_chains(PathRoot r, GSurface g, bool drawn)
     if ((s.materials[section_material(s, inst, model, c.section)].flags & MATERIAL_CASTER) == 0)
         return false;
     EmissiveSelection e = source.entries[inst.first_emissive + mesh.emissive.count + rank];
-    uint p = list_position(e, id, g.cluster);
+    uint p = list_position(e, g.cluster, cr.mesh_cluster);
     return p < e.count && list_step(e, p) > 0.0;
 }
 

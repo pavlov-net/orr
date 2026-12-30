@@ -166,7 +166,7 @@ public void write_draws(RasterGpu* r, uint list, uint n)
 }
 
 /// The index of a new visible cluster, or false past capacity.
-public bool add_visible(RasterGpu* r, VisibleCluster vc, out uint visible)
+public bool add_visible(RasterGpu* r, VisibleClusterGpu vc, out uint visible)
 {
     InterlockedAdd(r.counts[COUNT_VISIBLE], 1, visible);
     if (visible >= r.visible_capacity)
@@ -176,6 +176,20 @@ public bool add_visible(RasterGpu* r, VisibleCluster vc, out uint visible)
     }
     r.gbuffer.clusters[visible] = vc;
     return true;
+}
+
+/// The bin whose resolve takes linked surface `surface`.
+public uint surface_bin(RasterGpu* r, uint surface)
+{
+    return may2(MAY2_LINKED) && surface < r.bins ? surface : 0;
+}
+
+/// The bins of the front of material `material` and of its back, which a pixel's hit may turn out to
+/// show: the front's where it has none.
+public uint2 material_bins(SceneRoot* s, RasterGpu* r, uint material)
+{
+    MaterialGpu* m = s.materials + material;
+    return uint2(surface_bin(r, m.surface), surface_bin(r, (m.flags & MATERIAL_HAS_BACK) != 0 ? s.materials[m.back].surface : m.surface));
 }
 
 /// Bytes between the bins' roots: the largest uniform buffer offset alignment Vulkan allows.
@@ -535,13 +549,13 @@ public bool box_occluded(ViewConstants* v, Hzb hzb, Placement p, float3 lo, floa
     return nearest < farthest;
 }
 
-/// The triangles of visible cluster `vc` the alpha bin draws: from the returned index to
-/// `tri_count`. Linked surfaces with an alpha test run their coverage on every triangle, and
+/// The triangles of cluster `c` of slot copy `copy`, of material `m`, the alpha bin draws: from the
+/// returned index to `tri_count`. Linked surfaces with an alpha test run their coverage on every triangle, and
 /// a fading copy and a cluster of cards, whose micromap holds its leaves whatever its material,
 /// go through the alpha bin whole.
-public uint alpha_start(SceneRoot* s, VisibleCluster vc, MaterialGpu* m, Cluster c)
+public uint alpha_start(SceneRoot* s, uint copy, MaterialGpu* m, Cluster c)
 {
-    if (copy_fading(s, vc.instance) || (may2(MAY2_CARDS) && (c.flags & CLUSTER_CARDS) != 0))
+    if (copy_fading(s, copy) || (may2(MAY2_CARDS) && (c.flags & CLUSTER_CARDS) != 0))
         return 0;
     if ((m.flags & MATERIAL_ALPHA_TESTED) == 0)
         return c.tri_count;
@@ -643,18 +657,74 @@ public struct PrimaryHit
     float coverage;
 }
 
+/// A visible cluster as kernels take it (`load_visible`).
+public struct VisibleCluster
+{
+    uint instance;           ///< the slot copy, or the producer entry's PTLAS index
+    uint id;                 ///< a copy's: its id in `SceneRoot.clusters`
+    uint cluster;            ///< mesh cluster index; a producer entry's cluster, splat or group of strands; a drawn record's word
+    uint8_t* page;           ///< a copy's: its resident page
+    uint local;              ///< a copy's: its index in the page
+    uint material;           ///< its MaterialId
+    uint element;            ///< `VisibleClusterGpu.element`
+    uint flags;              ///< VISIBLE_*
+    uint pool;               ///< with VISIBLE_POSED the index in the pool of the PTLAS instance hit, else NO_POOL
+}
+
+/// Visible cluster `visible` of the view of scene `s` whose G-buffer is `g`.
+public VisibleCluster load_visible(SceneRoot* s, GBufferGpu g, uint visible)
+{
+    return load_visible(s, g.clusters[visible]);
+}
+
+/// The visible cluster of record `c` of a view of scene `s`.
+public VisibleCluster load_visible(SceneRoot* s, VisibleClusterGpu c)
+{
+    VisibleCluster vc;
+    vc.instance = visible_instance(s, c);
+    vc.id = c.cluster;
+    vc.cluster = c.cluster;
+    vc.page = nullptr;
+    vc.local = 0;
+    vc.material = visible_material(c);
+    vc.element = c.element;
+    vc.flags = c.material & ~VISIBLE_MATERIAL;
+    vc.pool = (vc.flags & VISIBLE_POSED) != 0 ? c.instance - s.part_base : NO_POOL;
+    uint entry;
+    // By the index in the record, which waits for no `part_slots`.
+    if (!hit_producer(s, c.instance, entry))
+    {
+        ClusterRef r = s.clusters[c.cluster];
+        vc.cluster = r.mesh_cluster;
+        vc.page = r.page;
+        vc.local = r.local;
+    }
+    return vc;
+}
+
 /// The producer entry a visible cluster names, by a cluster of its batch or a drawn record;
 /// false for cooked clusters.
 public bool visible_producer(SceneRoot* s, VisibleCluster vc, out uint entry)
 {
-    entry = 0;
-    return vc.page == nullptr && hit_producer(s, vc.instance, entry);
+    return hit_producer(s, vc.instance, entry);
+}
+
+/// Whether `vc` is a drawn entry's record.
+public bool visible_drawn(VisibleCluster vc)
+{
+    return (vc.flags & VISIBLE_DRAWN) != 0;
+}
+
+/// Whether `vc` is a strand cluster whose ribbons test each pixel.
+public bool visible_wide(VisibleCluster vc)
+{
+    return (vc.flags & VISIBLE_WIDE) != 0;
 }
 
 /// Whether visible cluster `vc` is what a camera ray hit, not one the raster drew.
 public bool visible_traced(VisibleCluster vc)
 {
-    return (vc.traced & TRACED_HIT) != 0;
+    return (vc.flags & VISIBLE_TRACED) != 0;
 }
 
 /// The record of the copy visible cluster `vc` is of, as the camera saw it: what rays trace of the
@@ -677,14 +747,12 @@ public bool visible_placement(SceneRoot* s, ViewConstants* v, VisibleCluster vc,
     if (!copy_placement(s, vc.instance, inst, frame, v.eye_cell.xyz, v.eye_offset.xyz, uint(v.eye_cell.w), copy))
         return false;
     Cluster c = load_cluster(vc.page, vc.local);
-    // 0 gives NO_POOL.
-    uint pool = (vc.traced >> TRACED_POOL_SHIFT) - 1;
     bool posed = visible_traced(vc)
-        ? traced_posed(s, vc.instance, vc.element, pool != NO_POOL, frame != FRAME_NOW)
+        ? traced_posed(s, vc.instance, vc.element, vc.pool != NO_POOL, frame != FRAME_NOW)
         : drawn_posed(s, vc.instance, c, vc.element, frame != FRAME_NOW);
     p = copy;
     uint part;
-    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c.part, vc.element, posed, pool, frame, p, part);
+    return posed_placement(s, inst, s.meshes + s.models[inst.model].mesh, c.part, vc.element, posed, vc.pool, frame, p, part);
 }
 
 // Triangle `triangle` of drawn record `vc` of entry `entry`, as the linked `D` derives it.

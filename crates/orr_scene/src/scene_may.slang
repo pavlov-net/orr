@@ -1,6 +1,6 @@
 // What a pipeline's surface evaluations and hit reconstructions may meet of the machinery the
-// scene's materials and geometry can use, as a specialization constant: the second word beside
-// orr_lighting's `path_may`, with the same contract. A pipeline made with a bit clear runs only
+// scene's materials and geometry can use, as specialization constants: the second and third words
+// beside orr_lighting's `path_may`, with the same contract. A pipeline made with a bit clear runs only
 // while nothing in the scene uses that feature, so the feature's code is compiled out of it; a
 // pipeline made without a value may meet everything.
 //
@@ -8,8 +8,8 @@
 // set, and is exact with the bit clear only while the condition is false for everything the
 // pipeline runs on: that is what each bit's line below promises.
 //
-// Only a kernel that exports `PATH_SPECIALIZES` reads the constant. In every other kernel each
-// test is true at link time, so any module may test a bit without putting the constant into the
+// Only a kernel that exports `PATH_SPECIALIZES` reads the constants. In every other kernel each
+// test is true at link time, so any module may test a bit without putting the constants into the
 // interface of kernels that are made without it.
 module scene_may;
 
@@ -22,8 +22,10 @@ public extern static const bool PATH_SPECIALIZES = false;
 #ifdef ORR_UNSPECIALIZED
 // A build whose target has no specialization constants (the CPU tests') holds everything.
 static const uint path_may2 = 0xffffffffu;
+static const uint path_may3 = 0xffffffffu;
 #else
 [vk::constant_id(111)] const uint path_may2 = 0xffffffffu;
+[vk::constant_id(115)] const uint path_may3 = 0xffffffffu;
 #endif
 
 /// A material may scale a slot by a vertex color stream (MATERIAL_VERTEX).
@@ -52,7 +54,7 @@ static const uint path_may2 = 0xffffffffu;
 /// a texture's record names one (`TextureStreamGpu.neural`).
 [Host] public static const uint MAY2_NEURAL_TEXTURES = 1 << 10;
 /// A material may be of a linked surface type, which shades its hits.
-[Host] static const uint MAY2_LINKED = 1 << 11;
+[Host] public static const uint MAY2_LINKED = 1 << 11;
 /// A strand may show a hair material (MATERIAL_HAIR).
 [Host] public static const uint MAY2_HAIR = 1 << 12;
 /// A producer entry may be a field of Gaussian splats (`SceneWriter::set_splats`).
@@ -108,6 +110,15 @@ static const uint path_may2 = 0xffffffffu;
 public bool may2(uint bit)
 {
     return !PATH_SPECIALIZES || (path_may2 & bit) != 0;
+}
+
+/// A material's texture slot or tangent frame reads uv set 1, or a linked surface may.
+[Host] public static const uint MAY3_SECOND_UVS = 1 << 0;
+
+/// As `may2`, of the bits of `path_may3`.
+public bool may3(uint bit)
+{
+    return !PATH_SPECIALIZES || (path_may3 & bit) != 0;
 }
 
 // `hit_surface` of a pipeline that shades every surface by the linked surface id of its material.

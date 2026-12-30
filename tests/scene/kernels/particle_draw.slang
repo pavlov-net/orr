@@ -60,7 +60,7 @@ void mesh(
 [shader("pixel")]
 float4 pixel(Vertex v, uint triangle: SV_PrimitiveID) : SV_Target0
 {
-    VisibleCluster vc = root.raster.gbuffer.clusters[v.visible];
+    VisibleCluster vc = load_visible(root.scene, root.raster.gbuffer, v.visible);
     PrimaryHit hit = primary_hit(root.scene, root.view, vc, triangle, v.position.xy);
     SurfaceInput i = hit.input;
     return float4(float(i.cluster_user), float(i.vertex_user.x), float(i.vertex_user.y), 1.0);

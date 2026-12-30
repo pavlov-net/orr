@@ -226,6 +226,16 @@ fn frame_with(
     s: SceneId,
     write: impl FnOnce(&mut SceneWriter<'_>),
 ) -> GpuPtr<SceneRoot> {
+    frame_with_on(device(), scenes, s, write)
+}
+
+/// [`frame_with`] on device `d`.
+fn frame_with_on(
+    d: &Device,
+    scenes: &mut Scenes,
+    s: SceneId,
+    write: impl FnOnce(&mut SceneWriter<'_>),
+) -> GpuPtr<SceneRoot> {
     let mut f = scenes
         .begin_frame(&FrameDesc {
             time: FrameTime::default(),
@@ -236,9 +246,7 @@ fn frame_with(
     write(&mut f.scene(s).unwrap());
     let mut root = GpuPtr::NULL;
     f.update_scenes(&mut |c| root = c.root).unwrap();
-    let point = f.end(&[]).unwrap();
-    let render = device().queue(QueueKind::Render).unwrap();
-    render.wait(point, tests::gpu::patience()).unwrap();
+    wait_on(d, f.end(&[]).unwrap());
     root
 }
 
@@ -954,6 +962,35 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
         assert_eq!(rt.partitions, COPIES);
     }
     assert_clean_on(&limited);
+}
+
+/// On a device without a PTLAS, a visible cluster's instance index still tells a copy, below
+/// `producer_base`, from a producer entry.
+#[test]
+fn copies_and_producers_have_indices_of_their_own_without_a_ptlas() {
+    let _serial = serial();
+    let untraced = limited_device(0);
+    assert_eq!(untraced.caps().cluster.max_partitions, 0);
+    {
+        let mut scenes = Scenes::new(&untraced, &renderer_desc()).unwrap();
+        let (_workers, quad) = tests::scene::mount_quad(&mut scenes);
+        let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+        let producer = ProducerDesc {
+            flags: InstanceFlags::RASTER,
+            ..ProducerDesc::default()
+        };
+        let mut entry = 0;
+        let root = frame_with_on(&untraced, &mut scenes, s, |w| {
+            place_copies_as(w, &[quad], InstanceFlags::RASTER);
+            w.set_producer(ProducerId(5), Some(&producer)).unwrap();
+            entry = w.producer_entry(ProducerId(5)).unwrap();
+        });
+        let root = read_buffer_on::<SceneRoot>(&untraced, root, 1)[0];
+        assert!(root.part_base >= 1);
+        assert_eq!(root.part_base, root.producer_base);
+        assert!(root.producer_base + entry < root.proxy_base);
+    }
+    assert_clean_on(&untraced);
 }
 
 /// On a device whose PTLAS is full, a light proxy takes the instance a cleared producer left
@@ -4656,10 +4693,14 @@ fn stream_sheets(dev: &Device) {
         root.clusters.offset(u64::from(bases[first])),
         firsts[first + 1] - firsts[first],
     );
-    for (r, i) in refs.iter().zip(0..) {
+    let clas: Vec<u64> = gpu.values(
+        root.cluster_clas.offset(u64::from(bases[first])),
+        refs.len() as u32,
+    );
+    for ((r, clas), i) in refs.iter().zip(clas).zip(0..) {
         assert_eq!(r.page.address().0, near[first]);
         assert_eq!((r.local, r.mesh_cluster), (i, firsts[first] + i));
-        assert_eq!(r.clas != 0, traced, "CLAS built for traced devices");
+        assert_eq!(clas != 0, traced, "CLAS built for traced devices");
     }
     if traced {
         assert!(scenes.residency().clas_pool_bytes > 0, "the CLAS pool grew");

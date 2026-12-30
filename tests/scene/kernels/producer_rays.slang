@@ -67,7 +67,7 @@ void main(uint3 id: SV_DispatchThreadID)
         uint entry;
         if (w != 0)
         {
-            VisibleCluster vc = root.gbuffer.clusters[visibility_cluster(w)];
+            VisibleCluster vc = load_visible(s, *root.gbuffer, visibility_cluster(*root.gbuffer, id.x, w));
             if (visible_producer(s, vc, entry))
             {
                 PrimaryHit p = primary_hit<Drawn>(s, v, vc, visibility_triangle(w), float2(pixel) + 0.5);

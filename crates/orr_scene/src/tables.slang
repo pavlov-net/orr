@@ -524,7 +524,6 @@ public struct ClusterRef
     uint8_t* page;          ///< its resident page
     uint local;             ///< index in the page
     uint mesh_cluster;      ///< mesh cluster index
-    uint64_t clas;          ///< 0 where the device builds none
 }
 
 /// One cut of a mesh that ray tracing can use: the cluster BLAS over its clusters, the
@@ -968,6 +967,7 @@ public struct SceneRoot
     MeshGpu* meshes;          ///< global
     MaterialGpu* materials;   ///< global
     ClusterRef* clusters;     ///< global, by cluster id
+    uint64_t* cluster_clas;   ///< global, by cluster id: its CLAS, 0 where the device builds none
     uint64_t* mesh_pages;     ///< global, each mesh's entries from MeshGpu.pages and node_pages: where the page or node page is resident, or 0
     uint* mesh_page_bases;    ///< global, beside `mesh_pages`: per resident mesh page, the cluster id of its first cluster
     uint* model_materials;    ///< global, each model's section materials from ModelGpu.materials
@@ -1100,6 +1100,30 @@ public MediumProxyGpu scene_proxy(SceneRoot* s, uint instance_index)
 public float3 proxy_render_center(SceneRoot* s, MediumProxyGpu p)
 {
     return float3((p.cell - s.origin_cell.xyz) << uint(s.origin_cell.w)) + p.offset;
+}
+
+/// The producer entry of PTLAS instance or visible-cluster index `index`; false for slots
+/// and part instances.
+public bool hit_producer(SceneRoot* s, uint index, out uint entry)
+{
+    entry = index - s.producer_base;
+    return may2(MAY2_PRODUCERS) && index >= s.producer_base && index < s.proxy_base;
+}
+
+/// The slot copy of PTLAS instance `index`: slot instances name themselves, the instances of a
+/// near run their copy's slot, and those of a fading copy's far run its slot with COPY_FAR.
+/// False for producer entries (`hit_producer`).
+public bool hit_copy(SceneRoot* s, uint index, out uint copy)
+{
+    copy = index;
+    if (index < s.part_base)
+        return true;
+    if (index < s.producer_base)
+    {
+        copy = s.part_slots[index - s.part_base];
+        return true;
+    }
+    return false;
 }
 
 /// The slot a copy names.

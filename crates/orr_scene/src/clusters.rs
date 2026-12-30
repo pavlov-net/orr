@@ -1,4 +1,5 @@
-//! The resident cluster table: one entry per cluster id, in an address range reserved once, so
+//! The resident cluster table: by cluster id, what a hit reads of a cluster and, apart from it, the
+//! cluster's CLAS, which only the builds over it read. Both are in an address range reserved once, so
 //! the addresses mounts, stream units, edits and their records hold never move. It names as many
 //! ids as the mesh page pool holds cluster records, each 156 bytes of its resident page: the
 //! most clusters resident pages within the pool's budget hold, as the CLAS pool's range is the
@@ -18,16 +19,53 @@ use crate::ClusterRef;
 use crate::Result;
 use crate::clas_pool::RESERVE_STEPS;
 use crate::memory::{BestFit, Pool, PoolFill, PoolSlot};
+use crate::mount::Apply;
 
 pub(crate) struct ClusterTable {
-    range: SparseAllocation<ClusterRef>,
+    /// Every id's entry, then every id's CLAS.
+    range: SparseAllocation<u8>,
     ids: u32,
     state: Mutex<State>,
 }
 
+/// The entries of consecutive cluster ids: what a hit reads of each, and its CLAS.
+#[derive(Clone, Copy)]
+pub(crate) struct ClusterEntries {
+    pub(crate) refs: GpuPtr<ClusterRef>,
+    pub(crate) clas: GpuPtr<u64>,
+}
+
+impl ClusterEntries {
+    /// The entries from the `n`th on.
+    pub(crate) fn offset(self, n: u32) -> Self {
+        Self {
+            refs: self.refs.offset(u64::from(n)),
+            clas: self.clas.offset(u64::from(n)),
+        }
+    }
+
+    /// Writes the first entries: `refs`, and in `clas` the CLAS of each.
+    pub(crate) fn put(self, w: &mut Apply<'_>, refs: &[ClusterRef], clas: &[u64]) -> Result<()> {
+        assert_eq!(refs.len(), clas.len());
+        w.put(self.refs, refs)?;
+        w.put(self.clas, clas)
+    }
+
+    /// Zeroes the first `n` entries.
+    pub(crate) fn clear(self, w: &mut Apply<'_>, n: u32) {
+        const WORD: usize = size_of::<u32>();
+        w.fill(
+            self.refs.cast(),
+            n * (size_of::<ClusterRef>() / WORD) as u32,
+            0,
+        );
+        w.fill(self.clas.cast(), n * (size_of::<u64>() / WORD) as u32, 0);
+    }
+}
+
 struct State {
     ids: BestFit,
-    /// By page of the range, the ids taken whose entry lies at least partly in it.
+    /// By page of the range, the entries and the CLAS of ids taken that lie at least partly in it.
     live: FxHashMap<u32, u32>,
     /// By page, the memory taken for it while it holds an id or stays bound.
     pages: FxHashMap<u32, Page>,
@@ -51,7 +89,7 @@ impl ClusterTable {
     /// bytes. Its ids stop short of `u32::MAX`.
     pub(crate) fn new(device: &Device, pool: u64, block: u64) -> Result<Self> {
         let ids = Self::ids_for(pool);
-        let range = device.gpu_malloc_sparse::<ClusterRef>(u64::from(ids), "resident clusters")?;
+        let range = device.gpu_malloc_sparse::<u8>(Self::max_bytes(pool), "resident clusters")?;
         let page = range.page_size;
         let backing =
             Pool::new(MemoryKind::DeviceLocal, page, block, "resident clusters").high_priority();
@@ -77,7 +115,7 @@ impl ClusterTable {
 
     /// Bytes of memory the table for a mesh page pool of `pool` bytes holds at most.
     pub(crate) fn max_bytes(pool: u64) -> u64 {
-        u64::from(Self::ids_for(pool)) * size_of::<ClusterRef>() as u64
+        u64::from(Self::ids_for(pool)) * (size_of::<ClusterRef>() + size_of::<u64>()) as u64
     }
 
     /// Ids the table names.
@@ -85,24 +123,45 @@ impl ClusterTable {
         self.ids
     }
 
-    /// Entry 0 of the table.
-    pub(crate) fn gpu(&self) -> GpuPtr<ClusterRef> {
-        self.range.gpu
+    /// The entries from id 0 on.
+    pub(crate) fn gpu(&self) -> ClusterEntries {
+        ClusterEntries {
+            refs: self.range.gpu.cast(),
+            clas: self.range.gpu.offset(self.clas()).cast(),
+        }
     }
 
-    /// The pages of the range ids `first..first + count` lie in, each with how many of them
-    /// lie in it.
-    fn pages(&self, first: u32, count: u32) -> impl Iterator<Item = (u32, u32)> {
-        let size = size_of::<ClusterRef>() as u64;
+    /// Byte offset of the CLAS in the range.
+    fn clas(&self) -> u64 {
+        u64::from(self.ids) * size_of::<ClusterRef>() as u64
+    }
+
+    /// The pages of the range the entries and the CLAS of ids `first..first + count` lie in,
+    /// ascending, each with how many of both lie in it.
+    fn pages(&self, first: u32, count: u32) -> Vec<(u32, u32)> {
         let page = self.range.page_size;
         let (start, end) = (u64::from(first), u64::from(first) + u64::from(count));
-        let (p0, p1) = (start * size / page, (end * size - 1) / page);
-        (p0..=p1).map(move |p| {
-            // Ids whose entry lies at least partly in page `p`.
-            let lo = (p * page / size).max(start);
-            let hi = ((p + 1) * page).div_ceil(size).min(end);
-            (p as u32, (hi - lo) as u32)
-        })
+        let within = |base: u64, size: usize| {
+            let size = size as u64;
+            let (p0, p1) = ((base + start * size) / page, (base + end * size - 1) / page);
+            (p0..=p1).map(move |p| {
+                // Ids whose value lies at least partly in page `p`.
+                let lo = ((p * page).saturating_sub(base) / size).max(start);
+                let hi = ((p + 1) * page - base).div_ceil(size).min(end);
+                (p as u32, (hi - lo) as u32)
+            })
+        };
+        let refs = within(0, size_of::<ClusterRef>());
+        let mut pages: Vec<(u32, u32)> =
+            refs.chain(within(self.clas(), size_of::<u64>())).collect();
+        pages.dedup_by(|b, a| {
+            let same = a.0 == b.0;
+            if same {
+                a.1 += b.1;
+            }
+            same
+        });
+        pages
     }
 
     /// The first of `count` consecutive free ids, with memory taken for the pages their

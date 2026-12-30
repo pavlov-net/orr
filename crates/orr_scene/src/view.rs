@@ -11,7 +11,8 @@ use orr_pack::AffineRows;
 use crate::arena::ViewArena;
 use crate::capacity::Capacity;
 use crate::memory::SlotFrames;
-use crate::raster::{VISIBLE_CLUSTER_LIMIT, ViewLists, ViewTargets};
+use crate::raster::{ViewLists, ViewTargets};
+use crate::shaders::gbuffer::VISIBLE_DRAWN_MAX;
 use crate::world::WorldPos;
 use crate::{GBufferGpu, RasterGpu, SceneId};
 
@@ -351,7 +352,7 @@ pub struct RasterView {
     /// them ([`crate::Budgets`]), so they drop only where that is more than a cluster to each
     /// pixel of the detail target's error over the render extent, in the frames before they
     /// have grown to what the frames ask for; while device memory has no room for them; and
-    /// past the $2^{25}$ visible clusters a visibility buffer word can name. Where the view traces
+    /// past the `VISIBLE_DRAWN_MAX` clusters a visibility buffer word can name. Where the view traces
     /// its camera rays, each pixel asks for a visible cluster of its own and only the clusters of
     /// particle and smoke entries are culled besides.
     pub counts: GpuPtr<u32>,
@@ -448,7 +449,7 @@ impl ViewHistory {
             targets: None,
             arena,
             lists: None,
-            listed: Capacity::new(VISIBLE_CLUSTER_LIMIT),
+            listed: Capacity::new(VISIBLE_DRAWN_MAX),
             lists_retry: 0,
             draws: Vec::new(),
             owned: vec![0; readback.len() as usize],

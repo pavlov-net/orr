@@ -122,7 +122,7 @@ catches a read of a value nothing has set. Beyond them:
 
 ## Gating
 
-Code that not every scene runs sits behind a direct `may()` or `may2()` test, which the
+Code that not every scene runs sits behind a direct `may()`, `may2()` or `may3()` test, which the
 specialization fold deletes for scenes whose mask rules it out. Add a rendered test that fails
 with the bit forced clear (see kernel-cost).
 

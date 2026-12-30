@@ -197,7 +197,7 @@ impl PtlasPipelines {
         let mut masked = |entry, without: SceneFeatures| -> Result<[PipelineId; 2]> {
             let mut made = |section_masks: u32| {
                 let mut bytes = [0; 8];
-                bytes[..4].copy_from_slice(&without.ruled_out());
+                bytes[..4].copy_from_slice(&without.ruled_out()[..4]);
                 bytes[4..].copy_from_slice(&section_masks.to_le_bytes());
                 let spec = SpecData {
                     entries: &entries,
@@ -1901,12 +1901,15 @@ impl Ptlas {
         fif: u32,
         producers: bool,
     ) -> Result<Option<Tlas>> {
-        let caps = device.caps();
-        if caps.cluster.max_partitions == 0
-            || (self.high_water == 0
-                && !producers
-                && self.proxy_live.count == 0
-                && self.light_live.count == 0)
+        if device.caps().cluster.max_partitions == 0 {
+            // Without a TLAS too, an instance index past the slots is a producer entry's.
+            self.layout.slots = self.slot_partition.len() as u32;
+            return Ok(None);
+        }
+        if self.high_water == 0
+            && !producers
+            && self.proxy_live.count == 0
+            && self.light_live.count == 0
         {
             return Ok(None);
         }

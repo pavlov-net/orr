@@ -49,8 +49,8 @@ use crate::producer::{
 use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{FrameInputs, PtlasPipelines, RtStats};
 use crate::raster::{
-    self, ListSizes, RasterPipelines, TargetSizes, VISIBLE_CLUSTER_LIMIT, ViewLists, ViewTargets,
-    asks_for_turns, dispatch_grid, thread_grid,
+    self, ListSizes, RasterPipelines, TargetSizes, ViewLists, ViewTargets, asks_for_turns,
+    dispatch_grid, thread_grid,
 };
 #[cfg(feature = "hot-reload")]
 use crate::reload::Reloader;
@@ -144,7 +144,7 @@ impl PoolBytes {
 /// back what it grew by after a long run of frames that want far less. The estimate takes a
 /// cluster to cover the square of the error it is drawn at,
 /// [`RendererDesc::raster_error_pixels`] on a side: a view's visible clusters over the pixels
-/// of its render extent, $2^{25}$ at most, the clusters a visibility buffer word can name; a
+/// of its render extent, `VISIBLE_DRAWN_MAX` at most, the clusters a visibility buffer word can name; a
 /// scene's traversal over the pixels of the spheres of directions around its foci, each at its
 /// own detail, since it chooses geometry whatever the views face, beside the roots
 /// and the one candidate item every copy asks however coarse it draws; texture feedback a
@@ -3083,6 +3083,7 @@ impl<'a> Frame<'a> {
             let shown = shown.transpose()?;
             airs.push((air, air.carry(air_now, &cpu.air, shown)));
             cpu.air = air;
+            let clusters = core.mounts.clusters().gpu();
             let root = SceneRoot {
                 instances: t.instances.gpu(),
                 slot_state: t.slot_state.gpu(),
@@ -3090,7 +3091,8 @@ impl<'a> Frame<'a> {
                 models: core.mounts.models.gpu(),
                 meshes: core.mounts.meshes.gpu(),
                 materials: core.materials.table.gpu(),
-                clusters: core.mounts.clusters().gpu(),
+                clusters: clusters.refs,
+                cluster_clas: clusters.clas,
                 mesh_pages: core.mounts.mesh_pages.table.gpu(),
                 mesh_page_bases: core.mounts.mesh_pages.bases.gpu(),
                 model_materials: core.mounts.model_materials.gpu(),
@@ -4079,16 +4081,16 @@ impl<'a> Frame<'a> {
             extended: features.contains(SceneFeatures::EXTENDED),
             bins: core.raster.bins,
         };
-        let may2 = features.surface_may();
+        let may = features.surface_may();
         let mut asked = vec![&mut core.raster.resolves];
         if traced {
             asked.push(&mut core.raster.cameras);
         }
         for kernel in asked {
-            kernel.ask(device, self.pipelines, self.jobs, may2, core.wait_resolves);
+            kernel.ask(device, self.pipelines, self.jobs, may, core.wait_resolves);
         }
-        let run = core.raster.resolve_run(self.pipelines, may2);
-        let rays = traced.then(|| core.raster.camera_rays(self.pipelines, may2));
+        let run = core.raster.resolve_run(self.pipelines, may);
+        let rays = traced.then(|| core.raster.camera_rays(self.pipelines, may));
         let preprocess = match run.preprocess_layout(core.raster.bins) {
             Some(layout) => {
                 let memory = core.preprocess.allocate(device, layout);
@@ -4135,12 +4137,10 @@ impl<'a> Frame<'a> {
         } else {
             sized.1.visible(&sized.0, produced, pixels)
         });
-        let visible_clusters = own
-            .saturating_add(history.listed.wanted())
-            .min(VISIBLE_CLUSTER_LIMIT);
+        let listed = history.listed.wanted();
         let want = ListSizes {
-            visible_clusters,
-            listed: visible_clusters.saturating_sub(own),
+            visible_clusters: own + listed,
+            listed,
             // The second culling pass takes at most one work item per candidate item.
             work: candidates.1,
         };

@@ -24,10 +24,11 @@ void main(uint3 id: SV_DispatchThreadID)
     if (any(id.xy >= g.extent))
         return;
     SceneRoot* s = root.scene;
-    uint64_t w = g.visibility[id.y * g.extent.x + id.x];
+    uint index = id.y * g.extent.x + id.x;
+    uint64_t w = g.visibility[index];
     if (w == 0)
         return;
-    VisibleCluster vc = g.clusters[visibility_cluster(w)];
+    VisibleCluster vc = load_visible(s, *g, visibility_cluster(*g, index, w));
     uint entry;
     if (!visible_producer(s, vc, entry) || entry != root.entry)
         return;
