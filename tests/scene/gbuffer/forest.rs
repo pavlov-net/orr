@@ -2251,10 +2251,14 @@ fn a_part_pool_shrinks_once_when_copies_leave() {
     assert_clean();
 }
 
-/// Where a few of a scene's many copies take runs, the PTLAS of its first frame has room for them.
+/// Where a few of a scene's many copies take runs, all in one leaf of the zone grid, the PTLAS of its
+/// first frame has room for them.
 #[test]
 fn the_first_runs_of_many_copies_need_no_second_ptlas() {
     const ELEMENTS: usize = 24;
+    const SHOWN: usize = 48;
+    /// Frames until the CPU has read what those before took.
+    const READ: usize = 4;
     let _serial = serial();
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
@@ -2274,8 +2278,13 @@ fn the_first_runs_of_many_copies_need_no_second_ptlas() {
     let mut w = World::with_pack(&renderer_desc(), &pack);
     load_meshes(&mut w.scenes, w.mount, empty_frame);
     let model = w.model("sprigged");
-    let placed = place_models_in(&mut w, &SceneDesc::default(), &[model; 2 * ELEMENTS]);
+    let placed = place_models_in(
+        &mut w,
+        &SceneDesc::default(),
+        &[model; SHOWN * 2 * ELEMENTS],
+    );
     let mut bytes = BTreeSet::new();
+    let mut held = 0;
     let start = Instant::now();
     for frame in 1.. {
         assert!(start.elapsed() < tests::gpu::load_patience(), "no run held");
@@ -2283,14 +2292,15 @@ fn the_first_runs_of_many_copies_need_no_second_ptlas() {
         shot.focus = Some(DVec3::ZERO);
         shot.moved = (0..placed.count).map(|k| (k, Affine3::IDENTITY)).collect();
         shoot_with(&mut w, &placed, &shot, |s| {
-            for &r in &placed.ranges[1..] {
+            for &r in &placed.ranges[SHOWN..] {
                 s.set_instance_flags(r, InstanceFlags(0));
             }
         });
         let rt = last_rt(&mut w, frame);
         assert_eq!(rt.parts_refused, 0, "{rt:?}");
         bytes.insert(rt.bytes);
-        if rt.parts > 0 {
+        held += usize::from(rt.parts as usize >= SHOWN * ELEMENTS);
+        if held > READ {
             break;
         }
     }
@@ -2299,10 +2309,9 @@ fn the_first_runs_of_many_copies_need_no_second_ptlas() {
 }
 
 /// Copies that hold runs trace the same surfaces in the frame that takes them all outside the zone
-/// grid, where they and their runs fill more than one spill partition, as in their zone partitions
-/// before, and are back in zone partitions once a grid holds them.
+/// grid as in their zone partitions before, and are back in zone partitions once a grid holds them.
 #[test]
-fn copies_moved_outside_the_zone_grid_trace_from_spill_partitions() {
+fn copies_moved_outside_the_zone_grid_trace_from_the_spill_partition() {
     const SIDE: u32 = 10;
     const ELEMENTS: usize = 24;
     // m: past the grid, and exact beside the copies' places.
