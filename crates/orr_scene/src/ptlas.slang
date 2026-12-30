@@ -855,12 +855,13 @@ void merge_interior(SceneRoot* s, PtlasGpu* t, PtlasWrite w, uint partition)
 // are mandatory (`want`), so this frame's tables give each instance as the PTLAS holds it.
 void slot_interior(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, uint written)
 {
+    SlotPtlasGpu* pt = s.slot_ptlas + slot;
     if ((st.rt_flags & (RT_WRITTEN | RT_INTERIOR)) == (RT_WRITTEN | RT_INTERIOR))
     {
-        InstanceGpu inst = traced_step_record(s, s.instances[slot], (st.rt_flags >> RT_STEP_SHIFT) & CHAIN_STEP_MASK);
+        InstanceGpu inst = traced_step_record(s, slot_record(s, slot), (st.rt_flags >> RT_STEP_SHIFT) & CHAIN_STEP_MASK);
         inst = held_record(s, inst, st.rt_flags);
         inst.flags = uint8_t(ranged_flags(inst.flags, st.rt_flags));
-        merge_interior(s, t, copy_write(s, t, slot, st.rt_partition, inst, st.rt_blas), st.rt_partition);
+        merge_interior(s, t, copy_write(s, t, slot, pt.partition, inst, pt.blas), pt.partition);
     }
     RunStateGpu* rs = run_state(s, st.runs);
     for (uint which = 0; rs != nullptr && which < 2; which++)
@@ -1012,8 +1013,9 @@ void want(uint3 id: SV_DispatchThreadID)
     if (!awake_slot(s, id, root.slots, slot))
         return;
     PtlasGpu* t = root.ptlas;
-    InstanceGpu base = s.instances[slot];
+    InstanceGpu base = slot_record(s, slot);
     SlotStateGpu* st = s.slot_state + slot;
+    SlotPtlasGpu* pt = s.slot_ptlas + slot;
     RunStateGpu* rs = run_state(s, st.runs);
     bool stateless = (st.marks & MARK_REFUSED) != 0;
     if (stateless)
@@ -1024,7 +1026,7 @@ void want(uint3 id: SV_DispatchThreadID)
     if ((root.flags & PTLAS_REBUILD) != 0)
     {
         st.rt_flags &= ~(RT_WRITTEN | RT_GLOBAL | RT_INTERIOR | RT_REFUSED);
-        st.rt_blas = 0;
+        pt.blas = 0;
         if (rs != nullptr)
         {
             kept = rs.runs[RUN_NEAR].count != 0;
@@ -1057,7 +1059,7 @@ void want(uint3 id: SV_DispatchThreadID)
     bool stepped = written && (((st.rt_flags >> RT_STEP_SHIFT) & CHAIN_STEP_MASK) != near || st.rt_model != shown.model);
     // A copy that shows another row of hit records (another material set) takes its contribution
     // now, so traces through the records never read another row's.
-    bool rerun = written && !stepped && st.rt_run != copy_run(s, shown);
+    bool rerun = written && !stepped && pt.run != copy_run(s, shown);
     // The BLAS of a mask no copy names any more go once this frame has completed.
     bool remask = written && !stepped && uint(st.rt_mask) != section_mask(shown, s.models + shown.model);
     bool restep = stepped || (written && ((st.rt_flags & RT_FADING) != 0) != fading) || rerun;
@@ -1068,12 +1070,12 @@ void want(uint3 id: SV_DispatchThreadID)
     ModelGpu* own = s.models + base.model;
     bool zone = may2(MAY2_ZONES) && root.slot_partition[slot] == PARTITION_ZONE;
     bool holder = zone && may_hold_runs(base, own);
-    bool zoned = may2(MAY2_ZONES) && (zone || holds_runs || (written && zone_partition(st.rt_partition)));
+    bool zoned = may2(MAY2_ZONES) && (zone || holds_runs || (written && zone_partition(pt.partition)));
     // Work a cell copy's partition deferred for DEFER_FRAMES frames is mandatory.
     bool aged = st.rt_age >= DEFER_FRAMES;
 
     PendingGpu op = PendingGpu();
-    op.partition = st.rt_partition;
+    op.partition = pt.partition;
     uint cut = st.rt_lod;
     bool active = ray_traced(inst.flags);
     GroupGpu* g = s.groups + inst.group;
@@ -1096,7 +1098,7 @@ void want(uint3 id: SV_DispatchThreadID)
     if (active)
     {
         op.key = instance_key(g, inst);
-        if (seen && moved(g, inst.group_index, written && any(st.rt_key != op.key)))
+        if (seen && moved(g, inst.group_index, written && any(pt.key != op.key)))
             stable = 0;
         else if (written || holds_runs)
             stable = min(uint(st.stable_frames) + 1, 255u);
@@ -1112,7 +1114,7 @@ void want(uint3 id: SV_DispatchThreadID)
         // covers in every pose; an unbounded one is rewritten with this frame's bounds.
         float3 lo, hi;
         if (!skinned_reach(s, inst, lo, hi))
-            st.rt_key = uint2(0);
+            pt.key = uint2(0);
         cut = RT_CUT_BUILT;
         op.rest = skinned_blas;
         op.blas = skinned_blas;
@@ -1149,14 +1151,14 @@ void want(uint3 id: SV_DispatchThreadID)
 
     // A copy the CPU took out of its cell partition, as a moved group's re-placement does,
     // leaves one that may be handed to another cell once this frame has completed.
-    bool recelled = written && st.rt_partition < global_partition() && st.rt_partition != root.slot_partition[slot];
+    bool recelled = written && pt.partition < global_partition() && pt.partition != root.slot_partition[slot];
     // Any work of these is mandatory, whichever it is.
     bool must = zoned || held_built || remask || recelled || aged;
 
     // Whether rays would meet the slot's instance where or as the copy isn't, or miss the copy: a
     // rebase moves what the global partition holds, which is in render space.
     bool in_global = written && (st.rt_flags & RT_GLOBAL) != 0;
-    bool wrong = !written || restep || any(st.rt_key != op.key) || (in_global && (root.flags & PTLAS_REBASE) != 0);
+    bool wrong = !written || restep || any(pt.key != op.key) || (in_global && (root.flags & PTLAS_REBASE) != 0);
     // What no ray meets any more goes now, a removed slot's instances among it: the slot may be
     // handed out again.
     bool mandatory = must || interior || wrong || !met;
@@ -1204,24 +1206,24 @@ void want(uint3 id: SV_DispatchThreadID)
         op.blas = body;
     // An update cannot take an instance to or from an empty body. `emit_slot` writes a copy that
     // holds its stand-in once the pool grants its run.
-    bool body_held = refused ? runs : parted_built ? op.blas != 0 && st.rt_blas != 0
-                                  : (op.blas != 0) == (st.rt_blas != 0);
+    bool body_held = refused ? runs : parted_built ? op.blas != 0 && pt.blas != 0
+                                  : (op.blas != 0) == (pt.blas != 0);
     bool ranged = in_range == ((st.rt_flags & RT_PAST_RANGE) == 0);
     bool same = !wrong && ranged && body_held;
     bool update = false;
     // The partition of a copy in the tree is `settle`'s to compare.
-    if (!same || (!in_tree && st.rt_partition != target))
+    if (!same || (!in_tree && pt.partition != target))
     {
         op.op = OP_WRITE | (mandatory ? OP_MANDATORY : 0);
         if (!zoned)
         {
             charge_write(target, mandatory);
             // The write takes the instance out of the partition it leaves.
-            if (written && st.rt_partition != target)
-                charge_write(st.rt_partition, mandatory);
+            if (written && pt.partition != target)
+                charge_write(pt.partition, mandatory);
         }
     }
-    else if (st.rt_blas != op.blas || built)
+    else if (pt.blas != op.blas || built)
     {
         update = true;
     }
@@ -1469,6 +1471,7 @@ void settle(uint3 id: SV_DispatchThreadID)
     PendingGpu op = *pending;
     op.op &= ~OP_ZONE;
     SlotStateGpu* st = s.slot_state + slot;
+    SlotPtlasGpu* pt = s.slot_ptlas + slot;
     RunStateGpu* rs = run_state(s, st.runs);
     HeldRun near_held = held_run(rs, RUN_NEAR);
     HeldRun far_held = held_run(rs, RUN_FAR);
@@ -1484,7 +1487,7 @@ void settle(uint3 id: SV_DispatchThreadID)
         // Instances placed relative to another anchor than the partition's are written anew: a
         // node's corner, and the render origin for a spill partition.
         bool anchored = updated || (spill_partition(target) && (root.flags & PTLAS_REBASE) != 0);
-        if (written && (st.rt_partition != target || anchored))
+        if (written && (pt.partition != target || anchored))
             op.op = (op.op & ~OP_UPDATE) | OP_WRITE;
         HeldRun held = (op.op & OP_SWAP) != 0 ? far_held : near_held;
         if (held.count != 0 && (op.op & OP_RELEASE) == 0 && (held.partition != run_partition(target, held.start & RUN_START) || anchored))
@@ -1506,8 +1509,8 @@ void settle(uint3 id: SV_DispatchThreadID)
     else if ((op.op & OP_UPDATE) != 0)
         InterlockedAdd(t.counters[COUNTER_MANDATORY], 1);
     // Writes take instances out of the partitions they leave.
-    if ((op.op & OP_WRITE) != 0 && written && st.rt_partition != op.partition)
-        charge_write(st.rt_partition, true);
+    if ((op.op & OP_WRITE) != 0 && written && pt.partition != op.partition)
+        charge_write(pt.partition, true);
     if ((charged & OP_PARTS) != 0)
         charge_run(near_held, op.partition);
     if ((op.op & (OP_FAR | OP_SWAP)) != 0)
@@ -1970,15 +1973,14 @@ void hold_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part, uint po
 // has no clusters at the cut, its sections are all hidden or its pose hides it, and past the run's
 // count; non-opaque while the copy fades. A job of `kind` JOB_WRITE or JOB_REPOSE first has the
 // instance hold the part's pose of this frame (`hold_pose`).
-PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, HeldRun r, uint i, uint kind)
+PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, InstanceGpu base, uint copy, HeldRun r, uint i, uint kind)
 {
     uint pool = (r.start & RUN_START) + i;
     PtlasWrite w = null_write(s.part_base + pool, r.partition);
     if (i >= r.count)
         return w;
-    uint slot = copy_slot(copy);
     bool far = (copy & COPY_FAR) != 0;
-    InstanceGpu inst = traced_step_record(s, s.instances[slot], run_step(r));
+    InstanceGpu inst = traced_step_record(s, base, run_step(r));
     inst.flags = uint8_t(ranged_flags(inst.flags, st.rt_flags));
     MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
     uint cut = run_cut(r);
@@ -2017,7 +2019,7 @@ PtlasWrite run_write(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint copy, Hel
             blas = mesh.rt_cuts[cut].groups[first_group + j];
         }
         else if (cut == RT_CUT_BUILT)
-            blas = part_list_blas(s, slot_cut(s, slot), 1 + j);
+            blas = part_list_blas(s, slot_cut(s, copy_slot(copy)), 1 + j);
         else
             blas = mesh.rt_cuts[cut].parts[j];
         posed_part += mesh.first_animated;
@@ -2071,10 +2073,10 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     RunStateGpu* rs = run_state(s, st.runs);
     uint which = (job.copy & COPY_FAR) != 0 ? RUN_FAR : RUN_NEAR;
     HeldRun r = rs.runs[which];
+    InstanceGpu base = slot_record(s, slot);
     bool written = kind == JOB_WRITE;
     if (kind == JOB_REPOSE)
     {
-        InstanceGpu base = s.instances[slot];
         InstanceGpu inst = traced_step_record(s, base, run_step(r));
         MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
         uint part = run_part(s, st, mesh, r, hidden_sections(inst), i);
@@ -2096,7 +2098,7 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     }
     if (!written && (r.flags & RUN_INTERIOR) == 0)
         return;
-    PtlasWrite w = run_write(s, t, st, job.copy, r, i, written ? kind : JOB_BOUNDS);
+    PtlasWrite w = run_write(s, t, st, base, job.copy, r, i, written ? kind : JOB_BOUNDS);
     if (written)
     {
         store((uint64_t)t.writes, record, w);
@@ -2155,6 +2157,7 @@ void emit(uint3 id: SV_DispatchThreadID)
 // otherwise. The runs it leaves `write_runs` to write, a bit each.
 uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGpu op)
 {
+    SlotPtlasGpu* pt = s.slot_ptlas + slot;
     bool mandatory = (op.op & OP_MANDATORY) != 0;
     bool admitted;
     if (mandatory)
@@ -2179,7 +2182,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
         return 0;
     }
     st.rt_age = 0;
-    InstanceGpu base = s.instances[slot];
+    InstanceGpu base = slot_record(s, slot);
     uint near = chain_near(st);
     bool fading = st.fade != 0;
     InstanceGpu inst = traced_step_record(s, base, near);
@@ -2219,21 +2222,21 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
     bool written = (st.rt_flags & RT_WRITTEN) != 0;
     // An update cannot take an instance to or from an empty body, nor change its model.
     bool write = (op.op & OP_WRITE) != 0
-        || (written && ((refused && (blas != 0) != (st.rt_blas != 0)) || stand_in != (st.rt_flags & RT_REFUSED)));
+        || (written && ((refused && (blas != 0) != (pt.blas != 0)) || stand_in != (st.rt_flags & RT_REFUSED)));
 
     if (!write)
     {
         uint index;
         bool rebuilt = cut == RT_CUT_BUILT;
-        bool changed = blas != st.rt_blas || rebuilt;
+        bool changed = blas != pt.blas || rebuilt;
         if (written && changed && reserve(COUNTER_UPDATES, t.update_capacity, 1, index))
         {
             PtlasUpdate u;
             u.blas = blas;
             u.instance_index = slot;
-            u.hit_group = contribution(st.rt_run);
+            u.hit_group = contribution(pt.run);
             store((uint64_t)t.updates, t.update_capacity - 1 - index, u);
-            st.rt_blas = blas;
+            pt.blas = blas;
             st.rt_lod = uint8_t(cut);
         }
         else if (!changed)
@@ -2247,7 +2250,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
         if (!reserve(COUNTER_WRITES, t.write_capacity, 1, index))
             return 0;
         bool was_global = written && (st.rt_flags & RT_GLOBAL) != 0;
-        bool was_zoned = written && zone_partition(st.rt_partition);
+        bool was_zoned = written && zone_partition(pt.partition);
         bool disable = (op.op & OP_NULL) != 0;
         bool global = !disable && op.partition == global_partition();
         bool zoned = !disable && zone_partition(op.partition);
@@ -2268,12 +2271,12 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
             InterlockedAdd(t.counters[COUNTER_GLOBAL], global ? 1 : uint(-1));
         if (zoned != was_zoned)
             InterlockedAdd(t.counters[COUNTER_ZONED], zoned ? 1 : uint(-1));
-        st.rt_blas = disable ? 0 : blas;
+        pt.blas = disable ? 0 : blas;
         st.rt_lod = uint8_t(cut);
-        st.rt_partition = op.partition;
-        st.rt_key = op.key;
+        pt.partition = op.partition;
+        pt.key = op.key;
         st.rt_model = shown.model;
-        st.rt_run = copy_run(s, shown);
+        pt.run = copy_run(s, shown);
         st.rt_mask = uint16_t(section_mask(shown, s.models + shown.model));
         if (may2(MAY2_ZONES) && s.zone_frames != nullptr)
             s.zone_frames[slot] = (op.op & OP_LEAF) != 0 && !disable

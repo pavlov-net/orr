@@ -1644,7 +1644,7 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
     let state = |gpu: &Gpu<'_>| -> (Vec<u8>, usize) {
         // The slot tables move when the scene takes more slots than they hold.
         let root: SceneRoot = gpu.value(root);
-        let instances: Vec<orr_scene::InstanceGpu> = gpu.values(root.instances, root.part_base);
+        let instances: Vec<orr_scene::CopyGpu> = gpu.values(root.copies, root.part_base);
         let entries: Vec<EmissiveGpu> = gpu.values(root.emissive, root.emissive_capacity);
         let flags = instances.iter().map(|i| i.flags).collect();
         (flags, entries.iter().filter(|e| e.kind != 0).count())
@@ -1814,10 +1814,10 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
         written += rt.writes;
         assert_eq!(rt.dropped, 0);
         assert_eq!(rt.partitions, 3, "a partition per run");
-        let instances: Vec<orr_scene::InstanceGpu> = gpu.values(root.instances, root.part_base);
-        let placed = instances.iter().filter(|i| i.group != 0).count();
+        let instances: Vec<orr_scene::CopyGpu> = gpu.values(root.copies, root.part_base);
+        let placed = instances.iter().filter(|i| i.placed != 0).count();
         if placed == COPIES as usize && written >= COPIES && rt.deferred == 0 {
-            for (slot, i) in (0..).zip(&instances).filter(|(_, i)| i.group != 0) {
+            for (slot, i) in (0..).zip(&instances).filter(|(_, i)| i.placed != 0) {
                 let raster = i.flags & InstanceFlags::RASTER.0 != 0;
                 assert_eq!(raster, slot != own, "copy {slot} has flags {}", i.flags);
             }
@@ -7161,7 +7161,7 @@ def Scope "Night" (
     let gpu = Gpu(device());
     let state = |gpu: &Gpu<'_>| {
         let root: SceneRoot = gpu.value(root);
-        let instances: Vec<orr_scene::InstanceGpu> = gpu.values(root.instances, root.part_base);
+        let instances: Vec<orr_scene::CopyGpu> = gpu.values(root.copies, root.part_base);
         let lights: Vec<LightGpu> = gpu.values(root.lights, root.light_capacity);
         let decals: [DecalGpu; 2] = gpu.values(root.decals, 2).try_into().unwrap();
         let copies = instances.iter().filter(|i| i.flags != 0).count();

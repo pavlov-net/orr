@@ -627,7 +627,7 @@ fn hit_tables_hold_their_runs_as_they_grow_and_change() {
         traced
     };
     let first = check(&mut bed, "first");
-    let held: Vec<u32> = (0..placed).map(|s| bed.slot_state(s).rt_run).collect();
+    let held: Vec<u32> = (0..placed).map(|s| bed.slot_ptlas(s).run).collect();
     let runs_of = |bed: &Bed| bed.scene_root().runs.address();
 
     // More runs than the table holds: each far copy shows a set row of its own.
@@ -682,7 +682,7 @@ fn hit_tables_hold_their_runs_as_they_grow_and_change() {
         w.material_sets(near, STRIDE).unwrap().fill(leaf);
     });
     check(&mut bed, "a set entry rewritten");
-    let after: Vec<u32> = (0..placed).map(|s| bed.slot_state(s).rt_run).collect();
+    let after: Vec<u32> = (0..placed).map(|s| bed.slot_ptlas(s).run).collect();
     assert_eq!(held, after, "copies whose rows stayed keep their runs");
     assert_clean();
 }

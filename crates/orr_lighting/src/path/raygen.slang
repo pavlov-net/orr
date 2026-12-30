@@ -3157,7 +3157,7 @@ void watch_mover(PathRoot r, uint instance)
     {
         uint slot = copy_slot(copy);
         moves = uint(s.slot_state[slot].stable_frames) <= MOVER_FRAMES + CAUSTIC_PAUSE_MOST || copy_posed(s, copy, false)
-            || (s.instances[slot].flags & INSTANCE_SKINNED) != 0;
+            || (s.copies[slot].flags & INSTANCE_SKINNED) != 0;
     }
     else if (hit_producer(s, instance, entry))
         moves = s.producer_state[entry].stable_frames <= CAUSTIC_PAUSE_MOST

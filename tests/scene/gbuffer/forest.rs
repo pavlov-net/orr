@@ -7,7 +7,7 @@ use orr_pack::instance::InstancePageInfo;
 use orr_scene::testing::{
     MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, TREES_LAG, renderer_desc,
 };
-use orr_scene::{EmissiveGpu, InstanceGpu, PixelSwitch, Swaying, Wake, Wind, WindField};
+use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindField};
 use tests::scene::shaders::air_over;
 
 use super::*;
@@ -574,7 +574,7 @@ fn a_page_aggregate_stands_beside_the_copies_it_lacks() {
             continue;
         }
         let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
-        let records: Vec<InstanceGpu> = read_buffer(root.instances, u64::from(placed.count));
+        let records = slot_records(&root, 0, placed.count);
         let aside = stood_aside(&g, &placed);
         let aggregate = range.first + range.count - 1;
         for slot in range.first..=aggregate {

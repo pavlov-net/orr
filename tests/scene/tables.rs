@@ -7,13 +7,13 @@ use orr_math::{DQuat, DVec3, Quat, UVec2, Vec2, Vec3, Vec4};
 use orr_pack::AffineRows;
 use orr_scene::testing::{assert_clean, device, read_buffer, renderer_desc, wait};
 use orr_scene::{
-    CopyVariant, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstanceGpu,
-    InstanceRange, InstancesDesc, Lens, Light, LightGpu, MaterialGpu, MaterialId, Pose, Projection,
-    SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu, TextureFilter,
-    TransformGroupDesc, TransformGroupId, ViewConstants, ViewDesc, WorldPos,
+    CopyVariant, DebugLod, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
+    InstanceGpu, InstanceRange, InstancesDesc, Lens, Light, LightGpu, MaterialGpu, MaterialId,
+    Pose, Projection, SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu,
+    TextureFilter, TransformGroupDesc, TransformGroupId, ViewConstants, ViewDesc, WorldPos,
 };
 use tests::scene::shaders::{placement, reconstruct};
-use tests::scene::{focus, mount_quad, pipeline};
+use tests::scene::{dispatch_once, focus, mount_quad, slot_records};
 
 fn frame<'a>(scenes: &'a [SceneId]) -> FrameDesc<'a> {
     FrameDesc {
@@ -152,15 +152,14 @@ fn instance_and_material_tables_read_back_as_written() {
         })
         .unwrap();
     assert_eq!((a.first, b.first), (0, 600));
-    // A later flags write over part of a range, and an earlier variant write overlapped
+    // A later write of the flags and of the debug hold over part of a range, and an earlier variant write overlapped
     // by a later one.
-    w.set_instance_flags(
-        InstanceRange {
-            first: 100,
-            count: 50,
-        },
-        InstanceFlags::CAST_ONLY,
-    );
+    let part = InstanceRange {
+        first: 100,
+        count: 50,
+    };
+    w.set_instance_flags(part, InstanceFlags::CAST_ONLY);
+    w.debug_lod(part, Some(DebugLod::Level(2)));
     let first = CopyVariant {
         pose: 1,
         material_set: 2,
@@ -179,7 +178,7 @@ fn instance_and_material_tables_read_back_as_written() {
     wait(f.end(&[]).unwrap());
 
     let root: SceneRoot = read_buffer(root, 1)[0];
-    let got = read_buffer(root.instances, 1000);
+    let got = slot_records(&root, 0, 1000);
     for (slot, inst) in got.iter().enumerate() {
         let slot = slot as u32;
         let variant = match slot {
@@ -203,15 +202,13 @@ fn instance_and_material_tables_read_back_as_written() {
                 page_flags: if flagged { 6 } else { 4 },
                 pose_variants: 4,
                 pose_stride: 4,
-                debug_lod: 0,
+                debug_lod: if flagged { 0x8002 } else { 0 },
                 user_tag: 77,
                 variant,
                 first_emissive: u32::MAX,
                 emissive_count: 0,
                 // Copies of one material set show one row of runs.
                 run: got[0].run,
-                choices: 0,
-                choice_count: 0,
             }
         } else {
             InstanceGpu {
@@ -233,8 +230,6 @@ fn instance_and_material_tables_read_back_as_written() {
                 first_emissive: u32::MAX,
                 emissive_count: 0,
                 run: 0,
-                choices: 0,
-                choice_count: 0,
             }
         };
         assert_eq!(
@@ -315,18 +310,76 @@ fn ptlas_groups_neighbors_across_copy_ranges_without_moving_slots() {
             w.transforms(group, 1 - i, 1).unwrap()[0] = far;
         }
     });
-    let state = read_buffer(root.slot_state, 4);
-    let partitions = state.iter().map(|s| s.rt_partition).collect::<Vec<_>>();
+    let held = read_buffer(root.slot_ptlas, 4);
+    let partitions = held.iter().map(|h| h.partition).collect::<Vec<_>>();
     assert_ne!(partitions[0], partitions[1]);
     assert_eq!(partitions[0], partitions[3]);
     assert_eq!(partitions[1], partitions[2]);
-    let copies = read_buffer(root.instances, 4);
+    let copies = slot_records(&root, 0, 4);
     for (i, copy) in copies.iter().enumerate() {
         assert_eq!(
             (copy.user_tag, copy.group_index),
             (i as u32 / 2, i as u32 % 2)
         );
     }
+    assert_clean();
+}
+
+/// Copies of one call share an entry of what they have in common, but for one that shows another
+/// material set, until it turns back.
+#[test]
+fn copies_share_an_entry_while_they_show_one_material_set() {
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
+    let (_workers, model) = mount_quad(&mut scenes);
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let mut copies = None;
+    let mut show = |material_set| {
+        let root = run_frame(&mut scenes, s, |w| {
+            let range = *copies.get_or_insert_with(|| {
+                let transforms = w
+                    .create_transform_group(&TransformGroupDesc {
+                        count: 3,
+                        writer: GroupWriter::Cpu,
+                        kind: GroupKind::Placements,
+                        anchor: DVec3::ZERO,
+                    })
+                    .unwrap();
+                w.add_instances(&InstancesDesc {
+                    model,
+                    copies: 3,
+                    transforms,
+                    first: 0,
+                    pose: None,
+                    material_set: Some(0),
+                    flags: InstanceFlags::RASTER,
+                    rt_range: 0.0,
+                    animation_range: 0.0,
+                    user_tag: 0,
+                })
+                .unwrap()
+            });
+            let variant = CopyVariant {
+                material_set,
+                ..CopyVariant::default()
+            };
+            w.copy_variants(range, 1, &[variant]).unwrap();
+        });
+        let copies = read_buffer(root.copies, 3);
+        let runs = slot_records(&root, 0, 3)
+            .iter()
+            .map(|r| r.run)
+            .collect::<Vec<_>>();
+        (copies.iter().map(|c| c.placed).collect::<Vec<_>>(), runs)
+    };
+    let (placed, runs) = show(1);
+    assert!(
+        placed[0] == placed[2] && placed[0] != placed[1],
+        "{placed:?}"
+    );
+    assert!(runs[0] == runs[2] && runs[0] != runs[1], "{runs:?}");
+    let (back, runs) = show(0);
+    assert_eq!(back, [placed[0]; 3]);
+    assert_eq!(runs, [runs[0]; 3]);
     assert_clean();
 }
 
@@ -970,15 +1023,6 @@ fn exposure_slots_advance_per_render_of_a_view() {
     let lit = if delayed { [2, 0, 1] } else { [0, 1, 2] };
     assert_eq!(slots, [[lit[0], 0, 1], [lit[1], 1, 2], [lit[2], 2, 0]]);
     assert_clean();
-}
-
-fn dispatch_once<R>(module: &'static orr_gpu::ShaderModule, root: GpuPtr<R>, groups: u32) {
-    let p = pipeline(module, "main");
-    let render = device().queue(orr_gpu::QueueKind::Render).unwrap();
-    let mut cmd = render.command_list().unwrap();
-    cmd.dispatch(&p, root, [groups, 1, 1]);
-    cmd.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    wait(render.submit(vec![cmd], &[]).unwrap());
 }
 
 #[test]

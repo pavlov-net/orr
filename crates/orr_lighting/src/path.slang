@@ -1752,8 +1752,10 @@ public bool surface_chains(PathRoot r, GSurface g, bool drawn)
     if ((g.instance & COPY_FAR) != 0)
         return false;
     // The entries list the clusters of the model rays trace, which is not always the drawn one.
-    InstanceGpu inst = traced_record(s, g.instance);
-    if (drawn && r.gbuffer.traced == 0 && copy_record(s, g.instance).model != inst.model)
+    InstanceGpu base = slot_record(s, copy_slot(g.instance));
+    uint step = copy_step(s, g.instance);
+    InstanceGpu inst = traced_step_record(s, base, step);
+    if (drawn && r.gbuffer.traced == 0 && step_record(s, base, step).model != inst.model)
         return false;
     ModelGpu* model = s.models + inst.model;
     // A shape mesh's sections are never ranked as casters: copies that cast keep their own

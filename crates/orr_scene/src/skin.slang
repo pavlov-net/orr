@@ -119,7 +119,7 @@ void select(uint3 id: SV_DispatchThreadID)
     st.cut = SKIN_NO_CUT;
     if (k.positions == nullptr)
         return;
-    InstanceGpu inst = s.instances[k.slot];
+    InstanceGpu inst = slot_record(s, k.slot);
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
     SkinMeshGpu* sm = mesh.skin;
@@ -231,7 +231,7 @@ void admit(uint3 id: SV_DispatchThreadID)
     // below this are written.
     InterlockedMax(f.counters[SKIN_TAKEN], at + n);
     SkinnedGpu k = s.skinned[e];
-    InstanceGpu inst = s.instances[k.slot];
+    InstanceGpu inst = slot_record(s, k.slot);
     MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
     SkinMeshGpu* sm = mesh.skin;
     uint w = at;
@@ -294,7 +294,7 @@ void skin(uint3 group: SV_GroupID, uint t: SV_GroupThreadID)
         return;
     uint2 item = s.skin_work[work];
     SkinnedGpu k = s.skinned[item.x];
-    InstanceGpu inst = s.instances[k.slot];
+    InstanceGpu inst = slot_record(s, k.slot);
     MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
     SkinMeshGpu* sm = mesh.skin;
     uint c = item.y;

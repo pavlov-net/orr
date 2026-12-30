@@ -67,7 +67,7 @@ use tests::scene::shaders::{
     choose, codec, drift, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at,
     surface_params, trace, triangle_at, triangle_point,
 };
-use tests::scene::{Workers, focus, linked, pipeline, texels};
+use tests::scene::{Workers, focus, linked, pipeline, slot_records, texels};
 
 use super::paged;
 
@@ -12730,7 +12730,7 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
     )[0];
     // Live copies, skinned entries and groups.
     let state = || {
-        let live = read_buffer(root.instances, u64::from(root.part_base));
+        let live = read_buffer(root.copies, u64::from(root.part_base));
         let skins = read_buffer(root.skinned, u64::from(root.skinned_capacity));
         // The null group, the palette and each page's two.
         let groups = read_buffer(root.groups, 2 + 2 * TIMES as u64);
@@ -15043,7 +15043,7 @@ fn skinned_array(g: &Frame, array: GpuPtr<[f32; 3]>) -> Vec<[f32; 3]> {
     let root = read_buffer(g.view.scene, 1)[0];
     let (_, _, clusters) = skinned_entry(&g.view, 0);
     let k: SkinnedGpu = read_buffer(root.skinned, 1)[0];
-    let inst = read_buffer(root.instances.offset(u64::from(k.slot)), 1)[0];
+    let inst = slot_records(&root, k.slot, 1)[0];
     let model = read_buffer(root.models.offset(u64::from(inst.model)), 1)[0];
     let mesh = read_buffer(root.meshes.offset(u64::from(model.mesh)), 1)[0];
     let skin = read_buffer(mesh.skin, 1)[0];

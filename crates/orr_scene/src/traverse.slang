@@ -248,11 +248,11 @@ void gather_cluster(CutGpu* cut, SlotCutGpu* c, uint mesh_cluster, bool fixed)
 }
 
 // In the fill passes: the cluster of cluster id `id`, of section `section` and self error
-// `error`, in the cut `c` of slot `slot`, which traces a BLAS built this frame. Mesh cluster
+// `error`, in the cut `c` of the copy with record `base`, which traces a BLAS built this frame. Mesh cluster
 // `mesh_cluster` as `gather_cluster` has it is its place in the cook's order; the ids of a mesh's
 // pages follow the order they loaded in. An owner's walk writes as many entries as the count pass
 // counted: both walk the same tables at the same thresholds.
-void fill_cluster(SceneRoot* s, CutGpu* cut, SlotCutGpu* c, uint slot, uint mesh_cluster, uint id, uint section, float error)
+void fill_cluster(SceneRoot* s, CutGpu* cut, SlotCutGpu* c, InstanceGpu base, uint mesh_cluster, uint id, uint section, float error)
 {
     if ((c.flags & CUT_OWNER) != 0)
     {
@@ -262,8 +262,7 @@ void fill_cluster(SceneRoot* s, CutGpu* cut, SlotCutGpu* c, uint slot, uint mesh
         // Errors are at least 0, whose f32 bits order like the errors.
         InterlockedMax(c.rt_error, asuint(error));
     }
-    InstanceGpu inst = s.instances[slot];
-    gather_emissive(s, inst, s.meshes + s.models[inst.model].mesh, id, section);
+    gather_emissive(s, base, s.meshes + s.models[base.model].mesh, id, section);
 }
 
 // Whether `mesh` is an edit that holds what `sphere`, reaching `grow` times as far, covers at
@@ -597,13 +596,13 @@ void init(uint3 id: SV_DispatchThreadID)
     SlotStateGpu st = s.slot_state[slot];
     // The copy's nearer chain step; a step past the first traces a cached cut of its model.
     uint near = chain_near(st);
-    InstanceGpu inst = step_record(s, s.instances[slot], near);
+    InstanceGpu base = slot_record(s, slot);
+    InstanceGpu inst = step_record(s, base, near);
     // What rays trace of the copy: the step it draws, or the step its chain gives rays there,
     // which traces a cached cut of that step's model.
-    InstanceGpu traced = traced_step_record(s, s.instances[slot], near);
-    bool other = traced_step(s, s.instances[slot].model, near) != near;
+    InstanceGpu traced = traced_step_record(s, base, near);
+    bool other = traced_step(s, base.model, near) != near;
     // The fill passes list the emissive clusters of a cut built this frame anew.
-    InstanceGpu base = s.instances[slot];
     for (uint k = 0; base.first_emissive != NO_EMISSIVE && k < base.emissive_count; k++)
         s.emissive[base.first_emissive + k].gathered = 0;
     Placement p;
@@ -642,7 +641,7 @@ void init(uint3 id: SV_DispatchThreadID)
     // there.
     if (st.fade != 0)
     {
-        InstanceGpu far = traced_step_record(s, s.instances[slot], chain_far(st));
+        InstanceGpu far = traced_step_record(s, base, chain_far(st));
         MeshGpu* far_mesh = s.meshes + s.models[far.model].mesh;
         float4 far_sphere = model_sphere(s.models + far.model);
         float far_distance = focus_distances(s, place(p, far_sphere.xyz), far_sphere.w * p.scale).y;
@@ -678,7 +677,7 @@ void init(uint3 id: SV_DispatchThreadID)
         if (gather)
         {
             list_slot(cut, slot);
-            edit_clusters(s, cut, slot, mesh, traced);
+            edit_clusters(s, cut, slot, mesh, base, traced);
         }
         return;
     }
@@ -732,13 +731,14 @@ void raster_init(uint3 id: SV_DispatchThreadID)
     if (!awake_slot(s, id, root.slots, slot))
         return;
     CutGpu* cut = root.cut;
-    if (!copy_rastered(s, slot, copy_record(s, slot)))
+    InstanceGpu base = slot_record(s, slot);
+    if (!copy_rastered(s, slot, step_record(s, base, copy_step(s, slot))))
         return;
     uint steps = copy_fading(s, slot) ? 2 : 1;
     for (uint i = 0; i < steps; i++)
     {
         uint copy = i == 0 ? slot : slot | COPY_FAR;
-        InstanceGpu inst = copy_record(s, copy);
+        InstanceGpu inst = step_record(s, base, copy_step(s, copy));
         ModelGpu* model = s.models + inst.model;
         MeshGpu* mesh = s.meshes + model.mesh;
         Placement p;
@@ -756,9 +756,9 @@ void raster_init(uint3 id: SV_DispatchThreadID)
     }
 }
 
-// The clusters of an edit's held groups and its placed element clusters that copy `inst` of slot
-// `slot` shows: counted into its cut, or in the fill passes written as its entries.
-void edit_clusters(SceneRoot* s, CutGpu* cut, uint slot, MeshGpu* mesh, InstanceGpu inst)
+// The clusters of an edit's held groups and its placed element clusters that the copy of slot `slot`,
+// with record `base` and at its step `inst`, shows: counted into its cut, or in the fill passes written as its entries.
+void edit_clusters(SceneRoot* s, CutGpu* cut, uint slot, MeshGpu* mesh, InstanceGpu base, InstanceGpu inst)
 {
     SlotCutGpu* chosen = slot_cut(s, slot);
     for (uint g = 0; g < mesh.edit.group_count; g++)
@@ -774,7 +774,7 @@ void edit_clusters(SceneRoot* s, CutGpu* cut, uint slot, MeshGpu* mesh, Instance
             if (section_hidden(inst, section))
                 continue;
             if (filling())
-                fill_cluster(s, cut, chosen, slot, mesh_first + i, id_first + i, section, cl.self_error);
+                fill_cluster(s, cut, chosen, base, mesh_first + i, id_first + i, section, cl.self_error);
             else
                 gather_cluster(cut, chosen, mesh_first + i, true);
         }
@@ -793,7 +793,7 @@ void edit_clusters(SceneRoot* s, CutGpu* cut, uint slot, MeshGpu* mesh, Instance
         if (section_hidden(inst, section))
             continue;
         if (filling())
-            fill_cluster(s, cut, chosen, slot, mesh.cluster_count + i, id, section, cl.self_error);
+            fill_cluster(s, cut, chosen, base, mesh.cluster_count + i, id, section, cl.self_error);
         else
             gather_cluster(cut, chosen, mesh.cluster_count + i, true);
     }
@@ -1146,6 +1146,9 @@ void traverse(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     bool finer = false;
     int known = -1;
     uint raster_mask = 0;
+    InstanceGpu base = InstanceGpu();
+    if (filling() && !internal)
+        base = slot_record(s, slot);
     for (uint i = 0; i < count; i++)
     {
         Node child = Node();
@@ -1216,7 +1219,7 @@ void traverse(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
             if (rastering())
                 raster_mask |= 1u << (i % 32);
             else if (filling())
-                fill_cluster(s, cut, c, slot, mesh_first + i, id_first + i, cl.section, cl.self_error);
+                fill_cluster(s, cut, c, base, mesh_first + i, id_first + i, cl.section, cl.self_error);
             else
                 gather_cluster(cut, c, mesh_first + i, fixed);
         }
@@ -1270,7 +1273,7 @@ void fall_back(SceneRoot* s, CutGpu* cut, uint slot, uint why)
     SlotCutGpu c = *chosen;
     chosen.flags = (c.flags & ~(CUT_TRAVERSED | CUT_OWNER)) | CUT_FELL_BACK;
     InterlockedAdd(cut.counters[why], 1);
-    MeshGpu* mesh = s.meshes + s.models[s.instances[slot].model].mesh;
+    MeshGpu* mesh = s.meshes + s.models[slot_model(s, slot)].mesh;
     want_cut(cut, mesh, c.rt_scale, c.rt_detail, cached_threshold(s, slot));
 }
 
@@ -1351,7 +1354,7 @@ uint cut_jobs(SceneRoot* s, uint slot, SlotCutGpu c)
 {
     if ((c.flags & CUT_PARTS) == 0)
         return 1;
-    return 2 + s.meshes[s.models[s.instances[slot].model].mesh].animated_parts;
+    return 2 + s.meshes[s.models[slot_model(s, slot)].mesh].animated_parts;
 }
 
 // A gathered cut equal to a cached cut traces it; the others ask the table of equal cuts for
@@ -1370,7 +1373,7 @@ void assign(uint3 id: SV_DispatchThreadID)
     CutGpu* cut = root.cut;
     SlotCutGpu* chosen = slot_cut(s, slot);
     SlotCutGpu c = *chosen;
-    InstanceGpu inst = s.instances[slot];
+    InstanceGpu inst = slot_record(s, slot);
     MeshGpu* mesh = s.meshes + s.models[inst.model].mesh;
     if ((c.flags & CUT_DISTANT) != 0)
     {
@@ -1439,7 +1442,7 @@ void insert(uint3 id: SV_DispatchThreadID)
     SlotCutGpu c = *chosen;
     if ((c.flags & CUT_TRAVERSED) == 0 || 2 * cut.counters[CUT_KEYS] > cut.key_mask + 1)
         return;
-    uint key = key_mesh(c, s.models[s.instances[slot].model].mesh);
+    uint key = key_mesh(c, s.models[slot_model(s, slot)].mesh);
     uint d = key_digest(c, key);
     uint b = d & cut.key_mask;
     for (uint i = 0; i <= cut.key_mask; i++)
@@ -1477,7 +1480,7 @@ void rank(uint3 id: SV_DispatchThreadID)
     SlotCutGpu c = *slot_cut(s, slot);
     if ((c.flags & CUT_TRAVERSED) == 0 || c.rt_key == NO_KEY)
         return;
-    uint key = key_mesh(c, s.models[s.instances[slot].model].mesh);
+    uint key = key_mesh(c, s.models[slot_model(s, slot)].mesh);
     CutKey k = cut.keys[c.rt_key];
     if (k.count == c.rt_count && k.mesh == key && all(k.hash == c.rt_hash))
     {
@@ -1502,7 +1505,7 @@ void measure(uint3 id: SV_DispatchThreadID)
     SlotCutGpu c = *slot_cut(s, slot);
     if ((c.flags & CUT_TRAVERSED) == 0)
         return;
-    InstanceGpu inst = s.instances[slot];
+    InstanceGpu inst = slot_record(s, slot);
     uint index = s.models[inst.model].mesh;
     ResidentCut* r = cut.resident + index;
     MeshGpu* mesh = s.meshes + index;
@@ -1541,11 +1544,13 @@ void resident_groups(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     uint slot = r.owner;
     SceneRoot* s = root.scene;
     SlotCutGpu* chosen = nullptr;
+    InstanceGpu base = InstanceGpu();
     if (filling())
     {
         chosen = slot_cut(s, slot);
         if ((chosen.flags & CUT_RESIDENT) == 0 || chosen.rt_cut != RT_CUT_BUILT)
             return;
+        base = slot_record(s, slot);
     }
     MeshGpu* mesh = s.meshes + index;
     uint count = 0;
@@ -1564,7 +1569,7 @@ void resident_groups(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
                 continue;
             uint mesh_cluster = mesh.page_clusters[g.page] + local;
             if (filling())
-                fill_cluster(s, cut, chosen, slot, mesh_cluster, mesh_page_base(s, mesh, g.page) + local, cl.section, cl.self_error);
+                fill_cluster(s, cut, chosen, base, mesh_cluster, mesh_page_base(s, mesh, g.page) + local, cl.section, cl.self_error);
             else
             {
                 count++;
@@ -1604,7 +1609,7 @@ void own(uint3 id: SV_DispatchThreadID)
     uint owner = c.rt_key != NO_KEY ? cut.keys[c.rt_key].owner : slot;
     if (merge_resident != 0)
     {
-        ResidentCut r = cut.resident[s.models[s.instances[slot].model].mesh];
+        ResidentCut r = cut.resident[s.models[slot_model(s, slot)].mesh];
         if (r.excluded == 0 && r.jobs > 1 && r.clusters <= min(r.work, cut.clas_capacity))
         {
             owner = r.owner;
@@ -1800,7 +1805,7 @@ void admit(uint3 id: SV_DispatchThreadID)
     c.rt_cut = RT_CUT_BUILT;
     if ((c.flags & CUT_PARTS) != 0)
     {
-        uint n = 2 + s.meshes[s.models[s.instances[slot].model].mesh].animated_parts;
+        uint n = 2 + s.meshes[s.models[slot_model(s, slot)].mesh].animated_parts;
         uint lists;
         InterlockedAdd(cut.counters[CUT_PART_LISTS], n, lists);
         for (uint i = 0; i < n; i++)
@@ -1867,10 +1872,11 @@ void fill_roots(uint3 id: SV_DispatchThreadID)
     SlotCutGpu c = *slot_cut(s, slot);
     if (c.rt_cut != RT_CUT_BUILT)
         return;
-    InstanceGpu inst = step_record(s, s.instances[slot], chain_near(s.slot_state[slot]));
+    InstanceGpu base = slot_record(s, slot);
+    InstanceGpu inst = step_record(s, base, chain_near(s.slot_state[slot]));
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
-    if ((c.flags & CUT_OWNER) == 0 && !gathers_emissive(s.instances[slot], mesh))
+    if ((c.flags & CUT_OWNER) == 0 && !gathers_emissive(base, mesh))
         return;
     if (merge_resident != 0 && (c.flags & CUT_RESIDENT) != 0)
     {
@@ -1889,7 +1895,7 @@ void fill_roots(uint3 id: SV_DispatchThreadID)
     }
     if (mesh.level_count > 0)
     {
-        edit_clusters(s, cut, slot, mesh, inst);
+        edit_clusters(s, cut, slot, mesh, base, inst);
         return;
     }
     push_roots(cut, slot, mesh, (c.flags & CUT_STAGE_MERGED) != 0);
@@ -1929,7 +1935,7 @@ void split(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     SlotCutGpu c = cut.slots[e.x];
     if ((c.flags & CUT_PARTS) == 0)
         return;
-    MeshGpu* mesh = s.meshes + s.models[s.instances[placed_slot(s, e.x)].model].mesh;
+    MeshGpu* mesh = s.meshes + s.models[slot_model(s, placed_slot(s, e.x))].mesh;
     InterlockedAdd(cut.part_lists[c.rt_parts + part_list(s, mesh, e.z)].count, 1);
 }
 
@@ -1948,7 +1954,7 @@ void place_lists(uint3 id: SV_DispatchThreadID)
     SlotCutGpu c = *slot_cut(s, slot);
     if ((c.flags & (CUT_OWNER | CUT_PARTS)) != (CUT_OWNER | CUT_PARTS))
         return;
-    uint n = 1 + s.meshes[s.models[s.instances[slot].model].mesh].animated_parts;
+    uint n = 1 + s.meshes[s.models[slot_model(s, slot)].mesh].animated_parts;
     uint wanted = 0;
     uint total = 0;
     for (uint i = 0; i < n; i++)
@@ -2037,7 +2043,7 @@ void gather(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     uint at = i;
     if ((c.flags & CUT_PARTS) != 0)
     {
-        MeshGpu* mesh = s.meshes + s.models[s.instances[placed_slot(s, e.x)].model].mesh;
+        MeshGpu* mesh = s.meshes + s.models[slot_model(s, placed_slot(s, e.x))].mesh;
         PartListGpu* l = cut.part_lists + c.rt_parts + part_list(s, mesh, e.z);
         uint k;
         InterlockedAdd(l.fill, 1, k);

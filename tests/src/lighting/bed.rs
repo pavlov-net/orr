@@ -38,9 +38,9 @@ use orr_scene::{
     InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy,
     MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate,
     Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter,
-    Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu, SplatField, SplatsDesc, TextureFilter,
-    TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef,
-    material_flags,
+    Scenes, SkinStateGpu, SkinnedDesc, SlotPtlasGpu, SlotStateGpu, SplatField, SplatsDesc,
+    TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc,
+    ViewHistoryId, VolumeRef, material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
@@ -2986,6 +2986,11 @@ impl Bed {
     /// The state the last frame left instance slot `slot` in.
     pub fn slot_state(&self, slot: u32) -> SlotStateGpu {
         read(self.scene_root().slot_state.offset(u64::from(slot)), 1)[0]
+    }
+
+    /// What the last frame's PTLAS holds of instance slot `slot`.
+    pub fn slot_ptlas(&self, slot: u32) -> SlotPtlasGpu {
+        read(self.scene_root().slot_ptlas.offset(u64::from(slot)), 1)[0]
     }
 
     /// The state the last frame left skinned entry `entry` in, the bed's skinned copies taking

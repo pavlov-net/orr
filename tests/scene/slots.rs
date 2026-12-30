@@ -7,6 +7,7 @@ use orr_scene::{
     FrameDesc, FrameTime, InstanceFlags, InstanceRange, InstancesDesc, RendererDesc, SceneDesc,
     SceneRoot, Scenes, TransformGroupId,
 };
+use tests::scene::slot_records;
 
 #[test]
 fn removed_slots_wait_for_their_frame() {
@@ -63,7 +64,7 @@ fn removed_slots_wait_for_their_frame() {
     wait(removal);
     assert_eq!((a.first, b.first, c.first), (0, 100, 200));
     let root: SceneRoot = read_buffer(root, 1)[0];
-    let removed = read_buffer(root.instances, 100);
+    let removed = read_buffer(root.copies, 100);
     assert!(removed.iter().all(is_empty), "removed slots are not empty");
 
     // Frame 4 waits for frame 2, after which `a`'s slots are free again.
@@ -78,11 +79,11 @@ fn removed_slots_wait_for_their_frame() {
         }
     );
 
-    let slots = read_buffer(root.instances, 300);
+    let slots = slot_records(&root, 0, 300);
     assert!(slots.iter().all(|i| i.flags == 1 && i.model == model.0));
     assert_clean();
 }
 
-fn is_empty(i: &orr_scene::InstanceGpu) -> bool {
+fn is_empty(i: &orr_scene::CopyGpu) -> bool {
     bytemuck::bytes_of(i).iter().all(|&b| b == 0)
 }

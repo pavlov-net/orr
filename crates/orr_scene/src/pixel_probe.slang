@@ -129,6 +129,7 @@ struct ProbeGpu
     uint page_entries;       ///< the first entry of the cluster's mesh in the mesh page table
     uint rt_step;            ///< the nearer chain step
     uint64_t rt_cut_blas; ///< the chosen cached cut's BLAS
+    uint64_t held_blas; ///< the BLAS the PTLAS instance holds, 0 while null-written
     uint64_t far_cut_blas; ///< this frame's far cut's BLAS
     float merge_error;       ///< m, mesh space
     float model_pixels;      ///< px: the nearer step's model's bounding radius, the largest over the foci
@@ -240,8 +241,9 @@ void probe_cluster(SceneRoot* s, inout ProbeGpu o, VisibleCluster vc)
 {
     InstanceGpu inst = visible_record(s, vc);
     uint slot = copy_slot(vc.instance);
-    o.instance = s.instances[slot];
+    o.instance = slot_record(s, slot);
     o.state = s.slot_state[slot];
+    o.held_blas = s.slot_ptlas[slot].blas;
     o.step = copy_step(s, vc.instance);
     if (copy_fading(s, vc.instance))
         o.flags |= PROBE_FADING;

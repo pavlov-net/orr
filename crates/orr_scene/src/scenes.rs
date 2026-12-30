@@ -1350,11 +1350,11 @@ impl Scenes {
             // Every scene's ranges first, so a scene without room changes none.
             let mut growths = Vec::new();
             for scene in core.scenes.iter().flatten() {
-                match scene.reserve_entries(&self.device, model, stride, page_strides) {
+                match scene.reserve_entries(&self.device, model, stride, page_strides, frame) {
                     Ok(g) => growths.push((scene, g)),
                     Err(e) => {
                         for (scene, g) in growths {
-                            scene.release_entries(g);
+                            scene.release_entries(g, frame);
                         }
                         return Err(e);
                     }
@@ -1699,7 +1699,7 @@ impl Scenes {
     pub(crate) fn table_entries(&self, scene: SceneId) -> Result<crate::testing::TableEntries> {
         let t = &self.core.scene(scene)?.tables;
         Ok(crate::testing::TableEntries {
-            slots: t.instances.capacity(),
+            slots: t.copies.capacity(),
             groups: t.groups.capacity(),
             material_sets: t.material_sets.capacity(),
             page_material_sets: t.page_sets.capacity(),
@@ -2024,6 +2024,7 @@ impl Scenes {
             cpu.retired.retain(|(frame, _)| *frame > completed);
             cpu.groups_removed.retain(|(frame, _)| *frame > completed);
             cpu.retire_choices(&scene.tables.choices, core.next_frame - 1, completed);
+            cpu.placed.retire(&scene.tables.placed, completed);
             let sets = &scene.tables.page_sets;
             cpu.pages_removed.retain(|(frame, p)| {
                 let done = *frame <= completed;
@@ -2866,6 +2867,16 @@ impl<'a> Frame<'a> {
             cpu.hits.retire(self.id);
             let update = cpu.update.as_mut().expect("begun above");
             records.extend_from_slice(&cpu.records);
+            for (first, placed) in cpu.placed.fresh() {
+                let src = window.put_slice(device, &placed)?;
+                let at = scene.tables.placed.entry(first);
+                records.push(Record::values(
+                    core.next_seq(),
+                    at,
+                    src,
+                    placed.len() as u32,
+                ));
+            }
             for p in cpu.producers.iter().flatten() {
                 if p.update == ProducerUpdate::EveryFrame {
                     let at = p.emit_counts.address().0;
@@ -3116,8 +3127,10 @@ impl<'a> Frame<'a> {
             cpu.air = air;
             let clusters = core.mounts.clusters().gpu();
             let root = SceneRoot {
-                instances: t.instances.gpu(),
+                copies: t.copies.gpu(),
+                placed: t.placed.gpu(),
                 slot_state: t.slot_state.gpu(),
+                slot_ptlas: t.slot_ptlas.gpu(),
                 groups: t.groups.gpu(),
                 models: core.mounts.models.gpu(),
                 meshes: core.mounts.meshes.gpu(),
@@ -3195,7 +3208,7 @@ impl<'a> Frame<'a> {
                 run_state_capacity,
                 spins: cpu.spins.into(),
                 blocks: t.blocks.gpu(),
-                _pad1: [0; 2],
+                _pad1: 0,
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));
@@ -3325,59 +3338,45 @@ impl<'a> Frame<'a> {
             let root = scene.tables.root.gpu();
             let mut cpu = scene.cpu.lock().unwrap();
             let cpu = &mut *cpu;
-            let mut rewritten: Vec<std::ops::Range<u32>> = Vec::new();
             let update = cpu.update.as_mut().expect("the scene's update is open");
             for (index, p) in cpu.pages.iter().enumerate() {
-                if p.expanded && !p.entries_stale {
+                if p.expanded {
                     continue;
                 }
                 let records = page_records(&cpu.groups, p);
                 if records == 0 || p.waits {
                     continue;
                 }
-                let entries_only = p.expanded;
-                if entries_only {
-                    rewritten.push(p.range.first..p.range.first + p.range.count);
-                }
                 update.pages.push(index as u32);
-                let layout = p.entry_layout();
-                let entries = window.put_slice(device, &layout)?;
                 expansions.push(instance_page::PageExpandRoot {
                     scene: root,
                     // SAFETY: the records stay resident through this frame: their eviction is
                     // written at step 1 before the event that hides them.
                     records: unsafe { GpuPtr::from_address(GpuAddress(records)) },
                     prototypes: p.prototypes.gpu().cast(),
-                    entries,
                     first_slot: p.range.first,
                     count: p.range.count,
                     prototype_count: p.prototype_count,
-                    first_entry: p.first_entry,
                     exact_rows: p.exact_rows,
-                    entries_only: u32::from(entries_only),
-                    _pad0: 0,
-                    _pad1: 0,
-                });
-            }
-            if !rewritten.is_empty() {
-                // Their slots take their entries here in place of holding none. Page ranges
-                // are disjoint, so one search finds the only one a slot can lie in.
-                rewritten.sort_unstable_by_key(|r| r.start);
-                cpu.entry_jobs.retain(|j| {
-                    let k = rewritten.partition_point(|r| r.start <= j[0]);
-                    k == 0 || !rewritten[k - 1].contains(&j[0])
+                    _pad: 0,
                 });
             }
             if !cpu.entry_jobs.is_empty() {
-                let src = window.put_slice(device, &cpu.entry_jobs)?;
+                let first: Vec<u32> = cpu.entry_jobs.iter().map(|r| r.first).collect();
+                let ends: Vec<u32> = (cpu.entry_jobs.iter())
+                    .scan(0, |end, r| {
+                        *end += r.count;
+                        Some(*end)
+                    })
+                    .collect();
                 entry_jobs.push(emissive::Root {
                     scene: root,
-                    jobs: src.cast(),
-                    job_count: cpu.entry_jobs.len() as u32,
-                    _pad0: 0,
+                    jobs: window.put_slice(device, &first)?,
+                    job_ends: window.put_slice(device, &ends)?,
+                    job_count: ends.len() as u32,
+                    job_threads: ends[ends.len() - 1],
                     block_layout: GpuPtr::NULL,
                     blocks: GpuPtr::NULL,
-                    _pad1: 0,
                 });
             }
         }
@@ -3433,7 +3432,7 @@ impl<'a> Frame<'a> {
             for r in &entry_jobs {
                 let ptr = window.put_root(device, r)?;
                 let p = self.pipelines.get(own.emissive_entries);
-                list.dispatch(p, ptr, thread_grid(r.job_count));
+                list.dispatch(p, ptr, thread_grid(r.job_threads));
             }
             for r in &expansions {
                 let ptr = window.put_root(device, r)?;
@@ -3661,11 +3660,11 @@ impl<'a> Frame<'a> {
                 let mut r = emissive::Root {
                     scene,
                     jobs: GpuPtr::NULL,
+                    job_ends: GpuPtr::NULL,
                     job_count: 0,
-                    _pad0: 0,
+                    job_threads: 0,
                     block_layout: GpuPtr::NULL,
                     blocks: GpuPtr::NULL,
-                    _pad1: 0,
                 };
                 let mut groups = None;
                 if tables.producers > 0 {

@@ -95,7 +95,8 @@ void instances(uint3 id: SV_DispatchThreadID)
         r.slot_visibility[slot] = SLOT_CULLED;
     else if (!seen && r.slot_visibility[slot] != SLOT_OCCLUDED)
         return;
-    InstanceGpu inst = copy_record(s, slot);
+    InstanceGpu base = slot_record(s, slot);
+    InstanceGpu inst = step_record(s, base, copy_step(s, slot));
     Placement p;
     float3 lo, hi;
     if (!copy_rastered(s, slot, inst) || !instance_placement(s, inst, v, p) || !copy_bounds(s, inst, lo, hi))
@@ -103,7 +104,7 @@ void instances(uint3 id: SV_DispatchThreadID)
     // A fading copy draws both its steps.
     if (copy_fading(s, slot))
     {
-        ModelGpu* far = s.models + copy_record(s, slot | COPY_FAR).model;
+        ModelGpu* far = s.models + step_record(s, base, copy_step(s, slot | COPY_FAR)).model;
         lo = min(lo, far.bounds_min);
         hi = max(hi, far.bounds_max);
     }
