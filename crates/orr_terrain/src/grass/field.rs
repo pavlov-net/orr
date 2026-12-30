@@ -698,7 +698,8 @@ impl Grass {
             raster: pass.raster,
             field,
             second: u32::from(pass.second),
-            _pad0: 0,
+            stop: std::env::var("ORR_GRASS_STOP")
+                .map_or(0, |v| v.parse().expect("ORR_GRASS_STOP is a number")),
             _pad1: 0,
         })?;
         let args = self.args.gpu();

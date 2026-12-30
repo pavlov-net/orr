@@ -643,15 +643,15 @@ fn run(options: &Options) -> Option<Screenshot> {
         let mut average = average
             .hook(f.id(), extent, false)
             .expect("accumulate hook");
-        let grass = grass.as_ref();
-        let pipeline = grass.map(|g| f.mesh_pipeline(g.pipeline()));
+        let shown = grass.as_ref();
+        let pipeline = shown.map(|g| f.mesh_pipeline(g.pipeline()));
         let mut draw = |pass: &mut OpaquePass<'_, '_>| {
-            if let (Some(grass), Some(pipeline)) = (grass, pipeline) {
+            if let (Some(grass), Some(pipeline)) = (shown, pipeline) {
                 grass.draw(pass, pipeline).expect("grass draw");
             }
         };
         let mut hooks = ViewHooks {
-            opaque: (grass.is_some() && !reference)
+            opaque: (shown.is_some() && !reference)
                 .then_some(&mut draw as &mut dyn FnMut(&mut OpaquePass<'_, '_>)),
             scene_referred: averages
                 .then_some(&mut average as &mut dyn FnMut(&mut HookPass<'_, '_>)),
@@ -659,6 +659,11 @@ fn run(options: &Options) -> Option<Screenshot> {
         };
         f.render_view(&view, &lighting, &output, &mut hooks)
             .expect("render view");
+        if options.has("--timings")
+            && let Some(grass) = &mut grass
+        {
+            grass.read_counts(f.list().expect("frame list"), id);
+        }
         last = Some((id, f.end().expect("end frame")));
         if options.has("--timings") {
             timed.push(renderer.stats().clone());
@@ -677,6 +682,9 @@ fn run(options: &Options) -> Option<Screenshot> {
     let stats = renderer.stats();
     log::info!("{:?}", stats.producers);
     log::info!("{:?}", stats.tessellation);
+    if let (Some(grass), Some((id, _))) = (&grass, last) {
+        log::info!("grass: {:?}", grass.counts(id));
+    }
     if options.has("--timings") {
         // The first frames fill caches and bring the GPU up to speed.
         let settled = &timed[timed.len() / 2..];
