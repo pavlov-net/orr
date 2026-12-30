@@ -106,6 +106,8 @@ pub struct CommandList<'q> {
     seq: Option<u64>,
     /// Why what was recorded is not whole.
     failed: Option<Error>,
+    /// A pipeline could not be made, so nothing more is.
+    unmade: bool,
     /// Set when the list ends without a submit that runs it.
     lost: Vec<Arc<AtomicBool>>,
 }
@@ -129,17 +131,23 @@ impl<'q> CommandList<'q> {
             discards: Vec::new(),
             seq: Some(seq),
             failed: None,
+            unmade: false,
             lost: Vec::new(),
         }
     }
 
-    /// What `make` returns, or none where it could not be made, which fails the list's submit. A
-    /// list that has failed already makes nothing more.
+    /// What `make` returns, or none where it could not be made, which fails the list's submit. The
+    /// list then makes nothing more, as each try may be a whole compile.
     pub(super) fn usable<T>(&mut self, make: impl FnOnce() -> Result<T, Error>) -> Option<T> {
-        if self.failed.is_some() {
+        if self.unmade {
             return None;
         }
-        make().map_err(|e| self.fail(e)).ok()
+        make()
+            .map_err(|e| {
+                self.unmade = true;
+                self.fail(e);
+            })
+            .ok()
     }
 
     pub(super) fn queue(&self) -> &'q Queue {

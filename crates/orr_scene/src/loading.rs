@@ -626,8 +626,8 @@ impl Loading {
         &self.buffers
     }
 
-    /// The arena as the device reads it; `None` where it does not import host memory. Blocks while
-    /// the first call imports it.
+    /// The arena as the device reads it; `None` where it does not import host memory, or refused
+    /// this import or had no memory for it. Blocks while the first call imports it.
     fn imported(&self) -> Result<Option<&ImportedMemory>> {
         let import = || {
             let Some(device) = &self.importer else {
