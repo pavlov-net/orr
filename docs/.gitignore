@@ -4,4 +4,6 @@
 /src/content/docs/rust/
 /src/content/docs/slang/
 /public/fonts/
+/renders/
+/src/assets/renders/*.webp
 /worker/node_modules/
