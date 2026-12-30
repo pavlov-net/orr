@@ -233,13 +233,16 @@ mod hot_reload {
         names
     }
 
-    /// A watcher of copies of `kernels`, with nothing to reload. It has a kernel store, as programs
-    /// do: compiles load the modules it keeps, which ask for no files.
+    /// A watcher of copies of `kernels`, compiled as their pipelines are, with nothing to reload.
+    /// It has a kernel store, as programs do: compiles load the modules it keeps, which ask for
+    /// no files.
     fn watcher(hot: &Editable, kernels: &[&'static ShaderModule]) -> Watcher {
         orr_shaders::set_kernel_store(&test_util::dirs::scratch().join("link-kernels"));
         let mut w = Watcher::new(Variant::PLAIN);
         for m in kernels {
-            w.watch(hot.module(m)).unwrap();
+            let m = hot.module(m);
+            m.code(Variant::PLAIN).unwrap();
+            w.watch(m).unwrap();
         }
         assert!(reloaded(&mut w).is_empty());
         w
@@ -268,6 +271,40 @@ mod hot_reload {
             "return exp(-(d.scattering + d.absorption) * t * 0.5);",
         );
         assert_eq!(reloaded(&mut w), ["shaders_link.sky"]);
+    }
+
+    /// Its pipelines then take the edited code when they compile, and only undoing the edit
+    /// replaces it.
+    #[test]
+    fn an_edit_before_a_watched_kernel_compiles_is_what_it_runs() {
+        let resolve = linked::KERNELS
+            .modules
+            .iter()
+            .find(|m| m.name == "shaders_link.resolve");
+        let hot = Editable::new(resolve.unwrap(), "ground.slang");
+        orr_shaders::set_kernel_store(&test_util::dirs::scratch().join("link-kernels"));
+        let copy = hot.module(resolve.unwrap());
+        let built = |key| -> &'static ShaderModule {
+            Box::leak(Box::new(ShaderModule {
+                key: Some(key),
+                ..*copy
+            }))
+        };
+        let mut w = Watcher::new(Variant::PLAIN);
+        w.watch(built("a key that no store holds")).unwrap();
+        {
+            let _ground = Edit::new(
+                &hot.src,
+                "ground.slang",
+                "depth_offset = GROUND_DEPTH_OFFSET;",
+                "depth_offset = 0.25;",
+            );
+            assert!(reloaded(&mut w).is_empty());
+            // The next launch of the same build finds the edited code in the store.
+            let next = built("another key that no store holds");
+            assert!(next.stored_code(Variant::PLAIN).unwrap().is_some());
+        }
+        assert_eq!(reloaded(&mut w), ["shaders_link.resolve"]);
     }
 
     /// The build linked no medium into the kernel, which would run with the default one.

@@ -10,11 +10,11 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::pin::Pin;
 use std::ptr::NonNull;
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ use orr_io::{AlignedBuf, ReadBuffers, ReadFile, Ring, SECTOR, Wake};
 
 use orr_gpu::{
     CommandList, ComputePipeline, DecompressRegion, Device, GpuAddress, GpuPtr, Hazards,
-    ImportedMemory, QueueKind, Stages, TimelinePoint,
+    ImportedMemory, PipelineJobs, QueueKind, Stages, TimelinePoint,
 };
 use orr_pack::{Archive, Blob, Codec, Filter};
 
@@ -77,7 +77,18 @@ pub(crate) enum Queue {
     Idle,
 }
 
-const QUEUES: usize = 6;
+const QUEUES: usize = Queue::ALL.len();
+
+impl Queue {
+    const ALL: [Self; 6] = [
+        Self::Joining,
+        Self::Stream,
+        Self::Spawned,
+        Self::Useful,
+        Self::Mount,
+        Self::Idle,
+    ];
+}
 
 /// How soon a job from [`Loading::spawn_result_at`] runs, the soonest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,18 +114,25 @@ impl Urgency {
 struct Jobs {
     queues: [VecDeque<Job>; QUEUES],
     stopped: bool,
+    /// Threads in [`Loading::run_worker`].
+    workers: usize,
+    /// Those that run an [`Urgency::Idle`] job.
+    idling: usize,
 }
 
 impl Jobs {
-    fn pop(&mut self) -> Option<Job> {
-        self.pop_through(Queue::Idle)
+    /// A worker's next job. Idle jobs, compiles of seconds among them, leave one worker of
+    /// several free for what a frame or a mount comes to wait on.
+    fn pop(&mut self) -> Option<(Queue, Job)> {
+        let idles = self.idling == 0 || self.idling + 1 < self.workers;
+        self.pop_through(if idles { Queue::Idle } else { Queue::Mount })
     }
 
     /// The front job of the first queue up to `last` that holds one.
-    fn pop_through(&mut self, last: Queue) -> Option<Job> {
-        let job = self.queues[..=last as usize]
-            .iter_mut()
-            .find_map(VecDeque::pop_front)?;
+    fn pop_through(&mut self, last: Queue) -> Option<(Queue, Job)> {
+        let job = Queue::ALL[..=last as usize]
+            .iter()
+            .find_map(|&q| Some((q, self.queues[q as usize].pop_front()?)))?;
         self.plot();
         Some(job)
     }
@@ -203,6 +221,23 @@ impl<T> JobResult<T> {
         }
     }
 
+    /// Runs the job on the calling thread, or where another has started it, blocks until that
+    /// has finished.
+    pub(crate) fn run(&self) {
+        self.slot.run();
+        self.block();
+    }
+
+    fn block(&self) {
+        let state = self.slot.state.lock().unwrap();
+        drop(
+            self.slot
+                .finished
+                .wait_while(state, |s| !s.finished())
+                .unwrap(),
+        );
+    }
+
     /// Blocks until the job has finished, running queued jobs on the calling thread meanwhile, so
     /// it finishes with no workers and after [`Loading::stop_workers`]. `loading` is the side that
     /// made the job.
@@ -229,13 +264,7 @@ impl<T> JobResult<T> {
     pub fn wait_at(&self, loading: &Loading, urgency: Urgency) {
         while !self.finished() && loading.run_one_through(urgency.queue()) {}
         // Nothing ahead of it is queued, so an unfinished job is on another thread.
-        let state = self.slot.state.lock().unwrap();
-        drop(
-            self.slot
-                .finished
-                .wait_while(state, |s| !s.finished())
-                .unwrap(),
-        );
+        self.block();
     }
 }
 
@@ -263,8 +292,11 @@ pub struct Loading {
     positioned: bool,
     /// What archive reads read into, on the ring or on workers, and streamed units stage in.
     buffers: ReadBuffers,
-    /// The arena of `buffers` as the device reads it, where it imports host memory.
-    imported: Option<ImportedMemory>,
+    /// The device, where it imports host memory.
+    importer: Option<Device>,
+    /// The arena of `buffers` as `importer` reads it. The loading thread imports it first thing:
+    /// pinning its pages takes a while.
+    imported: OnceLock<std::result::Result<Option<ImportedMemory>, orr_gpu::Error>>,
     in_flight: Arc<InFlight>,
     /// What the loading thread held the last time it went round its loop.
     status: Mutex<Status>,
@@ -356,26 +388,12 @@ impl Loading {
             usize::try_from(arena_bytes.next_multiple_of(align)).map_err(|_| too_large())?;
         let align = usize::try_from(align).map_err(|_| too_large())?;
         let buffers = ReadBuffers::aligned(bytes, align)?;
-        let (at, len) = buffers.pages();
-        // A driver may refuse an import it offers, as the extension allows; staging then takes
-        // the staging pool, as on a device without the import.
-        // SAFETY: the clone keeps the arena's pages until the import drops it.
-        let import = device.map(|d| unsafe {
-            d.import_host_memory(at, len as u64, Box::new(buffers.clone()), "read arena")
-        });
-        let imported = match import {
-            Some(Ok(m)) => Some(m),
-            Some(Err(e @ orr_gpu::Error::ImportRefused(_))) => {
-                log::warn!("the device refused the read arena's import: {e}");
-                None
-            }
-            Some(Err(e)) => return Err(e.into()),
-            None => None,
-        };
         Ok(Self {
             jobs: Mutex::new(Jobs {
                 queues: Default::default(),
                 stopped: false,
+                workers: 0,
+                idling: 0,
             }),
             job_ready: Condvar::new(),
             signal: Mutex::new(None),
@@ -387,7 +405,8 @@ impl Loading {
             cuts: Mutex::new(Vec::new()),
             positioned,
             buffers,
-            imported,
+            importer: device.cloned(),
+            imported: OnceLock::new(),
             in_flight,
             status: Mutex::default(),
         })
@@ -479,19 +498,33 @@ impl Loading {
     /// missing, and jobs other crates queue with [`Loading::spawn`] (pipeline compiles, hot
     /// reload). Streamed loads go first, then jobs from [`Loading::spawn`], then mounts. Call it
     /// from as many threads as loading should use, with the priority and affinity you choose.
+    /// From two on, one never runs [`Urgency::Idle`] jobs, so that none of those holds up a load.
     pub fn run_worker(&self) {
         let mut jobs = self.jobs.lock().unwrap();
+        jobs.workers += 1;
         while !jobs.stopped {
             match jobs.pop() {
-                Some(job) => {
+                Some((queue, job)) => {
+                    let idle = usize::from(queue == Queue::Idle);
+                    jobs.idling += idle;
                     drop(jobs);
-                    let _zone = orr_gpu::zone!("loading job");
-                    job();
+                    let zone = orr_gpu::zone!("loading job");
+                    let ran = catch_unwind(AssertUnwindSafe(job));
+                    drop(zone);
                     jobs = self.jobs.lock().unwrap();
+                    jobs.idling -= idle;
+                    if let Err(panic) = ran {
+                        jobs.workers -= 1;
+                        drop(jobs);
+                        // One that left idle jobs to this thread may take them now.
+                        self.job_ready.notify_all();
+                        resume_unwind(panic);
+                    }
                 }
                 None => jobs = self.job_ready.wait(jobs).unwrap(),
             }
         }
+        jobs.workers -= 1;
     }
 
     /// Runs at most one queued job, the one [`Loading::run_worker`] would take next; false when
@@ -509,7 +542,7 @@ impl Loading {
 
     fn run_one_through(&self, last: Queue) -> bool {
         let job = self.jobs.lock().unwrap().pop_through(last);
-        job.map(|job| {
+        job.map(|(_, job)| {
             let _zone = orr_gpu::zone!("loading job");
             job();
         })
@@ -574,6 +607,12 @@ impl Loading {
         JobResult { slot }
     }
 
+    /// Makes pipelines on `device` in jobs of `urgency`.
+    pub fn pipeline_jobs(self: &Arc<Self>, device: &Device, urgency: Urgency) -> PipelineJobs {
+        let loading = Arc::clone(self);
+        PipelineJobs::new(device, move |job| loading.queue(urgency.queue(), job))
+    }
+
     /// Calls `signal` each time a job is queued, so a consumer's own thread pool can call
     /// [`Loading::run_one`] when there is work instead of polling. Replaces any earlier
     /// signal. `signal` runs on whichever thread queues the job (the render thread, the loading
@@ -587,25 +626,60 @@ impl Loading {
         &self.buffers
     }
 
+    /// The arena as the device reads it; `None` where it does not import host memory, or refused
+    /// this import or had no memory for it. Blocks while the first call imports it.
+    fn imported(&self) -> Result<Option<&ImportedMemory>> {
+        let import = || {
+            let Some(device) = &self.importer else {
+                return Ok(None);
+            };
+            let (at, len) = self.buffers.pages();
+            let keep = Box::new(self.buffers.clone());
+            // SAFETY: the clone keeps the arena's pages until the import drops it.
+            match unsafe { device.import_host_memory(at, len as u64, keep, "read arena") } {
+                Ok(m) => Ok(Some(m)),
+                // A driver may refuse an import it offers, as the extension allows, or have no
+                // memory to map it with; staging then takes the staging pool, as on a device
+                // without the import.
+                Err(
+                    e @ (orr_gpu::Error::ImportRefused(_) | orr_gpu::Error::OutOfMemory { .. }),
+                ) => {
+                    log::warn!("the read arena was not imported: {e}");
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            }
+        };
+        match self.imported.get_or_init(import) {
+            Ok(imported) => Ok(imported.as_ref()),
+            Err(e) => Err(e.clone().into()),
+        }
+    }
+
     /// Staging of at least `len` bytes in the arena, which the device reads in place, and
     /// its memory; `None` where the device does not import the arena or it has no room. The
     /// range returns when the buffer drops.
-    pub(crate) fn staging(&self, len: u64) -> Option<(AlignedBuf, Block)> {
-        let imported = self.imported.as_ref()?;
-        let mut buf = self.buffers.try_take(usize::try_from(len).ok()?)?;
+    pub(crate) fn staging(&self, len: u64) -> Result<Option<(AlignedBuf, Block)>> {
+        let Some(imported) = self.imported()? else {
+            return Ok(None);
+        };
+        let taken = usize::try_from(len).ok();
+        let Some(mut buf) = taken.and_then(|len| self.buffers.try_take(len)) else {
+            return Ok(None);
+        };
         let at = self.buffers.offset(&buf).expect("an arena range") as u64;
         let block = Block::arena(
             imported.gpu().0 + at,
             buf.as_mut_ptr() as usize,
             buf.capacity() as u64,
         );
-        Some((buf, block))
+        Ok(Some((buf, block)))
     }
 
     /// Makes the CPU's writes to `block` visible to the GPU work submitted next, where the
     /// device imports the arena as memory that is not coherent.
     pub(crate) fn flush(&self, block: &Block) -> Result<()> {
-        match &self.imported {
+        match self.imported()? {
             Some(imported) if block.own_pages() => {
                 Ok(imported.flush(block.gpu() - imported.gpu().0, block.size())?)
             }
@@ -1372,10 +1446,10 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
     let arena = format!(
         "a read arena of {} bytes{}",
         loading.buffers.bytes(),
-        if loading.imported.is_some() {
-            " the GPU imports"
-        } else {
-            ""
+        match loading.imported() {
+            Ok(Some(_)) => " the GPU imports".into(),
+            Ok(None) => String::new(),
+            Err(e) => format!(" the GPU could not import: {e}"),
         }
     );
     match &ring {
@@ -1551,6 +1625,63 @@ mod tests {
         assert_eq!(job.take(), Some(Ok(4)));
         loading.stop_workers();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn idle_jobs_leave_a_worker_free() {
+        let loading =
+            Arc::new(Loading::new(true, 1 << 20, None, Arc::new(InFlight::new(u64::MAX))).unwrap());
+        let workers = [(); 2].map(|()| {
+            let l = Arc::clone(&loading);
+            std::thread::spawn(move || l.run_worker())
+        });
+        while loading.jobs.lock().unwrap().workers < 2 {
+            std::thread::yield_now();
+        }
+        let (open, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Arc::new(Mutex::new(gate));
+        let idle = [(); 2].map(|()| {
+            let gate = Arc::clone(&gate);
+            loading.spawn_result_at(Urgency::Idle, move || gate.lock().unwrap().recv().unwrap())
+        });
+        while !idle[0].started() {
+            std::thread::yield_now();
+        }
+        let (ran, runs) = std::sync::mpsc::channel();
+        loading.spawn(move || ran.send(()).unwrap());
+        runs.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(!idle[1].started());
+        for job in &idle {
+            open.send(()).unwrap();
+            while !job.finished() {
+                std::thread::yield_now();
+            }
+        }
+        loading.stop_workers();
+        for w in workers {
+            w.join().unwrap();
+        }
+    }
+
+    /// The other worker takes the idle jobs of one that a panic ended.
+    #[test]
+    fn a_panic_in_an_idle_job_leaves_the_rest_to_run() {
+        let loading =
+            Arc::new(Loading::new(true, 1 << 20, None, Arc::new(InFlight::new(u64::MAX))).unwrap());
+        let workers = [(); 2].map(|()| {
+            let l = Arc::clone(&loading);
+            std::thread::spawn(move || l.run_worker())
+        });
+        while loading.jobs.lock().unwrap().workers < 2 {
+            std::thread::yield_now();
+        }
+        loading.queue(Queue::Idle, || panic!("on purpose"));
+        let (ran, runs) = std::sync::mpsc::channel();
+        loading.queue(Queue::Idle, move || ran.send(()).unwrap());
+        runs.recv_timeout(Duration::from_secs(10)).unwrap();
+        loading.stop_workers();
+        let panicked = workers.map(|w| w.join().is_err());
+        assert_ne!(panicked[0], panicked[1]);
     }
 
     #[test]

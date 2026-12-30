@@ -1083,7 +1083,6 @@ fn generated_dispatches_match_recorded_dispatches() {
         })
         .collect();
     let set = d.create_compute_set(&stages, "bins").unwrap();
-    assert_eq!(set.len(), BINS);
     let recorded: Vec<_> = stages
         .iter()
         .map(|s| d.create_compute_pipeline(s, "bin").unwrap())
@@ -1133,7 +1132,7 @@ fn generated_dispatches_match_recorded_dispatches() {
             "classify bins root",
         )
     });
-    let layout = set.preprocess_layout(BINS);
+    let layout = set.preprocess_layout(BINS).unwrap();
     let mut arenas = d
         .create_device_arenas(1, 2 * layout.size() as u64 + 4096, "bin preprocess")
         .unwrap();

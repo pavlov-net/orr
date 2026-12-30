@@ -7,7 +7,7 @@ pub mod atmosphere;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 // Bazel makes a crate of each area.
-#[cfg(all(feature = "lighting", not(feature = "gpu")))]
+#[cfg(all(any(feature = "lighting", feature = "output"), not(feature = "gpu")))]
 use tests_gpu::gpu;
 pub mod libtest;
 #[cfg(feature = "lighting")]

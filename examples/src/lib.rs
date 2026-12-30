@@ -4,7 +4,8 @@
 #![allow(missing_docs, reason = "not an API")]
 
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Write};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "nsight-perf")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,7 @@ use orr::output::{
 use orr::pack::{Archive, AssetId, Class, Entry};
 use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource, Wind};
 use orr::{FrameDesc, Renderer};
+use orr_cook::CookOptions;
 use orr_terrain::grass::SiteData;
 use orr_terrain::ground::{LandData, Relief};
 #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
@@ -162,6 +164,28 @@ pub fn usd_dir() -> PathBuf {
     root.join(env!("CARGO_MANIFEST_DIR")).join("usd")
 }
 
+/// Runs an example and ends the process, while a worker may still be in a job that nobody waits for
+/// ([`Workers`]). One that panicked ends it with 101, as Rust does.
+pub fn run(example: impl FnOnce()) {
+    let ran = std::panic::catch_unwind(AssertUnwindSafe(example));
+    exit(if ran.is_ok() { 0 } else { 101 });
+}
+
+/// Ends the process with `status` at once. A return from `main` would take the driver and the Slang
+/// compiler apart under workers that still compile, which nothing can interrupt, and crash.
+fn exit(status: i32) -> ! {
+    // A reader that closed the pipe has all it wanted.
+    let _ = io::stdout().flush();
+    #[cfg(unix)]
+    // SAFETY: `_exit` takes any status and does not return.
+    unsafe {
+        libc::_exit(status)
+    }
+    // Windows ends the other threads before it unloads a library.
+    #[cfg(not(unix))]
+    std::process::exit(status)
+}
+
 /// Logs info and above to stderr, with `RUST_LOG` adding to or overriding that. [`device`]
 /// starts it; examples that log before creating the device start it first.
 pub fn init_logging() {
@@ -241,30 +265,64 @@ pub fn platform_backend() -> Option<PlatformBackend> {
     }
 }
 
-/// Gives `renderer` ray reconstruction: the platform's, or Open Image Denoise's where the device
-/// has none or `ORR_DENOISER` asks for it. Returns whether it does.
-pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
+/// Ray reconstruction: the platform's, starting on a thread of its own as NGX takes a while to, or
+/// Open Image Denoise's, made at the end, where the device has none or `ORR_DENOISER` asks for it.
+pub struct StartingReconstruction {
     #[cfg(any(
         all(feature = "dlss", not(target_vendor = "apple")),
         all(feature = "metalfx", target_vendor = "apple"),
     ))]
-    {
-        let oidn_first = cfg_select! {
-            all(feature = "oidn", not(target_vendor = "apple")) => test_util::denoiser::asks_for_oidn(),
-            _ => false,
-        };
-        if !oidn_first && platform_backend().is_some_and(|b| renderer.set_reconstruction(b)) {
-            return true;
+    platform: JoinHandle<Option<PlatformBackend>>,
+}
+
+impl StartingReconstruction {
+    /// Creates the device first where it isn't yet ([`device`]).
+    #[expect(clippy::new_without_default, reason = "it starts a thread")]
+    pub fn new() -> Self {
+        device();
+        Self {
+            #[cfg(any(
+                all(feature = "dlss", not(target_vendor = "apple")),
+                all(feature = "metalfx", target_vendor = "apple"),
+            ))]
+            platform: std::thread::spawn(|| {
+                let oidn_first = cfg_select! {
+                    all(feature = "oidn", not(target_vendor = "apple")) => {
+                        test_util::denoiser::asks_for_oidn()
+                    }
+                    _ => false,
+                };
+                (!oidn_first).then(platform_backend).flatten()
+            }),
         }
     }
-    #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
-    if let Some(weights) = oidn_weights() {
-        let oidn = orr::output::Oidn::new(device(), &weights).expect("Open Image Denoise");
-        return renderer.set_reconstruction(oidn);
+
+    /// Waits for it and gives it to `renderer`. Returns whether the device runs any.
+    pub fn enable(self, renderer: &mut Renderer) -> bool {
+        #[cfg(any(
+            all(feature = "dlss", not(target_vendor = "apple")),
+            all(feature = "metalfx", target_vendor = "apple"),
+        ))]
+        {
+            let platform = self.platform.join().expect("ray reconstruction");
+            if platform.is_some_and(|b| renderer.set_reconstruction(b)) {
+                return true;
+            }
+        }
+        #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
+        if let Some(weights) = oidn_weights() {
+            let oidn = orr::output::Oidn::new(device(), &weights).expect("Open Image Denoise");
+            return renderer.set_reconstruction(oidn);
+        }
+        let _ = renderer;
+        log::warn!("this device runs no ray reconstruction");
+        false
     }
-    let _ = renderer;
-    log::warn!("this device runs no ray reconstruction");
-    false
+}
+
+/// Gives `renderer` ray reconstruction ([`StartingReconstruction`]). Returns whether it does.
+pub fn enable_reconstruction(renderer: &mut Renderer) -> bool {
+    StartingReconstruction::new().enable(renderer)
 }
 
 /// The platform's frame generation on a window's display, one generated image between rendered
@@ -652,7 +710,7 @@ pub fn fixed_time(n: u64) -> FrameTime {
 /// Mounts `source` and renders empty frames until it is mounted and the frame id reaches
 /// `first_frame`, so the frames after it, whose light sampling follows the frame id, repeat
 /// across runs. Returns the mount and the last frame id. Panics if the mount fails or takes
-/// longer than a minute.
+/// longer than ten minutes.
 pub fn mount_at(renderer: &mut Renderer, source: PackSource, first_frame: u64) -> (MountId, u64) {
     let (mounts, frame) = mount_all_at(renderer, vec![source], first_frame);
     (mounts[0], frame)
@@ -682,7 +740,8 @@ pub fn mount_all_at(
             })
             .expect("begin frame");
         f.end().expect("end frame");
-        assert!(start.elapsed() < Duration::from_secs(60), "mount pending");
+        // On a first run, the pipelines' compiles go ahead of the mount.
+        assert!(start.elapsed() < Duration::from_secs(600), "mount pending");
         if pending(renderer) {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -727,6 +786,26 @@ pub fn read_blob(archive: &Archive, entry: &Entry, i: usize) -> Vec<u8> {
         .read(b, &mut bytes)
         .unwrap_or_else(|e| panic!("{}: {e}", archive.name(entry)));
     bytes
+}
+
+/// The options of a cook of downloaded files: the examples share a cache of what they cooked, so a
+/// later run cooks nothing again.
+pub fn cached_cook() -> CookOptions {
+    CookOptions {
+        cache: Some(std::env::temp_dir().join("orr-examples-cooked")),
+        cache_cap: Some(1 << 30),
+        ..CookOptions::default()
+    }
+}
+
+/// Runs `cook` on a thread of its own, for an example to start its device and renderer beside it.
+/// Starts [`init_logging`], which the cook logs through.
+pub fn spawn_cook<T: Send + 'static>(cook: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> {
+    init_logging();
+    std::thread::Builder::new()
+        .name("cook".into())
+        .spawn(cook)
+        .expect("spawning the cook")
 }
 
 /// How long dropping [`Workers`] waits for them, which covers the jobs that take milliseconds.
@@ -775,7 +854,7 @@ impl Workers {
 
 impl Drop for Workers {
     /// Stops the workers. One still in a job after `WORKER_STOP_WAIT` finishes it on its own or
-    /// dies with the process: a pipeline compile cannot be interrupted, and closing a window
+    /// dies with the process ([`run`]): a pipeline compile cannot be interrupted, and closing a window
     /// should not wait minutes for one the process no longer needs.
     fn drop(&mut self) {
         self.loading.stop_workers();

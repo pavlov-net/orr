@@ -44,6 +44,10 @@ const POND_AT: [f32; 2] = [4.0, -3.0];
 const ORBIT_RATE: f64 = 0.12;
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
         options.save("producer-field", |path| c.save_png(path));

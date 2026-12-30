@@ -51,7 +51,7 @@ use orr_examples::path::CameraPath;
 use orr_examples::perf::{frame_to_frame_ms, pass_times, percentile};
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
+    FrameGenerationSwitch, Options, StartingReconstruction, Workers, assert_clean, device,
     fixed_time, init_logging, mount_all_at, rec2020,
 };
 
@@ -101,6 +101,10 @@ const INSTANCE_POOL: u64 = 512 << 20;
 const PART_INSTANCES: u32 = 4 << 20;
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     init_logging();
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
@@ -194,6 +198,8 @@ fn run(options: &Options) -> Option<Screenshot> {
     });
 
     let gpu = device();
+    let reconstruction = options.reconstruction();
+    let starting = (reconstruction != Reconstruction::Off).then(StartingReconstruction::new);
     let extent = options.extent(HEADLESS_EXTENT);
     let mut window = (!options.headless)
         .then(|| Window::for_run_along(options, "orr nvidia-forest", extent, path).lock_on_click());
@@ -217,11 +223,8 @@ fn run(options: &Options) -> Option<Screenshot> {
         .map(|w| w.open_display(gpu, &request, desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
-    let reconstruction = options.reconstruction();
-    if reconstruction != Reconstruction::Off {
-        enable_reconstruction(&mut renderer);
-    }
     let workers = Workers::machine(renderer.loading());
+    let history = renderer.create_view_history().expect("view history");
 
     let open = |p: &Path| Archive::open(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
     let all = plants::groups(&config);
@@ -233,6 +236,9 @@ fn run(options: &Options) -> Option<Screenshot> {
     let files = files.chain(pack.species.iter().map(|s| &s.1));
     let sources = files.map(|p| PackSource::File(p.clone())).collect();
     let (mounts, mut frame) = mount_all_at(&mut renderer, sources, FIRST_FRAME);
+    if let Some(r) = starting {
+        r.enable(&mut renderer);
+    }
 
     let layout = Layout::new(&config, &cover, &ground);
     let species = mounts[2..].iter().copied().zip(species).collect();
@@ -248,7 +254,8 @@ fn run(options: &Options) -> Option<Screenshot> {
         ground_albedo: rec2020(FAR_GROUND),
         ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
     };
-    let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+    let mut sky =
+        AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
     sky.skip_fades();
     let scene_desc = SceneDesc {
         part_instances: Some(PART_INSTANCES),
@@ -257,7 +264,6 @@ fn run(options: &Options) -> Option<Screenshot> {
     let scene = renderer
         .create_scene(&scene_desc, &SceneLightingSettings::default())
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let mut soil = ground::Shown::new(
         &mut renderer,

@@ -25,8 +25,8 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_atmosphere::presets::LUNAR_ANGULAR_RADIUS;
 use orr_examples::window::Window;
 use orr_examples::{
-    Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, init_logging,
-    mount_at, rec2020,
+    Options, StartingReconstruction, Workers, assert_clean, device, fixed_time, init_logging,
+    mount_at, rec2020, spawn_cook,
 };
 
 #[path = "night-scenes/people.rs"]
@@ -48,6 +48,10 @@ const FIRST_FRAME: u64 = 60;
 const WALK_SPEED: f32 = 2.0;
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
         options.save("night-scenes", |path| c.save(path));
@@ -98,21 +102,25 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         paths.push(at);
     }
     let (shapes, copies): (Vec<_>, Vec<_>) = shapes.into_iter().unzip();
-    let textures = (!bare).then_some(&textures);
-    let (pack, models) = props::cook(shapes, textures, people::assets(&people));
+    let textures = (!bare).then_some(textures);
+    let assets = people::assets(&people);
+    let pack = spawn_cook(move || props::cook(shapes, textures.as_ref(), assets));
 
     let gpu = device();
+    let starting = (!options.headless).then(StartingReconstruction::new);
     let mut window = (!options.headless).then(|| Window::new("orr night-scenes", 1920, 1080));
     let desc = RendererDesc::default();
     let mut display = window
         .as_ref()
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if !options.headless {
-        enable_reconstruction(&mut renderer);
-    }
     let _workers = Workers::machine(renderer.loading());
+    let history = renderer.create_view_history().expect("view history");
+    let (pack, models) = pack.join().expect("cook");
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(pack), FIRST_FRAME);
+    if let Some(r) = starting {
+        r.enable(&mut renderer);
+    }
     let models: Vec<_> = (models.into_iter())
         .map(|(id, flags)| (renderer.model(mount, id).expect("a model"), flags))
         .collect();
@@ -120,7 +128,6 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
 
     frame += 1;

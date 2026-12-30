@@ -11,7 +11,7 @@ use orr_gpu::{
     SamplerDesc, SamplerIndex, ShaderModule, Stages, Texture, TextureDesc, TextureIndex,
     TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
-use orr_lighting::{SceneLighting, SceneLightingSettings, ScenePass};
+use orr_lighting::{SceneKernels, SceneLighting, SceneLightingSettings, ScenePass};
 use orr_scene::testing::renderer_desc;
 use orr_scene::{
     EnvironmentData, FocusPoint, FrameDesc, FrameTime, Light, LightGpu, LightId, LightTables,
@@ -19,6 +19,7 @@ use orr_scene::{
     SceneFeatures, SceneId, SceneRoot, SceneWriter, Scenes,
 };
 
+use crate::gpu::at_first_use;
 pub use crate::gpu::{
     assert_clean, device, patience, pipeline, readback, render, require, run, upload,
 };
@@ -346,7 +347,9 @@ impl TestScene {
 
     /// Lighting for this scene with default settings, on the scene's kernels.
     pub fn lighting(&self) -> SceneLighting {
-        SceneLighting::new(device(), self.kernels, &SceneLightingSettings::default()).unwrap()
+        let kernels = SceneKernels::new(&at_first_use(device()), self.kernels).unwrap();
+        let settings = SceneLightingSettings::default();
+        SceneLighting::new(device(), &Arc::new(kernels), &settings).unwrap()
     }
 
     /// Runs one frame: `write` changes the scene, then `compute` records its scene compute;

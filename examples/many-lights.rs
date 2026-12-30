@@ -36,6 +36,10 @@ const HEADLESS_FRAMES: u64 = 120;
 /// Radians per second.
 const ORBIT_RATE: f64 = 0.1;
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     init_logging();
     let options = Options::from_args();
     if let Some(c) = run(&options) {
@@ -54,6 +58,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::machine(renderer.loading());
+    let history = renderer.create_view_history().expect("view history");
 
     let power = options.has("--power");
     let defaults = ViewLighting::default();
@@ -83,7 +88,6 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         },
         bulbs(options),
     );
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let listed = [town.scene];
 

@@ -63,7 +63,7 @@ use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Options, Workers, assert_clean, device, enable_reconstruction, entry_head, fixed_time,
+    Options, StartingReconstruction, Workers, assert_clean, device, entry_head, fixed_time,
     init_logging,
 };
 use serde_json::Value;
@@ -115,6 +115,10 @@ const ACTIVATED: &str = "activated";
 const UNLOADED: &str = "unloaded";
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     init_logging();
     let options = Options::from_args();
     if let Some(c) = run(&options) {
@@ -920,6 +924,7 @@ fn run(options: &Options) -> Option<Screenshot> {
     let title = |camera: &Camera| format!("orr zorah: {}", camera.name);
 
     let gpu = device();
+    let starting = (!options.headless).then(StartingReconstruction::new);
     let mut window = (!options.headless).then(|| Window::new(&title(&camera), 1920, 1080));
     let pixels = |name: &str, default: f32| {
         std::env::var(name).map_or(default, |n| n.parse().expect("an error in pixels"))
@@ -956,10 +961,8 @@ fn run(options: &Options) -> Option<Screenshot> {
         )
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if !options.headless {
-        enable_reconstruction(&mut renderer);
-    }
     let workers = Workers::machine(renderer.loading());
+    let history = renderer.create_view_history().expect("view history");
 
     let mounting = Instant::now();
     let mount = renderer.mount(PackSource::File(pack.clone()));
@@ -985,6 +988,9 @@ fn run(options: &Options) -> Option<Screenshot> {
         panic!("mount failed: {e}");
     }
     log::info!("mounted in {:.1} s", mounting.elapsed().as_secs_f64());
+    if let Some(r) = starting {
+        r.enable(&mut renderer);
+    }
 
     let layout = renderer
         .layout(mount, AssetId::from_name(&names::layout(asset)))
@@ -992,7 +998,6 @@ fn run(options: &Options) -> Option<Screenshot> {
     let scene = renderer
         .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     // The export's map and the sun extracted from it, or the atmosphere's sky, whose suns the
     // layout's distant lights are.
@@ -1012,8 +1017,12 @@ fn run(options: &Options) -> Option<Screenshot> {
         None => {
             // The level's atmosphere puts the planet's top at the world origin
             // (`PlanetTopAtAbsoluteWorldOrigin`).
-            let mut sky = AtmosphereState::new(gpu, &Atmosphere::earth(DVec3::ZERO, Vec3::Y), 0)
-                .expect("atmosphere");
+            let mut sky = AtmosphereState::new(
+                &renderer.pipeline_jobs(),
+                &Atmosphere::earth(DVec3::ZERO, Vec3::Y),
+                0,
+            )
+            .expect("atmosphere");
             // The suns are in the sky from the first frame that records it.
             sky.skip_fades();
             (None, Some(sky), None)

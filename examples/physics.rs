@@ -52,7 +52,8 @@ use orr_examples::overlay::Overlay;
 use orr_examples::scene::direction;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, mount_at, usd_dir,
+    Options, StartingReconstruction, Workers, assert_clean, device, fixed_time, mount_at,
+    spawn_cook, usd_dir,
 };
 use orr_jolt::jolt::{
     self, Bend, BodyId, BodySettings, DebugDrawSettings, Joint, JointAxis, Motion, MotionQuality,
@@ -210,6 +211,10 @@ impl Setting {
 }
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
         options.save("physics", |path| c.save(path));
@@ -219,7 +224,9 @@ fn main() {
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Screenshot> {
+    let pack = spawn_cook(cook);
     let gpu = device();
+    let starting = (!options.headless).then(StartingReconstruction::new);
     let setting = Setting::named(options.value("--setting").unwrap_or("yard"));
     let mut window = (!options.headless)
         .then(|| Window::for_run(options, "orr physics", options.extent([1920, 1080])));
@@ -231,13 +238,14 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         .as_ref()
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if !options.headless {
-        enable_reconstruction(&mut renderer);
-    }
     let _workers = Workers::machine(renderer.loading());
-    let pack = cook();
+    let history = renderer.create_view_history().expect("view history");
+    let pack = pack.join().expect("cook");
     let source = PackSource::Memory(Arc::clone(&pack));
     let (mount, mut frame) = mount_at(&mut renderer, source, FIRST_FRAME);
+    if let Some(r) = starting {
+        r.enable(&mut renderer);
+    }
     let archive = Arc::new(Archive::from_memory(pack).expect("archive"));
     let loading = renderer.loading();
     let stages = [STAGE, walker::STAGE].map(|stage| load_physics(&archive, &loading, stage));
@@ -260,14 +268,14 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let scene = renderer
         .create_scene(&SceneDesc::default(), &lighting_settings(options))
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let atmosphere = Atmosphere {
         ground_albedo: orr_examples::rec2020(GROUND_COLOR),
         height_fog: Some(setting.fog),
         ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
     };
-    let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+    let mut sky =
+        AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
     sky.skip_fades();
 
     // The stage without what its bodies carry, which follows the bodies instead.

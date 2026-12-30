@@ -1,15 +1,16 @@
 //! Caustics: what photons start from each frame, built in the scene pass; the scene's
 //! real-time grid of what they deposit and its resolve; and a reference view's photon map.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, DispatchArgs, GpuPtr, Hazards, MemoryKind,
-    Stages,
+    PipelineJobs, Stages,
 };
 use orr_scene::{ClusterBlocks, LightTables, SceneRoot};
 
-use crate::scene::{FRAME_SLOTS, Retired, Ring, device_local};
+use crate::scene::{FRAME_SLOTS, Retired, Ring, SceneKernels, device_local};
 use crate::shaders::caustics::AIM_CELLS;
 use crate::shaders::caustics::{casters, resolve};
 use crate::shaders::orr_scene::visibility::GRID_X;
@@ -19,7 +20,7 @@ use crate::shaders::types::{
 };
 use crate::view::PHOTON_SLOTS;
 use crate::world_cache::Turn;
-use crate::{Error, KernelSet, pipeline};
+use crate::{Error, KernelSet, job};
 
 /// Counters the caustics keep on the GPU (`caustics`' `CAUSTIC_COUNTERS`).
 const COUNTERS: u64 = 14;
@@ -217,22 +218,22 @@ pub(crate) struct CausticPipelines {
 }
 
 impl CausticPipelines {
-    pub(crate) fn new(device: &Device, kernels: &KernelSet) -> Result<Self, Error> {
+    pub(crate) fn new(jobs: &PipelineJobs, kernels: &KernelSet) -> Result<Self, Error> {
         Ok(Self {
-            aim: pipeline(device, kernels, &casters::MODULE, "aim")?,
-            aim_sweep: pipeline(device, kernels, &casters::MODULE, "aim_sweep")?,
-            pool: pipeline(device, kernels, &casters::MODULE, "pool")?,
-            lists_weigh: pipeline(device, kernels, &casters::MODULE, "lists_weigh")?,
-            lists_place: pipeline(device, kernels, &casters::MODULE, "lists_place")?,
-            lists_finish: pipeline(device, kernels, &casters::MODULE, "lists_finish")?,
-            weigh: pipeline(device, kernels, &casters::MODULE, "weigh")?,
-            interiors: pipeline(device, kernels, &casters::MODULE, "interiors")?,
-            clear: pipeline(device, kernels, &resolve::MODULE, "clear")?,
-            heads: pipeline(device, kernels, &resolve::MODULE, "heads")?,
-            begin: pipeline(device, kernels, &resolve::MODULE, "begin")?,
-            resolve: pipeline(device, kernels, &resolve::MODULE, "resolve")?,
-            sweep: pipeline(device, kernels, &resolve::MODULE, "sweep")?,
-            finish: pipeline(device, kernels, &resolve::MODULE, "finish")?,
+            aim: job(jobs, kernels, &casters::MODULE, "aim")?,
+            aim_sweep: job(jobs, kernels, &casters::MODULE, "aim_sweep")?,
+            pool: job(jobs, kernels, &casters::MODULE, "pool")?,
+            lists_weigh: job(jobs, kernels, &casters::MODULE, "lists_weigh")?,
+            lists_place: job(jobs, kernels, &casters::MODULE, "lists_place")?,
+            lists_finish: job(jobs, kernels, &casters::MODULE, "lists_finish")?,
+            weigh: job(jobs, kernels, &casters::MODULE, "weigh")?,
+            interiors: job(jobs, kernels, &casters::MODULE, "interiors")?,
+            clear: job(jobs, kernels, &resolve::MODULE, "clear")?,
+            heads: job(jobs, kernels, &resolve::MODULE, "heads")?,
+            begin: job(jobs, kernels, &resolve::MODULE, "begin")?,
+            resolve: job(jobs, kernels, &resolve::MODULE, "resolve")?,
+            sweep: job(jobs, kernels, &resolve::MODULE, "sweep")?,
+            finish: job(jobs, kernels, &resolve::MODULE, "finish")?,
         })
     }
 }
@@ -250,7 +251,7 @@ fn resolve_grid(count: u64) -> [u32; 3] {
 /// One scene's caustics: the photon source and the real-time grid.
 pub(crate) struct Caustics {
     settings: CausticSettings,
-    pipelines: CausticPipelines,
+    kernels: Arc<SceneKernels>,
     counters: Allocation<u32>,
     readback: Allocation<CausticStatsGpu>,
     source: Allocation<PhotonSourceGpu>,
@@ -390,13 +391,13 @@ impl Grid {
 impl Caustics {
     pub(crate) fn new(
         device: &Device,
-        kernels: &KernelSet,
+        kernels: &Arc<SceneKernels>,
         settings: &CausticSettings,
     ) -> Result<Self, Error> {
         check_settings(settings)?;
         Ok(Self {
             settings: *settings,
-            pipelines: CausticPipelines::new(device, kernels)?,
+            kernels: Arc::clone(kernels),
             counters: device_local(device, COUNTERS, "caustic counters")?,
             readback: device.gpu_malloc(
                 MemoryKind::Readback,
@@ -652,7 +653,7 @@ impl Caustics {
                 clear: u32::from(self.cleared),
             },
         );
-        let p = &self.pipelines;
+        let p = &self.kernels.caustics;
         list.dispatch(&p.aim, casters, [AIM_CELLS / AIM_GROUP, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&p.aim_sweep, casters, [AIM_CELLS / AIM_GROUP, 1, 1]);
@@ -712,10 +713,10 @@ impl Caustics {
         let words = self.source.gpu().cast::<u32>();
         let resolves = std::mem::offset_of!(PhotonSourceGpu, resolves) as u64 / 4;
         let cells: GpuPtr<DispatchArgs> = words.offset(resolves).cast();
-        list.dispatch_indirect(&self.pipelines.resolve, root, cells);
+        list.dispatch_indirect(&self.kernels.caustics.resolve, root, cells);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch_indirect(&self.pipelines.sweep, root, cells);
-        list.dispatch(&self.pipelines.finish, root, [1, 1, 1]);
+        list.dispatch_indirect(&self.kernels.caustics.sweep, root, cells);
+        list.dispatch(&self.kernels.caustics.finish, root, [1, 1, 1]);
     }
 
     /// The statistics of slot `slot`'s frame; none where its scene pass recorded no caustics.
@@ -790,7 +791,7 @@ impl Caustics {
                 clear: 0,
             },
         );
-        list.dispatch(&self.pipelines.heads, clear, resolve_grid(heads));
+        list.dispatch(&self.kernels.caustics.heads, clear, resolve_grid(heads));
         root
     }
 }

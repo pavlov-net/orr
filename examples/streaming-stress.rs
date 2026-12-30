@@ -34,7 +34,9 @@ use orr_cook::{
 };
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::window::Window;
-use orr_examples::{Options, Workers, assert_clean, device, fixed_time, mount_at, read_blob};
+use orr_examples::{
+    Options, Workers, assert_clean, device, fixed_time, mount_at, read_blob, spawn_cook,
+};
 
 const HEADLESS_EXTENT: [u32; 2] = [960, 540];
 const HEADLESS_FRAMES: u64 = 240;
@@ -55,6 +57,10 @@ const SPEED: f32 = 2.8;
 const SUN: Vec3 = Vec3::new(-0.35, 0.8, 0.48);
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
         options.save("streaming-stress", |path| c.save(path));
@@ -244,8 +250,9 @@ fn texture_bytes(gpu: &Device) -> (u64, u64) {
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Screenshot> {
+    let pack = spawn_cook(cook);
     let gpu = device();
-    let pack = cook();
+    let pack = pack.join().expect("cook");
     let (mesh_pinned, mesh_streamed) = mesh_bytes(&pack, gpu);
     assert!(mesh_streamed > 0, "the panels' meshes stream");
     let mesh_budget = mesh_pinned + mesh_streamed / 4;
@@ -267,6 +274,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::machine(renderer.loading());
+    let history = renderer.create_view_history().expect("view history");
     let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(pack), FIRST_FRAME);
     let scene = renderer
         .create_scene(
@@ -348,7 +356,6 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         f.end().expect("end frame");
     }
 
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let headless_target = options.headless.then(|| {
         let [w, h] = HEADLESS_EXTENT;

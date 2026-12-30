@@ -339,6 +339,12 @@ impl<'q> CommandList<'q> {
         })
     }
 
+    /// What a pipeline is made of, or none where it could not be made, which fails the list's
+    /// submit.
+    pub(super) fn usable<T>(&mut self, made: Result<T, Error>) -> Option<T> {
+        made.map_err(|e| self.fail(e)).ok()
+    }
+
     /// Ends recording; the queue encodes and commits the segments and keeps the rest until
     /// the submit completes.
     pub(super) fn finish(mut self) -> Finished {
@@ -539,7 +545,9 @@ impl<'q> CommandList<'q> {
     fn dispatch_at(&mut self, p: &ComputePipeline, root: u64, groups: [u32; 3]) {
         check_groups(groups);
         let workgroup = p.workgroup();
-        let bind = self.bind_compute(p, root);
+        let Some(bind) = self.bind_compute(p, root) else {
+            return;
+        };
         self.compute(move |e, table| {
             bind(e, table);
             e.dispatchThreadgroups_threadsPerThreadgroup(size(groups), size(workgroup));
@@ -547,21 +555,23 @@ impl<'q> CommandList<'q> {
     }
 
     /// What binds `p` and the root at `root` in the compute encoder, for a dispatch's command
-    /// to run first.
+    /// to run first; none where `p` could not be made.
     fn bind_compute(
         &mut self,
         p: &ComputePipeline,
         root: u64,
-    ) -> impl FnOnce(&ComputeEncoder, &ProtocolObject<dyn MTL4ArgumentTable>) + 'static {
-        let state = p.raw.clone();
-        self.keep.push(Box::new(p.raw.clone()));
-        move |e, table| {
-            e.setComputePipelineState(&state);
-            // SAFETY: the root's address is the caller's to keep valid until the submit
-            // completes, as on every backend.
-            unsafe { table.setAddress_atIndex(root, 0) };
-            e.setArgumentTable(Some(table));
-        }
+    ) -> Option<impl FnOnce(&ComputeEncoder, &ProtocolObject<dyn MTL4ArgumentTable>) + use<>> {
+        let state = self.usable(p.raw())?.clone();
+        self.keep.push(Box::new(state.clone()));
+        Some(
+            move |e: &ComputeEncoder, table: &ProtocolObject<dyn MTL4ArgumentTable>| {
+                e.setComputePipelineState(&state);
+                // SAFETY: the root's address is the caller's to keep valid until the submit
+                // completes, as on every backend.
+                unsafe { table.setAddress_atIndex(root, 0) };
+                e.setArgumentTable(Some(table));
+            },
+        )
     }
 
     /// Runs one of orr_gpu's own pipeline states over `groups` workgroups of `workgroup`
@@ -613,7 +623,9 @@ impl<'q> CommandList<'q> {
         let shared = &self.queue.shared;
         shared.locate(args.address(), size_of::<DispatchArgs>() as u64);
         let (workgroup, args) = (p.workgroup(), args.address().0);
-        let bind = self.bind_compute(p, root);
+        let Some(bind) = self.bind_compute(p, root) else {
+            return;
+        };
         self.compute(move |e, table| {
             bind(e, table);
             // SAFETY: `args` lies within a live buffer (checked by `locate`).

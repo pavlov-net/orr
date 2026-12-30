@@ -9,6 +9,7 @@ area_package(
         "mesh.rs",
         "mod.rs",
         "pipeline_cache.rs",
+        "pipeline_jobs.rs",
         "ray_pipeline.rs",
         "rtas.rs",
         "vertex.rs",

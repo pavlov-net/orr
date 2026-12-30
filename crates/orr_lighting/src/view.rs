@@ -2397,6 +2397,8 @@ impl LightingKernels {
         masked.attach(device, loading);
         let paths = Arc::new(Paths::new(device, kernels));
         paths.attach(device, loading);
+        let variant = device.caps().kernels;
+        loading.spawn(move || crate::launch::ready_common_code(kernels, variant));
         CompilingKernels {
             device: device.clone(),
             kernels,

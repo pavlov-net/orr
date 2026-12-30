@@ -410,7 +410,6 @@ fn grass_far_off_looks_as_its_blades_do() {
     };
 
     let mut bed = Bed::new(SOIL, SKY);
-    bed.r.wait_paths().unwrap();
     let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
     let image = device()
         .create_texture(
@@ -450,6 +449,7 @@ fn grass_far_off_looks_as_its_blades_do() {
         field.set_palettes(&[kind.0]).unwrap();
         let means = looks.iter().map(|(_, look)| {
             let history = bed.r.create_view_history().unwrap();
+            bed.r.wait_paths().unwrap();
             let view = Shot {
                 history,
                 image: &image,

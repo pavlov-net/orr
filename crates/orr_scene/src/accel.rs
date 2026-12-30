@@ -21,8 +21,8 @@ use std::sync::Arc;
 use orr_gpu::{
     Allocation, BlasLimits, ClusterLimits, ClusterVertexFormat, CommandList, ComputePipeline,
     Device, GpuAddress, GpuPtr, Hazards, KernelSet, MemoryKind, MemoryPriority, Micromap,
-    MicromapDesc, MicromapTriangle, MicromapUsage, MoveKind, MoveLimits, OmmFormat, QueueKind,
-    RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, ShaderStage, SpecData, Stages,
+    MicromapDesc, MicromapTriangle, MicromapUsage, MoveKind, MoveLimits, OmmFormat, PipelineJobs,
+    QueueKind, RtasFlags, RtasIo, RtasLimits, RtasMode, RtasOp, RtasOpDesc, SpecData, Stages,
     TimelinePoint, Workspace,
 };
 use orr_pack::instance::{hides, section_bit};
@@ -70,11 +70,10 @@ pub(crate) struct AccelKernels {
 }
 
 impl AccelKernels {
-    pub(crate) fn new(device: &Device, kernels: &KernelSet) -> Result<Self> {
+    pub(crate) fn new(jobs: &PipelineJobs, kernels: &KernelSet) -> Result<Self> {
         let pipeline = |m, entry| -> Result<ComputePipeline> {
             let module = kernels.module(m)?;
-            let stage = ShaderStage::new(device, module, entry, SpecData::default())?;
-            Ok(device.create_compute_pipeline(&stage, module.name)?)
+            Ok(jobs.compute(module, entry, SpecData::default(), module.name)?)
         };
         Ok(Self {
             clas: pipeline(&accel::MODULE, "clas")?,
