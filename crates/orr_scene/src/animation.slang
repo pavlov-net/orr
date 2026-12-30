@@ -47,7 +47,7 @@ struct AnimationRoot
     uint last;             // `size_blocks`: 1 once the frame's blocks are all listed
     uint room;             // blocks the frame may list, which the tables of the awake blocks hold
     uint open;             // of them, those listed up to which pages may have their copies come in
-    uint _pad0;
+    uint most;             // blocks' room that the slots take with every block awake
     uint64_t _pad1;
 }
 ORR_ROOT(AnimationRoot);
@@ -226,7 +226,7 @@ bool copies_fit(SceneRoot* s, uint first, uint count)
     if (asleep == 0)
         return true;
     InterlockedAdd(s.blocks[BLOCK_ASKED], asked);
-    if (root.open * SLOT_BLOCK >= root.slots)
+    if (root.open >= root.most)
         return true;
     uint before;
     InterlockedAdd(s.blocks[BLOCK_TAKEN], asleep, before);

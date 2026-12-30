@@ -23,6 +23,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{AccelKernels, AccelLimits, AccelShared};
 use crate::arena::{ArenaReport, ArenaRequest, ViewArena, ViewStep};
+use crate::awake::most_room;
 use crate::clusters::ClusterTable;
 use crate::decals::{self, build_bins};
 use crate::detail::{Detail, Sample};
@@ -3491,7 +3492,7 @@ impl<'a> Frame<'a> {
             let (slots, zones, runs, room, open) = {
                 let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
                 let held = cpu.cuts.as_ref().expect("made with the root").blocks();
-                let open = cpu.awake.open(self.id, held, cpu.slot_blocks());
+                let open = cpu.awake.open(self.id, held, cpu.most_room());
                 let room = cpu.awake.most().min(held);
                 let ptlas = &cpu.ptlas;
                 let (zones, runs) = (ptlas.has_zones(), ptlas.holds_runs());
@@ -3508,7 +3509,7 @@ impl<'a> Frame<'a> {
                 last,
                 room,
                 open,
-                _pad0: 0,
+                most: most_room(slots),
                 _pad1: 0,
             };
             animated.push(Animated {

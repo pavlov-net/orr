@@ -16,7 +16,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FocusPoint;
 use crate::air::{Air, HeldCells, Wind};
-use crate::awake::{Awake, blocks_of};
+use crate::awake::{Awake, blocks_of, most_room};
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::groom::{self, GroomDesc, GroomPose};
@@ -1828,21 +1828,21 @@ impl SceneCpu {
         Ok(())
     }
 
-    /// Blocks of the instance slots the scene's tables hold room for.
-    pub(crate) fn slot_blocks(&self) -> u32 {
-        self.slot_capacity().div_ceil(SLOT_BLOCK)
+    /// The most blocks' room that the instance slots the scene's tables hold can take.
+    pub(crate) fn most_room(&self) -> u32 {
+        most_room(self.slot_capacity())
     }
 
     /// Whether the tables of the awake blocks, once the scene has them, have room for every block
     /// that can be awake and `more`.
     fn awake_fits(&self, more: u32) -> bool {
-        let total = self.slot_blocks();
+        let total = self.most_room();
         (self.cuts.as_ref()).is_none_or(|cuts| self.awake.fits(cuts.blocks(), total, more))
     }
 
     /// As [`Awake::fit`], once the scene has the tables of the awake blocks.
     fn fit_awake(&mut self, device: &Device, more: u32) -> Result<Option<Error>> {
-        let total = self.slot_blocks();
+        let total = self.most_room();
         let Some(cuts) = &mut self.cuts else {
             return Ok(None);
         };
@@ -1983,7 +1983,7 @@ impl Scene {
             .grow_with(device, blocks, block_words(slots), records);
         cpu.ptlas.grow_slots(device, partitions, slots, records);
         cpu.slot_holds.resize(slots as usize, SlotHold::FREE);
-        cpu.awake.grow(held.div_ceil(SLOT_BLOCK));
+        cpu.awake.grow(most_room(held));
         cpu.slots.grow(held, slots);
         Ok(cpu
             .slots

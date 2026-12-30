@@ -8,7 +8,7 @@
 //! most blocks that can be awake in a frame, and the blocks awake already always keep their room.
 //!
 //! The lone slots of sleeping blocks take a block's room per 64 of them, so a block takes no more
-//! room asleep than awake.
+//! room asleep than awake. One whose block wakes keeps its place for the frame ([`most_room`]).
 
 use std::collections::VecDeque;
 
@@ -18,10 +18,17 @@ use crate::{Error, InstanceRange, Result};
 
 /// The room a scene's tables hold at least, where it has as many blocks: every block of the slots
 /// its slot tables double to.
-const FIRST_ROOM: u32 = 1024;
+const FIRST_ROOM: u32 = most_room(1 << 16);
 
 /// Completed frames that wanted less before the tables give memory back.
 const GIVE_BACK_FRAMES: u32 = 120;
+
+/// The most blocks' room that `slots` slots take: every block awake, and the places of lone slots
+/// whose blocks all woke this frame.
+pub(crate) const fn most_room(slots: u32) -> u32 {
+    let blocks = slots.div_ceil(SLOT_BLOCK);
+    blocks + blocks.div_ceil(SLOT_BLOCK)
+}
 
 /// Blocks that hold a slot of `range`.
 pub(crate) fn blocks_of(range: InstanceRange) -> u32 {
@@ -40,7 +47,7 @@ struct Pending {
     landed: u32,
     /// The blocks awake up to which it lets pages wake theirs.
     open: u32,
-    /// The blocks the slot tables hold.
+    /// The most that the slot tables' blocks take ([`most_room`]).
     total: u32,
 }
 
@@ -107,7 +114,8 @@ impl Awake {
         self.frame(frame).landed += blocks;
     }
 
-    /// The slot tables grow past `total` blocks, all that the writes so far can have woken.
+    /// The slot tables grow past those whose blocks take `total` at most, all that the writes so far
+    /// can have woken.
     pub(crate) fn grow(&mut self, total: u32) {
         let over = self.most().saturating_sub(total);
         if let Some(p) = self.pending.back_mut() {
@@ -129,16 +137,16 @@ impl Awake {
         })
     }
 
-    /// Whether tables that hold `held` blocks, where the slot tables hold `total`, have room for every
-    /// block that can be awake once writes wake `more`.
+    /// Whether tables that hold `held` blocks, where the scene's take `total` at most, have room for
+    /// every block that can be awake once writes wake `more`.
     pub(crate) fn fits(&self, held: u32, total: u32, more: u32) -> bool {
         self.most().saturating_add(more).min(total) <= held
     }
 
-    /// Has `make` give tables that hold `held` blocks the room they should have where the slot
-    /// tables hold `total` and writes are to wake `more`, if that differs. Without the device memory
-    /// it asks for no more than the blocks that can be awake need, and returns what the larger
-    /// tables lacked; fails without room for those blocks.
+    /// Has `make` give tables that hold `held` blocks the room they should have where the scene's
+    /// take `total` at most and writes are to wake `more`, if that differs. Without the device
+    /// memory it asks for no more than the blocks that can be awake need, and returns what the
+    /// larger tables lacked; fails without room for those blocks.
     pub(crate) fn fit(
         &mut self,
         held: u32,

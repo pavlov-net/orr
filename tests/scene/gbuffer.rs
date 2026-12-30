@@ -11308,6 +11308,36 @@ fn global_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
     assert_clean();
 }
 
+/// The first copy of a scene is walked alone. When a second wakes their block, which is all the scene
+/// has, the tables of the awake blocks hold the block and the place the first copy had.
+#[test]
+fn a_copy_walked_alone_keeps_its_place_in_the_frame_that_wakes_its_block() {
+    let _serial = serial();
+    let mut w = World::new(&KernelSet::NONE);
+    let ball = |x: f32| Item {
+        model: "ball",
+        linear: Mat3::IDENTITY,
+        at: Vec3::new(x, 0.0, 0.0),
+    };
+    let model = w.model("ball");
+    let placed = place(&mut w, &[ball(-1.0)]);
+    let shot = |frame| Shot::at(DVec3::new(0.3, 1.0, 4.0), DVec3::ZERO, frame);
+    let taken = |g: &Frame| cut_tables(&g.view).1[33];
+    for frame in 1..4 {
+        assert_eq!(taken(&shoot(&mut w, &placed, &shot(frame))), 1);
+    }
+    let g = shoot_with(&mut w, &placed, &shot(4), |s| {
+        place_copies(s, &[ball(1.0)], &[model], DVec3::ZERO, 100.0, None, None);
+    });
+    assert_eq!(taken(&g), 2, "the block, and the place of the lone copy");
+    for id in [1, 2] {
+        assert!(g.ids.contains(&id), "copy {id} is not drawn");
+    }
+    let g = shoot(&mut w, &placed, &shot(5));
+    assert_eq!(taken(&g), 1, "the block alone");
+    assert_clean();
+}
+
 /// A scene holds the copies placed, however many. Copies in the null group take more slots than
 /// 16 bits name, and the showcase placed again after them draws and traces from its new slots
 /// what it did from the first ones.
