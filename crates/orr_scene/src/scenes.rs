@@ -32,7 +32,7 @@ use crate::features::SceneFeatures;
 use crate::groom::{self, GroomKernels};
 use crate::hits::HitGroups;
 use crate::lights::LightTables;
-use crate::loading::{self, Loading, Msg};
+use crate::loading::{self, Loading, Msg, failure};
 use crate::material::{MaterialId, MaterialTable, MaterialWriter};
 use crate::medium_proxy::{ProxyBlas, VolumeRef};
 use crate::memory::{PreprocessArenas, SceneMemory, UploadWindow};
@@ -1847,8 +1847,9 @@ impl Scenes {
     /// Step 1: waits until frame N - frames_in_flight has completed, for as long as the render
     /// queue goes on completing work (an error once it completes nothing for 10 s), sleeps on
     /// the low latency handle when one is given, recycles the upload window and the slots
-    /// freed before it, swaps in hot-reloaded pipelines, and opens frame N. Raises a panic of
-    /// the loading thread.
+    /// freed before it, swaps in hot-reloaded pipelines, and opens frame N. Fails without opening
+    /// it when an earlier frame turns out not to have run whole
+    /// ([`orr_gpu::Device::failure`]), once for each time. Raises a panic of the loading thread.
     pub fn begin_frame(&mut self, desc: &FrameDesc<'_>) -> Result<Frame<'_>> {
         let started = Instant::now();
         let mut waited = Duration::ZERO;
@@ -1872,6 +1873,7 @@ impl Scenes {
         core.completed_stats.clear();
         let frame = core.next_frame;
         let render = self.device.queue(QueueKind::Render).expect("render queue");
+        let mut failed = None;
         while let Some(f) = core.in_flight.front() {
             let due = f.id + u64::from(core.fif) <= frame;
             let last = *f.points.last().expect("a frame submits");
@@ -1880,11 +1882,16 @@ impl Scenes {
             }
             let wait = orr_gpu::zone!("wait for frame");
             let from = Instant::now();
-            render.wait_while_completing(last, patience(&self.device))?;
+            match render.wait_while_completing(last, patience(&self.device)) {
+                // The frame did not run whole, which its points tell below.
+                Err(_) if self.device.is_complete(last) => {}
+                done => done?,
+            }
             waited += from.elapsed();
             drop(wait);
             let _zone = orr_gpu::zone!("read frame results");
             let f = core.in_flight.pop_front().unwrap();
+            failed = failed.or_else(|| failure(&self.device, &f.points));
             let gpu = f
                 .points
                 .iter()
@@ -1965,6 +1972,11 @@ impl Scenes {
         }
         if let Some(newest) = core.completed_stats.last() {
             core.stats.clone_from(newest);
+        }
+        if let Some(e) = failed {
+            core.mounts.streaming.out_of_memory(&e);
+            core.remake();
+            return Err(e);
         }
         if let Some(latency) = desc.low_latency {
             let _zone = orr_gpu::zone!("low latency sleep");
@@ -2076,12 +2088,12 @@ impl Scenes {
         };
         let landing = orr_gpu::zone!("land loading batches");
         for batch in self.loading.take_batches(&self.device) {
-            core.loading.extend(batch.point);
+            core.loading.extend(batch.points.iter().copied());
             core.mounts.apply(batch, &mut apply);
         }
         for batch in self.loading.take_edits(&self.device) {
-            core.loading.extend(batch.point);
-            core.mounts.land_edit(batch);
+            core.loading.extend(batch.points.iter().copied());
+            core.mounts.land_edit(&self.device, batch);
         }
         core.mounts.step_edits(&mut apply);
         drop(landing);
@@ -2188,6 +2200,18 @@ impl Scenes {
 }
 
 impl Core {
+    /// Has the next frame build again what is built once, after one that did not run whole, whose
+    /// builds may have left nothing to trace.
+    fn remake(&mut self) {
+        self.mounts.remake();
+        for scene in self.scenes.iter().flatten() {
+            let cpu = &mut *scene.cpu.lock().unwrap();
+            for p in cpu.producers.iter_mut().flatten() {
+                p.updated = false;
+            }
+        }
+    }
+
     /// Takes the update of `frame`, of the scenes `updated`, as done: `point` signals its list,
     /// which built the PTLAS of the scenes `traced`. Until then a dropped frame leaves the GPU's
     /// scenes as they were, and [`Self::lost`] the CPU's.

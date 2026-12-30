@@ -205,6 +205,13 @@ impl ClusterTable {
         Ok(Some(first))
     }
 
+    /// [`Self::free`] of each `(first, count)` of `ranges`.
+    pub(crate) fn free_all(&self, ranges: &[(u32, u32)]) {
+        for &(first, count) in ranges {
+            self.free(first, count);
+        }
+    }
+
     /// Returns ids `first..first + count`; call only once no frame reads their entries.
     pub(crate) fn free(&self, first: u32, count: u32) {
         let s = &mut *self.state.lock().unwrap();

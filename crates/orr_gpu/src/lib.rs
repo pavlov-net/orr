@@ -155,9 +155,9 @@ pub use device::{DeviceDesc, Validation, trim_pipeline_store};
 pub use diagnostics::{
     Checkpoint, DeviceFault, DiagnosticsReport, FaultAccess, FaultAddress, QueueProgress,
 };
-pub use error::Error;
 #[cfg(not(target_vendor = "apple"))]
 pub use error::VkResult;
+pub use error::{Error, Refused};
 pub use format::Format;
 pub use generated::{Generated, Sequence, SetKind};
 pub use memory::{

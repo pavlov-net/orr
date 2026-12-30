@@ -58,6 +58,9 @@ struct Streaming {
     passing: [Option<InstanceRange>; PASSING],
     others: [Option<MountId>; 2],
     frame: u32,
+    /// The frames in which memory ran out since the scene last settled, less the failures told.
+    /// One whose submit did not run whole tells it as a later frame begins.
+    late: u32,
 }
 
 impl Streaming {
@@ -94,7 +97,30 @@ impl Streaming {
             passing: std::array::from_fn(|i| Some(passing[i])),
             others: [None; 2],
             frame: 1,
+            late: 0,
         }
+    }
+
+    /// [`Self::show`] with memory, once the frames in which it ran out have told that they failed.
+    fn show_whole(
+        &mut self,
+        view: usize,
+        drops: bool,
+        mut changes: impl FnMut(&mut SceneWriter<'_>, &mut [Option<InstanceRange>; PASSING]),
+    ) {
+        while let Err(e) = self.show(view, drops, &mut changes) {
+            self.told(&e);
+        }
+    }
+
+    /// Takes `e`, which a frame with memory failed with, as an earlier one's that ran out of it.
+    fn told(&mut self, e: &orr_scene::Error) {
+        let why = e.to_string();
+        assert!(
+            why.contains("out of device memory") && self.late > 0,
+            "{why}"
+        );
+        self.late -= 1;
     }
 
     /// A frame of the scene from `view`, `changes` applied, after one begun and dropped if `drops`.
@@ -167,44 +193,46 @@ impl Streaming {
         let (view, drops) = (below(VIEWS.len()), below(8) == 0);
         let (short, takes) = (below(4) == 0, below(4) as u32);
         let moves = below(3) == 0;
-        let mut frame = || {
-            self.show(view, drops, |s, passing| {
-                if !moves {
-                    return;
-                }
-                if let Some(range) = passing[slot].take() {
-                    s.remove(range);
-                    return;
-                }
-                let first = 1 + slot as u32;
-                // One that finds no memory stays away.
-                let Ok(transforms) = s.transforms(group, first, 1) else {
-                    return;
-                };
-                transforms[0] =
-                    Affine3::from_rotation_translation(Quat::from_rotation_x(1.5), at).into();
-                passing[slot] = s
-                    .add_instances(&InstancesDesc {
-                        model,
-                        copies: 1,
-                        transforms: group,
-                        first,
-                        pose: None,
-                        material_set: None,
-                        flags: InstanceFlags::RASTER | InstanceFlags::RAY,
-                        rt_range: 100.0,
-                        animation_range: 0.0,
-                        user_tag: first,
-                    })
-                    .ok();
-            })
+        let changes = |s: &mut SceneWriter<'_>, passing: &mut [Option<InstanceRange>; PASSING]| {
+            if !moves {
+                return;
+            }
+            if let Some(range) = passing[slot].take() {
+                s.remove(range);
+                return;
+            }
+            let first = 1 + slot as u32;
+            // One that finds no memory stays away.
+            let Ok(transforms) = s.transforms(group, first, 1) else {
+                return;
+            };
+            transforms[0] =
+                Affine3::from_rotation_translation(Quat::from_rotation_x(1.5), at).into();
+            passing[slot] = s
+                .add_instances(&InstancesDesc {
+                    model,
+                    copies: 1,
+                    transforms: group,
+                    first,
+                    pose: None,
+                    material_set: None,
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range: 100.0,
+                    animation_range: 0.0,
+                    user_tag: first,
+                })
+                .ok();
         };
         match shortage() {
             Some(layer) if short => {
+                let frame = || self.show(view, drops, changes);
                 let (done, ran_out) = with_takes(layer, takes, true, false, frame);
-                assert!(done.is_ok() || ran_out, "{done:?}");
+                match done {
+                    Err(e) if !ran_out => self.told(&e),
+                    _ => self.late += u32::from(ran_out),
+                }
             }
-            _ => frame().unwrap(),
+            _ => self.show_whole(view, drops, changes),
         }
     }
 
@@ -217,18 +245,17 @@ impl Streaming {
                 self.w.scenes.unmount(mount);
             }
         }
-        self.show(0, false, |s, passing| {
+        self.show_whole(0, false, |s, passing| {
             passing
                 .iter_mut()
                 .filter_map(Option::take)
                 .for_each(|r| s.remove(r));
-        })
-        .unwrap();
+        });
         let start = Instant::now();
         let mut last = Settled::of(&self.w);
         let mut still = 0;
         while still < STILL {
-            self.show(0, false, |_, _| {}).unwrap();
+            self.show_whole(0, false, |_, _| {});
             let r = *self.w.scenes.residency();
             let now = Settled::of(&self.w);
             let idle = r.loads + r.waiting + r.pending_cuts + r.evictions == 0
@@ -241,6 +268,8 @@ impl Streaming {
                 "never settled: {last:?}, {r:?}"
             );
         }
+        // Every frame of before has completed.
+        self.late = 0;
         self.frame += 1;
         let (eye, target) = VIEWS[0];
         let g = shoot(

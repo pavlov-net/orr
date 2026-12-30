@@ -280,6 +280,13 @@ impl Device {
         crate::Workspace::new(&self.shared, &self.clusters.blocks, None)
     }
 
+    /// Frees the memory that workspaces gave back and that the GPU is done with, which the device
+    /// keeps for the next ones; returns whether there was any. An allocation that finds no memory
+    /// does so itself.
+    pub fn reclaim_workspaces(&self) -> bool {
+        self.clusters.blocks.reclaim(&self.shared)
+    }
+
     /// Frees `a` once `after` has completed.
     pub fn gpu_free<T>(&self, a: Allocation<T>, after: TimelinePoint) {
         a.free_at(Progress::at(after));
@@ -467,11 +474,10 @@ impl Shared {
         label: &str,
         own: bool,
     ) -> Result<RawBuffer, Error> {
-        let no_memory = || Error::OutOfMemory {
-            call: "newBufferWithLength",
-            device: true,
-            kind: Some(kind),
-        };
+        let no_memory = |call| Error::no_memory(call, name, size, kind);
+        if size > self.device.maxBufferLength() as u64 {
+            return Err(no_memory("maxBufferLength"));
+        }
         let options = options(kind);
         let mut size = size.next_multiple_of(MALLOC_ALIGN);
         let sa = self
@@ -499,7 +505,7 @@ impl Shared {
         } else {
             pool.allocate(layout)
         };
-        let (memory, new_heap) = placed.map_err(|_| no_memory())?;
+        let (memory, new_heap) = placed.map_err(|_| no_memory("newHeapWithDescriptor"))?;
         if new_heap {
             // Under the pool's lock: once it is free, another thread can place a buffer in the
             // heap and submit work that uses it.

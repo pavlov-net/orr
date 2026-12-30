@@ -26,6 +26,7 @@ use crate::memory::UploadWindow;
 use crate::pipelines::{Made, PipelineId, Pipelines, Recipe};
 pub(crate) use crate::shaders::visibility::GRID_X;
 use crate::shaders::{camera, cull, hzb, raster, resolve};
+use crate::shares::scene_malloc;
 use crate::transparency::ParticleDraws;
 use crate::{
     ClusterWork, GBufferGpu, Hzb, RasterGpu, RasterRoot, Result, SceneFeatures, SceneId, SceneRoot,
@@ -831,7 +832,7 @@ impl ViewTargets {
         self.replaced.retain(|&(replaced, _)| replaced == frame);
         if slots > self.slots {
             let n = u64::from(slots);
-            let new = device.gpu_malloc(MemoryKind::DeviceLocal, n, "slot visibility")?;
+            let new = scene_malloc(device, MemoryPriority::Normal, n, "slot visibility")?;
             let old = self.slot_visibility.replace(new);
             self.replaced.extend(old.map(|old| (frame, old)));
             self.slots = slots;

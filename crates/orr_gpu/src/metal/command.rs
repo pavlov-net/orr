@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytemuck::Pod;
 use objc2::rc::{Retained, autoreleasepool};
@@ -285,6 +285,10 @@ pub struct CommandList<'q> {
     segment_pass: Option<&'static str>,
     /// The list's sequence number in the device's open lists, until `finish` takes it.
     seq: Option<u64>,
+    /// Why what was recorded is not whole.
+    failed: Option<Error>,
+    /// Set when the list ends without a submit.
+    lost: Vec<Arc<AtomicBool>>,
 }
 
 // SAFETY: one thread at a time records a list: `CommandList` is not `Sync` and every method
@@ -330,6 +334,8 @@ impl<'q> CommandList<'q> {
             label: None,
             segment_pass: None,
             seq: Some(seq),
+            failed: None,
+            lost: Vec::new(),
         })
     }
 
@@ -352,6 +358,22 @@ impl<'q> CommandList<'q> {
             passes: std::mem::take(&mut self.passes),
             seq: self.seq.take().expect("a list is finished once"),
         }
+    }
+
+    /// Notes that `e` kept something from being recorded. The list's submit fails with the first
+    /// such error; in a CPU step's list, which runs all the same, the submit's point keeps it.
+    pub(crate) fn fail(&mut self, e: Error) {
+        self.failed.get_or_insert(e);
+    }
+
+    /// Takes the error [`Self::fail`] noted.
+    pub(super) fn failure(&mut self) -> Option<Error> {
+        self.failed.take()
+    }
+
+    /// Sets `flag` when the list ends without a submit.
+    pub(crate) fn when_lost(&mut self, flag: &Arc<AtomicBool>) {
+        self.lost.push(Arc::clone(flag));
     }
 
     /// The name of the open pass or label.
@@ -759,6 +781,9 @@ impl Drop for CommandList<'_> {
     fn drop(&mut self) {
         if let Some(seq) = self.seq.take() {
             lock(&self.queue.shared.lists).dropped(seq);
+            for lost in &self.lost {
+                lost.store(true, Ordering::Relaxed);
+            }
         }
     }
 }

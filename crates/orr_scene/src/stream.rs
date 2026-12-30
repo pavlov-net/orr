@@ -71,8 +71,8 @@ use crate::clusters::{ClusterEntries, ClusterTable};
 use crate::detail::LOW;
 use crate::edit::Mirror;
 use crate::loading::{
-    BlobSource, Decompressions, Loading, Msg, Queue, Resumable, decodes_on_gpu, landed, read_into,
-    read_stored_into, reads_straight, stored_room,
+    BlobSource, Decompressions, Loading, Msg, Queue, Resumable, decodes_on_gpu, failure, landed,
+    read_into, read_stored_into, reads_straight, stored_room,
 };
 use crate::memory::{Block, Pool, PoolSlot, SceneMemory};
 use crate::mount::{Apply, MeshPages, PageId, page_infos};
@@ -326,14 +326,14 @@ pub(crate) struct CutTask {
 pub(crate) struct CutBatch {
     /// Each one's mount, mesh and slot.
     slots: Vec<(MountId, u32, u32)>,
-    point: Option<TimelinePoint>,
+    points: Vec<TimelinePoint>,
     /// Their table records and memory.
     cuts: Result<Vec<(RtCutGpu, Box<FineCut>)>>,
 }
 
 impl CutBatch {
     pub(crate) fn landed(&self, device: &Device) -> bool {
-        landed(device, self.point)
+        landed(device, &self.points)
     }
 }
 
@@ -366,11 +366,15 @@ pub(crate) fn build_cuts<'a>(
             .map(|t| ((t.mount, t.mesh, t.slot), t.source))
             .unzip();
         let built = accel::build_fine_cuts(device, &accel.kernels, clas.as_deref(), sources).await;
-        let (cuts, point) = match built {
-            Ok((cuts, p)) => (Ok(cuts), Some(p)),
-            Err(e) => (Err(e), None),
+        let (cuts, points) = match built {
+            Ok((cuts, p)) => (Ok(cuts), vec![p]),
+            Err(e) => (Err(e), Vec::new()),
         };
-        loading.push_cuts(CutBatch { slots, point, cuts });
+        loading.push_cuts(CutBatch {
+            slots,
+            points,
+            cuts,
+        });
     })
 }
 
@@ -1341,8 +1345,10 @@ impl Streaming {
         w: &mut Apply<'_>,
     ) -> Result<Vec<TimelinePoint>> {
         let mut points = Vec::new();
-        for CutBatch { slots, point, cuts } in loading.take_cuts(w.device) {
-            points.extend(point);
+        for batch in loading.take_cuts(w.device) {
+            let failure = failure(w.device, &batch.points);
+            points.extend(batch.points);
+            let (slots, cuts) = (batch.slots, failure.map_or(batch.cuts, Err));
             let mut failed = false;
             let cuts = cuts.unwrap_or_else(|e| {
                 if e.is_out_of_memory() {
@@ -1956,6 +1962,12 @@ impl Streaming {
     ) -> Result<Vec<TimelinePoint>> {
         let mut points = self.finish_tile_moves(frame, output, w.device)?;
         for mut batch in loading.take_streams(w.device) {
+            // The CLAS batch is the task's last submit.
+            let last = batch.points.last();
+            let clas_failed = last.is_some_and(|&p| w.device.failure(p).is_some());
+            if let Some(e) = failure(w.device, &batch.points) {
+                batch.error = fail_loads(&mut batch.loads, e, |_| true).or(batch.error);
+            }
             points.extend(batch.points);
             self.carried.append(&mut batch.unbinds);
             match batch.error {
@@ -1993,7 +2005,7 @@ impl Streaming {
                     Some(Shortfall::Range) => true,
                     None => false,
                 };
-                clas = self.replay(c);
+                clas = self.replay(c, clas_failed);
                 // The range is as large as the mesh page budget, but beside the CLAS that
                 // budget counts it holds those of evicted pages until their frees apply and
                 // the pages reserved for batches, at the largest sizes their CLAS may build:
@@ -2075,10 +2087,13 @@ impl Streaming {
             let heap = self.pool_heaps[0];
             mine[heap][1] += self.tiles.lock().unwrap().plan_drain(over(heap));
         }
+        let spare = (0..mine.len())
+            .map(|h| self.residency.spare_on(h))
+            .collect();
         let heaps: Vec<HeapUse> = report
             .heaps
             .iter()
-            .zip(self.share.post(&mine))
+            .zip(self.share.post(&mine, spare))
             .map(|(h, [held, coming])| HeapUse {
                 usage: h.usage,
                 budget: h.budget,
@@ -2468,11 +2483,15 @@ impl Streaming {
         let scratch = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, bytes, "tile moves");
         #[cfg(feature = "test-hooks")]
         let scratch = scratch.and_then(|s| match self.tile_scratch_fails {
-            true => Err(orr_gpu::Error::OutOfMemory {
-                call: "tile moves",
-                device: true,
-                kind: Some(MemoryKind::DeviceLocal),
-            }),
+            true => {
+                let kind = MemoryKind::DeviceLocal;
+                Err(orr_gpu::Error::no_memory(
+                    "test hook",
+                    "tile moves",
+                    bytes,
+                    kind,
+                ))
+            }
             false => Ok(s),
         });
         let scratch = match scratch {
@@ -2727,11 +2746,11 @@ impl Streaming {
         Ok(())
     }
 
-    /// Replays a landed batch's CLAS work on the pool's reference; returns the unit and the
-    /// unit count of each of its CLAS.
-    fn replay(&self, batch: PoolBatch) -> Vec<(u32, u32)> {
+    /// Replays a landed batch's CLAS work, whose submit `failed` or not, on the pool's
+    /// reference; returns the unit and the unit count of each of its CLAS.
+    fn replay(&self, batch: PoolBatch, failed: bool) -> Vec<(u32, u32)> {
         let pool = self.clas.as_ref().expect("a CLAS batch has its pool");
-        let (placed, held) = pool.replay(batch);
+        let (placed, held) = pool.replay(batch, failed);
         let mut staging = self.staging.lock().unwrap();
         for slot in held {
             staging.free(slot);
@@ -3246,7 +3265,7 @@ impl PageDecodes {
 
 impl StreamBatch {
     pub(crate) fn landed(&self, device: &Device) -> bool {
-        self.points.iter().all(|&p| landed(device, Some(p)))
+        landed(device, &self.points)
     }
 }
 
@@ -3841,9 +3860,9 @@ fn governs(governed: &[MemoryKind], e: &Error) -> bool {
 /// [`governs`], for the device's own error.
 fn governs_device(governed: &[MemoryKind], e: &orr_gpu::Error) -> bool {
     match e {
-        orr_gpu::Error::OutOfMemory { device, kind, .. } => {
-            kind.map_or(*device, |k| governed.contains(&k))
-        }
+        orr_gpu::Error::OutOfMemory {
+            device, refused, ..
+        } => (refused.as_ref()).map_or(*device, |r| governed.contains(&r.kind)),
         _ => false,
     }
 }
@@ -4051,9 +4070,8 @@ fn build_clas(
         &task.staging,
     )?;
     drop(builds);
-    let mut wait = points.clone();
-    wait.extend(&out.binds);
-    match queue.submit(vec![list], &wait) {
+    points.extend(&out.binds);
+    match queue.submit(vec![list], points) {
         Ok(p) => points.push(p),
         Err(e) => {
             out.abandon(pool, &mut side, &task.staging);

@@ -219,7 +219,7 @@ pub fn trim_pipeline_store(dir: &Path, max_age: Duration, max_bytes: u64) -> Res
         Err(e) => {
             return Err(Error::Io {
                 path: dir.to_path_buf(),
-                source: e,
+                source: e.into(),
             });
         }
     };

@@ -294,10 +294,9 @@ impl Device {
                     SPARSE_PAGE,
                 )
         }
-        .ok_or(Error::OutOfMemory {
-            call: "newBufferWithLength:placementSparsePageSize:",
-            device: true,
-            kind: Some(crate::MemoryKind::DeviceLocal),
+        .ok_or_else(|| {
+            let call = "newBufferWithLength:placementSparsePageSize:";
+            Error::no_memory(call, name, size, crate::MemoryKind::DeviceLocal)
         })?;
         buffer.setLabel(Some(&NSString::from_str(name)));
         let address = buffer.gpuAddress();

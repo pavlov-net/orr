@@ -5,7 +5,7 @@
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, HitTable, MemoryKind,
-    RayPipeline, Stages,
+    MemoryPriority, RayPipeline, Stages,
 };
 
 use crate::memory::UploadWindow;
@@ -21,6 +21,8 @@ use crate::shaders::{
         RUNS_PER_GROUP,
     },
 };
+use crate::shares::scene_malloc;
+use crate::table::grow;
 use crate::{Result, SceneRoot};
 
 /// The hit groups of a ray tracing pipeline that a scene's hit records name, by what each
@@ -302,13 +304,11 @@ impl HitTables {
         t.used = frame;
         let mut whole = t.room == 0 || t.epoch != epoch;
         if runs > t.room {
-            let room = runs.max(2 * t.room);
-            t.records = device.gpu_malloc::<u8>(
-                MemoryKind::DeviceLocal,
-                u64::from(room) * u64::from(RAY_TYPES) * stride,
-                "hit table",
-            )?;
-            t.room = room;
+            let bytes = |runs| u64::from(runs) * u64::from(RAY_TYPES) * stride;
+            let normal = MemoryPriority::Normal;
+            (t.room, t.records) = grow("hit table", t.room, runs - t.room, u32::MAX, |runs| {
+                Ok(scene_malloc(device, normal, bytes(runs), "hit table")?)
+            })?;
             whole = true;
         }
         let mut ranges: Vec<(u32, u32)> = if whole {

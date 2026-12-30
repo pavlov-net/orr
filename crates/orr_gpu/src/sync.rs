@@ -59,6 +59,14 @@ pub struct TimelinePoint {
     pub(crate) value: u64,
 }
 
+/// The latest of `points` on each timeline, which completes after the others there.
+pub(crate) fn latest(points: &[TimelinePoint]) -> Vec<TimelinePoint> {
+    let mut points = points.to_vec();
+    points.sort_unstable_by_key(|p| (p.timeline, std::cmp::Reverse(p.value)));
+    points.dedup_by_key(|p| p.timeline);
+    points
+}
+
 impl TimelinePoint {
     /// The timeline value.
     pub fn value(self) -> u64 {

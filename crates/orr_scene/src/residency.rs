@@ -95,6 +95,11 @@ pub(crate) fn response_period(fif: u32) -> u64 {
 /// The least share of its configured budget a class keeps.
 const MIN_SCALE: f64 = 0.125;
 
+/// The least the budget of `bytes` bytes shrinks to.
+fn floor(bytes: u64) -> u64 {
+    (bytes as f64 * MIN_SCALE) as u64
+}
+
 /// Residency classes.
 const CLASSES: usize = 4;
 /// Request sources.
@@ -991,6 +996,18 @@ impl Residency {
             .sum()
     }
 
+    /// The bytes the classes on heap `heap` can give back: down to the least their budgets
+    /// shrink to, and no unit that is in use whatever the budget.
+    pub(crate) fn spare_on(&self, heap: usize) -> u64 {
+        (0..CLASSES)
+            .filter(|&c| self.limits.heaps[c] & (1 << heap) != 0)
+            .map(|c| {
+                let held = self.fixed[c] + self.under[c] + self.while_used[c];
+                self.used[c].saturating_sub(floor(self.limits.budgets[c]).max(held))
+            })
+            .sum()
+    }
+
     /// Takes, at `frame`, each heap's use by heap index, and sets the budgets the next plans
     /// use. Failed allocations shrink them one step, however many ran out of memory since the
     /// last call.
@@ -1044,7 +1061,7 @@ impl Residency {
             }
             for &c in &on {
                 let used = self.used[c];
-                let floor = (configured[c] as f64 * MIN_SCALE) as u64;
+                let floor = floor(configured[c]);
                 // `used` is part of `held`, so the share is at most `excess`.
                 let share = match heap.held {
                     0 => 0,

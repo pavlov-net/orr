@@ -44,10 +44,11 @@ use crate::shaders::tables::{
     SLOT_BLOCK,
 };
 use crate::shaders::types::{FocusGpu, RunGpu};
+use crate::shares::scene_malloc;
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
 use crate::splats::{SplatField, SplatsDesc};
 use crate::subd::{self, SubdDesc};
-use crate::table::{Column, Table, TableCopy, grown, grown_large, grown_to_hold};
+use crate::table::{Column, Table, TableCopy, grow, grow_large, grown, grown_to_hold};
 use crate::tessellate::Patterns;
 use crate::time::FrameTime;
 use crate::traverse::Cuts;
@@ -653,7 +654,12 @@ pub(crate) struct PageGroup {
 
 /// `bytes` of transforms of a group.
 fn transform_buffer(device: &Device, bytes: u64) -> Result<Allocation<u8>> {
-    Ok(device.gpu_malloc(MemoryKind::DeviceLocal, bytes, "transforms")?)
+    Ok(scene_malloc(
+        device,
+        MemoryPriority::Normal,
+        bytes,
+        "transforms",
+    )?)
 }
 
 impl Group {
@@ -1569,7 +1575,7 @@ pub(crate) struct Ids {
     removed: Vec<(u64, u32)>,
 }
 
-/// A table of `name` for `needed` entries where `held` has room for fewer, grown as [`grown`]
+/// A table of `name` for `needed` entries where `held` has room for fewer, grown as [`grow`]
 /// says, which a record writes whole.
 fn larger<T>(
     device: &Device,
@@ -1585,12 +1591,15 @@ fn larger<T>(
         return Ok(None);
     }
     let more = u32::try_from(more).unwrap_or(u32::MAX);
-    let entries = u64::from(grown(name, room, more, limit)?);
-    Ok(Some(device.gpu_malloc(
-        MemoryKind::DeviceLocal,
-        entries,
-        name,
-    )?))
+    let (_, table) = grow(name, room, more, limit, |n| {
+        Ok(scene_malloc(
+            device,
+            MemoryPriority::Normal,
+            u64::from(n),
+            name,
+        )?)
+    })?;
+    Ok(Some(table))
 }
 
 impl Ids {
@@ -1902,7 +1911,7 @@ impl SceneCpu {
 
 impl Scene {
     /// The first of `count` consecutive free slots. Without a free run that long the slot
-    /// tables grow as [`grown_large`] says. Fails past [`MAX_SLOTS`] or what a slot table or the
+    /// tables grow as [`grow_large`] says. Fails past [`MAX_SLOTS`] or what a slot table or the
     /// device's PTLAS can hold, or without device memory for the grown tables, leaving them as they
     /// were.
     fn take_slots(&self, cpu: &mut SceneCpu, device: &Device, count: u32) -> Result<u32> {
@@ -1919,15 +1928,20 @@ impl Scene {
             .min(t.instances.limit())
             .min(t.slot_state.limit())
             .min(cpu.ptlas.slot_limit(device));
-        let slots = grown_large("instance slots", held, count, limit)?;
-        let instances = t.instances.room(device, slots)?;
-        let slot_state = t.slot_state.room(device, slots)?;
-        let blocks = t.blocks.room(device, block_words(slots))?;
-        let partitions = cpu.ptlas.slot_table.room(device, slots)?;
-        // No frame has recorded a read of the slots' cuts while the scene is written.
-        if let Some(cuts) = &mut cpu.cuts {
-            cuts.follow_slots(device, slots)?;
-        }
+        let (slots, (instances, slot_state, blocks, partitions)) =
+            grow_large("instance slots", held, count, limit, |slots| {
+                let room = (
+                    t.instances.room(device, slots)?,
+                    t.slot_state.room(device, slots)?,
+                    t.blocks.room(device, block_words(slots))?,
+                    cpu.ptlas.slot_table.room(device, slots)?,
+                );
+                // No frame has recorded a read of the slots' cuts while the scene is written.
+                if let Some(cuts) = &mut cpu.cuts {
+                    cuts.follow_slots(device, slots)?;
+                }
+                Ok(room)
+            })?;
         let records = &mut cpu.records;
         t.instances.grow_with(device, instances, slots, records);
         t.slot_state.grow_with(device, slot_state, slots, records);
@@ -1949,14 +1963,15 @@ impl Scene {
         let id = cpu.free_group() as u32;
         let groups = &self.tables.groups;
         let held = groups.capacity();
-        let capacity = if id < held {
-            held
+        let (capacity, table) = if id < held {
+            (held, None)
         } else {
-            grown("transform groups", held, 1, groups.limit())?
+            let room = |n| groups.room(device, n);
+            grow("transform groups", held, 1, groups.limit(), room)?
         };
         Ok(GroupRoom {
             id,
-            table: groups.room(device, capacity)?,
+            table,
             capacity,
         })
     }
@@ -1984,7 +1999,9 @@ impl Scene {
         }
         let limit = PAGE_MATERIAL_SET;
         let more = u32::try_from(end - u64::from(held)).unwrap_or(u32::MAX);
-        sets.reserve(device, grown("material sets", held, more, limit)?)
+        let (entries, room) = grow("material sets", held, more, limit, |n| sets.room(device, n))?;
+        sets.grow(room, entries);
+        Ok(())
     }
 
     /// The first of `count` consecutive free skinned-copy entries, which the device's PTLAS
@@ -2014,13 +2031,16 @@ impl Scene {
         let t = &self.tables;
         let held = t.skinned.capacity();
         let limit = t.skinned.limit().min(t.skin_state.limit());
-        let entries = grown("skinned copies", held, count, limit)?;
-        let skinned = t.skinned.room(device, entries)?;
-        let skin_state = t.skin_state.room(device, entries)?;
-        // No frame has recorded its skinning while the scene is written.
-        if let Some(frame) = &mut cpu.skin_frame {
-            frame.follow_copies(device, entries)?;
-        }
+        let (entries, (skinned, skin_state)) =
+            grow("skinned copies", held, count, limit, |entries| {
+                let skinned = t.skinned.room(device, entries)?;
+                let skin_state = t.skin_state.room(device, entries)?;
+                // No frame has recorded its skinning while the scene is written.
+                if let Some(frame) = &mut cpu.skin_frame {
+                    frame.follow_copies(device, entries)?;
+                }
+                Ok((skinned, skin_state))
+            })?;
         t.skinned.grow(skinned, entries);
         t.skin_state.grow(skin_state, entries);
         cpu.skinned.grow(held, entries);
@@ -2763,15 +2783,17 @@ impl Scene {
                     .min(t.batches.limit())
                     .min(t.tess_state.limit())
                     .min(t.producer_state.limit());
-                let entries = grown("producer entries", held, 1, limit)?;
-                tables = Some(ProducerTables {
-                    entries,
-                    producers: t.producers.room(device, entries)?,
-                    batches: t.batches.room(device, entries)?,
-                    patches: t.patches.room(device, entries)?,
-                    tess_state: t.tess_state.room(device, entries)?,
-                    producer_state: t.producer_state.room(device, entries)?,
-                });
+                let (entries, room) = grow("producer entries", held, 1, limit, |entries| {
+                    Ok(ProducerTables {
+                        entries,
+                        producers: t.producers.room(device, entries)?,
+                        batches: t.batches.room(device, entries)?,
+                        patches: t.patches.room(device, entries)?,
+                        tess_state: t.tess_state.room(device, entries)?,
+                        producer_state: t.producer_state.room(device, entries)?,
+                    })
+                })?;
+                tables = Some(room);
                 cpu.producer_entries.grow(held, entries);
                 cpu.producer_entries
                     .alloc(1)
@@ -2839,7 +2861,7 @@ impl Scene {
     }
 
     /// The first of `count` consecutive free entries of the emissive list. Without a free run
-    /// that long the list grows as [`grown_large`] says. Fails past what the list can hold or
+    /// that long the list grows as [`grow_large`] says. Fails past what the list can hold or
     /// without device memory for the grown list, leaving it as it was.
     fn take_entries(&self, cpu: &mut SceneCpu, device: &Device, count: u32) -> Result<u32> {
         // A run of no entries takes none, and its start names no entry.
@@ -2852,9 +2874,13 @@ impl Scene {
         let t = &self.tables;
         let held = t.emissive.capacity();
         let limit = t.emissive.limit().min(t.emissive_lists.limit());
-        let entries = grown_large("emissive list entries", held, count, limit)?;
-        let list = t.emissive.room(device, entries)?;
-        let gathered = t.emissive_lists.room(device, entries)?;
+        let (entries, (list, gathered)) =
+            grow_large("emissive list entries", held, count, limit, |entries| {
+                Ok((
+                    t.emissive.room(device, entries)?,
+                    t.emissive_lists.room(device, entries)?,
+                ))
+            })?;
         let records = &mut cpu.records;
         t.emissive.grow_with(device, list, entries, records);
         t.emissive_lists
@@ -3406,8 +3432,7 @@ impl<'f> SceneWriter<'f> {
             None => {
                 let n = u64::from(g.count.max(1));
                 let spins =
-                    self.device
-                        .gpu_malloc(MemoryKind::DeviceLocal, n, "transform spins")?;
+                    scene_malloc(self.device, MemoryPriority::Normal, n, "transform spins")?;
                 let at = spins.gpu();
                 g.spins = Some(spins);
                 (at, true)
