@@ -1,0 +1,18 @@
+load("@crates//orr_cli:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel:orr.bzl", "orr_binary", "orr_manifest")
+
+orr_manifest()
+
+orr_binary(
+    name = "orr",
+    srcs = glob(["src/**/*.rs"]),
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    crate_root = "src/main.rs",
+    # For the weights of Open Image Denoise, which the examples' denoiser takes.
+    dev = True,
+    kernels = [
+        "//crates/orr_jolt",
+        "//examples",
+    ],
+)

@@ -1,0 +1,28 @@
+[package]
+name = "orr_cli"
+description = "The `orr` command: renders and shows scenes from a terminal."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "orr"
+path = "src/main.rs"
+# The library of that name has the docs.
+doc = false
+
+[dependencies]
+bytemuck.workspace = true
+clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
+log.workspace = true
+orr = { workspace = true, features = ["compile-kernels"] }
+orr_atmosphere.workspace = true
+orr_cook.workspace = true
+# The device, the window and the kernels with the sky linked.
+orr_examples = { path = "../examples", default-features = false, features = ["dlss", "metalfx", "oidn"] }
+orr_jolt.workspace = true
+
+[lints]
+workspace = true
