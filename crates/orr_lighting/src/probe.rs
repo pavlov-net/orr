@@ -260,6 +260,8 @@ impl TracedViews {
             TracedKind::Normal => 1,
             TracedKind::Disagreement => 2,
             TracedKind::Sun => 3,
+            TracedKind::Wireframe => 4,
+            TracedKind::Lit => 5,
         };
         let root = roots.write(
             (frame % FRAME_SLOTS as u64) as usize,

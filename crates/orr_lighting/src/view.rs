@@ -370,6 +370,13 @@ pub enum TracedKind {
     /// the paths give it, against opaque and alpha-tested geometry: white by the cosine where it
     /// leaves the scene, dark red where something blocks it, dark blue on faces turned away.
     Sun,
+    /// How much of each pixel the edges of the structure's own triangles cover, from 0 to 1, to lay
+    /// over [`Lit`](Self::Lit) or the view's image. The edges of triangles too small to tell apart
+    /// fade.
+    Wireframe,
+    /// The structure's triangles as gray surfaces that a white sky lights evenly, from 0 to 1. Its
+    /// paths differ every frame, so frames of a still view average to a smooth one.
+    Lit,
 }
 
 /// Whether the paths run a debug view of their own.

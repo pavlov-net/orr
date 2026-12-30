@@ -1,8 +1,12 @@
 // The traced-scene debug view: each pixel's camera ray traced against the scene's acceleration
 // structure as the path rays meet it, shown by distance or normal, by how it disagrees with what
-// the raster drew, or by whether the drawn first vertex's ray toward the sun leaves the scene.
+// the raster drew, by whether the drawn first vertex's ray toward the sun leaves the scene, or as
+// the edges of the structure's triangles or their surfaces in even white light.
 #include "orr_root.h"
 import orr_shaders.abi;
+import orr_shaders.math;
+import orr_shaders.random;
+import orr_shaders.sampling;
 import orr_shaders.trace;
 import orr_scene.gbuffer;
 import orr_scene.surface;
@@ -19,6 +23,8 @@ static const uint TRACED_DISTANCE = 0;
 static const uint TRACED_NORMAL = 1;
 static const uint TRACED_DISAGREEMENT = 2;
 static const uint TRACED_SUN = 3;
+static const uint TRACED_WIREFRAME = 4;
+static const uint TRACED_LIT = 5;
 
 struct TracedRoot
 {
@@ -41,6 +47,98 @@ float3 distance_gray(float t)
     return float3(1.0 - saturate(log2(1.0 + t) / 12.0));
 }
 
+// Pixels: half as wide as the wireframe's lines.
+static const float WIRE_HALF = 0.5;
+// The inradius in pixels from which on a triangle has whole lines, and the share of them that ones too
+// small to tell apart keep.
+static const float WIRE_WHOLE = 1.5;
+static const float WIRE_LEAST = 0.15;
+// The wireframe's camera rays per pixel, and the lit surfaces'.
+static const uint WIRE_RAYS = 16;
+static const uint LIT_RAYS = 4;
+static const float3 LIT_BACKGROUND = float3(0.32, 0.35, 0.39);
+// What the lit surfaces reflect, and how often their light does.
+static const float LIT_ALBEDO = 0.75;
+static const uint LIT_BOUNCES = 4;
+
+// How much of a line lies over the triangle `corners`, relative to the eye, in direction `d`, which moves
+// by `dx` and `dy` a pixel.
+float wire(float3 corners[3], float3 d, float3 dx, float3 dy)
+{
+    float nearest = positive_infinity();
+    float3 normal = cross(corners[1] - corners[0], corners[2] - corners[0]);
+    float around = 0.0;
+    for (uint i = 0; i < 3; i++)
+    {
+        float3 a = corners[i];
+        float3 edge = corners[(i + 1) % 3] - a;
+        around += length(edge);
+        // The plane through the eye and the edge meets the image in the edge's line.
+        float3 plane = cross(a, edge);
+        nearest = min(nearest, abs(dot(plane, d)) / length(float2(dot(plane, dx), dot(plane, dy))));
+    }
+    // As far off as the triangle is along `d`, a pixel is this wide.
+    float along = dot(normal, corners[0]) / dot(normal, d);
+    float pixel = along * length(dx);
+    float inradius = abs(dot(normal, normalize(d))) / (around * pixel);
+    float whole = lerp(WIRE_LEAST, 1.0, saturate(inradius / WIRE_WHOLE));
+    return whole * saturate(WIRE_HALF + 0.5 - nearest);
+}
+
+// The light a gray surface at `h`, met along `dir`, sends back of a white sky's, by one path.
+float sky_light(SceneRoot* s, ViewConstants* v, TracedCorners h, float3 dir, inout Sampler u)
+{
+    float share = 1.0;
+    for (uint bounce = 0; bounce < LIT_BOUNCES; bounce++)
+    {
+        share *= LIT_ALBEDO;
+        float3 n = h.vertex.surface.geometric_normal;
+        if (h.triangle)
+            n = unit_direction(cross(h.corners[1] - h.corners[0], h.corners[2] - h.corners[0]));
+        n = dot(n, dir) > 0.0 ? -n : n;
+        float3 t0, t1;
+        orthonormal_basis(n, t0, t1);
+        float3 w = sample_cosine_hemisphere(u.next2());
+        dir = w.x * t0 + w.y * t1 + w.z * n;
+        h = traced_corners<Surface>(s, v, vertex_origin(h.vertex, dir), dir, MASK_OPAQUE | MASK_DIELECTRIC);
+        if (!h.hit)
+            return share;
+    }
+    return 0.0;
+}
+
+// The scene's triangles at `pixel` as the acceleration structure holds them: how much of the pixel
+// their edges cover, or with `lit` their surfaces under a white sky.
+float3 triangles(SceneRoot* s, ViewConstants* v, uint2 pixel, bool lit)
+{
+    uint rays = lit ? LIT_RAYS : WIRE_RAYS;
+    Sampler u = Sampler(pixel, v.sample_index, v.seed);
+    float2 texel = 1.0 / float2(v.extent);
+    float3 sum = float3(0.0);
+    for (uint k = 0; k < rays; k++)
+    {
+        float2 uv = (float2(pixel) + u.next2()) * texel;
+        float3 near = view_position(v, uv, 1.0);
+        float3 d = render_direction(v, near);
+        float3 dir = normalize(d);
+        TracedCorners h = traced_corners<Surface>(s, v, render_from_view(v, near), dir, MASK_OPAQUE | MASK_DIELECTRIC);
+        if (lit)
+        {
+            sum += h.hit ? float3(sky_light(s, v, h, dir, u)) : LIT_BACKGROUND;
+        }
+        else if (h.triangle)
+        {
+            float3 dx = render_direction(v, view_position(v, uv + float2(texel.x, 0.0), 1.0) - near);
+            float3 dy = render_direction(v, view_position(v, uv + float2(0.0, texel.y), 1.0) - near);
+            float3 corners[3];
+            for (uint i = 0; i < 3; i++)
+                corners[i] = h.corners[i] - v.eye_render.xyz;
+            sum += wire(corners, d, dx, dy);
+        }
+    }
+    return sum / float(rays);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void traced(uint3 id: SV_DispatchThreadID)
@@ -50,6 +148,11 @@ void traced(uint3 id: SV_DispatchThreadID)
     SceneRoot* s = root.scene;
     ViewConstants* v = root.view;
     uint2 pixel = id.xy;
+    if (root.mode == TRACED_WIREFRAME || root.mode == TRACED_LIT)
+    {
+        root.radiance.store(pixel, float4(triangles(s, v, pixel, root.mode == TRACED_LIT), 1.0));
+        return;
+    }
     PathStart start = pinhole_start(v, root.gbuffer, pixel, true);
     PathVertex x;
     bool drawn = gbuffer_vertex(s, v, root.gbuffer, pixel, x);

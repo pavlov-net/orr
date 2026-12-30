@@ -11,6 +11,7 @@ import orr_scene.lights;
 import orr_scene.surface;
 import orr_scene.tables;
 import orr_scene.visibility;
+import orr_lighting.media;
 import orr_lighting.path;
 
 static const uint TRACED_NONE = 0xffffffff;
@@ -70,6 +71,42 @@ public TracedHit traced_hit<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float
     }
     SurfaceHit sh = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, context);
     o.normal = float4(sh.surface.geometric_normal, 0.0);
+    return o;
+}
+
+// A ray's closest hit as its triangle lies in the acceleration structure.
+public struct TracedCorners
+{
+    public bool hit;
+    public bool triangle;     // false on strands' swept spheres, which have no corners
+    public float3 corners[3]; // render space
+    public PathVertex vertex; // what rays leave the hit from
+}
+
+// The closest hit as `traced_hit` finds it, with the corners the structure holds for it.
+public TracedCorners traced_corners<S : ISurfaces>(SceneRoot* s, ViewConstants* v, float3 origin, float3 dir, uint mask)
+{
+    RayCone cone = { 0.0, 0.0 };
+    HitContext context = hit_context(HIT_SECONDARY, 1, cone, 0.0);
+    Alpha<S> a = { s, v, dir, context };
+    float3 positions[3];
+    Hit h = trace_closest(scene_traced(s), path_ray(origin, dir, positive_infinity()), mask, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, a, positions);
+    TracedCorners o = TracedCorners();
+    o.hit = h.hit;
+    if (!h.hit)
+        return o;
+    SurfaceHit sh = resolve_hit<S>(s, v, dir, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics, positions, false, context);
+    o.vertex = hit_vertex(v, sh, dir);
+    if (!h.triangle)
+        return o;
+    TracedTriangle tri;
+    if (traced_triangle(s, h.instance_index, uint(h.cluster_id), h.primitive_index, FRAME_NOW, tri))
+    {
+        o.triangle = true;
+        // A placed element's fetched positions are in its edit's space, not the placement's.
+        for (uint i = 0; i < 3; i++)
+            o.corners[i] = place(tri.placement, tri.placed ? tri.corners.position[i] : positions[i]);
+    }
     return o;
 }
 

@@ -27,6 +27,10 @@
 //! pass through the mountains and the sun through to them, `--finest LEVEL` sets the finest
 //! level of terrain, and `--photons N` how many photons a frame starts for caustics.
 //!
+//! `--triangles KIND` shows the triangles that the frame's rays meet: `edges` writes how much of each
+//! pixel their edges cover, as EXRs, and `lit` their surfaces in even white light. The edges laid over the
+//! surfaces are a wireframe.
+//!
 //! `--timings` prints the time from one frame to the next and the GPU time of each pass, the medians
 //! over the second half of the run.
 //!
@@ -44,12 +48,13 @@ use orr::gpu::{
     Format, MemoryKind, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
 use orr::lighting::{
-    CausticSettings, MediaSettings, ReferenceSettings, SceneLightingSettings, ViewLighting,
+    CausticSettings, LightingDebugView, MediaSettings, ReferenceSettings, SceneLightingSettings,
+    TracedKind, ViewLighting,
 };
 use orr::math::{Affine3, DVec2, DVec3, Mat4, UVec2, Vec3};
 use orr::output::{
     AccumulatedImage, Accumulator, DisplayRequest, Exposure, Grade, HookPass, Reconstruction,
-    Screenshot, ScreenshotRequest, ViewOutput,
+    Screenshot, ScreenshotRequest, ViewOutput, ev100_from_exposure,
 };
 use orr::pack::instance::InstancePageInfo;
 use orr::pack::{Archive, AssetId, Class, names};
@@ -526,10 +531,18 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     });
 
     let sun = numbers(options, "--sun").map_or(shot.sun, |s| s.map(|v| v as f32));
-    let ev100 = numbers(options, "--ev").map(|[v]| v as f32);
+    let triangles = options.value("--triangles").map(|kind| match kind {
+        "edges" => TracedKind::Wireframe,
+        "lit" => TracedKind::Lit,
+        _ => panic!("--triangles takes edges or lit, not {kind}"),
+    });
+    let ev100 = match numbers(options, "--ev").map(|[v]| v as f32) {
+        None if triangles.is_some() => Some(ev100_from_exposure(1.0)),
+        given => given,
+    };
     // The flight's sun and exposure change along it, unless they are given.
     let sinking = flight.is_some() && options.value("--sun").is_none();
-    let graded = flight.is_some() && !options.has("--no-grade");
+    let graded = flight.is_some() && triangles.is_none() && !options.has("--no-grade");
     let look = options
         .value("--grade")
         .map(|path| GradeFile::new(Path::new(path), Default::default()));
@@ -730,6 +743,14 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     });
     let capture = options.headless || options.out.is_some();
     let lens = LensSwitches::new(options).lens();
+    let lens = Lens {
+        shutter: if triangles.is_some() {
+            0.0
+        } else {
+            lens.shutter
+        },
+        ..lens
+    };
     let mut average = Accumulator::new(
         gpu,
         desc.frames_in_flight,
@@ -746,6 +767,10 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         }
     } else {
         ViewLighting::default()
+    };
+    let lighting = ViewLighting {
+        debug_view: triangles.map_or(LightingDebugView::None, LightingDebugView::Traced),
+        ..lighting
     };
     let mut camera = Camera::placed("shot", pose.position, pose.rotation, pose.fov_y);
     let chart = sea::chart();
@@ -773,9 +798,11 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let mut writers = VecDeque::new();
     let mut saved = 0;
     let mut save = |film: &Film, shot: Screenshot| {
-        let path = options
-            .out_path("earth")
-            .with_extension(format!("{:05}.png", film.number(saved)));
+        let path = options.out_path("earth").with_extension(format!(
+            "{:05}.{}",
+            film.number(saved),
+            if shot.scene_referred { "exr" } else { "png" }
+        ));
         saved += 1;
         if writers.len() == WRITERS {
             let oldest: JoinHandle<()> = writers.pop_front().expect("a writer");
@@ -986,8 +1013,14 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             },
             camera_cut: crossed || reread.is_some(),
             not_rendering_scene: false,
-            screenshot: (capture && film.map_or(final_frame, |f| f.takes(i)))
-                .then_some(ScreenshotRequest::Display { include_ui: false }),
+            screenshot: (capture && film.map_or(final_frame, |f| f.takes(i))).then_some(
+                match triangles {
+                    Some(TracedKind::Wireframe) => {
+                        ScreenshotRequest::SceneReferred { rec709: true }
+                    }
+                    _ => ScreenshotRequest::Display { include_ui: false },
+                },
+            ),
             texture_filter: TextureFilter::Hardware,
             target,
         };
