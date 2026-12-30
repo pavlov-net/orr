@@ -521,16 +521,19 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let mut movers = (region.as_ref())
         .map(|(dir, region)| (region, Movers::load(dir, region, &renderer, of_movers)));
 
-    let lakes: Vec<(Lake, MaterialId)> = region.as_ref().map_or_else(Vec::new, |(_, region)| {
-        let lakes = region.description.lakes.iter();
-        let id = |l: &Lake| {
-            let name = AssetId::from_name(&l.material);
-            renderer.material(mounts[1 + l.pack], name)
-        };
-        lakes
-            .map(|l| (l.clone(), id(l).expect("the lake's material")))
-            .collect()
-    });
+    let lakes: Vec<(Lake, Vec<MaterialId>)> =
+        region.as_ref().map_or_else(Vec::new, |(_, region)| {
+            let lakes = region.description.lakes.iter();
+            let ids = |l: &Lake| {
+                let id = |name: &String| {
+                    renderer
+                        .material(mounts[1 + l.pack], AssetId::from_name(name))
+                        .expect("the lake's material")
+                };
+                l.materials.iter().map(id).collect()
+            };
+            lakes.map(|l| (l.clone(), ids(l))).collect()
+        });
 
     let sun = numbers(options, "--sun").map_or(shot.sun, |s| s.map(|v| v as f32));
     let triangles = options.value("--triangles").map(|kind| match kind {
@@ -664,8 +667,8 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let mut sea = Sea::new(gpu, pipelines, &mut f, scene, &ocean, WATER, ids).expect("sea");
     let mut lakes: Vec<LakeWaves> = lakes
         .into_iter()
-        .map(|(lake, id)| {
-            LakeWaves::new(gpu, pipelines, &mut f, &lake, id, surface::LAKE).expect("a lake")
+        .map(|(lake, ids)| {
+            LakeWaves::new(gpu, pipelines, &mut f, &lake, &ids, surface::LAKE).expect("a lake")
         })
         .collect();
     let mut w = f.scene(scene).expect("scene writer");

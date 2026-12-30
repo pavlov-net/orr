@@ -62,13 +62,13 @@ pub fn water(ocean: &OceanState, surface: u8) -> MaterialGpu {
 pub struct LakeWaves(OceanState);
 
 impl LakeWaves {
-    /// Gives the lake's material `material` in `f`'s scenes waves, with the id `OceanSheet` has.
+    /// Gives the lake's `materials` in `f`'s scenes waves, with the id `OceanSheet` has.
     pub fn new(
         gpu: &Device,
         pipelines: Pipelines,
         f: &mut Frame<'_>,
         lake: &Lake,
-        material: MaterialId,
+        materials: &[MaterialId],
         surface: u8,
     ) -> Result<Self> {
         let ocean = OceanState::new(
@@ -102,7 +102,9 @@ impl LakeWaves {
         let mut water = MaterialGpu::new(&water, &[BoundTexture::NONE; slot::COUNT]);
         water.surface = u32::from(surface);
         water.data = ocean.data().0;
-        f.materials().update(material, &water)?;
+        for material in materials {
+            f.materials().update(*material, &water)?;
+        }
         Ok(Self(ocean))
     }
 

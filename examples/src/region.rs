@@ -105,13 +105,13 @@ pub struct Pack {
     pub asset: String,
 }
 
-/// Still water in one of the scenes, which gets waves.
+/// Water in one of the scenes, a lake and the rivers that meet it, which gets one field of waves.
 #[derive(Clone, Deserialize)]
 pub struct Lake {
     /// The scene's place among [`Description::packs`].
     pub pack: usize,
-    /// Its material's name in the pack.
-    pub material: String,
+    /// Its materials' names in the pack.
+    pub materials: Vec<String>,
     /// The color of the light that comes back out of the water, linear Rec.2020.
     pub color: [f32; 3],
     /// Its surface above the sea, m.
