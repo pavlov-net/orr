@@ -1458,8 +1458,9 @@ public struct Bsdf : IDifferentiable, IBsdf
     private float3 eon(float3 rho, float3 l, float c)
     {
         // `openpbr_f_EON` reads the two directions' cosines and the dot product of what they have
-        // across the normal, which these vectors hold without being unit.
-        float across = dot(v, l) - dot(v, body) * c;
+        // across the normal, which these vectors hold without being unit. Rounding can take that
+        // product below -1, where the roughest base's value would be negative.
+        float across = max(dot(v, l) - dot(v, body) * c, -1.0);
         return openpbr_f_EON(rho, diffuse_roughness, float3(1.0, 0.0, max(dot(v, body), MIN_COS)), float3(across, 0.0, abs(c)), false) * diffuse_comp;
     }
 
