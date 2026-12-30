@@ -946,6 +946,15 @@ pub(crate) fn source_key(
     Ok(variant.key(&manifest.key(&manifest.modules[index])))
 }
 
+/// The variant key of `module` from its sources as they are now.
+pub(crate) fn source_key_now(
+    module: &'static ShaderModule,
+    variant: Variant,
+) -> Result<[u8; 32], KernelError> {
+    let (manifest, index) = Manifest::of(module, variant)?;
+    Ok(variant.key(&manifest.key_now(&manifest.modules[index])))
+}
+
 /// `variant` of `module`, which the kernel store in `dir` lacks from the build's sources,
 /// compiled into it, or only in memory without a store.
 pub(crate) fn compile_variant(

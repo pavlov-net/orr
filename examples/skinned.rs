@@ -38,7 +38,7 @@ use orr_examples::creature;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::sun_shade::SunShade;
 use orr_examples::window::Window;
-use orr_examples::{Options, Workers, assert_clean, device, fixed_time, mount_at};
+use orr_examples::{Options, Workers, assert_clean, device, fixed_time, mount_at, spawn_cook};
 
 const CREATURE: &str = "tentacle";
 const GROUND: &str = "ground";
@@ -60,6 +60,10 @@ const CHANGE: f32 = 3.0;
 const FADE: f32 = 0.8;
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
         options.save("skinned", |path| c.save_png(path));
@@ -69,6 +73,7 @@ fn main() {
 
 /// Runs the example; headless runs return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
+    let pack = spawn_cook(cook);
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr skinned", 1920, 1080));
     let desc = RendererDesc::default();
@@ -77,7 +82,7 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::new(renderer.loading(), 2);
-    let pack = cook();
+    let pack = pack.join().expect("cook");
     let (mount, mut frame) = mount_at(
         &mut renderer,
         PackSource::Memory(Arc::clone(&pack)),

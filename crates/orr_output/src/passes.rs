@@ -7,7 +7,7 @@ use std::range::RangeInclusive;
 use bytemuck::Pod;
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, OutputFormat,
-    ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureIndex,
+    PipelineJobs, ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureIndex,
 };
 use orr_scene::{
     DepthOfField, Lens, LensDistortion, Projection, SkyStats, ViewArena, ViewConstants,
@@ -690,35 +690,29 @@ impl ComposeKernel {
 }
 
 impl OutputKernels {
-    /// Compiles output's pipelines on `gpu`.
-    pub fn new(gpu: &Device) -> Result<Self> {
-        let pipeline = |module, name| -> Result<ComputePipeline> {
-            let stage = ShaderStage::new(gpu, module, "main", SpecData::default())?;
-            Ok(gpu.create_compute_pipeline(&stage, name)?)
-        };
+    /// Output's pipelines, made by `jobs`.
+    pub fn new(jobs: &PipelineJobs) -> Result<Self> {
+        let pipeline = |module, entry, name| jobs.compute(module, entry, SpecData::default(), name);
         Ok(Self {
-            hook_inputs: pipeline(&hook_inputs::MODULE, "hook_inputs")?,
-            meter: pipeline(&meter::MODULE, "meter")?,
-            adapt: pipeline(&adapt::MODULE, "adapt")?,
-            relight: pipeline(&relight::MODULE, "relight")?,
-            local: LocalKernels::new(gpu)?,
-            motion_blur: MotionBlurKernels::new(gpu)?,
-            dof: DofKernels::new(gpu)?,
-            glare: GlareKernels::new(gpu)?,
-            fft_glare: FftGlareKernels::new(gpu)?,
-            tonemap: pipeline(&tonemap::MODULE, "tonemap")?,
-            tonemap_hook_source: gpu.create_compute_pipeline(
-                &ShaderStage::new(
-                    gpu,
-                    &tonemap::MODULE,
-                    "copy_hook_source",
-                    SpecData::default(),
-                )?,
+            hook_inputs: pipeline(&hook_inputs::MODULE, "main", "hook_inputs")?,
+            meter: pipeline(&meter::MODULE, "main", "meter")?,
+            adapt: pipeline(&adapt::MODULE, "main", "adapt")?,
+            relight: pipeline(&relight::MODULE, "main", "relight")?,
+            local: LocalKernels::new(jobs)?,
+            motion_blur: MotionBlurKernels::new(jobs)?,
+            dof: DofKernels::new(jobs)?,
+            glare: GlareKernels::new(jobs)?,
+            fft_glare: FftGlareKernels::new(jobs)?,
+            tonemap: pipeline(&tonemap::MODULE, "main", "tonemap")?,
+            tonemap_hook_source: pipeline(
+                &tonemap::MODULE,
+                "copy_hook_source",
                 "tonemap_hook_source",
             )?,
-            compose: ComposeKernel::new(gpu)?,
-            scene_referred: gpu.create_compute_pipeline(
-                &ShaderStage::new(gpu, &compose::MODULE, "scene_referred", SpecData::default())?,
+            compose: ComposeKernel(pipeline(&compose::MODULE, "main", "compose")?),
+            scene_referred: pipeline(
+                &compose::MODULE,
+                "scene_referred",
                 "screenshot_scene_referred",
             )?,
         })

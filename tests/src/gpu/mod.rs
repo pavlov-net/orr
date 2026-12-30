@@ -9,9 +9,9 @@ use orr_gpu::{
     Allocation, ClassicAs, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance,
     ClassicKind, CommandList, CompileThreads, ComputePipeline, Device, DeviceDesc, Diagnostics,
     Format, GpuPtr, InstanceFlags, LatencyMarker, LatencyTimings, LowLatency, MemoryKind,
-    OutputFormat, Queue, QueueKind, QueueRequest, RayPipeline, RayPipelineDesc, RayPipelineFlags,
-    RtasFlags, ShaderModule, ShaderRecord, ShaderStage, SpecData, SwapchainFrame, TextureDesc,
-    TextureKind, TextureMemory, TextureUsage, TimelinePoint,
+    OutputFormat, PipelineJobs, Queue, QueueKind, QueueRequest, RayPipeline, RayPipelineDesc,
+    RayPipelineFlags, RtasFlags, ShaderModule, ShaderRecord, ShaderStage, SpecData, SwapchainFrame,
+    TextureDesc, TextureKind, TextureMemory, TextureUsage, TimelinePoint,
 };
 use orr_shaders::bytemuck::Pod;
 
@@ -70,6 +70,11 @@ pub fn device_with(diagnostics: Diagnostics<'static>) -> &'static Device {
     &DEVICE
         .get_or_init(|| (create_device(Some(diagnostics), false), false))
         .0
+}
+
+/// Makes each pipeline at its first use.
+pub fn at_first_use(device: &Device) -> PipelineJobs {
+    PipelineJobs::new(device, drop)
 }
 
 /// [`device`] with [`DeviceDesc::static_ray_linking`] set, for a test binary that runs the

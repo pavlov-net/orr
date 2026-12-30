@@ -1,7 +1,7 @@
 //! The atmosphere area: a scene with one atmosphere, frames that light it, and
 //! the probe kernels that read it back.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use orr::gpu::{
     ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages,
@@ -15,7 +15,7 @@ use orr::{FrameDesc, Renderer};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE};
 use orr_atmosphere::{Atmosphere, AtmosphereGpu, AtmosphereState, HeightFog, MAX_EXTRA_VIEWS};
-use orr_lighting::{LightingStats, SceneLighting, SceneLightingSettings, ScenePass};
+use orr_lighting::{LightingStats, SceneKernels, SceneLighting, SceneLightingSettings, ScenePass};
 use orr_math::{DVec3, Vec3};
 use orr_scene::testing::{device, read_buffer, renderer_desc, wait};
 
@@ -97,7 +97,8 @@ impl Rig {
         let scene = renderer
             .create_scene(&SceneDesc::default(), &Default::default())
             .unwrap();
-        let mut sky = AtmosphereState::new(device(), atmosphere, MAX_EXTRA_VIEWS).unwrap();
+        let mut sky =
+            AtmosphereState::new(&renderer.pipeline_jobs(), atmosphere, MAX_EXTRA_VIEWS).unwrap();
         sky.set_lights(&[SUN]);
         Self {
             renderer,
@@ -114,15 +115,13 @@ impl Rig {
 
     /// The same, with lighting's scene pass baking the linked sky every frame.
     pub fn with_lighting(atmosphere: &Atmosphere) -> Self {
-        let lighting = SceneLighting::new(
-            device(),
-            &linked::KERNELS,
-            &SceneLightingSettings::default(),
-        )
-        .unwrap();
+        let rig = Self::new(atmosphere);
+        let kernels = SceneKernels::new(&rig.renderer.pipeline_jobs(), &linked::KERNELS).unwrap();
+        let settings = SceneLightingSettings::default();
+        let lighting = SceneLighting::new(device(), &Arc::new(kernels), &settings).unwrap();
         Self {
             lighting: Some(lighting),
-            ..Self::new(atmosphere)
+            ..rig
         }
     }
 

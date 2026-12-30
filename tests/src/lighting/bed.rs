@@ -22,8 +22,8 @@ use orr_gpu::{
 use orr_lighting::path_may::{MAY_BACKGROUND, MAY_PHOTON, MAY_UPDATE, MAY_VIEW};
 use orr_lighting::{
     BsdfTables, CausticSettings, DofBackgroundPass, ExtraGuides, LightingKernels, LightingView,
-    ParticleDraw, PathNeeds, ReferenceSettings, SceneLighting, SceneLightingSettings, ScenePass,
-    ViewLighting, ViewPass,
+    ParticleDraw, PathNeeds, ReferenceSettings, SceneKernels, SceneLighting, SceneLightingSettings,
+    ScenePass, ViewLighting, ViewPass,
 };
 use orr_math::{Affine3, DAffine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::AffineRows;
@@ -38,9 +38,9 @@ use orr_scene::{
     InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy,
     MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate,
     Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter,
-    Scenes, SkinStateGpu, SkinnedDesc, SlotStateGpu, SplatField, SplatsDesc, TextureFilter,
-    TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef,
-    material_flags,
+    Scenes, SkinStateGpu, SkinnedDesc, SlotPtlasGpu, SlotStateGpu, SplatField, SplatsDesc,
+    TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc,
+    ViewHistoryId, VolumeRef, material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
@@ -50,8 +50,8 @@ use super::shaders::{
     accumulate, exposure, flat_color, guide_read, particle_quads, slab_producer, strands,
 };
 use super::{
-    ScenePermit, TestTexture, Workers, device, linear_clamp, patience, pipeline, read, render,
-    texture, upload,
+    ScenePermit, TestTexture, Workers, at_first_use, device, linear_clamp, patience, pipeline,
+    read, render, texture, upload,
 };
 
 /// Render extent of every bed view.
@@ -2834,7 +2834,9 @@ impl Bed {
         let point = f.end(&[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
 
-        let lighting = SceneLighting::new(d, kernels, &SceneLightingSettings::default()).unwrap();
+        let scene_kernels = Arc::new(SceneKernels::new(&at_first_use(d), kernels).unwrap());
+        let lighting =
+            SceneLighting::new(d, &scene_kernels, &SceneLightingSettings::default()).unwrap();
         let buffer = |kind, name| d.gpu_malloc::<[f32; 4]>(kind, PIXELS, name).unwrap();
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();
@@ -2986,6 +2988,11 @@ impl Bed {
     /// The state the last frame left instance slot `slot` in.
     pub fn slot_state(&self, slot: u32) -> SlotStateGpu {
         read(self.scene_root().slot_state.offset(u64::from(slot)), 1)[0]
+    }
+
+    /// What the last frame's PTLAS holds of instance slot `slot`.
+    pub fn slot_ptlas(&self, slot: u32) -> SlotPtlasGpu {
+        read(self.scene_root().slot_ptlas.offset(u64::from(slot)), 1)[0]
     }
 
     /// The state the last frame left skinned entry `entry` in, the bed's skinned copies taking

@@ -6,15 +6,17 @@ use std::thread::JoinHandle;
 
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source};
 use orr_gpu::{
-    ComputePipeline, Device, ShaderModule, ShaderStage, SpecData, Texture, TextureRegion,
+    ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderModule, ShaderStage,
+    SpecData, Stages, Texture, TextureRegion,
 };
 use orr_math::{DVec3, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::mesh::PageInfo;
 use orr_pack::{AssetId, Span, Target};
-use orr_scene::testing::{device, mount_pending, read_texture};
+use orr_scene::testing::{device, mount_pending, read_texture, wait};
 use orr_scene::{
-    FocusPoint, FrameDesc, FrameTime, LoadState, Loading, ModelId, PackSource, Scenes,
+    FocusPoint, FrameDesc, FrameTime, InstanceGpu, LoadState, Loading, ModelId, PackSource,
+    SceneRoot, Scenes,
 };
 
 pub mod shaders {
@@ -71,6 +73,41 @@ pub fn pipeline(module: &'static ShaderModule, entry: &str) -> ComputePipeline {
     device()
         .create_compute_pipeline(&stage, module.name)
         .unwrap()
+}
+
+/// Runs `groups` workgroups of `module`'s `main` after all work submitted so far, and waits for them.
+pub fn dispatch_once<R>(module: &'static ShaderModule, root: GpuPtr<R>, groups: u32) {
+    let kernel = pipeline(module, "main");
+    let render = device().queue(QueueKind::Render).unwrap();
+    let mut list = render.command_list().unwrap();
+    list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
+    list.dispatch(&kernel, root, [groups, 1, 1]);
+    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+    wait(render.submit(vec![list], &[]).unwrap());
+}
+
+/// The records kernels read of the copies in slots `first..first + count` of the scene of `root`.
+pub fn slot_records(root: &SceneRoot, first: u32, count: u32) -> Vec<InstanceGpu> {
+    let d = device();
+    let mut scene = d.gpu_malloc(MemoryKind::Upload, 1, "scene root").unwrap();
+    scene.as_mut_slice().unwrap()[0] = *root;
+    let out = d
+        .gpu_malloc::<InstanceGpu>(MemoryKind::Readback, u64::from(count), "slot records")
+        .unwrap();
+    let mut args = d.gpu_malloc(MemoryKind::Upload, 1, "root").unwrap();
+    args.as_mut_slice().unwrap()[0] = shaders::slot_records::Root {
+        scene: scene.gpu(),
+        out: out.gpu(),
+        first,
+        count,
+        _pad: 0,
+    };
+    dispatch_once(
+        &shaders::slot_records::MODULE,
+        args.gpu(),
+        count.div_ceil(64),
+    );
+    out.as_slice().unwrap().to_vec()
 }
 
 /// Mounts a pack of one opaque model, a unit quad of one section, and returns the model once
@@ -147,7 +184,7 @@ pub fn mount_pack(r: &mut orr::Renderer, pack: &Arc<[u8]>, frame: &mut u32) -> o
                 display: None,
             })
             .unwrap();
-        orr_scene::testing::wait(f.end().unwrap());
+        wait(f.end().unwrap());
         assert!(
             start.elapsed() < std::time::Duration::from_secs(3600),
             "mount pending"

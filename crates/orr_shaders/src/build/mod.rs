@@ -29,7 +29,7 @@ mod vfs;
 
 pub use crate::LinkPoint;
 pub use api::{ApiDecl, ApiModule, SlangApi};
-pub(crate) use code::{compile_variant, source_key};
+pub(crate) use code::{compile_variant, source_key, source_key_now};
 pub use compile::{
     Build, MANIFEST_VAR_PREFIX, Manifest, ManifestModule, Output, concurrently, publish_union,
 };

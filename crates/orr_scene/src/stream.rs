@@ -663,9 +663,11 @@ impl Streaming {
         self.neural
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         device: &Device,
         b: &Budgets,
+        in_flight: Arc<InFlight>,
         pools: PoolBytes,
         accel: &Arc<AccelShared>,
         mesh_pages: &Arc<MeshPages>,
@@ -721,7 +723,8 @@ impl Streaming {
                 heaps,
                 period: response_period(fif),
                 in_flight: b.in_flight_bytes,
-            }),
+            })
+            .sharing(in_flight),
             units: Arc::new(Mutex::new(Pool::new(
                 units_kind,
                 256,
@@ -824,11 +827,6 @@ impl Streaming {
             out.clas = Some(pages);
             out.pools.extend(fills);
         }
-    }
-
-    /// What mount reads share the in-flight limit with streamed loads through.
-    pub(crate) fn in_flight(&self) -> &Arc<InFlight> {
-        self.residency.in_flight()
     }
 
     /// See [`Residency::placed`].
@@ -3622,7 +3620,7 @@ fn gpu_decodes(device: &Device, b: &Blob, load: &StreamLoad) -> bool {
 
 /// Staging of `len` bytes: the read arena where the device imports it, else the staging pool.
 fn stage(loading: &Loading, task: &StreamTask, len: u64) -> Result<(Staged, Block)> {
-    if let Some((buf, staged)) = loading.staging(len) {
+    if let Some((buf, staged)) = loading.staging(len)? {
         return Ok((Staged::Arena { _range: buf }, staged));
     }
     let (slot, staged) = task

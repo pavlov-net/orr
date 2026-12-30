@@ -45,7 +45,7 @@ use orr_examples::field::{Slab, patch_triangles};
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::shaders::slab;
 use orr_examples::window::Window;
-use orr_examples::{Options, Workers, assert_clean, device, fixed_time, mount_at};
+use orr_examples::{Options, Workers, assert_clean, device, fixed_time, mount_at, spawn_cook};
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
@@ -74,6 +74,10 @@ const ACCUMULATE_AFTER: u32 = 30;
 const REFERENCE_DEPTH: u32 = 64;
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
         options.save("dielectrics", |path| c.save(path));
@@ -101,6 +105,11 @@ fn camera(t: f64, still: bool, dive: bool) -> (Vec3, Vec3) {
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Screenshot> {
+    let sea: u32 = options
+        .value("--sea")
+        .map_or(0, |n| n.parse().expect("--sea takes a count of rings"));
+    let reach = POOL_HALF * (1 + sea) as f32;
+    let pack = spawn_cook(move || cook(reach));
     let gpu = device();
     let mut window = (!options.headless).then(|| Window::new("orr dielectrics", 1920, 1080));
     let desc = RendererDesc::default();
@@ -109,11 +118,12 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::machine(renderer.loading());
-    let sea: u32 = options
-        .value("--sea")
-        .map_or(0, |n| n.parse().expect("--sea takes a count of rings"));
-    let reach = POOL_HALF * (1 + sea) as f32;
-    let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook(reach)), FIRST_FRAME);
+    let history = renderer.create_view_history().expect("view history");
+    let (mount, mut frame) = mount_at(
+        &mut renderer,
+        PackSource::Memory(pack.join().expect("cook")),
+        FIRST_FRAME,
+    );
 
     let scene = renderer
         .create_scene(
@@ -124,7 +134,6 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             &lighting_settings(options),
         )
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let models = MODELS.map(|name| {
         renderer

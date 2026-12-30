@@ -73,8 +73,8 @@ use orr_examples::scene::{FOV_Y, sun};
 use orr_examples::vegetation::Rng;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Options, Workers, assert_clean, device, enable_reconstruction, entry_head, fixed_time, git_rev,
-    mount_all_at, read_blob, report_dir,
+    Options, StartingReconstruction, Workers, assert_clean, device, entry_head, fixed_time,
+    git_rev, mount_all_at, read_blob, report_dir, spawn_cook,
 };
 use serde_json::{Map, Value, json};
 use test_util::images::{Image, Pixels, flip};
@@ -116,6 +116,10 @@ const USAGE: &str = "usage: forest [tree.glb | tree.usd] [--node NAME] [--model 
     [--out stem]";
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args();
     let args = Args::parse(&options);
     let mut bench = Bench::new(&args);
@@ -535,6 +539,7 @@ struct Bench {
 impl Bench {
     fn new(args: &Args) -> Self {
         let gpu = device();
+        let starting = args.window.then(StartingReconstruction::new);
         let path = cook(args);
         let archive = Archive::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let model = args.model(None);
@@ -553,6 +558,9 @@ impl Bench {
             })
             .collect();
         assert!(!pages.is_empty(), "{}: no {FOREST} pages", path.display());
+        let half = args.half();
+        let ground_half = (half + 3000.0) as f32;
+        let ground = spawn_cook(move || cook_ground(ground_half));
         let desc = RendererDesc {
             kernels: &KERNELS,
             ..RendererDesc::default()
@@ -564,20 +572,19 @@ impl Bench {
             .as_ref()
             .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
         let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-        if window.is_some() {
-            enable_reconstruction(&mut renderer);
-        }
         let workers = Workers::machine(renderer.loading());
-        let half = args.half();
-        let ground_half = (half + 3000.0) as f32;
+        let history = renderer.create_view_history().expect("view history");
         let (mounts, frame) = mount_all_at(
             &mut renderer,
             vec![
                 PackSource::File(path),
-                PackSource::Memory(cook_ground(ground_half)),
+                PackSource::Memory(ground.join().expect("cook")),
             ],
             FIRST_FRAME,
         );
+        if let Some(r) = starting {
+            r.enable(&mut renderer);
+        }
         let model_id = |r: &Renderer, name: &str| {
             r.model(mounts[0], AssetId::from_name(name))
                 .unwrap_or_else(|e| panic!("model {name}: {e}"))
@@ -596,12 +603,12 @@ impl Bench {
             ground_albedo: orr_examples::rec2020(SOIL),
             ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
         };
-        let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+        let mut sky =
+            AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
         sky.skip_fades();
         let scene = renderer
             .create_scene(&SceneDesc::default(), &SceneLightingSettings::default())
             .expect("scene");
-        let history = renderer.create_view_history().expect("view history");
         renderer.wait_paths().expect("path kernels");
 
         // A page whose cell comes within the sway radius of the middle takes poses.

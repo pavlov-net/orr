@@ -24,7 +24,7 @@ use orr_scene::{
 };
 use orr_shaders::bytemuck::Zeroable;
 use tests::scene::shaders::emit;
-use tests::scene::{Workers, focus, pipeline, streamed_page_bytes};
+use tests::scene::{Workers, focus, pipeline, slot_records, streamed_page_bytes};
 
 fn frame(scenes: &[SceneId]) -> FrameDesc<'_> {
     FrameDesc {
@@ -305,7 +305,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
     // (slot, copy, rank, emission), None when the entry emits nothing.
     let check = |root: &SceneRoot, live: &[(u32, usize, u32, Option<DVec3>)]| {
         let all = entries(root);
-        let instances: Vec<InstanceGpu> = read_buffer(root.instances, u64::from(root.part_base));
+        let instances = slot_records(root, 0, root.part_base);
         let mut seen = 0;
         for (at, e) in all.iter().enumerate() {
             if e.kind == 0 {
@@ -1204,7 +1204,12 @@ fn a_copy_tracing_a_cut_it_built_samples_its_gathered_clusters() {
         Affine3::from_scale(Vec3::splat(33.0)),
     );
     let mut gathered = 0;
-    for _ in 0..8 {
+    let start = std::time::Instant::now();
+    while gathered < 7 {
+        assert!(
+            start.elapsed() < tests::gpu::load_patience(),
+            "the copy traced a cut it built in {gathered} frames"
+        );
         let root = run_frame(&mut scenes, s, None);
         let st: SlotStateGpu = read_buffer(root.slot_state.offset(u64::from(copy.first)), 1)[0];
         let record: ModelGpu = read_buffer(root.models.offset(u64::from(model.0)), 1)[0];
@@ -1279,7 +1284,6 @@ fn a_copy_tracing_a_cut_it_built_samples_its_gathered_clusters() {
             }
         }
     }
-    assert!(gathered > 0, "the copy never traced a cut it built");
     assert_clean();
 }
 
@@ -1296,7 +1300,7 @@ fn a_chain_with_a_more_emissive_step_grows_its_copies_entries() {
     let plain = scenes.model(m, AssetId::from_name("plain")).unwrap();
     let (copy, g) = place(&mut scenes, s, plain, Affine3::IDENTITY);
     let root = run_frame(&mut scenes, s, None);
-    let record: InstanceGpu = read_buffer(root.instances.offset(u64::from(copy.first)), 1)[0];
+    let record = slot_records(&root, copy.first, 1)[0];
     assert_eq!(
         (record.first_emissive, record.emissive_count),
         (u32::MAX, 0)
@@ -1304,7 +1308,7 @@ fn a_chain_with_a_more_emissive_step_grows_its_copies_entries() {
 
     scenes.set_chain(plain, &[(lamp, 10.0)]).unwrap();
     let root = run_frame(&mut scenes, s, None);
-    let record: InstanceGpu = read_buffer(root.instances.offset(u64::from(copy.first)), 1)[0];
+    let record = slot_records(&root, copy.first, 1)[0];
     assert_eq!(record.emissive_count, 2, "entries after the chain");
     let all = entries(&root);
     for k in 0..2 {
@@ -1418,10 +1422,7 @@ fn a_page_takes_entries_for_each_prototype_s_copies() {
     let settle = |scenes: &mut Scenes, want: u32| {
         for _ in 0..600 {
             let root = run_frame(scenes, s, None);
-            let slots: Vec<InstanceGpu> = read_buffer(
-                root.instances.offset(u64::from(range.first)),
-                u64::from(all),
-            );
+            let slots = slot_records(&root, range.first, all);
             let held: u32 = slots.iter().map(|i| i.emissive_count).sum();
             if slots.iter().all(|i| i.flags != 0) && held == want {
                 return (slots, entries(&root));
@@ -1522,11 +1523,10 @@ fn a_page_s_material_set_reaches_its_prototype_s_copies() {
         .unwrap();
     f.update_scenes(&mut |_| {}).unwrap();
     wait(f.end(&[]).unwrap());
-    let all = PAGE_PROTOTYPES.len() as u64;
+    let all = PAGE_PROTOTYPES.len() as u32;
     for _ in 0..600 {
         let root = run_frame(&mut scenes, s, None);
-        let slots: Vec<InstanceGpu> =
-            read_buffer(root.instances.offset(u64::from(range.first)), all);
+        let slots = slot_records(&root, range.first, all);
         if slots.iter().any(|i| i.flags == 0) {
             continue;
         }
@@ -1550,7 +1550,7 @@ fn listed_streamed_clusters(root: &SceneRoot, sets: &orr_pack::mesh::ClusterSets
         if e.kind != 1 || e.set == u32::MAX {
             continue;
         }
-        let inst: InstanceGpu = read_buffer(root.instances.offset(u64::from(e.source)), 1)[0];
+        let inst = slot_records(root, e.source, 1)[0];
         let model: ModelGpu = read_buffer(root.models.offset(u64::from(inst.model)), 1)[0];
         let mesh: MeshGpu = read_buffer(root.meshes.offset(u64::from(model.mesh)), 1)[0];
         let n = u64::from(mesh.page_count);

@@ -2,7 +2,7 @@
 //! slices it.
 
 use orr_gpu::{
-    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, ShaderStage,
+    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, PipelineJobs,
     SpecData, Stages,
 };
 
@@ -24,11 +24,9 @@ pub(crate) struct LocalKernels {
 }
 
 impl LocalKernels {
-    pub(crate) fn new(gpu: &Device) -> Result<Self> {
-        let pipeline = |entry, name| -> Result<ComputePipeline> {
-            let stage = ShaderStage::new(gpu, &local_grid::MODULE, entry, SpecData::default())?;
-            Ok(gpu.create_compute_pipeline(&stage, name)?)
-        };
+    pub(crate) fn new(jobs: &PipelineJobs) -> Result<Self> {
+        let pipeline =
+            |entry, name| jobs.compute(&local_grid::MODULE, entry, SpecData::default(), name);
         Ok(Self {
             clear: pipeline("clear", "local_exposure_clear")?,
             blur_bins: pipeline("blur_bins", "local_exposure_bins")?,

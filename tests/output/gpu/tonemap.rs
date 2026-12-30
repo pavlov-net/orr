@@ -111,7 +111,7 @@ fn run(display: &ResolvedDisplay, format: Format) -> Vec<u8> {
     view.exposure_next = 1;
     constants.as_mut_slice().unwrap()[0] = view;
 
-    let kernels = OutputKernels::new(gpu).unwrap();
+    let kernels = OutputKernels::new(&tests::gpu::at_first_use(gpu)).unwrap();
     let mut roots = OutputRoots::new(gpu).unwrap();
     let mut compose_root = ComposeRoot::new(gpu).unwrap();
     let extent = [WIDTH, height];
@@ -362,7 +362,7 @@ fn bt2111_pq_bars_compose_to_their_code_values() {
         peak_nits: 10000.0,
         black_nits: 0.0,
     };
-    let kernels = OutputKernels::new(gpu).unwrap();
+    let kernels = OutputKernels::new(&tests::gpu::at_first_use(gpu)).unwrap();
     for primaries in [Primaries::Rec2020, Primaries::Rec709] {
         let bars: Vec<_> = BT2111_PQ_BARS.iter().filter(|b| b.0 == primaries).collect();
         let extent = [bars.len() as u32, 1];

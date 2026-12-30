@@ -903,9 +903,10 @@ impl Residency {
         })
     }
 
-    /// What the loading thread's mount reads share the in-flight limit through.
-    pub(crate) fn in_flight(&self) -> &Arc<InFlight> {
-        &self.shared
+    /// Shares the in-flight limit with the loading thread's mount reads through `in_flight`.
+    pub(crate) fn sharing(mut self, in_flight: Arc<InFlight>) -> Self {
+        self.shared = in_flight;
+        self
     }
 
     /// What mounts take of the budgets on the loading side.
@@ -2553,7 +2554,7 @@ mod tests {
         // Six times the limit, the last read alone past it.
         let mut queue: VecDeque<(u64, ())> = (0..25).map(|_| (20, ())).collect();
         queue.push_back((100, ()));
-        let shared = Arc::clone(r.in_flight());
+        let shared = Arc::clone(&r.shared);
         let mut frame = 0;
         while !queue.is_empty() {
             frame += 1;
@@ -2601,7 +2602,7 @@ mod tests {
         r.register(M, &units);
         // Each read alone fills the limit.
         let mut queue: VecDeque<(u64, ())> = (0..20).map(|_| (100, ())).collect();
-        let shared = Arc::clone(r.in_flight());
+        let shared = Arc::clone(&r.shared);
         let mut reading = VecDeque::new();
         let mut plan = Plan::default();
         let mut idle = 0;

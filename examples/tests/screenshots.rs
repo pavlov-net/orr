@@ -389,7 +389,7 @@ impl StillShowcase {
         };
         let mut renderer = Renderer::new(gpu, desc).expect("renderer");
         let workers = Workers::new(renderer.loading(), 2);
-        let showcase = Showcase::load(&mut renderer, gpu);
+        let showcase = Showcase::load(&mut renderer);
         let history = renderer.create_view_history().expect("view history");
         renderer.wait_paths().expect("path kernels");
         let frame = showcase.frame;

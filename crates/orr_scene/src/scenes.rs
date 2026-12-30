@@ -32,7 +32,7 @@ use crate::features::SceneFeatures;
 use crate::groom::{self, GroomKernels};
 use crate::hits::HitGroups;
 use crate::lights::LightTables;
-use crate::loading::{self, Loading, Msg, failure};
+use crate::loading::{self, Loading, Msg, Urgency, failure};
 use crate::material::{MaterialId, MaterialTable, MaterialWriter};
 use crate::medium_proxy::{ProxyBlas, VolumeRef};
 use crate::memory::{PreprocessArenas, SceneMemory, UploadWindow};
@@ -57,7 +57,7 @@ use crate::reload::Reloader;
 use crate::residency::{HOLD_FRAMES, RequestSource, ResidencyStats, response_period};
 use crate::scene::{
     GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId,
-    SceneWriter, Tables,
+    SceneWriter, Tables, page_records,
 };
 use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED, SLOT_BLOCK};
@@ -844,8 +844,9 @@ pub(crate) fn insert<T>(slots: &mut Vec<Option<T>>, value: T) -> u32 {
 }
 
 impl Scenes {
-    /// Compiles orr_scene's pipelines on the calling thread, from `desc.kernels`' module
-    /// wherever it holds one for an orr_scene kernel, and starts the loading thread. With
+    /// Queues orr_scene's pipelines as jobs on [`Scenes::loading`], from `desc.kernels`' module
+    /// wherever it holds one for an orr_scene kernel, and starts the loading thread. A frame
+    /// that needs a pipeline no worker has made yet makes it. With
     /// the `hot-reload` feature it watches the sources of every module it creates a
     /// pipeline from.
     pub fn new(device: &Device, desc: &RendererDesc) -> Result<Self> {
@@ -859,8 +860,16 @@ impl Scenes {
             "culled_error_scale and hidden_detail_lead are at least 1"
         );
         let pools = PoolBytes::new(device, b);
+        let in_flight = Arc::new(crate::residency::InFlight::new(b.in_flight_bytes));
+        let loading = Arc::new(Loading::new(
+            desc.positioned_reads,
+            2 * b.in_flight_bytes,
+            Some(device),
+            Arc::clone(&in_flight),
+        )?);
+        let jobs = loading.pipeline_jobs(device, Urgency::Useful);
         let accel = Arc::new(AccelShared {
-            kernels: AccelKernels::new(device, desc.kernels)?,
+            kernels: AccelKernels::new(&jobs, desc.kernels)?,
             limits: AccelLimits {
                 clas_triangles: b.stream_clas_triangles,
                 micromaps: b.micromap_pages,
@@ -872,6 +881,7 @@ impl Scenes {
         let mounts = Mounts::new(
             device,
             b,
+            in_flight,
             pools,
             &accel,
             materials.streams.gpu(),
@@ -888,9 +898,9 @@ impl Scenes {
             address: [AddressMode::ClampToEdge; 3],
             ..SamplerDesc::default()
         })?;
-        let mut pipelines = Pipelines::new(device, desc.kernels)?;
+        let mut pipelines = Pipelines::new(device, desc.kernels, &loading)?;
         let generated = desc.generated_resolve && device.caps().generated_commands;
-        let raster = RasterPipelines::new(device, desc.kernels, &mut pipelines, generated)?;
+        let raster = RasterPipelines::new(device, desc.kernels, &mut pipelines, &jobs, generated)?;
         let ptlas = PtlasPipelines::new(device, desc.kernels, &mut pipelines)?;
         let sort = SortKernels::new(device, desc.kernels, &mut pipelines)?;
         let producers = ProducerKernels::new(device, desc.kernels, &mut pipelines, sort)?;
@@ -914,14 +924,7 @@ impl Scenes {
         let streams = materials.streams.gpu().address().0;
         let words = (materials.streams.size() / 4) as u32;
         let global = vec![Record::fill(0, streams, words, 0)];
-        // Last, so no failure after it leaves the threads running with no one to stop them.
-        let in_flight = Arc::clone(mounts.streaming.in_flight());
-        let loading = Arc::new(Loading::new(
-            desc.positioned_reads,
-            2 * b.in_flight_bytes,
-            Some(device),
-            in_flight,
-        )?);
+        // Last, so no failure after it leaves the thread running with no one to stop it.
         let thread = loading::spawn(&loading, device)?;
         Ok(Self {
             loading,
@@ -996,8 +999,9 @@ impl Scenes {
         })
     }
 
-    /// A compute pipeline of `module`'s `entry`, created on the calling thread from the
-    /// renderer's kernel set where it holds a module of the same kernel. With the
+    /// A compute pipeline of `module`'s `entry`, from the renderer's kernel set where it holds a
+    /// module of the same kernel. A job on [`Self::loading`] makes it, or its first use; one that
+    /// cannot be made fails the submit of each frame that runs it. With the
     /// `hot-reload` feature, editing the kernel's sources replaces the pipeline at a later
     /// step 1 ([`Frame::reloads`]); look it up each frame with [`Frame::pipeline`] or
     /// [`SceneCompute::pipeline`].
@@ -1016,8 +1020,8 @@ impl Scenes {
         Ok(id)
     }
 
-    /// A mesh pipeline of `module`'s `stages`, created on the calling thread, as
-    /// [`Self::compute_pipeline`] creates a compute one: hot reload replaces it with the
+    /// A mesh pipeline of `module`'s `stages`, made as [`Self::compute_pipeline`] makes a compute
+    /// one: hot reload replaces it with the
     /// module's other pipelines, so the stages of a drawn entry's draw change in the frame
     /// the resolve's linked geometry does. Look it up each frame with
     /// [`Frame::mesh_pipeline`].
@@ -1036,7 +1040,7 @@ impl Scenes {
     }
 
     /// From this call on a view's raster waits for the material resolve made for exactly what
-    /// its scene may hold, running queued loading jobs on this thread meanwhile, where it would
+    /// its scene may hold, which this thread makes unless another is making it, where it would
     /// otherwise run one made for more while that compiles. For tests and headless runs.
     pub fn wait_resolves(&mut self) {
         self.core.wait_resolves = true;
@@ -1350,11 +1354,11 @@ impl Scenes {
             // Every scene's ranges first, so a scene without room changes none.
             let mut growths = Vec::new();
             for scene in core.scenes.iter().flatten() {
-                match scene.reserve_entries(&self.device, model, stride, page_strides) {
+                match scene.reserve_entries(&self.device, model, stride, page_strides, frame) {
                     Ok(g) => growths.push((scene, g)),
                     Err(e) => {
                         for (scene, g) in growths {
-                            scene.release_entries(g);
+                            scene.release_entries(g, frame);
                         }
                         return Err(e);
                     }
@@ -1699,7 +1703,7 @@ impl Scenes {
     pub(crate) fn table_entries(&self, scene: SceneId) -> Result<crate::testing::TableEntries> {
         let t = &self.core.scene(scene)?.tables;
         Ok(crate::testing::TableEntries {
-            slots: t.instances.capacity(),
+            slots: t.copies.capacity(),
             groups: t.groups.capacity(),
             material_sets: t.material_sets.capacity(),
             page_material_sets: t.page_sets.capacity(),
@@ -1891,7 +1895,9 @@ impl Scenes {
             drop(wait);
             let _zone = orr_gpu::zone!("read frame results");
             let f = core.in_flight.pop_front().unwrap();
-            failed = failed.or_else(|| failure(&self.device, &f.points));
+            let failure = failure(&self.device, &f.points);
+            let whole = failure.is_none();
+            failed = failed.or(failure);
             let gpu = f
                 .points
                 .iter()
@@ -1933,6 +1939,11 @@ impl Scenes {
                     sampled = true;
                     let rt = &mut stats.detail.rt_scale;
                     *rt = rt.max(scale);
+                    // A frame that did not run whole may not have written its count, and the
+                    // tables need room for every awake block.
+                    if whole && let Some((awake, asked)) = cuts.awake(f.id) {
+                        cpu.awake.read(f.id, awake, asked);
+                    }
                 }
                 if let Some(skin) = cpu.skin_frame.as_mut().and_then(|s| s.figures(f.id)) {
                     stats.skin.add(&skin);
@@ -2017,6 +2028,7 @@ impl Scenes {
             cpu.retired.retain(|(frame, _)| *frame > completed);
             cpu.groups_removed.retain(|(frame, _)| *frame > completed);
             cpu.retire_choices(&scene.tables.choices, core.next_frame - 1, completed);
+            cpu.placed.retire(&scene.tables.placed, completed);
             let sets = &scene.tables.page_sets;
             cpu.pages_removed.retain(|(frame, p)| {
                 let done = *frame <= completed;
@@ -2859,6 +2871,16 @@ impl<'a> Frame<'a> {
             cpu.hits.retire(self.id);
             let update = cpu.update.as_mut().expect("begun above");
             records.extend_from_slice(&cpu.records);
+            for (first, placed) in cpu.placed.fresh() {
+                let src = window.put_slice(device, &placed)?;
+                let at = scene.tables.placed.entry(first);
+                records.push(Record::values(
+                    core.next_seq(),
+                    at,
+                    src,
+                    placed.len() as u32,
+                ));
+            }
             for p in cpu.producers.iter().flatten() {
                 if p.update == ProducerUpdate::EveryFrame {
                     let at = p.emit_counts.address().0;
@@ -2906,7 +2928,6 @@ impl<'a> Frame<'a> {
                 let heap = device.memory_report().heap_of(MemoryKind::DeviceLocal).size;
                 let sizes = CutSizes {
                     merge_resident: core.rt_merge_resident,
-                    slots: cpu.slot_capacity(),
                     rt_bytes: core.budgets.rt_cut_memory.bytes(heap),
                     models: table_size,
                     entries: core.mounts.mesh_pages.entries(),
@@ -2922,6 +2943,7 @@ impl<'a> Frame<'a> {
                 };
                 cpu.cuts = Some(cuts);
             }
+            short.extend(cpu.wake_landed(device, self.id, period)?);
             let cuts = cpu.cuts.as_mut().expect("made above");
             cuts.follow_models(device, table_size)?;
             cuts.follow_entries(device, core.mounts.mesh_pages.entries())?;
@@ -3109,8 +3131,10 @@ impl<'a> Frame<'a> {
             cpu.air = air;
             let clusters = core.mounts.clusters().gpu();
             let root = SceneRoot {
-                instances: t.instances.gpu(),
+                copies: t.copies.gpu(),
+                placed: t.placed.gpu(),
                 slot_state: t.slot_state.gpu(),
+                slot_ptlas: t.slot_ptlas.gpu(),
                 groups: t.groups.gpu(),
                 models: core.mounts.models.gpu(),
                 meshes: core.mounts.meshes.gpu(),
@@ -3188,7 +3212,7 @@ impl<'a> Frame<'a> {
                 run_state_capacity,
                 spins: cpu.spins.into(),
                 blocks: t.blocks.gpu(),
-                _pad1: [0; 2],
+                _pad1: 0,
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));
@@ -3318,62 +3342,45 @@ impl<'a> Frame<'a> {
             let root = scene.tables.root.gpu();
             let mut cpu = scene.cpu.lock().unwrap();
             let cpu = &mut *cpu;
-            let mut rewritten: Vec<std::ops::Range<u32>> = Vec::new();
             let update = cpu.update.as_mut().expect("the scene's update is open");
             for (index, p) in cpu.pages.iter().enumerate() {
-                if p.expanded && !p.entries_stale {
+                if p.expanded {
                     continue;
                 }
-                let records = cpu.groups[p.group.0 as usize]
-                    .as_ref()
-                    .and_then(|g| g.page.as_ref())
-                    .map_or_default(|g| g.records);
-                if records == 0 {
+                let records = page_records(&cpu.groups, p);
+                if records == 0 || p.waits {
                     continue;
-                }
-                let entries_only = p.expanded;
-                if entries_only {
-                    rewritten.push(p.range.first..p.range.first + p.range.count);
                 }
                 update.pages.push(index as u32);
-                let layout = p.entry_layout();
-                let entries = window.put_slice(device, &layout)?;
                 expansions.push(instance_page::PageExpandRoot {
                     scene: root,
                     // SAFETY: the records stay resident through this frame: their eviction is
                     // written at step 1 before the event that hides them.
                     records: unsafe { GpuPtr::from_address(GpuAddress(records)) },
                     prototypes: p.prototypes.gpu().cast(),
-                    entries,
                     first_slot: p.range.first,
                     count: p.range.count,
                     prototype_count: p.prototype_count,
-                    first_entry: p.first_entry,
                     exact_rows: p.exact_rows,
-                    entries_only: u32::from(entries_only),
-                    _pad0: 0,
-                    _pad1: 0,
-                });
-            }
-            if !rewritten.is_empty() {
-                // Their slots take their entries here in place of holding none. Page ranges
-                // are disjoint, so one search finds the only one a slot can lie in.
-                rewritten.sort_unstable_by_key(|r| r.start);
-                cpu.entry_jobs.retain(|j| {
-                    let k = rewritten.partition_point(|r| r.start <= j[0]);
-                    k == 0 || !rewritten[k - 1].contains(&j[0])
+                    _pad: 0,
                 });
             }
             if !cpu.entry_jobs.is_empty() {
-                let src = window.put_slice(device, &cpu.entry_jobs)?;
+                let first: Vec<u32> = cpu.entry_jobs.iter().map(|r| r.first).collect();
+                let ends: Vec<u32> = (cpu.entry_jobs.iter())
+                    .scan(0, |end, r| {
+                        *end += r.count;
+                        Some(*end)
+                    })
+                    .collect();
                 entry_jobs.push(emissive::Root {
                     scene: root,
-                    jobs: src.cast(),
-                    job_count: cpu.entry_jobs.len() as u32,
-                    _pad0: 0,
+                    jobs: window.put_slice(device, &first)?,
+                    job_ends: window.put_slice(device, &ends)?,
+                    job_count: ends.len() as u32,
+                    job_threads: ends[ends.len() - 1],
                     block_layout: GpuPtr::NULL,
                     blocks: GpuPtr::NULL,
-                    _pad1: 0,
                 });
             }
         }
@@ -3429,7 +3436,7 @@ impl<'a> Frame<'a> {
             for r in &entry_jobs {
                 let ptr = window.put_root(device, r)?;
                 let p = self.pipelines.get(own.emissive_entries);
-                list.dispatch(p, ptr, thread_grid(r.job_count));
+                list.dispatch(p, ptr, thread_grid(r.job_threads));
             }
             for r in &expansions {
                 let ptr = window.put_root(device, r)?;
@@ -3485,9 +3492,14 @@ impl<'a> Frame<'a> {
         list.begin_pass("animate", false);
         let mut animated = Vec::with_capacity(roots.len());
         for &(id, root, .., (views, view_count)) in &roots {
-            let (slots, zones, runs) = {
-                let ptlas = &core.scene(id)?.cpu.lock().unwrap().ptlas;
-                (ptlas.high_water, ptlas.has_zones(), ptlas.holds_runs())
+            let (slots, zones, runs, room, open) = {
+                let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
+                let held = cpu.cuts.as_ref().expect("made with the root").blocks();
+                let open = cpu.awake.open(self.id, held, cpu.slot_blocks());
+                let room = cpu.awake.most().min(held);
+                let ptlas = &cpu.ptlas;
+                let (zones, runs) = (ptlas.has_zones(), ptlas.holds_runs());
+                (ptlas.high_water, zones, runs, room, open)
             };
             if slots == 0 {
                 continue;
@@ -3498,7 +3510,10 @@ impl<'a> Frame<'a> {
                 slots,
                 view_count,
                 last,
-                _pad: 0,
+                room,
+                open,
+                _pad0: 0,
+                _pad1: 0,
             };
             animated.push(Animated {
                 root: window.put_root(device, &r(0))?,
@@ -3616,6 +3631,7 @@ impl<'a> Frame<'a> {
                 let inputs = FrameInputs {
                     scene: scene.tables.root.gpu(),
                     awake: scene.tables.awake(),
+                    pending: cpu.cuts.as_ref().expect("made with the root").pending(),
                     origin_cell: cpu.origin_cell,
                     cell_log2: core.cell_log2,
                     rebased,
@@ -3648,11 +3664,11 @@ impl<'a> Frame<'a> {
                 let mut r = emissive::Root {
                     scene,
                     jobs: GpuPtr::NULL,
+                    job_ends: GpuPtr::NULL,
                     job_count: 0,
-                    _pad0: 0,
+                    job_threads: 0,
                     block_layout: GpuPtr::NULL,
                     blocks: GpuPtr::NULL,
-                    _pad1: 0,
                 };
                 let mut groups = None;
                 if tables.producers > 0 {
@@ -4106,16 +4122,17 @@ impl<'a> Frame<'a> {
             bins: core.raster.bins,
         };
         let may = features.surface_may();
-        let mut asked = vec![&mut core.raster.resolves];
-        if traced {
-            asked.push(&mut core.raster.cameras);
-        }
-        for kernel in asked {
-            kernel.ask(device, self.pipelines, self.jobs, may, core.wait_resolves);
-        }
+        core.raster.ask(
+            device,
+            self.pipelines,
+            self.jobs,
+            may,
+            traced,
+            core.wait_resolves,
+        );
         let run = core.raster.resolve_run(self.pipelines, may);
         let rays = traced.then(|| core.raster.camera_rays(self.pipelines, may));
-        let preprocess = match run.preprocess_layout(core.raster.bins) {
+        let preprocess = match run.preprocess_layout(core.raster.bins)? {
             Some(layout) => {
                 let memory = core.preprocess.allocate(device, layout);
                 if let Err(e) = &memory {

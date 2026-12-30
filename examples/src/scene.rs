@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use orr::gpu::Device;
 use orr::lighting::SceneLightingSettings;
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::pack::material::Material;
@@ -47,7 +46,7 @@ impl Showcase {
     /// Cooks and mounts the pack, renders empty frames until it has mounted and the frame
     /// id reaches a fixed value (light sampling's random sequence follows the frame id, so
     /// headless runs repeat), then creates the scene in one more frame.
-    pub fn load(renderer: &mut Renderer, gpu: &Device) -> Self {
+    pub fn load(renderer: &mut Renderer) -> Self {
         let (mount, mut frame) = mount_at(renderer, PackSource::Memory(cook()), FIRST_FRAME);
 
         let scene = renderer
@@ -68,7 +67,8 @@ impl Showcase {
             ground_albedo: crate::rec2020(GROUND_COLOR),
             ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
         };
-        let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+        let mut sky =
+            AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
         sky.skip_fades();
 
         frame += 1;

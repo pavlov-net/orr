@@ -29,6 +29,11 @@ pub(crate) fn grown(what: &'static str, capacity: u32, count: u32, limit: u32) -
     grown_by(what, capacity, count, limit, capacity)
 }
 
+/// `n` and a quarter more.
+pub(crate) fn with_quarter(n: u32) -> u32 {
+    n.saturating_add(n / 4)
+}
+
 /// The most entries that [`grown_large`] doubles a table at.
 const LARGE: u32 = 1 << 16;
 

@@ -12,6 +12,10 @@
 //! Built with `--features pcl-stats`, the NVIDIA overlay and FrameView report its PC latency.
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     #[cfg(windows)]
     run::main();
 }

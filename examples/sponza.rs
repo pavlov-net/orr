@@ -1,12 +1,12 @@
 //! Crytek's Sponza atrium as the Khronos glTF Sample Assets' `Sponza` (Cryengine Limited License
 //! Agreement, <https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Sponza>), with
 //! Alexandre Pestana's PBR textures: 262 k triangles in 103 primitives, 25 materials, three of
-//! them alpha masked, and 69 textures. The scene cooks at startup as one model, with no cook
-//! cache, and is lit by a sun through its open roof and `orr_atmosphere`'s sky, linked into
-//! orr's kernels as its environment and medium. Frames average in a scene-referred hook while
-//! the camera and the sun hold still. Windowed runs denoise with ray reconstruction where the
-//! device has it, unless `--reconstruction` says otherwise, and an overlay shows frame and GPU
-//! pass times.
+//! them alpha masked, and 69 textures. The scene cooks at startup as one model, which later runs
+//! take from a cache in the system's temporary directory, and is lit by a sun through its open roof
+//! and `orr_atmosphere`'s sky, linked into orr's kernels as its environment and medium. Frames
+//! average in a scene-referred hook while the camera and the sun hold still. Windowed runs denoise
+//! with ray reconstruction where the device has it, unless `--reconstruction` says otherwise, and
+//! an overlay shows frame and GPU pass times.
 //!
 //! `sponza [--assets DIR] [--fabric] [--camera NAME] [--view x,y,z,yaw,pitch,fov]
 //! [--sun ELEVATION,AZIMUTH] [--reference] [--extent WxH]
@@ -78,8 +78,8 @@ use orr_examples::perf::Perf;
 use orr_examples::scene::direction;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    FrameGenerationSwitch, Options, Workers, assert_clean, device, enable_reconstruction,
-    fixed_time, init_logging, mount_at,
+    FrameGenerationSwitch, Options, StartingReconstruction, Workers, assert_clean, cached_cook,
+    device, fixed_time, init_logging, mount_at, spawn_cook,
 };
 use serde_json::{Value, json};
 
@@ -166,6 +166,10 @@ fn views() -> [Camera; 3] {
 }
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     init_logging();
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
@@ -282,7 +286,7 @@ fn cook(gltf: PathBuf) -> Arc<[u8]> {
             }],
         )],
     };
-    let pack = orr_cook::cook(&manifest, &Default::default())
+    let pack = orr_cook::cook(&manifest, &cached_cook())
         .expect("cook")
         .memory
         .remove(0);
@@ -330,8 +334,10 @@ fn run(options: &Options) -> Option<Screenshot> {
     );
     let title = |camera: &Camera| format!("orr sponza: {}", camera.name);
     let (gltf, copied) = fetch(options);
+    let pack = spawn_cook(move || cook(gltf));
 
     let gpu = device();
+    let starting = (reconstruction != Reconstruction::Off).then(StartingReconstruction::new);
     let path = CameraPath::for_film(options, &camera);
     let mut window = (!options.headless)
         .then(|| Window::for_run_along(options, &title(&camera), extent, path).lock_on_click());
@@ -353,19 +359,24 @@ fn run(options: &Options) -> Option<Screenshot> {
         .map(|w| w.open_display(gpu, &request(hdr), desc.frames_in_flight));
     let mut frame_generation = FrameGenerationSwitch::new(display.as_mut(), options);
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if reconstruction != Reconstruction::Off {
-        let on = enable_reconstruction(&mut renderer);
+    let _workers = Workers::machine(renderer.loading());
+    let history = renderer.create_view_history().expect("view history");
+    let (mount, mut frame) = mount_at(
+        &mut renderer,
+        PackSource::Memory(pack.join().expect("cook")),
+        FIRST_FRAME,
+    );
+    drop(copied);
+    if let Some(r) = starting {
+        let on = r.enable(&mut renderer);
         assert!(
             on || asked.is_none(),
             "no ray reconstruction here, which --reconstruction asks for"
         );
     }
-    let _workers = Workers::machine(renderer.loading());
-    let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook(gltf)), FIRST_FRAME);
-    drop(copied);
 
     let mut sky = AtmosphereState::new(
-        gpu,
+        &renderer.pipeline_jobs(),
         &Atmosphere::earth(DVec3::new(0.0, FLOOR, 0.0), Vec3::Y),
         0,
     )
@@ -387,7 +398,6 @@ fn run(options: &Options) -> Option<Screenshot> {
             },
         )
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let model = renderer
         .model(mount, AssetId::from_name(SPONZA))
@@ -645,6 +655,7 @@ fn run(options: &Options) -> Option<Screenshot> {
             .expect("render view");
         assert!(
             rendered.reconstruction.is_some()
+                || rendered.compiling
                 || reconstruction == Reconstruction::Off
                 || asked.is_none(),
             "ray reconstruction runs at no extent as small as {extent:?}, which --reconstruction \

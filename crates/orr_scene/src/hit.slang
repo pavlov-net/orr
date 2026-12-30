@@ -1082,7 +1082,7 @@ public bool camera_sees(SceneRoot* s, uint index, uint material, bool layer, boo
     if (hit_producer(s, index, entry))
         flags = s.producers[entry].flags;
     else if (hit_copy(s, index, copy))
-        flags = ranged_flags(copy_record(s, copy).flags, s.slot_state[copy_slot(copy)].rt_flags);
+        flags = ranged_flags(s.copies[copy_slot(copy)].flags, s.slot_state[copy_slot(copy)].rt_flags);
     else
         return false;
     return layer ? layer_traced(flags) : opaque_rastered(flags) && side_shown(s, material, back);
@@ -1142,7 +1142,7 @@ public float past(float t)
 SlotStateGpu* count_copy_pixel(SceneRoot* s, uint copy, uint2 pixel)
 {
     uint slot = copy_slot(copy);
-    if (((pixel.x | pixel.y) & 1) != 0 || (s.models[s.instances[slot].model].chain_flags & CHAIN_PIXELS) == 0)
+    if (((pixel.x | pixel.y) & 1) != 0 || (s.models[slot_model(s, slot)].chain_flags & CHAIN_PIXELS) == 0)
         return nullptr;
     SlotStateGpu* st = s.slot_state + slot;
     if ((st.pixels & PIXELS_COUNT) < PIXELS_MAX)

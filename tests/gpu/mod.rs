@@ -8,6 +8,7 @@ mod interop;
 mod loading;
 mod mesh;
 mod pipeline_cache;
+mod pipeline_jobs;
 mod ray_pipeline;
 mod rtas;
 mod vertex;

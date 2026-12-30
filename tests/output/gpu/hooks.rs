@@ -171,7 +171,7 @@ impl View {
         let mut sky = gpu.gpu_malloc(MemoryKind::Upload, 1, "sky").unwrap();
         sky.as_mut_slice().unwrap()[0] = bytemuck::Zeroable::zeroed();
         let mut v = Self {
-            kernels: OutputKernels::new(gpu).unwrap(),
+            kernels: OutputKernels::new(&tests::gpu::at_first_use(gpu)).unwrap(),
             output: OutputView::new(gpu, 2).unwrap(),
             arena: ViewArena::new(gpu, false),
             display: DisplayRequest::default().resolve(&[OutputFormat::Sdr], None, false),

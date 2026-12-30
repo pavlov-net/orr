@@ -261,7 +261,7 @@ void exceed(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     uint r = upper_bound(root.slots_end, root.range_count, t);
     uint slot = root.ranges[r].first + (r > 0 ? t - root.slots_end[r - 1] : t);
     SceneRoot* s = root.scene;
-    InstanceGpu base = s.instances[slot];
+    InstanceGpu base = slot_record(s, slot);
     if (base.flags == 0 || (base.flags & INSTANCE_SKINNED) != 0 || base.pose_group == 0)
         return;
     ModelGpu* model = s.models + base.model;
@@ -316,7 +316,7 @@ void exceed_joints(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     uint marks = st.marks;
     if (!measured(marks, s.frame_index))
         return;
-    InstanceGpu base = s.instances[slot];
+    InstanceGpu base = slot_record(s, slot);
     ModelGpu* model = s.models + base.model;
     MeshGpu* mesh = s.meshes + model.mesh;
     Placement pl;
@@ -360,7 +360,7 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     if (!part_thread(grid_index(group), lane.x, slot, part, parts))
         return;
     SceneRoot* s = root.scene;
-    InstanceGpu base = s.instances[slot];
+    InstanceGpu base = slot_record(s, slot);
     if (base.flags == 0 || (base.flags & INSTANCE_SKINNED) != 0 || base.pose_group == 0)
         return;
     SlotStateGpu* st = s.slot_state + slot;

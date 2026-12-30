@@ -156,9 +156,9 @@ use orr::math::{DVec3, Vec3};
 use orr::scene::Light;
 use orr_atmosphere::{Atmosphere, AtmosphereState, presets::solar_disc};
 
-// Create the atmosphere LUT state on the GPU device.
+// Create the atmosphere LUT state; its pipelines are made on the threads you lend to loading.
 let atmosphere = Atmosphere::earth(DVec3::ZERO, Vec3::Y);
-let mut sky = AtmosphereState::new(&gpu, &atmosphere, 0).expect("atmosphere");
+let mut sky = AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
 sky.skip_fades(); // show the sun immediately on frame 1
 
 // Inside your scene setup frame with `mut w = f.scene(scene)?`:

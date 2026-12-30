@@ -122,7 +122,7 @@ impl Harness {
         let stage = ShaderStage::new(gpu, &synth::MODULE, "main", SpecData::default()).unwrap();
         let pixels = u64::from(width * height);
         Self {
-            kernels: OutputKernels::new(gpu).unwrap(),
+            kernels: OutputKernels::new(&crate::gpu::at_first_use(gpu)).unwrap(),
             synth: gpu.create_compute_pipeline(&stage, "synth").unwrap(),
             output: OutputView::new(gpu, 2).unwrap(),
             exposure,
