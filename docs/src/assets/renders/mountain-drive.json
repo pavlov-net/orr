@@ -1,0 +1,5 @@
+{
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/46a9959d5a61c9eb03fcb4782f7bd5160d8a207cf0ecd4dec21ea43f25782073/docs/mountain-drive.cf6e092228295d68.webp",
+  "sha256": "cf6e092228295d682831688c17ae50119afe71e14d7109b507b9be3d222df35c",
+  "note": "A frame of a film whose scene isn't in orr: the car is the author's own model, the ground textures are Poly Haven's (CC0) and the trees come from a game's assets. Clear sky, sun 36 degrees up, manual exposure at EV100 13.9, a grade with saturation 1.2 and curves that lift the shadows, the mean of 8 renders over the shutter, 3840x2160, --photons 0; orr's main at 25026e05 with changes that weren't committed, RTX 5090, DLSS ray reconstruction"
+}

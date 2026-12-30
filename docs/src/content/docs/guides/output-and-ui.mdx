@@ -189,6 +189,47 @@ let output = ViewOutput {
   `ViewOutput::post.motion_blur_radius` of the output width each way (3% by default). Raise it where a
   fast background or camera blurs too little, with `motion_blur_samples` to keep long streaks smooth.
 
+### Tone mapping and color grading
+
+<Renders
+  shots={[
+    { name: "mountain-drive", alt: "A white sports car with red wheels and lettering on a mountain road in the afternoon, sharp against trees that streak past, with blue slopes and a snowy peak behind." },
+  ]}
+  caption="A sunlit car, deep shade under the trees and a bright sky in one frame, with a color grade, Gran Turismo 7's tone mapping and motion blur."
+/>
+
+Every view ends with the same few steps, in this order: exposure, glare, local exposure and white
+balance (both off by default), your grade, and
+[Gran Turismo 7's tone mapping](https://blog.selfshadow.com/publications/s2025-shading-course/pdi/s2025_pbs_pdi_slides.pdf),
+which fits the scene's light into what the display can show.
+
+- **The grade** ([`ViewOutput::grade`](/rust/orr_output/grade/)) works on scene light, before tone
+  mapping, so it looks the same on SDR and HDR displays. It comes after metering, so auto exposure
+  doesn't undo it. It has an exposure bias, a color matrix and a tone curve for each channel, all
+  neutral by default.
+- **The tone mapper** ([`ViewOutput::gt7`](/rust/orr_output/gt7params/)) starts from the published
+  values. Change its toe, shoulder and how highlights fade to white here.
+
+Tone curves go through points of input and output stops, both counted from middle gray. This one adds
+contrast and warms the highlights:
+
+```rust
+use orr::output::{Grade, GradeCurve, ViewOutput};
+
+let output = ViewOutput {
+    grade: Grade {
+        exposure_ev: 0.2,
+        curves: [
+            GradeCurve::new([(-5.0, -5.6), (0.0, 0.0), (5.0, 5.2)]), // red
+            GradeCurve::new([(-5.0, -5.6), (0.0, 0.0), (5.0, 5.0)]), // green
+            GradeCurve::new([(-5.0, -5.6), (0.0, 0.0), (5.0, 4.6)]), // blue
+        ],
+        ..Grade::default()
+    },
+    ..ViewOutput::default()
+};
+```
+
 ## Drawing a UI overlay (`ViewHooks::ui`)
 
 orr provides a dedicated transparent **UI layer** that composites cleanly over both SDR and HDR
