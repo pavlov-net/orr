@@ -30,7 +30,7 @@ use orr_terrain::grass::{
 use tests::pack::dispatch;
 use tests::scene::{Workers, focus, mount_pack, time};
 use tests::terrain::linked_grass as linked;
-use tests::terrain::shaders::{clearings, drawn, slid, tile};
+use tests::terrain::shaders::{clearings, drawn, kept, slid, tile};
 
 use super::upload;
 
@@ -618,6 +618,75 @@ fn a_tile_draws_what_the_ground_takes_as_drawn() {
             "{away} m away {drawn} of a tile is drawn, and the ground takes {taken}"
         );
     }
+    bed.remove(field);
+    drop(bed);
+    assert_clean();
+}
+
+/// A field keeps what the site has under the blades it draws while the eye moves, and asks again for
+/// what comes into view and where the field's origin steps.
+#[test]
+fn a_field_keeps_what_the_site_has_under_its_blades() {
+    let settings = GrassSettings {
+        full: 8.0,
+        tuft_start: 12.0,
+        tuft_full: 16.0,
+        height_fade: 20.0,
+        range: 24.0,
+        exact_blades: 0,
+        chords: 0,
+        cast_fade: 0.0,
+        cast_range: 0.0,
+        ..GrassSettings::default()
+    };
+    let mut bed = Bed::new([0.2; 3], 0.0);
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let image = device()
+        .create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, EXTENT.x, EXTENT.y, usage),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap();
+    let mut field = Grass::new(device(), &bed.desc(settings)).unwrap();
+    let history = bed.r.create_view_history().unwrap();
+    bed.r.wait_paths().unwrap();
+    let view = Shot {
+        history,
+        image: &image,
+        sunlight: 0.0,
+        reference: false,
+    };
+    // Among the hills: in place, a step on, over a tile's border, and past where the origin steps.
+    let mut taken = Vec::new();
+    for x in [12.5, 12.5, 12.9, 17.0, 109.0, 109.0] {
+        let look = Look::from(DVec2::new(x, 20.0), Vec3::new(0.4, -0.15, -1.0).normalize());
+        let (written, id) = bed.frame(&mut field, look, Some(&view));
+        let items = field.counts(id).items;
+        let kept = run(&kept::MODULE, items, |items_of| kept::Root {
+            field: written,
+            items: items_of,
+            count: items,
+            _pad0: 0,
+            _pad1: 0,
+        });
+        let held: u32 = kept.iter().map(|k: &[u32; 4]| k[1]).sum();
+        let off: u32 = kept.iter().map(|k| k[2]).sum();
+        assert!(held > 0, "nothing is kept at {x}");
+        assert_eq!(off, 0, "of {held} at {x}");
+        let mut pages: Vec<_> = kept.iter().map(|k| k[0]).collect();
+        pages.sort_unstable();
+        pages.dedup();
+        assert_eq!(pages.len(), kept.len(), "items share pages at {x}");
+        taken.push(f64::from(kept[0][3]) / f64::from(items));
+    }
+    assert_eq!(
+        [taken[0], taken[1], taken[4], taken[5]],
+        [1.0, 0.0, 1.0, 0.0],
+        "{taken:?}"
+    );
+    assert!(taken[2] < 0.5 && taken[3] < 0.9, "{taken:?}");
+    bed.r.destroy_view_history(history);
     bed.remove(field);
     drop(bed);
     assert_clean();
