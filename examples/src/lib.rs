@@ -4,7 +4,7 @@
 #![allow(missing_docs, reason = "not an API")]
 
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Write};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "nsight-perf")]
@@ -168,7 +168,22 @@ pub fn usd_dir() -> PathBuf {
 /// ([`Workers`]). One that panicked ends it with 101, as Rust does.
 pub fn run(example: impl FnOnce()) {
     let ran = std::panic::catch_unwind(AssertUnwindSafe(example));
-    orr::gpu::exit(if ran.is_ok() { 0 } else { 101 });
+    exit(if ran.is_ok() { 0 } else { 101 });
+}
+
+/// Ends the process with `status` at once. A return from `main` would take the driver and the Slang
+/// compiler apart under workers that still compile, which nothing can interrupt, and crash.
+fn exit(status: i32) -> ! {
+    // A reader that closed the pipe has all it wanted.
+    let _ = io::stdout().flush();
+    #[cfg(unix)]
+    // SAFETY: `_exit` takes any status and does not return.
+    unsafe {
+        libc::_exit(status)
+    }
+    // Windows ends the other threads before it unloads a library.
+    #[cfg(not(unix))]
+    std::process::exit(status)
 }
 
 /// Logs info and above to stderr, with `RUST_LOG` adding to or overriding that. [`device`]

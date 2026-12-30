@@ -80,7 +80,6 @@ mod counters;
 mod device;
 mod diagnostics;
 mod error;
-mod exit;
 mod format;
 mod generated;
 mod later;
@@ -160,7 +159,6 @@ pub use diagnostics::{
 #[cfg(not(target_vendor = "apple"))]
 pub use error::VkResult;
 pub use error::{Error, Refused};
-pub use exit::exit;
 pub use format::Format;
 pub use generated::{Generated, Sequence, SetKind};
 pub use later::{JobStage, PipelineJob, PipelineJobs};

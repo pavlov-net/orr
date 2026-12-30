@@ -152,12 +152,8 @@ impl LoadingWorkers {
 impl Drop for LoadingWorkers {
     fn drop(&mut self) {
         self.loading.stop_workers();
-        // Join threads that finished quickly; don't block shutdown if a driver
-        // pipeline compile is still in progress.
         for handle in self.threads.drain(..) {
-            if handle.is_finished() {
-                let _ = handle.join();
-            }
+            let _ = handle.join();
         }
     }
 }
@@ -218,14 +214,14 @@ if let Some(last_point) = last_submitted_point {
 drop(display);
 drop(renderer);
 drop(window);
-
-// A worker may still be compiling a pipeline.
-orr::gpu::exit(0);
 ```
 
-End the process with [`orr::gpu::exit`](/rust/orr_gpu/) rather than by returning from `main`.
-Nothing can interrupt a compile, which can take minutes the first time, and a return from `main`
-takes the driver and the Slang compiler apart while a worker is still in one, which crashes.
+`LoadingWorkers` joins its threads when it drops, before `main` returns. A worker may still be
+compiling a pipeline then, which nothing can interrupt and which can take minutes the first time.
+Without the join, a return from `main` on Linux and macOS takes the driver and the Slang compiler
+apart under that worker, which crashes. So that the player doesn't wait, save what you must and end
+the process with `libc::_exit` on those systems. Windows stops the threads first, so there you can
+return from `main` without the join.
 
 ## Next step
 
