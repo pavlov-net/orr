@@ -6,8 +6,8 @@ use std::sync::Arc;
 use orr::pack::names::ModelName;
 use orr::pack::{Archive, Class, Target};
 use orr_cook::{
-    ArchiveSpec, AssetSpec, CookOptions, Cooked, GltfSettings, Manifest, Source, Subdivision,
-    UsdSettings,
+    ArchiveSpec, AssetSpec, CookOptions, Cooked, Error, GltfSettings, Manifest, Source,
+    Subdivision, UsdSettings,
 };
 use test_util::dirs::{STORE_BYTES, store};
 
@@ -61,7 +61,7 @@ fn asset(
     source: Source,
     target: &Target,
     options: &CookOptions,
-) -> Result<Cooked, orr_cook::Error> {
+) -> Result<Cooked, Error> {
     let asset = AssetSpec {
         name: name.into(),
         source,
@@ -72,8 +72,8 @@ fn asset(
     orr_cook::cook(&manifest, options)
 }
 
-/// Cooks the scene in `path`. Subdivision surfaces cook as cages unless `usd` says otherwise, or
-/// something moves them that the renderer cuts no cages of.
+/// Cooks the scene in `path`. Subdivision surfaces cook as cages unless `usd` says otherwise, one
+/// has no cage, or something moves them that the renderer cuts no cages of.
 fn scene(
     path: &Path,
     name: &str,
@@ -81,7 +81,7 @@ fn scene(
     target: &Target,
     options: &CookOptions,
 ) -> Result<Cooked> {
-    let failed = |e: orr_cook::Error| format!("cooking {}: {e}", path.display());
+    let failed = |e| format!("cooking {}: {e}", path.display());
     if has_extension(path, &["gltf", "glb"]) {
         if usd.given() {
             return Err("--variant, --subdivision and --stage-time are for USD stages".into());
@@ -109,25 +109,35 @@ fn scene(
                 ..UsdSettings::default()
             },
         };
-        asset(name, source, target, options).map_err(failed)
+        asset(name, source, target, options)
     };
     if let Some(surface) = usd.subdivision {
-        return Ok(cook(surface.into(), target)?);
+        return Ok(cook(surface.into(), target).map_err(failed)?);
     }
+    let refined = |why: &str| {
+        log::info!("{why}, so all cook as refined meshes, which can take minutes");
+        cook(Subdivision::Refined, target).map_err(failed)
+    };
     // In memory first, so that a file only ever gets what is settled on. The cache keeps the entries.
-    let trial = cook(Subdivision::Cage, &Target::Memory)?;
+    let trial = match cook(Subdivision::Cage, &Target::Memory) {
+        Ok(trial) => trial,
+        // A surface may have no cage, which can still be refined.
+        Err(e @ (Error::Import { .. } | Error::Mesh { .. })) => {
+            return Ok(refined(&format!("subdivision cages failed to cook ({e})"))?);
+        }
+        Err(e) => return Err(failed(e).into()),
+    };
     let own = ModelName::WHOLE.subd(name);
     let mut entries = trial.report.assets.iter().flat_map(|a| &a.entries);
     if entries.any(|e| e.class == Class::Subd.name() && e.name != own) {
         drop(trial);
-        log::info!("some subdivision surfaces move or repeat, so they cook as refined meshes");
-        return Ok(cook(Subdivision::Refined, target)?);
+        return Ok(refined("some subdivision surfaces move or repeat")?);
     }
     match target {
         Target::Memory => Ok(trial),
         Target::File(_) => {
             drop(trial);
-            Ok(cook(Subdivision::Cage, target)?)
+            Ok(cook(Subdivision::Cage, target).map_err(failed)?)
         }
     }
 }

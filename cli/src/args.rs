@@ -276,7 +276,7 @@ pub(crate) struct Render {
     /// The time of a single image, in seconds from the start
     #[arg(long, value_name = "SECONDS", default_value = "0", value_parser = parse_seconds)]
     pub(crate) time: f64,
-    /// Circle the scene
+    /// Circle the scene once, in 18 seconds or as long as --duration says
     #[arg(long, conflicts_with_all = ["camera", "view", "path"])]
     pub(crate) orbit: bool,
     /// Move the camera as a file says, whose lines are SECONDS X,Y,Z,YAW,PITCH,FOV

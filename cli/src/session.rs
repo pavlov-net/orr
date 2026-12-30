@@ -1,6 +1,6 @@
 //! A scene on the GPU, and its frames.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orr::gpu::{
     Device, Format, QueueKind, Texture, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
@@ -32,11 +32,13 @@ use crate::args::Look;
 use crate::look::Picture;
 use crate::play::{Cast, Clock, Player};
 use crate::scene::Scene;
-use crate::{Result, cook};
+use crate::{Result, cook, stop};
 
 /// The frame id the scene is created after, so that renders repeat.
 const FIRST_FRAME: u64 = 8;
 const DOME: &str = "dome";
+/// How long the path tracing pipelines may take before the log says that they compile.
+const CACHED_PATHS: Duration = Duration::from_secs(5);
 /// The most frames that a render waits for what streams in.
 const LOADING_FRAMES: u32 = 1200;
 /// How long the GPU may take for the frames that are under way.
@@ -176,7 +178,14 @@ impl Session {
         let stage =
             renderer.create_scene(&SceneDesc::default(), &SceneLightingSettings::default())?;
         if !window {
-            log::info!("compiling the kernels, which takes minutes the first time");
+            // The pipelines that a cache holds are there soon.
+            let started = Instant::now();
+            while renderer.paths_outstanding() > 0 && started.elapsed() < CACHED_PATHS {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if renderer.paths_outstanding() > 0 {
+                log::info!("compiling the kernels, which takes minutes the first time");
+            }
             renderer.wait_paths()?;
         }
         let skies = !(light.no_sky || dome.is_some() || cast.has_domes());
@@ -284,6 +293,7 @@ impl Session {
         shot: Shot<'_>,
         edit: impl FnOnce(&mut SceneWriter<'_>, &mut AtmosphereState) -> Result<()>,
     ) -> Result<u64> {
+        stop::check()?;
         self.now += f64::from(shot.delta);
         let listed = [self.stage];
         let offscreen = display.is_none();

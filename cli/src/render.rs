@@ -18,6 +18,8 @@ use crate::{Result, print_json};
 
 /// Seconds of film of a scene that nothing says the length of.
 const SECONDS: f64 = 10.0;
+/// Seconds that `--orbit` takes when `--duration` doesn't say.
+const ORBIT_SECONDS: f64 = 18.0;
 /// Samples in each frame of the reference.
 const SAMPLES: u32 = 1024;
 /// The most images written at once.
@@ -98,6 +100,12 @@ fn runs(frames: Range<u64>, wanted: impl Fn(u64) -> bool) -> Vec<Range<u64>> {
     runs
 }
 
+/// The first of the frames that play unseen before frame `n`, up to `settle` of them and none before
+/// `next`.
+fn lead_in(n: u64, settle: u32, next: u64) -> u64 {
+    n.saturating_sub(settle.into()).max(next)
+}
+
 fn check(args: &Render, out: &Out) -> Result<()> {
     let only = |given: bool, holds: bool, problem: &str| match given && !holds {
         true => Err(problem.to_owned()),
@@ -175,7 +183,8 @@ pub(crate) fn render(args: &Render) -> Result<()> {
     let picture = Picture::new(&scene, &args.look, args.pass, framing)?;
     let path = path.or_else(|| {
         let eye = &picture.eye;
-        (args.orbit).then(|| CameraPath::orbit(picture.center, eye.position, eye.fov_y))
+        let seconds = args.duration.filter(|s| *s > 0.0).unwrap_or(ORBIT_SECONDS);
+        (args.orbit).then(|| CameraPath::orbit(picture.center, eye.position, eye.fov_y, seconds))
     });
     let frames = match (&out, args.frames) {
         (Out::Image, _) => 0..1,
@@ -258,6 +267,21 @@ impl Job<'_> {
                 writers: VecDeque::new(),
             },
         };
+        let rendered = self.frames(&mut session, &mut sink);
+        if rendered.is_err() && matches!(sink, Sink::Film(..)) {
+            // Its display goes before the session.
+            session.wait()?;
+            return rendered;
+        }
+        // No earlier than the last sample, or the bodies would start over.
+        let last = self.runs[self.runs.len() - 1].end - 1;
+        // The images that are done are whole even if a later one isn't.
+        let finished = sink.finish(session, || self.shot(last + 1, 0.0, 1.0 / 60.0));
+        rendered.and(finished)
+    }
+
+    /// Renders the frames into `sink`.
+    fn frames(&self, session: &mut Session, sink: &mut Sink) -> Result<()> {
         let reference = self.picture.lighting.reference.is_some();
         let settle = self.args.settle.unwrap_or(match () {
             () if reference => REFERENCE_SETTLE,
@@ -275,36 +299,45 @@ impl Job<'_> {
         };
         let limit = (self.args.time_limit).map_or(Duration::MAX, Duration::from_secs_f64);
         let mut progress = Progress::new(self.runs.iter().map(|r| r.end - r.start).sum());
-        let delta = (1.0 / (f64::from(self.args.fps) * f64::from(samples))) as f32;
-        for (r, run) in self.runs.iter().enumerate() {
+        let step = 1.0 / self.args.fps as f32;
+        let mut next = None;
+        for run in self.runs {
             for n in run.clone() {
                 if n == run.start {
-                    // Frame `n` moves on from the one before it, as in a render that starts sooner.
-                    let before = n.saturating_sub(1);
-                    let unseen = |i| Shot {
-                        cut: r > 0 && i == 0,
-                        ..self.shot(before, 0.0, 1.0 / 60.0)
-                    };
-                    session.settle(settle, unseen, |session| sink.update(session))?;
+                    // The scene moves up to frame `n`, as in a render that starts sooner: what the
+                    // denoiser has of the frames before it moved too.
+                    let first = lead_in(n, settle, next.unwrap_or(0));
+                    if next != Some(first) {
+                        let held = |i| Shot {
+                            cut: next.is_some() && i == 0,
+                            ..self.shot(first, 0.0, 1.0 / 60.0)
+                        };
+                        let hold = settle - (n - first) as u32;
+                        session.settle(hold, held, |session| sink.update(session))?;
+                    }
+                    for unseen in first..n {
+                        session.frame(None, self.shot(unseen, 0.0, step))?;
+                        sink.update(session)?;
+                    }
+                    next = Some(run.end);
+                    progress.go_on();
                 }
                 session.mean.restart(0);
                 let began = Instant::now();
                 for i in 0..samples {
                     let ends = i + 1 == samples || began.elapsed() >= limit;
-                    let shot = self.shot(n, open * f64::from(i), delta);
+                    let shot = self.shot(n, open * f64::from(i), step / samples as f32);
                     if ends {
-                        sink.take(&mut session, shot, self.out.file(&self.args.out, n))?;
+                        sink.take(session, shot, self.out.file(&self.args.out, n))?;
                         break;
                     }
                     session.frame(None, shot)?;
-                    sink.update(&mut session)?;
+                    sink.update(session)?;
                 }
                 progress.done();
             }
         }
-        // No earlier than the last sample, or the bodies would start over.
-        let last = self.runs[self.runs.len() - 1].end - 1;
-        sink.finish(session, || self.shot(last + 1, 0.0, 1.0 / 60.0))
+        Ok(())
     }
 
     /// Frame `n`, `share` of the way to the next one.
@@ -329,7 +362,10 @@ impl Job<'_> {
 struct Progress {
     count: u64,
     finished: u64,
-    started: Instant,
+    /// What the finished frames took.
+    spent: Duration,
+    /// When the last of them ended, or what no one sees before the next.
+    went_on: Instant,
     reported: Instant,
 }
 
@@ -339,18 +375,26 @@ impl Progress {
         Self {
             count,
             finished: 0,
-            started: now,
+            spent: Duration::ZERO,
+            went_on: now,
             reported: now,
         }
     }
 
+    /// Leaves out the time since the last frame.
+    fn go_on(&mut self) {
+        self.went_on = Instant::now();
+    }
+
     fn done(&mut self) {
         self.finished += 1;
+        self.spent += self.went_on.elapsed();
+        self.go_on();
         if self.finished == self.count || self.reported.elapsed() < REPORT_EVERY {
             return;
         }
         self.reported = Instant::now();
-        let each = self.started.elapsed().as_secs_f64() / self.finished as f64;
+        let each = self.spent.as_secs_f64() / self.finished as f64;
         let left = each * (self.count - self.finished) as f64;
         let left = match left {
             s if s < 90.0 => format!("{s:.0} s"),
@@ -493,6 +537,16 @@ mod tests {
             frames.collect::<Vec<_>>()
         });
         assert!(parts.iter().all(|p| (2..=3).contains(&(p.end - p.start))));
+    }
+
+    #[test]
+    fn a_run_plays_in_from_the_one_before_it() {
+        assert_eq!(lead_in(0, 60, 0), 0);
+        assert_eq!(lead_in(40, 60, 0), 0);
+        assert_eq!(lead_in(100, 60, 0), 40);
+        // Without a cut where the last run ended.
+        assert_eq!(lead_in(100, 60, 98), 98);
+        assert_eq!(lead_in(100, 60, 12), 40);
     }
 
     #[test]

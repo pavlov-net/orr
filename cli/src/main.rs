@@ -13,6 +13,7 @@ mod probe;
 mod render;
 mod scene;
 mod session;
+mod stop;
 mod view;
 
 use std::error::Error;
@@ -44,7 +45,24 @@ fn main() -> ExitCode {
         .parse_default_env()
         .format_target(false)
         .init();
-    let ran = match &cli.command {
+    let ran = stop::listen().and_then(|()| run(&cli.command));
+    match ran {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            // What else stopping made fail says nothing.
+            let (code, problem) = match stop::asked() {
+                true => (ExitCode::from(stop::EXIT_CODE), "stopped".to_owned()),
+                false => (ExitCode::FAILURE, e.to_string()),
+            };
+            // Nothing is left to do if this fails too.
+            let _ = writeln!(io::stderr(), "orr: {problem}");
+            code
+        }
+    }
+}
+
+fn run(command: &Command) -> Result<()> {
+    match command {
         Command::Render(args) => render::render(args),
         Command::View(args) => view::view(args),
         Command::Info(args) => scene::info(args),
@@ -54,13 +72,5 @@ fn main() -> ExitCode {
         Command::Compare(args) => compare::compare(args),
         Command::Bench(args) => bench::bench(args),
         Command::Doctor(args) => doctor::doctor(args),
-    };
-    match ran {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            // Nothing is left to do if this fails too.
-            let _ = writeln!(io::stderr(), "orr: {e}");
-            ExitCode::FAILURE
-        }
     }
 }

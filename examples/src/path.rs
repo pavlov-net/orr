@@ -1,6 +1,7 @@
 //! The way a film's camera takes: `--path FILE` ([`CameraPath::from_options`]) or one of the
 //! examples' own.
 
+use std::f64::consts::TAU;
 use std::path::Path;
 
 use orr::math::{DQuat, DVec3, Vec3};
@@ -8,11 +9,6 @@ use orr::math::{DQuat, DVec3, Vec3};
 use crate::Options;
 use crate::fly::Camera;
 
-/// Degrees per second a camera on [`CameraPath::orbit`] turns at.
-const ORBIT_RATE: f64 = 20.0;
-
-/// How long [`CameraPath::orbit`] takes, in s.
-const ORBIT_SECONDS: f64 = 360.0 / ORBIT_RATE;
 /// How long [`CameraPath::ahead`] takes, in s.
 const AHEAD_SECONDS: f64 = 10.0;
 /// m/s [`CameraPath::ahead`] walks at.
@@ -30,6 +26,7 @@ enum Way {
         center: DVec3,
         eye: DVec3,
         fov_y: f32,
+        seconds: f64,
     },
 }
 
@@ -94,12 +91,13 @@ impl CameraPath {
         Ok(Self(Way::Keys(keys)))
     }
 
-    /// Once around the vertical through `center`, from `eye` and facing `center`.
-    pub fn orbit(center: Vec3, eye: DVec3, fov_y: f32) -> Self {
+    /// Once around the vertical through `center` in `seconds`, from `eye` and facing `center`.
+    pub fn orbit(center: Vec3, eye: DVec3, fov_y: f32, seconds: f64) -> Self {
         Self(Way::Orbit {
             center: center.as_dvec3(),
             eye,
             fov_y,
+            seconds,
         })
     }
 
@@ -136,16 +134,20 @@ impl CameraPath {
     pub fn seconds(&self) -> f64 {
         match &self.0 {
             Way::Keys(keys) => keys[keys.len() - 1].0,
-            Way::Orbit { .. } => ORBIT_SECONDS,
+            Way::Orbit { seconds, .. } => *seconds,
         }
     }
 
     /// The camera at `seconds`. Past its end a path of keys holds the last, and an orbit goes on.
     pub fn at(&self, seconds: f64) -> Camera {
         match &self.0 {
-            Way::Orbit { center, eye, fov_y } => {
-                let d =
-                    DQuat::from_rotation_y((ORBIT_RATE * seconds).to_radians()) * (eye - center);
+            Way::Orbit {
+                center,
+                eye,
+                fov_y,
+                seconds: around,
+            } => {
+                let d = DQuat::from_rotation_y(TAU * seconds / around) * (eye - center);
                 let facing = -d.as_vec3();
                 let mut camera = Camera::looking("path", Vec3::ZERO, facing, fov_y.to_degrees());
                 camera.position = center + d;
@@ -240,7 +242,7 @@ mod tests {
     #[test]
     fn an_orbit_comes_back_and_faces_its_center() {
         let (center, eye) = (Vec3::new(1.0, 2.0, 3.0), DVec3::new(4.0, 5.0, 7.0));
-        let path = CameraPath::orbit(center, eye, 0.8);
+        let path = CameraPath::orbit(center, eye, 0.8, 18.0);
         assert!((path.at(path.seconds()).position - eye).length() < 1e-9);
         let c = path.at(5.0);
         let to = (center.as_dvec3() - c.position).as_vec3();
