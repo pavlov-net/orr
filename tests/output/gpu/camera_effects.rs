@@ -210,7 +210,7 @@ impl Blur {
             motion_scale,
             time: 0.0,
             focal: FOCAL,
-            _pad0: 0,
+            grid: 1,
             rate: self.wheel.rate.extend(self.wheel.ground).to_array(),
             axle: self.wheel.axle.extend(0.0).to_array(),
             drift: self.wheel.drift.extend(0.0).to_array(),

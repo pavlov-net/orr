@@ -27,6 +27,9 @@ const STEP: f32 = 0.6875;
 /// The coarse pan in `blur_scene.slang`, whose textures stay well above the pixel pitch
 /// through the lens.
 const PAN: u32 = 2;
+/// Points across and down each pixel. One would move the stripes by whole pixels, away from the
+/// motion that frame generation is given.
+const GRID: u32 = 8;
 const LENS: LensDistortion = LensDistortion {
     k1: 0.15,
     k2: 0.04,
@@ -144,7 +147,7 @@ impl Pan {
             motion_scale: STEP,
             time,
             focal: 0.0,
-            _pad0: 0,
+            grid: GRID,
             rate: [0.0; 4],
             axle: [0.0; 4],
             drift: [0.0; 4],

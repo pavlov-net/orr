@@ -1,8 +1,8 @@
-// Moving test scenes for motion blur, point-sampled at pixel centers: a spinning wheel over a
-// static checkerboard, a camera pan past a near box with parallax, its textures fine or
-// coarse, and translucent particles crossing a static checkerboard. `frame` writes the radiance,
-// reverse-Z depth and motion (previous minus current UV, one frame back) at `time`, and the
-// particles as the front layer over the surface;
+// Moving test scenes for motion blur, point-sampled at pixel centers unless `grid` asks for more:
+// a spinning wheel over a static checkerboard, a camera pan past a near box with parallax, its
+// textures fine or coarse, and translucent particles crossing a static checkerboard. `frame`
+// writes the radiance, reverse-Z depth and motion (previous minus current UV, one frame back) at
+// `time`, and the particles as the front layer over the surface;
 // `reference` writes the radiance averaged over `subframes` times spread across the open
 // shutter, centered on time 0.
 #include "orr_root.h"
@@ -47,7 +47,9 @@ struct Root
     float time;
     // Pixels per unit of slope: the view's projection.
     float focal;
-    uint _pad0;
+    // `frame` averages the color over this many points across and down each pixel, which moves
+    // edges by fractions of a pixel. 1 samples the center.
+    uint grid;
     // SPOKES, in view space, per frame: the wheel's axis times its turn and in w the pixels the ground
     // moves by, its axle, and what that moves by.
     float4 rate;
@@ -231,7 +233,13 @@ void frame(uint3 id: SV_DispatchThreadID)
     float2 x = float2(id.xy) + 0.5;
     Sample s = scene(x, root.time);
     float2 extent = float2(root.width, root.height);
-    root.radiance.store(id.xy, float4(s.color, 1.0));
+    float3 color = 0.0;
+    for (uint i = 0; i < root.grid * root.grid; i++)
+    {
+        float2 at = (float2(i % root.grid, i / root.grid) + 0.5) / float(root.grid);
+        color += scene(float2(id.xy) + at, root.time).color;
+    }
+    root.radiance.store(id.xy, float4(color / float(root.grid * root.grid), 1.0));
     root.depth.store(id.xy, s.depth);
     root.motion.store(id.xy, root.motion_scale * (s.previous - x) / extent);
     if (root.turns.index != IMAGE_NONE)
