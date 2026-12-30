@@ -5,6 +5,7 @@
 #include "orr_root.h"
 import orr_color.alpha;
 import orr_shaders.abi;
+import orr_shaders.math;
 import orr_shaders.packing;
 import orr_oidn.frame;
 import orr_oidn.tensor;
@@ -184,7 +185,7 @@ void filter(uint2 p: SV_DispatchThreadID)
     {
         // It is at input resolution, and jittered with it.
         Texture2D<float4> front = root.transparency.get<Texture2D<float4>>();
-        float4 over = overlay_at(front, b.input, input_position(b, root.jitter.xy, p));
+        float4 over = load_bilinear(front, b.input, input_position(b, root.jitter.xy, p));
         color = over_premultiplied(over, float4(color, 1.0)).rgb;
     }
     root.target.store(p, float4(quantize_half(color, 0.5), 1.0));

@@ -8,7 +8,10 @@ use std::time::Duration;
 
 use lye::vk::{self, TaggedStructure as _};
 use orr_gpu::interop::{self, Features};
-use orr_gpu::{Allocation, CommandList, Device, DeviceHooks, QueueKind, Texture};
+use orr_gpu::{
+    Allocation, CommandList, Device, DeviceHooks, Format, Hazards, MemoryKind, QueueKind, Stages,
+    Texture, TextureDesc, TextureMemory, TextureRegion, TextureUsage,
+};
 
 use crate::api::{self, Context};
 use crate::{AnrError, Support};
@@ -144,12 +147,24 @@ struct Feature {
 
 impl Feature {
     fn new(sdk: &AnrSdk, kind: Kind, render: [u32; 2], output: [u32; 2]) -> Result<Self, AnrError> {
+        Self::with_setup(sdk, kind, render, output, |_| ())
+    }
+
+    /// [`Self::new`], with what `setup` records before ANR's own setup.
+    fn with_setup(
+        sdk: &AnrSdk,
+        kind: Kind,
+        render: [u32; 2],
+        output: [u32; 2],
+        setup: impl FnOnce(&mut CommandList<'_>),
+    ) -> Result<Self, AnrError> {
         let queue = sdk
             .gpu
             .queue(QueueKind::Render)
             .expect("the Render queue always exists");
         let mut list = queue.command_list()?;
         list.label("anr create");
+        setup(&mut list);
         let inner = {
             let cmd = list.vulkan_raw();
             let _calls = lock();
@@ -275,10 +290,12 @@ pub struct SrInputs<'a> {
     /// Unjittered motion, previous UV minus current UV.
     pub motion: &'a Texture,
     /// $1 \times 1$; its first channel is the exposure that brings `color / pre_exposure` to the
-    /// range the tonemapper takes. ANR measures the color itself where it is `None`.
+    /// range the tonemapper takes. `None` for color already exposed.
     pub exposure: Option<&'a Texture>,
     /// The factor [`Self::color`] was multiplied by; 1 when it was not.
     pub pre_exposure: f32,
+    /// The near plane's distance.
+    pub near: f32,
     /// The upscaled color, at output resolution.
     pub output: &'a Texture,
     /// The jitter in render pixels: a pixel's sample is at its center minus this, with y down.
@@ -291,22 +308,45 @@ pub struct SrInputs<'a> {
 /// not path traced.
 ///
 /// Dropping it releases ANR's feature once everything submitted before the drop has completed.
-pub struct SuperResolution(Feature);
+pub struct SuperResolution {
+    feature: Feature,
+    /// Holds 1, bound where [`SrInputs::exposure`] is `None`.
+    unit_exposure: Texture,
+}
 
 impl SuperResolution {
     /// Creates the feature, as [`RayReconstruction::new`] does.
     pub fn new(sdk: &AnrSdk, render: [u32; 2], output: [u32; 2]) -> Result<Self, AnrError> {
-        Feature::new(sdk, Kind::Sr, render, output).map(Self)
+        let unit_exposure = sdk.gpu.create_texture(
+            &TextureDesc::d2(Format::R32Float, 1, 1, TextureUsage::SAMPLED),
+            TextureMemory::Dedicated,
+            "anr unit exposure",
+        )?;
+        let mut one = (sdk.gpu).gpu_malloc::<f32>(MemoryKind::Upload, 1, "anr unit exposure")?;
+        one.as_mut_slice().expect("upload memory is mapped")[0] = 1.0;
+        let feature = Feature::with_setup(sdk, Kind::Sr, render, output, |list| {
+            list.discard(&unit_exposure);
+            list.copy_to_texture(
+                &unit_exposure,
+                &TextureRegion::whole_mip(unit_exposure.desc(), 0),
+                one.gpu().cast(),
+            );
+            list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
+        })?;
+        Ok(Self {
+            feature,
+            unit_exposure,
+        })
     }
 
     /// Render resolution, fixed for the feature's lifetime.
     pub fn render_size(&self) -> [u32; 2] {
-        self.0.render
+        self.feature.render
     }
 
     /// Output resolution, fixed for the feature's lifetime.
     pub fn output_size(&self) -> [u32; 2] {
-        self.0.output
+        self.feature.output
     }
 
     /// Records the evaluation into `cmd`, a list on a compute-capable queue of the SDK's device.
@@ -315,8 +355,11 @@ impl SuperResolution {
         cmd: &mut CommandList<'_>,
         inputs: &SrInputs<'_>,
     ) -> Result<(), AnrError> {
+        let exposure = inputs.exposure.unwrap_or(&self.unit_exposure);
         // SAFETY: as in `RayReconstruction::record`.
-        (self.0).record(cmd, |feature, cmd| unsafe { feature.sr(cmd, inputs) })
+        (self.feature).record(cmd, |feature, cmd| unsafe {
+            feature.sr(cmd, inputs, exposure)
+        })
     }
 }
 

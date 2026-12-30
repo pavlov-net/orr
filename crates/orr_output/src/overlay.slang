@@ -3,6 +3,7 @@
 #include "orr_root.h"
 import orr_color.alpha;
 import orr_shaders.abi;
+import orr_shaders.math;
 import orr_shaders.packing;
 
 struct Root
@@ -31,7 +32,7 @@ void main(uint2 p: SV_DispatchThreadID)
     Texture2D<float4> overlay = root.overlay.get<Texture2D<float4>>();
     float2 scale = float2(render) / float2(output);
     float2 at = (float2(p) + 0.5) * scale + float2(root.jitter_x, root.jitter_y);
-    float4 over = overlay_at(overlay, render, at);
+    float4 over = load_bilinear(overlay, render, at);
     if (all(over == 0.0))
         return;
     RWTexture2D<float4> radiance = root.radiance.get();

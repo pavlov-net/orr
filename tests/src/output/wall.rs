@@ -17,7 +17,7 @@ use orr_scene::{Lens, Projection, SceneId, TextureFilter, ViewDesc, ViewHistoryI
 use crate::gpu::noise;
 
 pub const FRAMES: usize = 16;
-const NEAR: f32 = 0.1;
+pub const NEAR: f32 = 0.1;
 /// The wall's width in the image, in m, at 1 m.
 const VIEW: f32 = 1.2;
 

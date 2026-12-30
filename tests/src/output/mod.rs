@@ -21,6 +21,7 @@ use orr_scene::{ExposureState, Glare, SkyStats, ViewConstants};
 
 pub mod glare_model;
 pub mod math;
+pub mod pan;
 pub mod ui;
 pub mod wall;
 

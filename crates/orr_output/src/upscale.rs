@@ -73,6 +73,8 @@ pub struct UpscaleInputs<'a> {
     /// The factor [`Self::color`] was multiplied by, which the backend divides out; 1 when it
     /// was not.
     pub pre_exposure: f32,
+    /// The near plane's distance.
+    pub near: f32,
     /// The upscaled color, at output resolution.
     pub output: &'a Texture,
     /// Drops the history.

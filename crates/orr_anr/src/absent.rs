@@ -4,6 +4,7 @@ use std::ffi::CString;
 use std::sync::Arc;
 
 use lye::vk;
+use orr_gpu::Texture;
 use orr_gpu::interop::RawDevice;
 
 use crate::sdk::Kind;
@@ -50,6 +51,7 @@ impl Feature {
         &self,
         _cmd: vk::CommandBuffer,
         _inputs: &SrInputs<'_>,
+        _exposure: &Texture,
     ) -> Result<(), AnrError> {
         match *self {}
     }

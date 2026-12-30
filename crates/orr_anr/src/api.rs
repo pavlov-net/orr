@@ -303,6 +303,11 @@ impl Feature {
             command_list: pointer(cmd),
             render_size: extent(render),
             output_size: extent(output),
+            // The header's defaults.
+            sr: AnrSrCreateParams {
+                default_near_plane: 0.1,
+                default_far_plane: 10_000.0,
+            },
             ..AnrCreateFeatureDesc::default()
         };
         let mut flags = AnrFeatureFlags_ANR_FLAG_MV_LOW_RES
@@ -400,14 +405,16 @@ impl Feature {
         &self,
         cmd: vk::CommandBuffer,
         inputs: &SrInputs<'_>,
+        exposure: &Texture,
     ) -> Result<(), AnrError> {
         let desc = AnrSrEvalDesc {
             color: image(inputs.color)?,
             depth: image(inputs.depth)?,
             output: image(inputs.output)?,
-            exposure: inputs.exposure.map(image).transpose()?.unwrap_or_default(),
+            exposure: image(exposure)?,
             jitter_offset: float2(inputs.jitter),
             pre_exposure: inputs.pre_exposure,
+            camera_near: inputs.near,
             reset: inputs.reset.into(),
             ..base(inputs.motion)?
         };

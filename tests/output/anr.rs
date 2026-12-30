@@ -17,7 +17,8 @@ use orr_output::{
     ReconstructionBackend, UpscaleBackend, UpscaleInputs,
 };
 use orr_scene::{Projection, SceneId};
-use tests::output::wall::{FRAMES, Images, compare, denoised, filled, texture};
+use tests::output::pan::check_lens;
+use tests::output::wall::{FRAMES, Images, NEAR, compare, denoised, filled, texture};
 
 const WAIT: Duration = Duration::from_secs(30);
 /// Ray reconstruction's sizes. In as many pixels the wall's light varies too slowly to look like
@@ -91,6 +92,7 @@ fn a_wall_is_sharp_at_twice_its_size() {
             motion: &images.motion,
             exposure: None,
             pre_exposure: 1.0,
+            near: NEAR,
             output: &images.output,
             reset: frame == 0,
             jitter,
@@ -239,7 +241,8 @@ fn generated(device: &Device, anr: &Anr, kind: QueueKind, count: usize) -> Vec<f
         .collect()
 }
 
-/// Full validation reports descriptor set layouts of ANR's own here, so its messages don't count.
+/// Full validation reports descriptor set layouts of ANR's own here and in the next test, so its
+/// messages don't count.
 #[test]
 fn generated_images_split_the_step() {
     let (_turn, device, anr) = anr();
@@ -259,4 +262,13 @@ fn generated_images_split_the_step() {
             }
         }
     }
+}
+
+#[test]
+fn a_distorted_pan_keeps_its_generated_images() {
+    let (_turn, device, anr) = anr();
+    let most = anr
+        .max_generated(&device, false)
+        .expect("ANR generates frames on this device");
+    check_lens(&device, &anr, most);
 }

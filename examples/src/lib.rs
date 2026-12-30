@@ -310,8 +310,12 @@ impl StartingReconstruction {
                 all(feature = "metalfx", target_vendor = "apple"),
             ))]
             platform: std::thread::spawn(|| {
-                let platform = denoiser::asked() == Denoiser::Platform;
-                platform.then(platform_backend).flatten()
+                let another = match denoiser::asked() {
+                    Denoiser::Platform => false,
+                    Denoiser::Oidn => cfg!(all(feature = "oidn", not(target_vendor = "apple"))),
+                    Denoiser::Anr => true,
+                };
+                (!another).then(platform_backend).flatten()
             }),
         }
     }

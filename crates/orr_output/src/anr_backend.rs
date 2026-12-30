@@ -5,17 +5,18 @@ use orr_anr::{
     SuperResolution,
 };
 use orr_gpu::{
-    CommandList, ComputePipeline, Device, Hazards, ImageSlots, ShaderStage, SpecData, Stages,
-    Texture, ViewDesc,
+    CommandList, ComputePipeline, Device, Format, Hazards, ImageSlots, ShaderStage, SpecData,
+    Stages, Texture, ViewDesc,
 };
 use orr_math::jitter::{jitter, jitter_phases, mip_bias};
 use orr_math::{DMat4, Vec3};
 
 use crate::anchor::HistoryAnchor;
 use crate::frame_generation::{FAR_M, previous_clip_from_clip};
+use crate::hooks::Image;
 use crate::modes::{nearest_mode, quality_render};
 use crate::passes::groups;
-use crate::shaders::overlay;
+use crate::shaders::{overlay, warp_guides};
 use crate::{
     Error, FrameGenerationBackend, FrameGenerationFeature, FrameGenerationInputs,
     InterpolationCheck, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
@@ -269,6 +270,7 @@ impl UpscaleFeature for Upscaler {
             motion: inputs.motion,
             exposure: inputs.exposure,
             pre_exposure: inputs.pre_exposure,
+            near: inputs.near,
             output: inputs.output,
             jitter: inputs.jitter,
             reset: inputs.reset,
@@ -290,7 +292,14 @@ impl FrameGenerationBackend for Anr {
     }
 
     fn feature(&self, backbuffer: &Texture, hdr: bool) -> Result<Box<dyn FrameGenerationFeature>> {
-        Ok(Box::new(FrameGeneration::new(&self.sdk, backbuffer, hdr)?))
+        let device = &self.device;
+        let stage = ShaderStage::new(device, &warp_guides::MODULE, "main", SpecData::default())?;
+        Ok(Box::new(Generator {
+            feature: FrameGeneration::new(&self.sdk, backbuffer, hdr)?,
+            device: device.clone(),
+            warp: device.create_compute_pipeline(&stage, "warp guides")?,
+            warped: None,
+        }))
     }
 
     fn interpolation_check(&self) -> Option<InterpolationCheck> {
@@ -298,7 +307,56 @@ impl FrameGenerationBackend for Anr {
     }
 }
 
-impl FrameGenerationFeature for FrameGeneration {
+struct Generator {
+    feature: FrameGeneration,
+    device: Device,
+    warp: ComputePipeline,
+    /// The depth and the motion that a distorted backbuffer shows, and their extent.
+    warped: Option<([Image; 2], [u32; 2])>,
+}
+
+impl Generator {
+    /// Fills [`Self::warped`] from `inputs` as their backbuffer shows them, warped by `field`.
+    fn warp(
+        &mut self,
+        list: &mut CommandList<'_>,
+        inputs: &FrameGenerationInputs<'_>,
+        field: &Texture,
+    ) -> Result<()> {
+        let [width, height, _] = inputs.depth.desc().extent;
+        let extent = [width, height];
+        if self.warped.as_ref().is_none_or(|(_, e)| *e != extent) {
+            let image = |format, name| Image::new(&self.device, format, extent, name);
+            let images = [
+                image(Format::R32Float, "warped depth")?,
+                image(Format::Rg16Float, "warped motion")?,
+            ];
+            for image in &images {
+                list.discard(image.texture());
+            }
+            self.warped = Some((images, extent));
+        }
+        let ([depth, motion], _) = self.warped.as_ref().expect("made above");
+        // Dropping the views at the end frees their slots once this list has run.
+        let mut slots = ImageSlots::new(&self.device);
+        let view = ViewDesc::default();
+        let root = warp_guides::Root {
+            field: slots.sampled(field, &view)?,
+            depth: slots.sampled(inputs.depth, &view)?,
+            motion: slots.sampled(inputs.motion, &view)?,
+            warped_depth: depth.storage,
+            warped_motion: motion.storage,
+            width,
+            height,
+            _pad: 0,
+        };
+        list.dispatch_inline(&self.warp, &root, groups(extent, 8));
+        list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        Ok(())
+    }
+}
+
+impl FrameGenerationFeature for Generator {
     fn record(
         &mut self,
         list: &mut CommandList<'_>,
@@ -317,12 +375,21 @@ impl FrameGenerationFeature for FrameGeneration {
             near: camera.projection.near,
             far: FAR_M,
         };
+        if let Some(field) = inputs.distortion {
+            self.warp(list, inputs, field)?;
+        }
+        let (depth, motion) = match &self.warped {
+            Some(([depth, motion], _)) if inputs.distortion.is_some() => {
+                (depth.texture(), motion.texture())
+            }
+            _ => (inputs.depth, inputs.motion),
+        };
         let count = inputs.outputs.len() as u32;
         for (index, interpolated) in (1..).zip(inputs.outputs) {
             let fg = FgInputs {
                 backbuffer: inputs.backbuffer,
-                depth: inputs.depth,
-                motion: inputs.motion,
+                depth,
+                motion,
                 interpolated,
                 // Every image of the frame writes the same answer.
                 disable_interpolation: inputs.disable_interpolation.filter(|_| index == 1),
@@ -331,7 +398,7 @@ impl FrameGenerationFeature for FrameGeneration {
                 reset: inputs.reset,
                 frame_id: inputs.frame_id,
             };
-            FrameGeneration::record(self, list, &fg, index, count)?;
+            self.feature.record(list, &fg, index, count)?;
         }
         Ok(())
     }
