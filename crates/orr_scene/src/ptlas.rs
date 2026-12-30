@@ -31,8 +31,8 @@ use orr_gpu::{
     RtasMode, RtasOp, RtasOpDesc, SpecData, SpecEntry, Stages, Tlas, partition_translation,
 };
 use orr_math::{DVec3, I64Vec3, IVec3, UVec3, Vec3};
-use orr_pack::Aabb;
 use orr_pack::instance::{POSITION_BITS, morton};
+use orr_pack::{Aabb, AffineRows};
 use rustc_hash::FxHashMap;
 
 use crate::features::SURFACE_MAY;
@@ -45,8 +45,9 @@ use crate::shaders::ptlas::{
     PendingGpu, PoolClassGpu, PtlasGpu, PtlasRoot, RunJobGpu, TranslateJob, ZONE_INSTANCES,
     ZoneAnchorGpu, ZoneGpu, ZoneGridGpu,
 };
+use crate::shaders::tables::RUN_STATE_STACK;
 use crate::shares::scene_malloc;
-use crate::table::{Column, TableCopy, grow};
+use crate::table::{Column, TableCopy, grown};
 use crate::upload::Record;
 use crate::{Error, HeldPoseGpu, Result, RunStateGpu, SceneFeatures};
 
@@ -68,6 +69,9 @@ const ZONE_NUMBERS: i64 = 1 << 30;
 const ZONE_ROUNDING: f64 = 2.0 * f32::EPSILON as f64;
 /// Pool instances a scene holds at most: a run packs its first into 24 bits.
 const MAX_PARTS: u32 = 1 << 24;
+/// Run states a scene's table has room for before frames find it short, where its copies that can
+/// hold runs may need as many.
+const FIRST_RUN_STATES: u32 = 1 << 12;
 /// Ray-tracing figures of a frame, summed over its scenes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RtStats {
@@ -98,9 +102,14 @@ pub struct RtStats {
     pub bytes: u64,
     /// Instances the runs copies hold trace.
     pub parts: u32,
-    /// Runs refused: copies that traced their stand-in or their cut whole instead, or no farther
-    /// step.
+    /// Runs the pool refused: copies that traced their stand-in or their cut whole instead, or no
+    /// farther step.
     pub parts_refused: u32,
+    /// Copies that hold the state of runs and poses: those posed, and those at rest that trace
+    /// elements or a farther step of a fade.
+    pub run_states: u32,
+    /// Copies that found no room for that state, which trace as those the pool refused a run.
+    pub run_states_refused: u32,
 }
 
 /// One scene's PTLAS figures of a completed frame.
@@ -137,6 +146,8 @@ impl RtStats {
         self.global += f.counter(kernels::COUNTER_GLOBAL);
         self.parts += f.counter(kernels::COUNTER_PARTS);
         self.parts_refused += f.counter(kernels::COUNTER_RUNS_REFUSED);
+        self.run_states += f.counter(kernels::COUNTER_STATES);
+        self.run_states_refused += f.counter(kernels::COUNTER_STATES_REFUSED);
         self.partitions += f.partitions;
         self.zone_partitions += f.counter(kernels::COUNTER_ZONE_PARTITIONS);
         self.zone_spilled += f.counter(kernels::COUNTER_ZONE_SPILLED);
@@ -289,6 +300,8 @@ struct Storage {
     /// Two halves of `layout.parts` entries: this frame's and the last frame's, in turn.
     part_pixels: GpuPtr<u32>,
     part_poses: GpuPtr<HeldPoseGpu>,
+    /// `SceneRoot::part_poses_before`, from [`Ptlas::part_poses_before`] on.
+    part_poses_before: Option<Allocation<AffineRows>>,
     /// The frame whose build, once submitted, first filled it.
     built: Option<u64>,
     /// The first frame built with a pool of its size and classes, in it or in a storage it
@@ -395,6 +408,26 @@ struct Budget {
 }
 
 impl Budget {
+    fn of(device: &Device, copies: u32) -> Self {
+        let caps = &device.caps().cluster;
+        Self {
+            max: caps.max_partitions,
+            copies,
+            instances: caps.max_instances,
+        }
+    }
+
+    /// What skinned copies, medium proxies, light proxies and producer entries start with, each:
+    /// [`ENTRIES_AHEAD`], or a quarter of what the device leaves beside the copies of the global
+    /// partition.
+    fn ahead(self) -> Share {
+        let left = self.max.saturating_sub(self.copies);
+        Share {
+            used: 0,
+            reserved: (left / 4).min(ENTRIES_AHEAD),
+        }
+    }
+
     /// The device's partitions a PTLAS of `counts` takes, as [`Ptlas::limits`] counts them, those
     /// [`Self::tree`] gives aside.
     fn total(self, [partitions, skinned, proxies, lights, producers, zoned]: [u32; TAKERS]) -> u64 {
@@ -594,13 +627,17 @@ impl Throttle {
 /// The fewest slots a PTLAS that grows has room for beside those handed out.
 const SLOTS_AHEAD: u32 = 1024;
 
+/// The skinned copies, proxies and producer entries, of each kind, that a PTLAS has room for before
+/// the scene holds any, so the first few of a kind take no new PTLAS.
+const ENTRIES_AHEAD: u32 = 64;
+
 /// Figures in a row whose runs fit in half the pool before it shrinks.
 const SHRINK_FIGURES: u32 = 120;
 
 /// The pool size for `n` instances asked of it: a quarter more, so the runs of copies coming
 /// into view find room.
 fn pool_for(n: u32, cap: u32) -> u32 {
-    (u64::from(n) * 5 / 4).min(u64::from(cap)) as u32
+    with_quarter(n).min(cap)
 }
 
 /// One scene's PTLAS state.
@@ -688,11 +725,11 @@ pub(crate) struct Ptlas {
     run_states: Column<RunStateGpu>,
     run_state_free: Column<u32>,
     run_state_released: Column<u32>,
-    /// Run states the table holds room for at least: more where a copy found none.
+    /// The room the last frame read back asks of the run state table, a quarter more than its copies
+    /// need, where they come within an eighth of filling it; else 0.
     run_state_room: u32,
-    /// The first frame of the run state table's present size: what earlier ones refused, it was
-    /// grown for.
-    run_states_from: u64,
+    /// The first frame that may grow the run state table again after one found no memory for it.
+    run_states_retry: u64,
 }
 
 /// Whether the PTLAS may hold instances of copies of a kind.
@@ -957,9 +994,18 @@ fn unordered(u: u32) -> f32 {
     })
 }
 
+/// `n` and a quarter more.
+fn with_quarter(n: u32) -> u32 {
+    n.saturating_add(n / 4)
+}
+
 impl Ptlas {
     pub(crate) fn new(device: &Device, desc: &SceneDesc) -> Result<Self> {
         let dl = MemoryKind::DeviceLocal;
+        let ahead = Budget::of(device, desc.global_instances).ahead();
+        let run_state_free = Column::new(device, MemoryPriority::Normal, "free run states", true)?;
+        // The words before the stack, with which kernels find the table full.
+        run_state_free.reserve(device, RUN_STATE_STACK)?;
         Ok(Self {
             layout: Layout::default(),
             classes: Vec::new(),
@@ -973,11 +1019,11 @@ impl Ptlas {
             },
             max_per_partition: desc.partition_instances,
             partition_sah: desc.partition_sah,
-            producers: Share::default(),
-            proxies: Share::default(),
-            lights: Share::default(),
+            producers: ahead,
+            proxies: ahead,
+            lights: ahead,
             global_copies: desc.global_instances,
-            skinned: Share::default(),
+            skinned: ahead,
             proxy_live: Live::default(),
             proxy_dirty: BTreeSet::new(),
             light_live: Live::default(),
@@ -1006,7 +1052,7 @@ impl Ptlas {
             grid: None,
             grid_before: None,
             run_states: Column::new(device, MemoryPriority::Normal, "run states", true)?,
-            run_state_free: Column::new(device, MemoryPriority::Normal, "free run states", true)?,
+            run_state_free,
             run_state_released: Column::new(
                 device,
                 MemoryPriority::Normal,
@@ -1014,19 +1060,21 @@ impl Ptlas {
                 true,
             )?,
             run_state_room: 0,
-            run_states_from: 0,
+            run_states_retry: 0,
         })
     }
 
     /// Follows the scene's zone copies in `frame`, whose spill partitions go with the last of them,
-    /// and gives the run state table room for a quarter more than its `run_copies` copies that can
-    /// hold runs, or what the frames found short. Fails without device memory, leaving the table as
-    /// it was.
+    /// and gives the run state table the room the frames ask for ([`Self::steer`]), or
+    /// before that room for a quarter more than its `run_copies` copies that can hold runs,
+    /// [`FIRST_RUN_STATES`] at most. A copy that finds none traces at rest until the table has
+    /// room. Fails without device memory, leaving the table as it was for `period` frames.
     pub(crate) fn follow_copies(
         &mut self,
         device: &Device,
         run_copies: u32,
         frame: u64,
+        period: u64,
     ) -> Result<()> {
         if self.zoned.used == 0 {
             self.zoned.reserved = 0;
@@ -1034,23 +1082,33 @@ impl Ptlas {
         self.zones.follow(self.zoned.used > 0, frame);
         self.runs.follow(run_copies > 0, frame);
         let held = self.run_states.capacity();
-        let wanted = (u64::from(run_copies) * 5 / 4).min(u64::from(u32::MAX)) as u32;
-        let wanted = wanted.max(self.run_state_room);
-        if wanted <= held {
+        let first = with_quarter(run_copies).min(FIRST_RUN_STATES);
+        let first = if first > held {
+            grown("run states", held, first - held, FIRST_RUN_STATES)?
+        } else {
+            0
+        };
+        let limit = self.run_states.limit();
+        let limit = limit.min(self.run_state_free.limit() - RUN_STATE_STACK);
+        let capacity = first.max(self.run_state_room.min(limit));
+        if capacity <= held || frame < self.run_states_retry {
             return Ok(());
         }
-        let limit = self.run_states.limit().min(self.run_state_free.limit() - 4);
-        let (capacity, (states, free, released)) =
-            grow("run states", held, wanted - held, limit, |n| {
-                Ok((
-                    self.run_states.room(device, n)?,
-                    self.run_state_free.room(device, 4 + n)?,
-                    self.run_state_released.room(device, n)?,
-                ))
-            })?;
+        let room = || -> Result<_> {
+            Ok((
+                self.run_states.room(device, capacity)?,
+                self.run_state_free
+                    .room(device, RUN_STATE_STACK + capacity)?,
+                self.run_state_released.room(device, capacity)?,
+            ))
+        };
+        let (states, free, released) = room().inspect_err(|e| {
+            if e.is_out_of_memory() {
+                self.run_states_retry = frame + period;
+            }
+        })?;
         self.run_states.grow(states, capacity);
-        self.run_states_from = frame;
-        self.run_state_free.grow(free, 4 + capacity);
+        self.run_state_free.grow(free, RUN_STATE_STACK + capacity);
         self.run_state_released.grow(released, capacity);
         Ok(())
     }
@@ -1112,9 +1170,15 @@ impl Ptlas {
     }
 
     /// Takes `room`, from the slot table's [`Column::room`] for `slots` slots, and gives the
-    /// slots' partitions as many.
-    pub(crate) fn grow_slots(&mut self, room: Option<Allocation<u32>>, slots: u32) {
-        self.slot_table.grow(room, slots);
+    /// slots' partitions as many, as [`Column::grow_with`] does.
+    pub(crate) fn grow_slots(
+        &mut self,
+        device: &Device,
+        room: Option<Allocation<u32>>,
+        slots: u32,
+        records: &mut [Record],
+    ) {
+        self.slot_table.grow_with(device, room, slots, records);
         self.slot_partition.resize(slots as usize, SlotHome::NONE);
     }
 
@@ -1138,6 +1202,21 @@ impl Ptlas {
     /// Where the pool keeps the pose each pool instance was last written with.
     pub(crate) fn part_poses(&self) -> GpuPtr<HeldPoseGpu> {
         self.storage.as_ref().map_or(GpuPtr::NULL, |s| s.part_poses)
+    }
+
+    /// Where the pool keeps the pose before those of [`Self::part_poses`], which motion blur reads;
+    /// null without a pool. Fails without device memory.
+    pub(crate) fn part_poses_before(&mut self, device: &Device) -> Result<GpuPtr<AffineRows>> {
+        let Some(s) = self.storage.as_mut().filter(|s| s.layout.parts > 0) else {
+            return Ok(GpuPtr::NULL);
+        };
+        if let Some(a) = &s.part_poses_before {
+            return Ok(a.gpu());
+        }
+        let parts = u64::from(s.layout.parts);
+        let a = scene_malloc(device, MemoryPriority::Normal, parts, "pool poses before")?;
+        s.bytes += a.size();
+        Ok(s.part_poses_before.insert(a).gpu())
     }
 
     /// How far the PTLAS places each zone copy from its partition's anchor.
@@ -1188,11 +1267,7 @@ impl Ptlas {
 
     /// The device's limit and what the PTLAS takes of it whatever the scene holds.
     fn budget(&self, device: &Device) -> Budget {
-        Budget {
-            max: device.caps().cluster.max_partitions,
-            copies: self.global_copies,
-            instances: device.caps().cluster.max_instances,
-        }
+        Budget::of(device, self.global_copies)
     }
 
     /// Takes the shares of `shares` beside the cell partitions', and gives back the cell partitions
@@ -1756,11 +1831,12 @@ impl Ptlas {
 
     /// The layout the copies placed so far take: room for every slot handed out, the pool the
     /// frames' runs ask for within its cap and what the device leaves, the zone partitions for the
-    /// zone copies and the pool, and the spill partitions ([`Budget::tree`]). Slots that grow take
-    /// a quarter more than they must, or [`SLOTS_AHEAD`], up to what the scene's slot tables hold,
-    /// and zone partitions that grow twice what they held, so the builds that grow them stay few;
-    /// zone partitions shrink to what they must hold once that is under a quarter of them. Fails
-    /// when the device's PTLAS cannot hold the slots handed out and the entries in use.
+    /// zone copies and the pool, and the spill partitions ([`Budget::tree`]). The first slots take
+    /// a 64th more than they must, for the last copies of a scene that loads, slots that grow a
+    /// quarter more, or [`SLOTS_AHEAD`], both up to what the scene's slot tables hold, and zone
+    /// partitions that grow twice what they held, so the builds that grow them stay few; zone
+    /// partitions shrink to what they must hold once that is under a quarter of them. Fails when
+    /// the device's PTLAS cannot hold the slots handed out and the entries in use.
     fn wanted(&mut self, budget: Budget) -> Result<Layout> {
         let mut layout = self.layout;
         let mut shares = self.shares();
@@ -1780,9 +1856,8 @@ impl Ptlas {
         let slots = most.min(self.slot_partition.len() as u32);
         layout.slots = layout.slots.min(slots);
         if self.high_water > layout.slots {
-            // A scene that places all its copies at once takes no more than they need.
             let more = match layout.slots {
-                0 => 0,
+                0 => self.high_water / 64,
                 _ => (self.high_water / 4).max(SLOTS_AHEAD),
             };
             layout.slots = self.high_water.saturating_add(more).min(slots);
@@ -1900,11 +1975,10 @@ impl Ptlas {
             "PTLAS pending",
         )?
         .cast();
-        let writes = block(stride(PtlasArgs::Write) * instances, "PTLAS writes")?;
-        let updates = block(
-            stride(PtlasArgs::Update) * u64::from(layout.slots),
-            "PTLAS updates",
-        )?;
+        let update = stride(PtlasArgs::Update);
+        let listed = (stride(PtlasArgs::Write) * instances).next_multiple_of(update);
+        let writes = block(listed, "PTLAS writes and updates")?;
+        let updates = writes.offset(listed - update * u64::from(layout.slots));
         let translates = block(
             stride(PtlasArgs::Translate) * partitions,
             "PTLAS translations",
@@ -2022,6 +2096,7 @@ impl Ptlas {
             zone_frames,
             part_pixels,
             part_poses,
+            part_poses_before: None,
             built: None,
             pooled: None,
         })
@@ -2081,8 +2156,8 @@ impl Ptlas {
     /// stayed under half the pool for [`SHRINK_FIGURES`] figures in a row. Steers the adaptive
     /// budget by the pool instances held of the pool's cap, or of the room the device leaves it,
     /// and, once the pool is there, the runs refused. Grows the zone partitions where a node found
-    /// none free, the instances a partition holds to the fullest node and the run state table where
-    /// a copy found none; keeps the box of the zone copies' positions for the next grid. Only the
+    /// none free, the instances a partition holds to the fullest node and the run state table before
+    /// its copies fill it; keeps the box of the zone copies' positions for the next grid. Only the
     /// frames of the PTLAS the scene has now size its zone partitions, and only those with the pool
     /// it has now size that: others in flight when it was made, or when the pool was last told to
     /// shrink, count what the one before held and refused.
@@ -2113,10 +2188,13 @@ impl Ptlas {
             .zone_widest
             .max(figures.counter(kernels::COUNTER_ZONE_WIDEST));
         let states_refused = figures.counter(kernels::COUNTER_STATES_REFUSED);
-        if states_refused > 0 && figures.frame >= self.run_states_from {
-            let held = self.run_states.capacity();
-            self.run_state_room = self.run_state_room.max(held.saturating_add(states_refused));
-        }
+        let states = figures.counter(kernels::COUNTER_STATES);
+        let states = states.saturating_add(states_refused);
+        self.run_state_room = if states.saturating_add(states / 8) > self.run_states.capacity() {
+            with_quarter(states)
+        } else {
+            0
+        };
         let parts = figures.counter(kernels::COUNTER_PARTS);
         self.runs.read(figures.frame, parts);
         let zoned = figures.counter(kernels::COUNTER_ZONED);

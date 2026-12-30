@@ -11,4 +11,4 @@ pub(crate) use memory::{
     view_slot_bytes,
 };
 pub(crate) use stages::{PathPipeline, PathPipelines};
-pub use stages::{PathStageSizes, Role, StageSize, path_stage_sizes};
+pub use stages::{PathStageSizes, Role, StageSize, first_launch_calls, path_stage_sizes};

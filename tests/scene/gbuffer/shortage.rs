@@ -189,6 +189,29 @@ fn arenas_that_run_out_of_memory_leave_nothing() {
     assert_nothing_left(&before);
 }
 
+/// A block that a workspace makes smaller than usual where memory is short goes with the work that
+/// asked for it.
+#[test]
+fn a_small_block_of_work_memory_does_not_outlast_the_shortage() {
+    let _serial = serial();
+    let Some(layer) = shortage() else {
+        return;
+    };
+    // The device tries again once it has freed the blocks that earlier tests gave back, so those have
+    // to be gone: it keeps them for less than this.
+    std::thread::sleep(Duration::from_millis(500));
+    let before = taken();
+    let (made, short) = with_takes(layer, 0, false, false, || {
+        let mut work = device().workspace();
+        let bytes = (64 << 20) + 8;
+        work.allocate::<u8>(MemoryKind::Readback, bytes).map(drop)
+    });
+    made.unwrap();
+    assert!(short, "no allocation failed");
+    let after = taken();
+    assert!(!after.more_than(&before), "{after:?}, {before:?} before");
+}
+
 /// Whichever allocation of a view's first render fails, the next frame renders the view, with a copy
 /// where the frame that failed moved it, and in the end as if none had failed, in no more memory.
 #[test]
@@ -363,4 +386,59 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
         takes += 1 + takes / 64;
     }
     assert_clean();
+}
+
+/// A copy placed and posed anew in a frame without memory to keep its transforms from before
+/// traces where the raster draws it and counts as moved, in that frame and those after it, or in
+/// the next where that one is dropped. It then rests.
+#[test]
+fn a_copy_moved_without_memory_for_its_motion_moves_what_traces() {
+    let _serial = serial();
+    let Some(layer) = shortage() else {
+        return;
+    };
+    // The other tests' failed allocations leave messages of their own.
+    let messages = device().validation_messages();
+    let (eye, target) = (DVec3::new(0.2, 0.0, 1.2), DVec3::new(0.2, 0.0, 0.0));
+    let shot = |frame| Shot::at(eye, target, frame);
+    let root = |g: &Frame| -> SceneRoot { read_buffer(g.view.scene, 1)[0] };
+    let parity = |g: &Frame, still: u8, what: &str| {
+        let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+        assert_parity(g, &r, 0.999, what);
+        let copy = read_buffer(root(g).slot_state, 1)[0];
+        assert_eq!(copy.stable_frames, still, "{what}");
+    };
+    for dropped in [false, true] {
+        let mut w = finest_world();
+        let (placed, pose) = place_door(&mut w, 0.0);
+        // The part's BLAS follows its cut, a frame or two after the copy first takes a pose.
+        for frame in 1..6 {
+            shoot(&mut w, &placed, &shot(frame));
+        }
+        let moved = Shot {
+            moved: vec![(0, Affine3::from_translation(Vec3::Y * 0.02))],
+            ..shot(6)
+        };
+        let mut f = begin_shot(&mut w, &placed, &moved, |s| {
+            s.transforms(pose, 1, 1).unwrap()[0] = Affine3::from_translation(Vec3::X * 0.4).into();
+        });
+        let (updated, short) = with_takes(layer, 0, false, false, || f.update_scenes(&mut |_| {}));
+        updated.unwrap();
+        assert!(short, "the pose took no memory");
+        if dropped {
+            drop(f);
+        } else {
+            let view = f
+                .raster_view(&shot_view(&placed, &shot(6), placed.history))
+                .unwrap();
+            wait(f.end(&[]).unwrap());
+            parity(&read_back(&view), 0, "the frame without memory");
+        }
+        let next = shoot(&mut w, &placed, &shot(7));
+        parity(&next, (!dropped).into(), "the frame after");
+        let g = shoot(&mut w, &placed, &shot(8));
+        let group = read_buffer(root(&g).groups.offset(u64::from(pose.0)), 1)[0];
+        assert_eq!(group.anew, 0, "the pose rests");
+    }
+    assert_eq!(device().validation_messages(), messages, "see the log");
 }

@@ -1,7 +1,8 @@
 //! Frames in flight: the CPU records frame N + 1 while the GPU still has frame N, an upload
-//! window is reused only after its frame has completed, and a removed group's memory goes once
-//! its frame has. In its own process: a host timeline holds frame N, and the render queue
-//! behind it, and the device's memory figures are this target's own. Its tests take turns.
+//! window is reused only after its frame has completed, and a group takes memory for its motion
+//! once it moves and frees it once its removal's frame has completed. In its own process: a host
+//! timeline holds frame N, and the render queue behind it, and the device's memory figures are
+//! this target's own. Its tests take turns.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -11,8 +12,8 @@ use orr_math::DVec3;
 use orr_pack::AffineRows;
 use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use orr_scene::{
-    FrameDesc, FrameTime, GroupKind, GroupWriter, RendererDesc, SceneDesc, SceneRoot, Scenes,
-    TransformGroupDesc, TransformGroupId,
+    FrameDesc, FrameTime, GroupKind, GroupWriter, RendererDesc, SceneDesc, SceneRoot, SceneWriter,
+    Scenes, TransformGroupDesc, TransformGroupId,
 };
 
 fn filled(mark: f32) -> AffineRows {
@@ -119,9 +120,12 @@ fn cpu_records_ahead_and_windows_wait_for_their_frame() {
     assert_clean();
 }
 
+/// A CPU-written group holds one buffer of transforms until the first frame that writes or moves it
+/// after the one that made it, which shows its motion from where it stood; both go with the group.
 #[test]
-fn a_removed_group_s_memory_is_freed() {
+fn a_group_takes_memory_for_its_motion_once_it_moves_and_frees_all_of_it() {
     const COUNT: u32 = 1 << 20;
+    const BUFFER: u64 = COUNT as u64 * size_of::<AffineRows>() as u64;
     let _turn = one_at_a_time();
     let d = device();
     let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
@@ -132,38 +136,67 @@ fn a_removed_group_s_memory_is_freed() {
         scenes: &list,
         low_latency: None,
     };
-    let run = |scenes: &mut Scenes, write: &mut dyn FnMut(&mut orr_scene::SceneWriter<'_>)| {
+    let run = |scenes: &mut Scenes, write: &mut dyn FnMut(&mut SceneWriter<'_>)| {
         let mut f = scenes.begin_frame(&desc).unwrap();
         write(&mut f.scene(s).unwrap());
-        f.update_scenes(&mut |_| {}).unwrap();
+        let mut root = GpuPtr::NULL;
+        f.update_scenes(&mut |c| root = c.root).unwrap();
         wait(f.end(&[]).unwrap());
+        root
     };
     let device_local = || {
         d.collect_garbage();
         d.memory_report().kind(MemoryKind::DeviceLocal).bytes
     };
-    let mut g = TransformGroupId(0);
-    run(&mut scenes, &mut |w| {
-        g = w
-            .create_transform_group(&TransformGroupDesc {
-                count: COUNT,
-                writer: GroupWriter::Cpu,
-                kind: GroupKind::Placements,
-                anchor: DVec3::ZERO,
-            })
+    let write = |w: &mut SceneWriter<'_>, g| w.transforms(g, 7, 1).unwrap()[0] = filled(3.0);
+    let moved = |w: &mut SceneWriter<'_>, g| {
+        w.move_transform_group(g, DVec3::new(-2.0, 0.0, 0.0))
             .unwrap();
-    });
-    // A frame after the scene's first, which makes what its updates keep.
-    run(&mut scenes, &mut |_| {});
-    let held = device_local();
-    run(&mut scenes, &mut |w| w.remove_transform_group(g));
-    // The frame after the removal's has seen it complete.
-    run(&mut scenes, &mut |_| {});
-    let freed = held.saturating_sub(device_local());
-    let buffers = 2 * u64::from(COUNT) * size_of::<AffineRows>() as u64;
-    assert!(
-        freed >= buffers,
-        "{freed} bytes freed of the group's {buffers}"
-    );
+    };
+    // Entry 7 of the frame's transforms and of the last one's, relative to the frame's anchor.
+    let mut from_two = filled(1.0);
+    from_two.rows[0][3] += 2.0;
+    type Change<'a> = &'a dyn Fn(&mut SceneWriter<'_>, TransformGroupId);
+    let changes: [(Change<'_>, _); 2] = [
+        (&write, [filled(3.0), filled(1.0)]),
+        (&moved, [filled(1.0), from_two]),
+    ];
+    // Frames after the scene's first, which makes what its updates keep.
+    for _ in 0..2 {
+        run(&mut scenes, &mut |_| {});
+    }
+    for (change, shown) in changes {
+        let before = device_local();
+        let mut g = TransformGroupId(0);
+        run(&mut scenes, &mut |w| {
+            g = w
+                .create_transform_group(&TransformGroupDesc {
+                    count: COUNT,
+                    writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
+                    anchor: DVec3::ZERO,
+                })
+                .unwrap();
+            w.transforms(g, 7, 1).unwrap()[0] = filled(1.0);
+        });
+        run(&mut scenes, &mut |_| {});
+        let still = device_local() - before;
+        assert!(
+            (BUFFER..2 * BUFFER).contains(&still),
+            "{still} bytes for a group at rest"
+        );
+        let root = run(&mut scenes, &mut |w| change(w, g));
+        let taken = device_local() - before;
+        assert!(taken >= 2 * BUFFER, "{taken} bytes for one that moved");
+        let root: SceneRoot = read_buffer(root, 1)[0];
+        let r = read_buffer(root.groups.offset(u64::from(g.0)), 1)[0];
+        let entry = |p: GpuPtr<u8>| read_buffer::<AffineRows>(p.cast().offset(7), 1)[0];
+        assert_eq!([entry(r.current), entry(r.previous)], shown);
+        run(&mut scenes, &mut |w| w.remove_transform_group(g));
+        // The frame after the removal's has seen it complete.
+        run(&mut scenes, &mut |_| {});
+        let left = device_local().saturating_sub(before);
+        assert!(left < BUFFER, "{left} bytes left of the group");
+    }
     assert_clean();
 }

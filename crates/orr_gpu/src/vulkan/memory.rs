@@ -747,6 +747,11 @@ impl Device {
         a.free_at(Progress::at(after));
     }
 
+    /// Frees `a` now. No command list, submitted or still recorded, may use it.
+    pub fn gpu_free_unused<T>(&self, a: Allocation<T>) {
+        self.shared.destroy(Item::Buffer(a.into_raw()));
+    }
+
     /// Live allocations per kind, and blocks and the OS budget per heap.
     pub fn memory_report(&self) -> MemoryReport {
         self.shared.report()

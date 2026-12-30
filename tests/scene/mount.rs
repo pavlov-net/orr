@@ -37,10 +37,10 @@ use orr_scene::testing::{
 use orr_scene::{
     BoundTexture, Budgets, DirectionalLight, DiscProfile, EmissiveGpu, Error, FrameDesc, FrameTime,
     GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Lens, Light, LightId,
-    LoadState, MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId, MountId, NeuralTextures,
-    PackSource, PoolSize, ProducerDesc, ProducerId, Projection, RendererDesc, ResidencyClass,
-    SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, TextureFilter, TransformGroupDesc,
-    TransformGroupId, ViewDesc, ViewHistoryId, material_flags,
+    LoadState, MaterialGpu, MaterialId, MediumProxy, MediumProxyId, MeshGpu, ModelGpu, ModelId,
+    MountId, NeuralTextures, PackSource, PoolSize, ProducerDesc, ProducerId, Projection,
+    ProxyDensity, RendererDesc, ResidencyClass, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes,
+    TextureFilter, TransformGroupDesc, TransformGroupId, ViewDesc, ViewHistoryId, material_flags,
 };
 use tests::scene::{Workers, focus, linked, pinned_page_bytes, streamed_page_bytes};
 
@@ -770,6 +770,50 @@ fn limited_device(partitions: u32) -> Device {
     })
 }
 
+/// A scene that takes a few copies a frame once it stands, and its first light and medium proxy,
+/// keeps the PTLAS of its first frame.
+#[test]
+fn a_scene_that_grows_a_little_each_frame_keeps_its_ptlas() {
+    let _serial = serial();
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
+    let (_workers, quad) = tests::scene::mount_quad(&mut scenes);
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let mut held = Vec::new();
+    for frame in 0..12 {
+        let root = frame_with(&mut scenes, s, |w| {
+            place_copies(w, &vec![quad; if frame == 0 { 1500 } else { 2 }]);
+            if frame == 4 {
+                w.add_light(&Light::Sphere {
+                    position: DVec3::ZERO,
+                    radius: 0.5,
+                    intensity: Vec3::ONE,
+                    shaping: None,
+                    shadows: true,
+                })
+                .unwrap();
+            }
+            if frame == 6 {
+                let smoke = MediumProxy {
+                    position: DVec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                    scale: 1.0,
+                    density: ProxyDensity::Uniform {
+                        half_extent: Vec3::splat(0.5),
+                    },
+                    extinction: Vec3::ONE,
+                    albedo: Vec3::ONE,
+                    anisotropy: 0.0,
+                };
+                w.set_medium_proxy(MediumProxyId(0), Some(&smoke)).unwrap();
+            }
+        });
+        held.push(read_buffer_on::<SceneRoot>(device(), root, 1)[0].tlas.0);
+    }
+    held.dedup();
+    assert_eq!(held.len(), 1, "PTLASes over 12 frames");
+    assert_clean();
+}
+
 /// A placement that needs one cell partition more than the device's PTLAS holds is refused and
 /// leaves nothing placed: the scene traces the copies it held, and takes copies again for the
 /// partitions that removed ones give back. A producer and a light whose proxy the PTLAS has no
@@ -920,7 +964,6 @@ fn a_placement_past_the_devices_partitions_is_refused_and_leaves_the_scene_as_it
 fn proxies_keep_their_instances_as_a_full_ptlas_trades_their_room() {
     use orr_gpu::{Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages};
     use orr_math::Quat;
-    use orr_scene::{MediumProxy, MediumProxyId, ProxyDensity};
     use tests::scene::shaders::proxy_rays::{self, Root, Seen};
 
     const MEDIUM: u32 = 0x04;

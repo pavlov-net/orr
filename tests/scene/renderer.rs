@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use orr::lighting::{ReferenceSettings, ViewLighting};
+use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting, WorldCacheSettings};
 use orr::output::{
     AutoExposure, AutoWhiteBalance, DofPath, Exposure, GlareMethod, GuideReads, HookPass,
     LocalExposure, OutputDebug, PostQuality, Reconstruction, ReconstructionBackend,
@@ -472,6 +472,19 @@ pub(super) fn view_of<'a>(
     }
 }
 
+/// Lighting whose views of up to 512 pixels a side run one update path a frame, so that two renders
+/// of the same frames give the same bytes. The world cache sums its samples in floats, in whatever
+/// order the threads that add them run, and only those of one path come in the same order each time.
+fn one_update_path() -> SceneLightingSettings {
+    SceneLightingSettings {
+        world_cache: WorldCacheSettings {
+            update_block: 512,
+            ..WorldCacheSettings::default()
+        },
+        ..SceneLightingSettings::default()
+    }
+}
+
 /// Four frames of `pack`'s floor and box through `render_view` into an RGBA16F texture, the
 /// camera moving: the first and last without hooks, the others with every hook. Returns
 /// each frame's image and the view's arena after a frame with hooks.
@@ -491,7 +504,7 @@ fn hooked_frames(pack: &Arc<[u8]>, alias: bool) -> (Vec<Vec<u8>>, ArenaReport) {
     let mount = mount_pack(&mut r, pack, &mut frame);
     let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
     let scene = r
-        .create_scene(&SceneDesc::default(), &Default::default())
+        .create_scene(&SceneDesc::default(), &one_update_path())
         .unwrap();
     let history = r.create_view_history().unwrap();
     r.wait_paths().unwrap();
@@ -585,7 +598,7 @@ fn frames_around_the_compile(
     loading.stop_workers();
     worker.join().unwrap();
     let scene = r
-        .create_scene(&SceneDesc::default(), &Default::default())
+        .create_scene(&SceneDesc::default(), &one_update_path())
         .unwrap();
     assert!(!r.kernels_ready());
     let history = r.create_view_history().unwrap();

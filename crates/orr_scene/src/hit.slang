@@ -179,7 +179,10 @@ public bool traced_pose(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint part
     HeldPoseGpu* held = s.part_poses + pool;
     // Held since `held.frame`, the poses stand that many frames nearer now.
     uint poses = max(frame, s.frame_index - held.frame) - (s.frame_index - held.frame);
-    pose = poses == FRAME_NOW ? held.pose : poses == FRAME_LAST ? held.previous : held.before;
+    if (poses == FRAME_BEFORE)
+        pose = s.part_poses_before != nullptr ? s.part_poses_before[pool] : float3x4(0.0);
+    else
+        pose = poses == FRAME_NOW ? held.pose : held.previous;
     return !palette_unset(pose);
 }
 

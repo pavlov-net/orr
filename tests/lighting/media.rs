@@ -1257,8 +1257,7 @@ fn block_rgb_errors(a: &Accumulated, reference: &Accumulated) -> (f64, f64) {
 }
 
 /// `lighting` with `medium` holding the eye, through the froxels or as the reference's distance
-/// samples, in both of which a single scatter lights the water: the froxels' world cache ambient
-/// holds no scattering in the water, and the reference's walk would.
+/// samples, in both of which a single scatter lights the water.
 fn water_view(medium: Option<MaterialId>, reference: bool) -> ViewLighting {
     ViewLighting {
         camera_medium: medium,
@@ -1315,6 +1314,43 @@ fn an_underwater_view_matches_the_reference() {
     let blocks = block_rgb(&lit);
     let [r, g, b] = blocks[blocks.len() / 2];
     assert!(b > g && g > r, "the water's color {r:.3} {g:.3} {b:.3}");
+    assert_clean();
+}
+
+/// The view of [`an_underwater_view_matches_the_reference`] with the light the water scatters many
+/// times, which is most of what the eye sees there: in front of the floor, which sends light back
+/// into it, and of the sky.
+#[test]
+fn turbid_water_shows_the_light_it_scatters_many_times() {
+    let (mut bed, _fog, water) = turbid(
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, -10.0),
+        vec![at(FLOOR, Vec3::new(0.0, -4.0, 0.0))],
+    );
+    let bounced = |max_bounces, reference| ViewLighting {
+        max_bounces,
+        ..water_view(Some(water), reference)
+    };
+    let once = mean_luminance(&shown(&mut bed, bounced(0, false), 32));
+    // The cells fill as each takes the light of the others.
+    let mut paths = fog_paths();
+    paths.settings = bounced(3, false);
+    bed.accumulate(256, 3, &mut |list, f| paths.record(list, f));
+    let lit = bed.accumulate_on(256, 64, 3, &mut |list, f| paths.record(list, f));
+    drop(paths);
+    // At its most scattered color the water keeps under a hundredth of the light past as many.
+    let reference = shown(&mut bed, bounced(12, true), 128);
+    let wanted = mean_luminance(&reference);
+    assert!(
+        wanted > 1.5 * once,
+        "light scattered many times hardly shows: {wanted:.4} over {once:.4} for once"
+    );
+    let brightness = mean_luminance(&lit) / wanted;
+    assert!(
+        (brightness - 1.0).abs() < 0.04,
+        "the water shows {brightness:.3} of its light"
+    );
+    assert_matches("many times", &lit, &reference, 0.1);
     assert_clean();
 }
 
@@ -1555,11 +1591,19 @@ fn froxels_under_a_rough_surface_take_the_light_their_walks_bend() {
         let shaded = (z + 1.5).rem_euclid(2.0) < 1.0;
         (if shaded { 0.0 } else { e }, below)
     };
-    for (name, light, reach, more) in [
-        ("sun", sun_light, &sun as &dyn Fn(DVec3) -> (f64, f64), None),
-        ("lamp", point(lamp), &near, None),
-        ("grazing lamp", point(grazing), &low, None),
-        ("lamp past slats", point(lamp), &slatted, Some(slats)),
+    // The grazing lamp's light comes in rare bright walks: 64 frames often leave some block more than
+    // 5% off, and over 1024 the worst one is 4% off, among the farthest froxels.
+    for (name, light, frames, reach, more) in [
+        (
+            "sun",
+            sun_light,
+            64,
+            &sun as &dyn Fn(DVec3) -> (f64, f64),
+            None,
+        ),
+        ("lamp", point(lamp), 64, &near, None),
+        ("grazing lamp", point(grazing), 1024, &low, None),
+        ("lamp past slats", point(lamp), 64, &slatted, Some(slats)),
     ] {
         let blockwise = more.is_none();
         let copies = [
@@ -1577,7 +1621,7 @@ fn froxels_under_a_rough_surface_take_the_light_their_walks_bend() {
         let mut paths = fog_paths();
         paths.settings = view;
         bed.accumulate(16, 3, &mut |list, f| paths.record(list, f));
-        let lit = bed.accumulate_on(16, 64, 3, &mut |list, f| paths.record(list, f));
+        let lit = bed.accumulate_on(16, frames, 3, &mut |list, f| paths.record(list, f));
         let stats = bed.view().media_stats(bed.last_frame()).unwrap();
         assert!(stats.froxel_walks > 0, "{name}: no froxel walked");
         let w = EXTENT[0];

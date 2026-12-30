@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use bytemuck::Pod;
+use objc2::rc::autoreleasepool;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
@@ -125,6 +126,21 @@ impl<T> Allocation<T> {
         &self.raw
     }
 
+    /// Gives up ownership without freeing anything: the device, the address of the first byte and
+    /// the buffer.
+    fn into_raw(self) -> (Arc<Shared>, u64, RawBuffer) {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` is never used or dropped again; the buffer is taken once and the Arc
+        // moved out once, here.
+        let (raw, shared) = unsafe {
+            (
+                ManuallyDrop::take(&mut this.raw),
+                std::ptr::read(&raw const this.shared),
+            )
+        };
+        (shared, this.gpu.address().0, raw)
+    }
+
     /// The device address of the first value.
     pub fn gpu(&self) -> GpuPtr<T> {
         self.gpu
@@ -141,16 +157,7 @@ impl<T> Allocation<T> {
 
     /// Frees it once the GPU has come to `after`.
     pub(crate) fn free_at(self, after: Progress) {
-        let mut a = ManuallyDrop::new(self);
-        // SAFETY: `a` is never used or dropped again; the buffer is taken once and the Arc
-        // dropped once, here.
-        let (raw, shared) = unsafe {
-            (
-                ManuallyDrop::take(&mut a.raw),
-                std::ptr::read(&raw const a.shared),
-            )
-        };
-        let start = a.gpu.address().0;
+        let (shared, start, raw) = self.into_raw();
         shared.defer_at(after, release(&shared, start, raw));
     }
 
@@ -206,17 +213,19 @@ fn release(shared: &Shared, start: u64, raw: RawBuffer) -> Release {
             .freeing
             .fetch_add(raw.memory.size(), Ordering::Relaxed);
     }
-    Box::new(move |shared| release_buffer(shared, start, raw))
+    Box::new(move |shared| {
+        if raw.memory.own_heap() {
+            shared
+                .freeing
+                .fetch_sub(raw.memory.size(), Ordering::Relaxed);
+        }
+        release_buffer(shared, start, raw);
+    })
 }
 
 /// Takes a freed buffer out of the address map, then gives its range back to its pool.
 fn release_buffer(shared: &Shared, start: u64, raw: RawBuffer) {
     lock(&shared.buffers).remove(start);
-    if raw.memory.own_heap() {
-        shared
-            .freeing
-            .fetch_sub(raw.memory.size(), Ordering::Relaxed);
-    }
     let RawBuffer {
         kind,
         buffer,
@@ -281,6 +290,12 @@ impl Device {
     /// Frees `a` once `after` has completed.
     pub fn gpu_free<T>(&self, a: Allocation<T>, after: TimelinePoint) {
         a.free_at(Progress::at(after));
+    }
+
+    /// Frees `a` now. No command list, submitted or still recorded, may use it.
+    pub fn gpu_free_unused<T>(&self, a: Allocation<T>) {
+        let (shared, start, raw) = a.into_raw();
+        autoreleasepool(|_| release_buffer(&shared, start, raw));
     }
 
     /// Memory use: live `gpu_malloc` memory per kind, and memory as one heap, unified, with

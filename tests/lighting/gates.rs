@@ -490,3 +490,15 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_
 fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
     gate_rows(27..gates().len());
 }
+
+/// Metal links a launch with the stages its raygen's reach names alone, where a call of any other
+/// goes through a null function.
+#[test]
+fn launches_of_first_vertices_reach_every_callable_they_call() {
+    let variant = orr_shaders::Variant::requested().unwrap();
+    // The scenes whose paths' first vertices have launches of their own.
+    let split = !u128::from(MAY_WALK | MAY_DEBUG | MAY_REFERENCE);
+    let calls = orr_lighting::first_launch_calls(&KernelSet::default(), split, variant).unwrap();
+    let missed: Vec<_> = calls.iter().filter(|(_, reached)| !reached).collect();
+    assert!(!calls.is_empty() && missed.is_empty(), "{missed:?}");
+}

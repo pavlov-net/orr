@@ -7,7 +7,8 @@ use std::time::Instant;
 
 use orr_gpu::{
     Call, CompileThreads, Device, HitGroup, RayPipeline, RayPipelineDesc, RayPipelineFlags,
-    RaygenRecord, Reach, ShaderRecord, ShaderStage, SpecData, SpecEntry, handed_instructions,
+    RaygenRecord, Reach, ShaderRecord, ShaderStage, SpecData, SpecEntry, called_records,
+    handed_instructions,
 };
 use orr_scene::{HitGroups, Loading, SceneFeatures, Urgency};
 use orr_shaders::{Variant, surface_declares};
@@ -331,13 +332,19 @@ fn calls<const N: usize>(stages: [Option<u32>; N]) -> Vec<Call> {
 impl Table {
     /// What the launch of the first vertices of `source`'s paths runs.
     fn first_launch(&self, source: u32) -> Launched {
-        // An update path may start in the interiors around its surface.
-        let eye = (self.eye_interior).filter(|_| source == PATH_SOURCE_UPDATE);
-        // It leaves its gather to the launch that records its vertex.
-        let gather = self.gather.filter(|_| source != PATH_SOURCE_UPDATE);
+        // An update path may start in the interiors around its surface, and at a scatter in the
+        // medium around the eye. It leaves its gather to the launch that records its vertex.
+        let update = |stage: Option<u32>| stage.filter(|_| source == PATH_SOURCE_UPDATE);
         Launched {
             traces: false,
-            calls: calls([self.first, self.first_hair, eye, gather, self.emitter_view]),
+            calls: calls([
+                self.first,
+                self.first_hair,
+                update(self.eye_interior),
+                update(self.medium),
+                self.gather.filter(|_| source != PATH_SOURCE_UPDATE),
+                self.emitter_view,
+            ]),
         }
     }
 
@@ -385,6 +392,31 @@ impl Table {
                 .map(Call::new)
                 .collect(),
         }
+    }
+
+    /// The stage of each callable record, by the index shaders call it by (`CALL_*`).
+    fn callables(&self) -> [Option<u32>; 19] {
+        [
+            self.first,
+            self.first_view,
+            self.eye_interior,
+            self.medium,
+            self.walk_exit,
+            self.emitter_view,
+            self.manifold_face,
+            self.front,
+            self.proxy_march,
+            self.eye_lens,
+            self.gather,
+            self.photon_start,
+            self.deposit,
+            self.map_gather,
+            self.disperse,
+            self.walk_meets,
+            self.sky,
+            self.manifold_end,
+            self.first_hair,
+        ]
     }
 
     /// The index of the stage `spec`.
@@ -1256,6 +1288,42 @@ pub fn path_stage_sizes(
         .map(|f| PathStageSizes::new(f.sizes))
 }
 
+/// The callables that the launches of paths' first vertices call in the pipeline of paths that may
+/// meet `may`, from `kernels`' SPIR-V of `variant`: which entry calls which under which source, and
+/// whether the launch's [`Reach`] names the callable.
+#[doc(hidden)]
+pub fn first_launch_calls(
+    kernels: &KernelSet,
+    may: u128,
+    variant: Variant,
+) -> Result<Vec<(String, bool)>, Error> {
+    let Folded { table, code, .. } =
+        Folded::new(kernels, may, variant, CompileThreads::default(), true)?;
+    let callables = table.callables();
+    let entry = |stage: u32| table.specs[stage as usize].entry;
+    let mut found = Vec::new();
+    for source in [PATH_SOURCE_VIEW, PATH_SOURCE_UPDATE] {
+        let Some(raygen) = table.firsts[source as usize] else {
+            continue;
+        };
+        let launched = table.first_launch(source);
+        for stage in launched.calls.iter().map(|c| c.runs).chain([raygen]) {
+            let module = kernels.module(table.specs[stage as usize].kernel.own())?;
+            let whole = module.code(variant).map_err(orr_gpu::Error::from)?;
+            let spirv = code[stage as usize].as_deref().unwrap_or(&whole.spirv);
+            for callee in called_records(spirv)
+                .into_iter()
+                .filter_map(|i| callables[i as usize])
+            {
+                let reached = launched.calls.iter().any(|c| c.stage == callee);
+                let call = format!("source {source}: {} calls {}", entry(stage), entry(callee));
+                found.push((call, reached));
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// A ray tracing pipeline of the path tracer, made for what its paths may meet, and the groups a
 /// scene's hit records name.
 pub(crate) struct PathPipeline {
@@ -1378,27 +1446,7 @@ impl PathPipeline {
                 .map(|&m| ShaderRecord::new(m))
                 .collect::<Vec<_>>(),
             hit_groups: &table.hit_groups,
-            callables: &[
-                table.first.map(ShaderRecord::new),
-                table.first_view.map(ShaderRecord::new),
-                table.eye_interior.map(ShaderRecord::new),
-                table.medium.map(ShaderRecord::new),
-                table.walk_exit.map(ShaderRecord::new),
-                table.emitter_view.map(ShaderRecord::new),
-                table.manifold_face.map(ShaderRecord::new),
-                table.front.map(ShaderRecord::new),
-                table.proxy_march.map(ShaderRecord::new),
-                table.eye_lens.map(ShaderRecord::new),
-                table.gather.map(ShaderRecord::new),
-                table.photon_start.map(ShaderRecord::new),
-                table.deposit.map(ShaderRecord::new),
-                table.map_gather.map(ShaderRecord::new),
-                table.disperse.map(ShaderRecord::new),
-                table.walk_meets.map(ShaderRecord::new),
-                table.sky.map(ShaderRecord::new),
-                table.manifold_end.map(ShaderRecord::new),
-                table.first_hair.map(ShaderRecord::new),
-            ],
+            callables: &table.callables().map(|stage| stage.map(ShaderRecord::new)),
             // The walks' stage traces its rays and invokes their hits below the raygen's invoke.
             max_recursion: if table.misses.len() > 2 { 2 } else { 1 },
             flags: RayPipelineFlags::scene(device.caps()),
