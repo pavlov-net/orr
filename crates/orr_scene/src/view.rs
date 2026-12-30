@@ -14,7 +14,7 @@ use crate::memory::SlotFrames;
 use crate::raster::{ViewLists, ViewTargets};
 use crate::shaders::gbuffer::VISIBLE_DRAWN_MAX;
 use crate::world::WorldPos;
-use crate::{GBufferGpu, RasterGpu, SceneId};
+use crate::{Error, GBufferGpu, RasterGpu, Result, SceneId};
 
 /// Per-view constants (`view.slang`). View space has no translation: x right, y up, looking
 /// down -z. Clip space is Vulkan's (y down) with reverse Z and an infinite far plane.
@@ -28,7 +28,8 @@ pub struct ViewConstants {
     /// Inverse of [`clip_from_view_jittered`](ViewConstants::clip_from_view_jittered).
     pub view_from_clip: [[f32; 4]; 4],
     /// Last frame's projection at this frame's output aspect, unjittered: a change of aspect
-    /// moves nothing, while a change of field of view does.
+    /// moves nothing, while a change of field of view does. An off-center one's edges say nothing of
+    /// another output, so it is this frame's where the output's extent changed.
     pub prev_clip_from_view: [[f32; 4]; 4],
     /// Rows of the rotation; the translation column is 0.
     pub view_from_world_rotation: [[f32; 4]; 3],
@@ -141,42 +142,109 @@ pub struct ViewHistoryId(pub u32);
 
 /// A perspective projection with reverse Z and an infinite far plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Projection {
-    /// Vertical field of view, radians.
-    pub fov_y: f32,
-    /// Near plane distance, m.
-    pub near: f32,
+pub enum Projection {
+    /// The camera looks through the middle of the image, whose pixels are square.
+    Centered {
+        /// Vertical field of view, radians.
+        fov_y: f32,
+        /// Near plane distance, m.
+        near: f32,
+    },
+    /// The image's edges are where the caller puts them, as for one eye of a headset, a lens
+    /// shift or a tile of a larger image. The image shows what lies between them whatever its
+    /// aspect ratio. Its pixels should be about square: detail and the camera's blurs go by its
+    /// height.
+    ///
+    /// Each edge is given by its slope from the direction the camera looks: how far to the right
+    /// or up it lies at a distance of 1. An angle's slope is its tangent, so a headset whose
+    /// left eye sees 50° to the left has `left: -50f32.to_radians().tan()`.
+    OffCenter {
+        /// The left edge's slope to the right: below 0 where the camera looks into the image.
+        left: f32,
+        /// The right edge's slope to the right, above `left`.
+        right: f32,
+        /// The bottom edge's slope up: below 0 where the camera looks into the image.
+        bottom: f32,
+        /// The top edge's slope up, above `bottom`.
+        top: f32,
+        /// Near plane distance, m.
+        near: f32,
+    },
 }
 
 impl Projection {
-    /// Clip from view for an output image of `extent`, unjittered: Vulkan clip space with y
-    /// down. Only its aspect ratio matters.
-    pub fn clip_from_view(self, extent: UVec2) -> Mat4 {
-        clip_from_view(self, extent)
+    /// Near plane distance, m.
+    pub fn near(self) -> f32 {
+        match self {
+            Self::Centered { near, .. } | Self::OffCenter { near, .. } => near,
+        }
     }
 
-    /// Pixels per radian at the center of an image `height` pixels tall.
+    /// Clip from view for an output image of `extent`, unjittered: Vulkan clip space with y
+    /// down. Only its aspect ratio matters, and that only to a centered projection.
+    pub fn clip_from_view(self, extent: UVec2) -> Mat4 {
+        match self {
+            Self::Centered { fov_y, near } => {
+                let aspect = extent.x as f32 / extent.y.max(1) as f32;
+                vulkan::perspective_infinite_reverse(fov_y, aspect, near)
+            }
+            Self::OffCenter {
+                left,
+                right,
+                bottom,
+                top,
+                near,
+            } => {
+                let (width, height) = (right - left, top - bottom);
+                Mat4::from_cols(
+                    Vec4::new(2.0 / width, 0.0, 0.0, 0.0),
+                    Vec4::new(0.0, -2.0 / height, 0.0, 0.0),
+                    Vec4::new((left + right) / width, -(bottom + top) / height, 0.0, -1.0),
+                    Vec4::new(0.0, 0.0, near, 0.0),
+                )
+            }
+        }
+    }
+
+    /// Fails with [`Error::InvalidProjection`] for a projection that shows nothing.
+    #[doc(hidden)]
+    pub fn check(self) -> Result<()> {
+        let clip = self.clip_from_view(UVec2::ONE);
+        let sizes = [clip.x_axis.x, -clip.y_axis.y, self.near()];
+        if clip.is_finite() && sizes.iter().all(|&s| s > 0.0) {
+            Ok(())
+        } else {
+            Err(Error::InvalidProjection(self))
+        }
+    }
+
+    /// The height of what the image shows at a distance of 1.
+    fn height(self) -> f32 {
+        match self {
+            Self::Centered { fov_y, .. } => 2.0 * (0.5 * fov_y).tan(),
+            Self::OffCenter { bottom, top, .. } => top - bottom,
+        }
+    }
+
+    /// Pixels per radian where the camera looks, of an image `height` pixels tall.
     pub fn pixels_per_radian(self, height: u32) -> f32 {
-        0.5 * height as f32 / (0.5 * self.fov_y).tan()
+        height as f32 / self.height()
     }
 
     /// [`pixels_per_radian`](Self::pixels_per_radian) as foliage pixel chains measure it: at the
     /// rendering resolution, with the field of view held between 3° and 179°.
     pub fn foliage_pixels_per_radian(self, height: u32) -> f32 {
-        Self {
-            fov_y: self.fov_y.clamp(3f32.to_radians(), 179f32.to_radians()),
-            ..self
-        }
-        .pixels_per_radian(height)
+        let [least, most] = [3f32, 179.0].map(|fov| 2.0 * (0.5 * fov.to_radians()).tan());
+        height as f32 / self.height().clamp(least, most)
     }
 }
 
 /// The lens the camera effects read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lens {
-    /// The height the projection's vertical field of view spans on the sensor, whatever the view's
-    /// aspect ratio. It gives the focal length,
-    /// $\mathit{sensor\_height} / (2 \tan(\mathit{fov\_y} / 2))$, which with the f-number gives
+    /// The height of the image on the sensor, whatever the view's aspect ratio. It gives the focal
+    /// length, which for a centered projection is
+    /// $\mathit{sensor\_height} / (2 \tan(\mathit{fov\_y} / 2))$. That with the f-number gives
     /// depth of field its aperture, and with the output height the pixel pitch, which sets how
     /// many pixels glare reaches.
     pub sensor_height_mm: f32,
@@ -194,7 +262,7 @@ impl Lens {
     /// The radius of the aperture depth of field blurs through under `projection`, m: half the
     /// focal length over the f-number. `None` without depth of field.
     pub fn aperture_radius(&self, projection: Projection) -> Option<f32> {
-        let focal_length = 0.5e-3 * self.sensor_height_mm / (0.5 * projection.fov_y).tan();
+        let focal_length = 1e-3 * self.sensor_height_mm / projection.height();
         self.depth_of_field
             .map(|dof| 0.5 * focal_length / dof.f_number)
     }
@@ -257,7 +325,7 @@ pub struct Glare {
     pub strength: f32,
 }
 
-/// Lens distortion applied in tonemap's gather. The output pixel at radius `r` from the
+/// Lens distortion applied in tonemap's gather. The output pixel at radius `r` from the image's
 /// center, in half-diagonals, takes green from radius $s r (1 + k_1 r^2 + k_2 r^4)$: positive
 /// [`k1`](LensDistortion::k1) gives barrel distortion, negative pincushion. `s` scales the image so
 /// every output pixel samples inside the rendered frame, the border reaching its edge. The radius
@@ -290,8 +358,8 @@ pub struct ViewDesc {
     pub lens: Lens,
     /// The extent the view renders at.
     pub render_extent: UVec2,
-    /// The extent of the image the view ends up in, whose aspect ratio the projection takes.
-    /// An upscaler's render extent only rounds to it.
+    /// The extent of the image the view ends up in, whose aspect ratio a centered projection
+    /// takes. An upscaler's render extent only rounds to it.
     pub output_extent: UVec2,
     /// Render pixels: each sample sits at its pixel center minus the jitter, y down.
     pub jitter: Vec2,
@@ -495,12 +563,6 @@ impl ViewHistory {
     }
 }
 
-/// `clip_from_view` for Vulkan clip space: reverse Z, infinite far, y down.
-fn clip_from_view(p: Projection, extent: UVec2) -> Mat4 {
-    let aspect = extent.x as f32 / extent.y.max(1) as f32;
-    vulkan::perspective_infinite_reverse(p.fov_y, aspect, p.near)
-}
-
 /// Shifts the image by `jitter` render pixels, so each sample lands at its pixel center
 /// minus the jitter.
 fn jittered(clip_from_view: Mat4, jitter: Vec2, extent: UVec2) -> Mat4 {
@@ -512,9 +574,10 @@ fn jittered(clip_from_view: Mat4, jitter: Vec2, extent: UVec2) -> Mat4 {
 
 /// The least turn of the camera over half the open shutter, rad, that can bend a still point's path
 /// past the share of its length `visibility.slang` lets pass as straight (`BEND_SHARE`): an arc leaves
-/// its chord by a quarter of its angle, and perspective at most triples that at the corners of the
-/// widest views.
+/// its chord by a quarter of its angle, and perspective by half of it times the slope of what the
+/// point is seen at. Up to a slope of [`WIDE`], which few corners pass.
 const BENDING_CAMERA: f32 = 0.02;
+const WIDE: f32 = 2.0;
 
 /// Builds the view's constants and moves its history on to this frame.
 pub(crate) fn view_constants(
@@ -526,14 +589,25 @@ pub(crate) fn view_constants(
     delta_time: f32,
     drawn: bool,
 ) -> ViewConstants {
-    let clip = clip_from_view(desc.projection, desc.output_extent);
+    let clip = desc.projection.clip_from_view(desc.output_extent);
     let clip_jittered = jittered(clip, desc.jitter, desc.render_extent);
+    let edges = Vec2::new(
+        (1.0 + clip.z_axis.x.abs()) / clip.x_axis.x,
+        (1.0 + clip.z_axis.y.abs()) / clip.y_axis.y,
+    );
+    let bending = BENDING_CAMERA * (WIDE / edges.length()).min(1.0);
     let previous = match history.previous {
         Some(p) if p.scene == desc.scene && !desc.camera_cut => p,
         _ => {
             history.before = None;
             *desc
         }
+    };
+    let previous_projection = match previous.projection {
+        Projection::OffCenter { .. } if previous.output_extent != desc.output_extent => {
+            desc.projection
+        }
+        p => p,
     };
     // A camera without a longer past has moved as it does now.
     let before = history.before.unwrap_or_else(|| {
@@ -575,7 +649,7 @@ pub(crate) fn view_constants(
         clip_from_view: rows(clip),
         clip_from_view_jittered: rows(clip_jittered),
         view_from_clip: rows(clip_jittered.inverse()),
-        prev_clip_from_view: rows(clip_from_view(previous.projection, desc.output_extent)),
+        prev_clip_from_view: rows(previous_projection.clip_from_view(desc.output_extent)),
         view_from_world_rotation: rotation_rows(desc.rotation),
         prev_view_from_world_rotation: rotation_rows(previous.rotation),
         eye_render: eye.relative_to(origin, cell_log2).extend(0.0).to_array(),
@@ -608,7 +682,82 @@ pub(crate) fn view_constants(
         drawn: drawn.into(),
         open_half,
         step_ratio,
-        camera_turns: (turned * open_half > BENDING_CAMERA).into(),
+        camera_turns: (turned * open_half > bending).into(),
         _pad: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The edges an off-center projection is given are where its image's edges are, whatever the
+    /// image's aspect ratio, and with a centered projection's edges it is that projection.
+    #[test]
+    fn an_off_center_projection_ends_at_its_edges() {
+        let near = 0.1;
+        let clip = Projection::OffCenter {
+            left: -1.2,
+            right: 0.8,
+            bottom: -0.5,
+            top: 1.1,
+            near,
+        }
+        .clip_from_view(UVec2::new(300, 100));
+        for (slope, ndc) in [
+            (Vec2::new(-1.2, 1.1), Vec2::new(-1.0, -1.0)),
+            (Vec2::new(0.8, -0.5), Vec2::new(1.0, 1.0)),
+        ] {
+            let p = clip * (slope.extend(-1.0) * 2.0 * near).extend(1.0);
+            assert!((p.truncate().truncate() / p.w).distance(ndc) < 1e-6);
+            assert!((p.z / p.w - 0.5).abs() < 1e-6);
+        }
+
+        let extent = UVec2::new(160, 90);
+        let centered = Projection::Centered { fov_y: 0.9, near };
+        let top = 0.45f32.tan();
+        let right = top * 160.0 / 90.0;
+        let same = Projection::OffCenter {
+            left: -right,
+            right,
+            bottom: -top,
+            top,
+            near,
+        };
+        let (a, b) = (centered.clip_from_view(extent), same.clip_from_view(extent));
+        assert!(a.abs_diff_eq(b, 1e-6), "{a} and {b}");
+        assert!((centered.pixels_per_radian(90) / same.pixels_per_radian(90) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_projection_that_shows_nothing_is_an_error() {
+        let near = 0.1;
+        let edges = |left, right, bottom, top| Projection::OffCenter {
+            left,
+            right,
+            bottom,
+            top,
+            near,
+        };
+        for shown in [
+            Projection::Centered { fov_y: 0.9, near },
+            edges(-1.2, 0.8, -0.5, 1.1),
+            edges(2.0, 4.0, -3.0, -1.0),
+        ] {
+            assert!(shown.check().is_ok(), "{shown:?}");
+        }
+        for nothing in [
+            Projection::Centered { fov_y: 0.0, near },
+            Projection::Centered { fov_y: 3.2, near },
+            Projection::Centered {
+                fov_y: 0.9,
+                near: 0.0,
+            },
+            edges(-1.2, 0.8, 1.1, -0.5),
+            edges(0.8, 0.8, -0.5, 1.1),
+            edges(f32::NAN, 0.8, -0.5, 1.1),
+        ] {
+            assert!(nothing.check().is_err(), "{nothing:?}");
+        }
     }
 }

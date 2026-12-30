@@ -67,7 +67,7 @@ use tests::scene::shaders::{
     choose, codec, drift, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at,
     surface_params, trace, triangle_at, triangle_point,
 };
-use tests::scene::{Workers, focus, linked, pipeline, slot_records, texels};
+use tests::scene::{Workers, crop, focus, linked, pipeline, slot_records, texels};
 
 use super::paged;
 
@@ -1883,8 +1883,8 @@ fn shown_clusters(view: &RasterView, vis: &[u64]) -> Vec<Option<VisibleCluster>>
 }
 
 fn read_back(view: &RasterView) -> Frame {
-    let pixels = u64::from(EXTENT[0] * EXTENT[1]);
-    let vis: Vec<u64> = read_buffer(view.targets.visibility, pixels);
+    let depth: Vec<f32> = texels(&view.depth);
+    let vis: Vec<u64> = read_buffer(view.targets.visibility, depth.len() as u64);
     let counts = read_buffer(view.counts, 16);
     let shown = shown_clusters(view, &vis);
     let ids = (shown.iter())
@@ -1904,7 +1904,7 @@ fn read_back(view: &RasterView) -> Frame {
         b: texels(&view.gbuf_b),
         x: view.gbuf_x.as_ref().map(|x| texels(x)),
         y: view.gbuf_y.as_ref().map(|y| texels(y)),
-        depth: texels(&view.depth),
+        depth,
         motion,
         ids,
         clusters: mesh_clusters,
@@ -1955,7 +1955,7 @@ fn render(
             history: placed.history,
             position: eye.as_dvec3(),
             rotation: look(eye, target),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -2267,7 +2267,8 @@ fn a_change_of_aspect_adds_no_motion() {
     let eye = Vec3::new(0.3, 2.6, 5.5);
     let target = Vec3::new(0.0, 0.6, 0.0);
     let mut frame = 0;
-    let mut motion_at = |extent: [u32; 2], eye: Vec3, camera_cut: bool| {
+    // The same projection by its field of view, or by the edges that has at the extent.
+    let mut motion_at = |edges: bool, extent: [u32; 2], eye: Vec3, camera_cut: bool| {
         frame += 1;
         let list = [placed.scene];
         let mut f = w
@@ -2285,9 +2286,13 @@ fn a_change_of_aspect_adds_no_motion() {
                 history: placed.history,
                 position: eye.as_dvec3(),
                 rotation: look(eye, target),
-                projection: Projection {
-                    fov_y: 0.9,
-                    near: 0.1,
+                projection: if edges {
+                    crop(0.9, 0.1, extent, [0, 0], extent)
+                } else {
+                    Projection::Centered {
+                        fov_y: 0.9,
+                        near: 0.1,
+                    }
                 },
                 lens: Lens::default(),
                 render_extent: UVec2::from(extent),
@@ -2315,28 +2320,98 @@ fn a_change_of_aspect_adds_no_motion() {
         })
     }
 
-    motion_at(WIDE, eye, true);
-    let resized = largest(motion_at(NARROW, eye, false));
-    assert!(
-        resized < 1e-5,
-        "a still camera moves {resized} of the image"
-    );
+    for edges in [false, true] {
+        motion_at(edges, WIDE, eye, true);
+        let resized = largest(motion_at(edges, NARROW, eye, false));
+        assert!(
+            resized < 1e-5,
+            "a still camera moves {resized} of the image"
+        );
 
-    // A moving camera reports the same motion whether or not the extent changed with it.
-    let moved = eye + Vec3::new(0.4, 0.0, 0.0);
-    motion_at(NARROW, eye, true);
-    let steady = motion_at(NARROW, moved, false);
-    motion_at(WIDE, eye, true);
-    let across = motion_at(NARROW, moved, false);
-    assert!(
-        largest(steady.iter().copied()) > 0.01,
-        "the camera moves too little to test"
-    );
-    let apart = largest(steady.iter().zip(&across).map(|(a, b)| *a - *b));
-    assert!(
-        apart < 1e-3,
-        "the resize moves motion by {apart} of the image"
-    );
+        // A moving camera reports the same motion whether or not the extent changed with it.
+        let moved = eye + Vec3::new(0.4, 0.0, 0.0);
+        motion_at(edges, NARROW, eye, true);
+        let steady = motion_at(edges, NARROW, moved, false);
+        motion_at(edges, WIDE, eye, true);
+        let across = motion_at(edges, NARROW, moved, false);
+        assert!(
+            largest(steady.iter().copied()) > 0.01,
+            "the camera moves too little to test"
+        );
+        let apart = largest(steady.iter().zip(&across).map(|(a, b)| *a - *b));
+        assert!(
+            apart < 1e-3,
+            "the resize moves motion by {apart} of the image"
+        );
+    }
+    assert_clean();
+}
+
+/// Two views of one frame through off-center projections, one of which the camera does not even look
+/// into, show the pixels of a wider image they are the parts of, with the depth and motion those have
+/// there.
+#[test]
+fn off_center_views_of_a_frame_show_the_parts_of_a_wider_one() {
+    let _serial = serial();
+    let mut w = World::new(&KernelSet::NONE);
+    let placed = place(&mut w, &showcase());
+    // Each part's first pixel in the wider image, and its size.
+    const PARTS: [[[u32; 2]; 2]; 2] = [[[0, 0], [64, 96]], [[64, 32], [96, 64]]];
+    let (fov_y, near) = (0.9, 0.1);
+    let part = |[first, size]: [[u32; 2]; 2]| (crop(fov_y, near, EXTENT, first, size), size);
+    let views = [
+        (Projection::Centered { fov_y, near }, EXTENT),
+        part(PARTS[0]),
+        part(PARTS[1]),
+    ];
+    let histories = [(); 3].map(|()| w.scenes.create_view_history().unwrap());
+    let mut shoot = |frame: u32, eye: DVec3| {
+        let shot = Shot::at(eye, DVec3::new(0.0, 0.6, 0.0), frame);
+        let mut f = begin_shot(&mut w, &placed, &shot, |_| {});
+        let drawn = std::array::from_fn::<_, 3, _>(|i| {
+            let (projection, size) = views[i];
+            f.raster_view(&ViewDesc {
+                projection,
+                render_extent: UVec2::from(size),
+                output_extent: UVec2::from(size),
+                ..shot_view(&placed, &shot, histories[i])
+            })
+            .unwrap()
+        });
+        wait(f.end(&[]).unwrap());
+        drawn
+    };
+    shoot(1, DVec3::new(0.3, 2.6, 5.5));
+    let [whole, parts @ ..] = shoot(2, DVec3::new(0.7, 2.5, 5.3)).map(|v| read_back(&v));
+    for (part, [first, size]) in parts.iter().zip(PARTS) {
+        // Edges may round to the other side of a sample.
+        let mut apart = 0;
+        for (i, &id) in part.ids.iter().enumerate() {
+            let [x, y] = [i as u32 % size[0], i as u32 / size[0]];
+            let at = ((y + first[1]) * EXTENT[0] + x + first[0]) as usize;
+            if whole.ids[at] != id {
+                apart += 1;
+                continue;
+            }
+            let (a, b) = (part.depth[i], whole.depth[at]);
+            assert!((a - b).abs() <= 1e-3 * b, "depth {a} for {b} at {x}, {y}");
+            let pixels = |m: [f32; 2], size: [u32; 2]| Vec2::from(m) * UVec2::from(size).as_vec2();
+            let (a, b) = (
+                pixels(part.motion[i], size),
+                pixels(whole.motion[at], EXTENT),
+            );
+            assert!(a.distance(b) < 0.05, "motion {a} for {b} at {x}, {y}");
+        }
+        let covered = part.ids.iter().filter(|&&id| id != 0).count();
+        assert!(covered > 2000, "{covered} pixels of geometry");
+        assert!(apart * 500 < part.ids.len(), "{apart} pixels apart");
+    }
+    let moved = whole
+        .motion
+        .iter()
+        .flatten()
+        .fold(0f32, |m, v| m.max(v.abs()));
+    assert!(moved > 0.01, "the camera moves too little to test");
     assert_clean();
 }
 
@@ -2699,7 +2774,7 @@ fn software_and_hardware_raster_draw_the_same_visibility_buffer() {
                         history: placed.history,
                         position: eye.as_dvec3(),
                         rotation: look(eye, target),
-                        projection: Projection {
+                        projection: Projection::Centered {
                             fov_y: 0.9,
                             near: 0.1,
                         },
@@ -2884,7 +2959,7 @@ fn software_and_hardware_clusters_share_edges_without_open_pixels() {
                             history: placed.history,
                             position: eye.as_dvec3(),
                             rotation: look(eye, target),
-                            projection: Projection {
+                            projection: Projection::Centered {
                                 fov_y: 0.9,
                                 near: 0.1,
                             },
@@ -3040,7 +3115,7 @@ fn shot_view(placed: &Placed, shot: &Shot, history: ViewHistoryId) -> ViewDesc {
         history,
         position: shot.eye,
         rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: 0.9,
             near: 0.1,
         },
@@ -6074,7 +6149,7 @@ fn shoot_rigs_edited(
             history: rigs.placed.history,
             position: shot.eye,
             rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -7834,7 +7909,7 @@ fn shoot_rigs_later(
             history: rigs.placed.history,
             position: shot.eye,
             rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -9315,7 +9390,7 @@ fn a_copy_tracing_its_built_cut_offsets_its_rays_by_that_cuts_largest_error() {
             history: placed.history,
             position: eye,
             rotation: look(Vec3::ZERO, (target - eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -11073,7 +11148,7 @@ fn shoot_later_with(
             history: placed.history,
             position: shot.eye,
             rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -14275,7 +14350,7 @@ fn shoot_dirty(
             history: placed.history,
             position: shot.eye,
             rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },

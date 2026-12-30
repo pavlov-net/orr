@@ -132,7 +132,7 @@ impl Picture {
 
     /// This picture as the reference renders it.
     pub(crate) fn reference(&self, look: &Look) -> Self {
-        let projection = Projection {
+        let projection = Projection::Centered {
             fov_y: self.eye.fov_y,
             near: self.near,
         };

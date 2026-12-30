@@ -99,7 +99,7 @@ loop {
         position: eye.as_dvec3(),
         // `rotation` is world-from-view, the inverse of look_at_quat.
         rotation: view::look_at_quat(eye, target, Vec3::Y).inverse(),
-        projection: Projection { fov_y: 0.8, near: 0.05 },
+        projection: Projection::Centered { fov_y: 0.8, near: 0.05 },
         lens: Lens::default(),
         camera_cut: false,
         not_rendering_scene: false,
@@ -189,6 +189,29 @@ with [`Accumulator`](/rust/orr_output/accumulator/).
 To render without a window (or into a texture of your own), pass `display: None` to `begin_frame`
 and set `target: `[`ViewTarget::Texture`](/rust/orr/viewtarget/)`(&texture)` on [`LitView`](/rust/orr/litview/) (created with
 [`TextureUsage::STORAGE`](/rust/orr_gpu/textureusage/)` | TextureUsage::SAMPLED`).
+
+## Several views in a frame
+
+Call `prepare_view` and `render_view` once for each view, and give each its own view history and its
+own texture. The views of a scene share its lighting, so the scene is updated once a frame however
+many there are.
+
+For a headset, render a view for each eye. An eye does not look through the middle of its image, so
+give its projection as [`Projection::OffCenter`](/rust/orr_scene/projection/), whose edges are
+tangents of the angles the headset reports:
+
+```rust
+use orr::scene::Projection;
+
+// In radians: left and down are below 0.
+let projection = Projection::OffCenter {
+    left: fov.left.tan(),
+    right: fov.right.tan(),
+    bottom: fov.down.tan(),
+    top: fov.up.tan(),
+    near: 0.05,
+};
+```
 
 ## Exporting images and films
 

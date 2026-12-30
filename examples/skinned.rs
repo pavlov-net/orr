@@ -280,7 +280,7 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
             history,
             position: eye.as_dvec3(),
             rotation: view::look_at_quat(eye, target, Vec3::Y).inverse(),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: FOV_Y,
                 near: 0.05,
             },

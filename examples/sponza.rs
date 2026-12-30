@@ -599,7 +599,7 @@ fn run(options: &Options) -> Option<Screenshot> {
             history,
             position,
             rotation: camera.rotation(),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: camera.fov_y,
                 near: NEAR,
             },

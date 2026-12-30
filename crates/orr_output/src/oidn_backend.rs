@@ -130,7 +130,7 @@ impl ReconstructionFeature for View {
                 normal_roughness: inputs.normal_roughness,
                 transparency: inputs.transparency,
                 output: inputs.output,
-                near: inputs.view.projection.near,
+                near: inputs.view.projection.near(),
                 jitter: inputs.view.jitter.to_array(),
                 reset: inputs.reset,
             },

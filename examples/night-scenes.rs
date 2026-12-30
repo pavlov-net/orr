@@ -266,7 +266,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             history,
             position: eye.position,
             rotation: eye.rotation(),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: eye.fov_y,
                 near: 0.05,
             },

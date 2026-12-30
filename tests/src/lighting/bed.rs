@@ -3662,7 +3662,7 @@ impl Bed {
             history: self.history,
             position: eye.as_dvec3(),
             rotation: look(eye, self.spec.target),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: self.spec.fov_y,
                 near: NEAR,
             },

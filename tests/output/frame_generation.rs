@@ -259,7 +259,7 @@ fn frame_generation_presents_generated_images_before_each_frame() {
             history: ViewHistoryId(0),
             position: DVec3::ZERO,
             rotation: Quat::IDENTITY,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 1.0,
                 near: 0.1,
             },
@@ -548,6 +548,7 @@ mod lens_distortion {
                 rate: [0.0; 4],
                 axle: [0.0; 4],
                 drift: [0.0; 4],
+                center: [0.0; 4],
             };
             let mut c: ViewConstants = bytemuck::Zeroable::zeroed();
             c.exposure = self.exposure.gpu();

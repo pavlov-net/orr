@@ -327,7 +327,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             history,
             position: EYE.as_dvec3(),
             rotation: view::look_at_quat(EYE, TARGET, Vec3::Y).inverse(),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: FOV_Y,
                 near: 0.05,
             },

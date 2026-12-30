@@ -631,7 +631,7 @@ fn run(options: &Options) -> Option<Screenshot> {
             history,
             position: eye.as_dvec3(),
             rotation: view::look_at_quat(eye, center, Vec3::Y).inverse(),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: FOV_Y,
                 near: 0.05,
             },

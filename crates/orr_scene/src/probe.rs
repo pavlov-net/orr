@@ -28,7 +28,7 @@ use crate::shaders::pixel_probe::{
 use crate::shaders::tables::{
     COPY_FAR, INSTANCE_SKINNED, NO_ELEMENT, RT_ANIMATED, RT_IN_RANGE, RT_WRITTEN,
 };
-use crate::{DetailStats, FocusPoint, InstanceFlags, MountId, ResidencyStats};
+use crate::{DetailStats, FocusPoint, InstanceFlags, MountId, Projection, ResidencyStats};
 
 /// `visibility.slang` `SLOT_*`.
 const SLOT_NAMES: [&str; 4] = [
@@ -191,8 +191,8 @@ pub struct ProbeView {
     pub position: DVec3,
     /// [`ViewDesc::rotation`](crate::ViewDesc::rotation).
     pub rotation: Quat,
-    /// Vertical field of view, radians.
-    pub fov_y: f32,
+    /// [`ViewDesc::projection`](crate::ViewDesc::projection).
+    pub projection: Projection,
     /// [`ViewDesc::render_extent`](crate::ViewDesc::render_extent).
     pub render_extent: [u32; 2],
     /// [`ViewDesc::output_extent`](crate::ViewDesc::output_extent).
@@ -452,15 +452,27 @@ impl fmt::Display for PixelProbe {
             v.output_extent[1]
         )?;
         let forward = v.rotation * Vec3::NEG_Z;
+        let projection = match v.projection {
+            Projection::Centered { fov_y, .. } => {
+                format!("vertical fov {:.2} deg", fov_y.to_degrees())
+            }
+            Projection::OffCenter {
+                left,
+                right,
+                bottom,
+                top,
+                ..
+            } => format!("slopes {left:.3} to {right:.3} across, {bottom:.3} to {top:.3} up"),
+        };
         writeln!(
             f,
-            "view at ({:.3}, {:.3}, {:.3}), yaw {:.2} deg (about +y, 0 down -z), pitch {:.2} deg, vertical fov {:.2} deg, jitter ({:.3}, {:.3}), mip bias {:.3}",
+            "view at ({:.3}, {:.3}, {:.3}), yaw {:.2} deg (about +y, 0 down -z), pitch {:.2} deg, {}, jitter ({:.3}, {:.3}), mip bias {:.3}",
             v.position.x,
             v.position.y,
             v.position.z,
             (-forward.x).atan2(-forward.z).to_degrees(),
             forward.y.asin().to_degrees(),
-            v.fov_y.to_degrees(),
+            projection,
             v.jitter[0],
             v.jitter[1],
             v.mip_bias

@@ -357,7 +357,7 @@ fn still_view<'a>(
         history,
         position: eye.as_dvec3(),
         rotation: view::look_at_quat(eye, TARGET, Vec3::Y).inverse(),
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: FOV_Y,
             near: 0.05,
         },
@@ -1070,7 +1070,7 @@ impl Lamp {
                         history: self.history,
                         position: DVec3::new(-settings.camera * behind, 0.0, LAMP_DISTANCE),
                         rotation: Quat::IDENTITY,
-                        projection: Projection {
+                        projection: Projection::Centered {
                             fov_y: LAMP_FOV_Y,
                             near: 0.05,
                         },

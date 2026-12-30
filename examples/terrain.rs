@@ -568,7 +568,7 @@ fn run(options: &Options) -> Option<Screenshot> {
             }
         };
         let eye = camera.position;
-        let projection = Projection {
+        let projection = Projection::Centered {
             fov_y: camera.fov_y,
             near: 0.05,
         };

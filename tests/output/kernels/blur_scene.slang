@@ -53,6 +53,8 @@ struct Root
     float4 rate;
     float4 axle;
     float4 drift;
+    // SPOKES: where the camera looks, pixels from the image's middle, and in zw what that moves by.
+    float4 center;
 }
 ORR_ROOT(Root);
 
@@ -130,9 +132,14 @@ Sample pan(float2 x, float t, float coarse)
 
 static const float WHEEL_RADIUS = 0.312;
 
-float2 screen_of(float3 x)
+float2 center_at(float t)
 {
-    return 0.5 * float2(root.width, root.height) + float2(x.x, -x.y) / -x.z * root.focal;
+    return 0.5 * float2(root.width, root.height) + root.center.xy + root.center.zw * t;
+}
+
+float2 screen_of(float3 x, float t)
+{
+    return center_at(t) + float2(x.x, -x.y) / -x.z * root.focal;
 }
 
 // The wheel: a tire with a light mark, a rim and five spokes. False in its gaps.
@@ -156,8 +163,7 @@ bool wheel_color(float2 q, out float3 color)
 Sample spokes(float2 x, float t)
 {
     Sample s;
-    float2 half_size = 0.5 * float2(root.width, root.height);
-    float3 ray = float3((x - half_size) / root.focal * float2(1.0, -1.0), -1.0);
+    float3 ray = float3((x - center_at(t)) / root.focal * float2(1.0, -1.0), -1.0);
     s.turn = 0;
     // The arch, in front of the tire's top.
     float3 arch = ray * 2.8 - float3(0.0, 0.0, -2.8);
@@ -167,7 +173,7 @@ Sample spokes(float2 x, float t)
     {
         s.color = float3(0.6, 0.05, 0.04);
         s.depth = 0.1 / 2.8;
-        s.previous = x;
+        s.previous = x - root.center.zw;
         return s;
     }
     float3 n = normalize(root.rate.xyz);
@@ -181,15 +187,16 @@ Sample spokes(float2 x, float t)
     {
         s.depth = 0.1 / -at.z;
         Turn turn = turn_about_pivot(arm, root.drift.xyz, root.rate.xyz);
-        s.previous = screen_of(at + turn_offset(turn, -1.0));
+        s.previous = screen_of(at + turn_offset(turn, -1.0), t - 1.0);
         turn.arm /= -at.z;
         turn.drift /= -at.z;
         s.turn = pack_turn(turn);
         return s;
     }
-    s.color = checker(x + float2(root.rate.w * t, 0.0));
+    float2 back = float2(root.rate.w, 0.0) - root.center.zw;
+    s.color = checker(x + back * t);
     s.depth = FAR;
-    s.previous = x + float2(root.rate.w, 0.0);
+    s.previous = x + back;
     return s;
 }
 

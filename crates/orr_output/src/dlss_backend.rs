@@ -296,6 +296,7 @@ fn hardware_scheduling(gpu: &Device) -> Option<bool> {
 /// NGX's camera for `cur`, reprojecting to `prev`, with the position relative to `anchor`.
 fn fg_camera(cur: &FrameGenerationCamera, prev: &FrameGenerationCamera, anchor: DVec3) -> FgCamera {
     let clip = cur.clip_from_view();
+    let (fov_y, aspect) = cur.fov_y_and_aspect();
     let view_from_clip = clip.inverse();
     let world_from_view = DMat4::from_quat(cur.rotation.as_dquat());
     let prev_view_from_world = DMat4::from_quat(prev.rotation.as_dquat().inverse());
@@ -315,10 +316,10 @@ fn fg_camera(cur: &FrameGenerationCamera, prev: &FrameGenerationCamera, anchor: 
         up: dir(Vec3::Y),
         right: dir(Vec3::X),
         forward: dir(Vec3::NEG_Z),
-        near: cur.projection.near,
+        near: cur.projection.near(),
         far: crate::frame_generation::FAR_M,
-        fov_y: cur.projection.fov_y,
-        aspect: cur.output[0] as f32 / cur.output[1].max(1) as f32,
+        fov_y,
+        aspect,
     }
 }
 
@@ -335,7 +336,7 @@ mod tests {
 
     #[test]
     fn clip_to_prev_clip_reprojects_a_world_point() {
-        let projection = Projection {
+        let projection = Projection::Centered {
             fov_y: 0.9,
             near: 0.1,
         };

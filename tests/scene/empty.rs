@@ -183,7 +183,7 @@ fn view(scene: orr::scene::SceneId, history: orr::scene::ViewHistoryId) -> ViewD
         history,
         position: DVec3::ZERO,
         rotation: Quat::IDENTITY,
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: 1.0,
             near: 0.1,
         },

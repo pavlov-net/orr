@@ -4070,6 +4070,7 @@ impl<'a> Frame<'a> {
         if !self.listed.contains(&view.scene) {
             return Err(Error::NotListed(view.scene));
         }
+        view.projection.check()?;
         let candidates = if traced {
             (GpuPtr::NULL, 0)
         } else {

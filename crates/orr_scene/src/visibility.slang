@@ -259,7 +259,7 @@ public float relative_depth(ViewConstants* v, float3 x)
     return clip.z / clip.w;
 }
 
-/// Render pixels per radian at the image center.
+/// Render pixels per radian where the camera looks.
 public float pixels_per_radian(ViewConstants* v)
 {
     return 0.5 * float(v.extent.y) * abs(v.clip_from_view[1][1]);
@@ -404,7 +404,9 @@ float near_reach(ViewConstants* v)
 {
     float4x4 m = v.clip_from_view;
     float near = m[2][3];
-    precise float corner2 = 1.0 + 1.0 / (m[0][0] * m[0][0]) + 1.0 / (m[1][1] * m[1][1]);
+    // The slopes of the image's farther edges.
+    precise float2 edge = (1.0 + abs(float2(m[0][2], m[1][2]))) / float2(m[0][0], m[1][1]);
+    precise float corner2 = 1.0 + edge.x * edge.x + edge.y * edge.y;
     precise float limit = 1.01 * near * sqrt(corner2);
     return limit;
 }
