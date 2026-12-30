@@ -20,7 +20,9 @@
 //! two counts are, two segments that shrink to nothing at the middle leave the pattern without them.
 //!
 //! A thin triangle has nothing inside, a count of 1: triangles alternate between its two longest edges
-//! from the corner they share. Points inside it would lie almost on its edges. These patterns do not
+//! from the corner they share. Points inside it would lie almost on its edges. Which edge is the short
+//! one is part of the pattern, as the counts do not tell: the short edge may ask for the most segments,
+//! and triangles that run between it and a long one would be as long as that. These patterns do not
 //! turn into each other: what their triangles move by from one to the next is as small as they are thin.
 //!
 //! The table holds topology only: per vertex a key (`KEY_*`) naming its ring, side and
@@ -45,8 +47,11 @@ const PATTERN_STEP: u32 = 1 << 6;
 const FACTOR_ONE: u32 = 4096;
 /// Odd counts per edge.
 const COUNTS: u32 = MAX_DICE.div_ceil(2);
-/// Patterns in the table, one per triple of odd counts and count inside.
-pub(crate) const PATTERNS: usize = (COUNTS * COUNTS * COUNTS * COUNTS) as usize;
+/// What a triangle may have inside: nothing, by which of its edges is the short one, or a grid of an
+/// odd count from three.
+const INSIDES: u32 = COUNTS + 2;
+/// Patterns in the table, one per triple of odd counts and what is inside.
+pub(crate) const PATTERNS: usize = (COUNTS * COUNTS * COUNTS * INSIDES) as usize;
 
 /// Vertex keys: kind in bits 0-1, corner, edge or side in bits 2-3, ring in bits 4-7 and
 /// the index along the edge or side from bit 8.
@@ -58,8 +63,10 @@ const KEY_RING: u32 = 2;
 /// corners. A generated cluster's vertex `i` lies at pattern vertex `i` of its subpatch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pattern {
-    /// Odd segment counts on its edges v0-v1, v1-v2 and v2-v0, and of the grid inside.
+    /// Odd segment counts on its edges v0-v1, v1-v2 and v2-v0, and of the grid inside, 1 for nothing.
     pub counts: [u32; 4],
+    /// With nothing inside, the short edge.
+    pub short: usize,
     /// Per vertex, its key, naming its ring, side and index.
     pub keys: Vec<u32>,
     /// Triangles of cluster-local corners.
@@ -143,15 +150,21 @@ fn factor_count(q: u32) -> u32 {
     2 * ((q + FACTOR_ONE - 1) / (2 * FACTOR_ONE)) + 1
 }
 
-/// The pattern that dices fixed-point `factors`, of the edges and inside, each from one segment to
-/// the most a pattern takes.
+/// The pattern that dices fixed-point `factors`, of the edges, each from one segment to the most a
+/// pattern takes, and inside, above one segment or, with nothing there, the short edge.
 pub fn factor_pattern(factors: [u32; 4]) -> Pattern {
-    generate(factors.map(factor_count))
+    let short = if factors[3] < 3 { factors[3] } else { 0 };
+    generate(factors.map(factor_count), short as usize)
 }
 
-/// The counts of table entry `i`.
-pub(crate) fn counts(i: usize) -> [u32; 4] {
-    [3, 2, 1, 0].map(|k| 2 * (i as u32 / COUNTS.pow(k) % COUNTS) + 1)
+/// Table entry `i`.
+pub(crate) fn entry(i: usize) -> Pattern {
+    let (edges, inside) = (i as u32 / INSIDES, i as u32 % INSIDES);
+    let [a, b, c] = [2, 1, 0].map(|k| 2 * (edges / COUNTS.pow(k) % COUNTS) + 1);
+    match inside {
+        0..3 => generate([a, b, c, 1], inside as usize),
+        _ => generate([a, b, c, 2 * inside - 3], 0),
+    }
 }
 
 /// Segment lengths at factor `q` of count `n`: full, then short.
@@ -230,8 +243,9 @@ fn corner_key(c: usize) -> u32 {
     KEY_CORNER | (c as u32) << 2
 }
 
-/// The pattern of odd counts `n`, of the edges and inside.
-pub(crate) fn generate(n: [u32; 4]) -> Pattern {
+/// The pattern of odd counts `n`, of the edges and inside, where nothing is inside for a triangle whose
+/// short edge is `short`.
+fn generate(n: [u32; 4], short: usize) -> Pattern {
     assert!(
         n.iter().all(|&c| c % 2 == 1 && c <= MAX_DICE),
         "counts {n:?}"
@@ -280,19 +294,33 @@ pub(crate) fn generate(n: [u32; 4]) -> Pattern {
         push([0, 1, 2].map(corner_key));
         return Pattern {
             counts: n,
+            short,
             keys,
             triangles,
         };
     }
     if inside == 1 {
-        // The corner across from the edge of the fewest segments.
-        let short = (0..3).min_by_key(|&e| n[e]).unwrap();
+        // The corner across from the short edge.
         let c = (short + 2) % 3;
         let (a, b, k) = (n[c], n[(c + 2) % 3], n[short]);
         let along = |i: u32| edge(c, i);
         let across = |j: u32| edge((c + 2) % 3, b - j);
-        // All the way where the short edge is one segment, else to the points before its ends.
-        let (last_a, last_b) = if k == 1 { (a, b) } else { (a - 1, b - 1) };
+        let end = |t: u32| edge(short, t);
+        if k > 1 && a == 1 && b == 1 {
+            for t in 0..k {
+                push([along(0), end(t), end(t + 1)]);
+            }
+            return Pattern {
+                counts: n,
+                short,
+                keys,
+                triangles,
+            };
+        }
+        // All the way where the short edge or the long one is one segment, else to the point before its
+        // end.
+        let last = |long: u32| if k == 1 || long == 1 { long } else { long - 1 };
+        let (last_a, last_b) = (last(a), last(b));
         push([along(0), along(1), across(1)]);
         let (mut i, mut j) = (1, 1);
         while i < last_a || j < last_b {
@@ -306,19 +334,21 @@ pub(crate) fn generate(n: [u32; 4]) -> Pattern {
             }
         }
         if k > 1 {
-            let end = |t: u32| edge(short, t);
+            // Half from either, or all from the one that is not at the short edge's end.
+            let half = match (a, b) {
+                (1, _) => 0,
+                (_, 1) => k,
+                _ => k.div_ceil(2),
+            };
             for t in 0..k {
-                let from = if t < k.div_ceil(2) {
-                    along(i)
-                } else {
-                    across(j)
-                };
+                let from = if t < half { along(i) } else { across(j) };
                 push([from, end(t), end(t + 1)]);
             }
-            push([along(i), end(k.div_ceil(2)), across(j)]);
+            push([along(i), end(half), across(j)]);
         }
         return Pattern {
             counts: n,
+            short,
             keys,
             triangles,
         };
@@ -394,6 +424,7 @@ pub(crate) fn generate(n: [u32; 4]) -> Pattern {
     }
     Pattern {
         counts: n,
+        short,
         keys,
         triangles,
     }
@@ -407,7 +438,7 @@ mod tests {
 
     /// The patterns of the table.
     fn table() -> impl Iterator<Item = Pattern> {
-        (0..PATTERNS).map(|i| generate(counts(i)))
+        (0..PATTERNS).map(entry)
     }
 
     /// Twice the signed area of triangle `t` in barycentric units.
@@ -506,7 +537,7 @@ mod tests {
     #[test]
     fn a_pattern_of_one_count_is_an_even_grid() {
         for n in (3..=MAX_DICE).step_by(2) {
-            let p = generate([n; 4]);
+            let p = generate([n; 4], 0);
             assert_eq!(p.triangles.len() as u32, n * n);
             let w = p.weights(uniform([n; 4]));
             let even = f64::from(BARY_ONE).powi(2) / f64::from(n * n);
@@ -516,6 +547,25 @@ mod tests {
                     (a / even - 1.0).abs() < 1e-4,
                     "{n}: {t:?} has {a} of {even}"
                 );
+            }
+        }
+    }
+
+    /// In a triangle all but closed at its short edge, whatever that asks for, no triangle reaches
+    /// farther along than to the next points of the two long edges.
+    #[test]
+    fn triangles_with_nothing_inside_are_as_short_as_the_long_edges_segments() {
+        for p in table().filter(|p| p.counts[3] == 1) {
+            let n = p.counts;
+            let long = [1, 2].map(|k| n[(p.short + k) % 3]);
+            let apex = (p.short + 2) % 3;
+            let w = p.weights(uniform(n));
+            let most = 1.0 / f64::from(long[0]) + 1.0 / f64::from(long[1]);
+            for t in &p.triangles {
+                let far = t.map(|c| 1.0 - f64::from(w[c as usize][apex]) / f64::from(BARY_ONE));
+                let along =
+                    far.into_iter().fold(0.0, f64::max) - far.into_iter().fold(1.0, f64::min);
+                assert!(along < most + 1e-6, "{n:?}, short {}: {along}", p.short);
             }
         }
     }
@@ -570,7 +620,11 @@ mod tests {
     #[test]
     fn factors_falling_to_the_next_count_down_turn_into_its_pattern() {
         let table: Vec<_> = table().collect();
-        let index = |n: [u32; 4]| n.iter().fold(0, |i, c| i * COUNTS + (c - 1) / 2) as usize;
+        let index = |n: [u32; 4]| {
+            let edges = n[..3].iter().fold(0, |i, c| i * COUNTS + (c - 1) / 2);
+            let inside = if n[3] == 1 { 0 } else { n[3].div_ceil(2) + 1 };
+            (edges * INSIDES + inside) as usize
+        };
         for p in table.iter().filter(|p| p.counts[3] > 1) {
             let n = p.counts;
             // Every set of factors of more than one segment falls together.

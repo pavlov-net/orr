@@ -20,7 +20,10 @@ public static const uint BARY_ONE = 1u << 30; ///< one in fixed-point barycentri
 static const uint PATTERN_STEP = 1u << 6;
 public static const uint FACTOR_ONE = 4096;  ///< one segment in fixed-point edge factors
 static const uint COUNTS = (MAX_DICE + 1) / 2;
-public static const uint PATTERNS = COUNTS * COUNTS * COUNTS * COUNTS;  ///< patterns in the table
+// What a pattern may have inside: nothing, by which edge is the short one, or a grid of an odd count from
+// three.
+static const uint INSIDES = COUNTS + 2;
+public static const uint PATTERNS = COUNTS * COUNTS * COUNTS * INSIDES;  ///< patterns in the table
 
 // Pattern vertex keys: kind in bits 0-1, corner, edge or side in bits 2-3, ring in bits
 // 4-7, the index along the edge or side from bit 8.
@@ -50,20 +53,22 @@ uint factor_count(uint q)
     return 2 * ((q + FACTOR_ONE - 1) / (2 * FACTOR_ONE)) + 1;
 }
 
-/// The pattern that dices fixed-point factors `q`, of the edges and inside, each from one segment
-/// to MAX_DICE.
+/// The pattern that dices fixed-point factors `q`: of the edges, each from one segment to MAX_DICE, and
+/// inside, as `fit_inside` gives it.
 public uint pattern_index(uint4 q)
 {
-    uint4 n = uint4(factor_count(q.x), factor_count(q.y), factor_count(q.z), factor_count(q.w)) / 2;
-    return ((n.x * COUNTS + n.y) * COUNTS + n.z) * COUNTS + n.w;
+    uint3 n = uint3(factor_count(q.x), factor_count(q.y), factor_count(q.z)) / 2;
+    uint inside = q.w < 3 ? q.w : factor_count(q.w) / 2 + 2;
+    return ((n.x * COUNTS + n.y) * COUNTS + n.z) * INSIDES + inside;
 }
 
 /// The factors, of the edges and inside, at which pattern `index` has whole segments alone.
 public uint4 pattern_factors(uint index)
 {
-    uint edges = index / COUNTS;
-    uint4 n = uint4(edges / (COUNTS * COUNTS), edges / COUNTS % COUNTS, edges % COUNTS, index % COUNTS);
-    return (2 * n + 1) * FACTOR_ONE;
+    uint edges = index / INSIDES;
+    uint inside = index % INSIDES;
+    uint3 n = uint3(edges / (COUNTS * COUNTS), edges / COUNTS % COUNTS, edges % COUNTS);
+    return uint4((2 * n + 1) * FACTOR_ONE, inside < 3 ? inside : (2 * inside - 3) * FACTOR_ONE);
 }
 
 /// Fixed-point factors, of the edges and inside, as `PatchItem.factors` and
@@ -93,13 +98,13 @@ float first_factor(uint q)
 }
 
 /// The factor nearest to `wanted` that the grid inside a triangle may have, its edges' being `q`: its
-/// largest edge's while that has no more than three segments, then from three to MAX_DICE; and one,
-/// for nothing inside, where `wanted` is 0.
-public uint fit_inside(float wanted, uint3 q)
+/// largest edge's while that has no more than three segments, then from three to MAX_DICE; and where
+/// `wanted` is 0 or no edge has more than one segment, for nothing inside, the short edge, `shortest`.
+public uint fit_inside(float wanted, uint3 q, uint shortest)
 {
-    if (wanted <= 0.0)
-        return FACTOR_ONE;
     uint most = max_component(q);
+    if (wanted <= 0.0 || most <= FACTOR_ONE)
+        return shortest;
     if (most <= 3 * FACTOR_ONE)
         return most;
     float3 first = float3(first_factor(q.x), first_factor(q.y), first_factor(q.z));

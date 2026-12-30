@@ -105,10 +105,11 @@ ProducerBatch drawn()
     return root.scene.batches[root.entry];
 }
 
-// An item's fixed-point factors, each from one segment to MAX_DICE.
+// An item's fixed-point factors, the edges' each from one segment to MAX_DICE.
 uint4 item_factors(PatchItem item)
 {
-    return clamp(unpack_factors(item.factors), FACTOR_ONE, MAX_DICE * FACTOR_ONE);
+    uint4 q = unpack_factors(item.factors);
+    return uint4(clamp(q.xyz, FACTOR_ONE, MAX_DICE * FACTOR_ONE), min(q.w, MAX_DICE * FACTOR_ONE));
 }
 
 // One patch triangle: entry-space corners, attributes and words, and for a subdivision
@@ -365,12 +366,19 @@ uint patch_material(ProducerClusterGpu k)
     return m == MATERIAL_NONE ? 0 : m;
 }
 
+// The least component of `v`.
+uint shortest(float3 v)
+{
+    return v.x <= v.y && v.x <= v.z ? 0 : v.y <= v.z ? 1 : 2;
+}
+
 // What the edges of a subpatch ask for, and the grid inside it: fixed-point factors, the edges' of at
 // least one segment and all of at most what the splits reach.
 struct Asked
 {
     uint3 edges;
     float inside; // 0 for a thin subpatch, which has nothing inside
+    uint shortest; // the edge
 }
 
 // The factors of the subpatch with corners at `p`, at `p0` last frame.
@@ -396,6 +404,7 @@ Asked subpatch_factors(Rates r, float3 p[3], float3 p0[3], uint64_t data)
     float3 sides = float3(length(u), length(v - u), length(v));
     float longest = max_component(sides);
     float twice = length(cross(u, v));
+    a.shortest = shortest(sides);
     a.inside = 0.0;
     if (twice > THIN * longest * longest)
     {
@@ -435,7 +444,10 @@ void classify(inout PatchItem item, Asked asked, uint level)
             // and nearly flat. So those inside come all at once, when the last edge splits.
             bool points = asked.inside > 0.0 && all(split > FACTOR_ONE);
             float inside = points ? float(split_factor(uint(asked.inside))) : 0.0;
-            pack_factors(uint4(split, fit_inside(inside, split)), item.factors);
+            // Without them the pieces of the two edges that are cut the most meet, unless all three lie
+            // along each other.
+            uint least = asked.inside > 0.0 ? shortest(float3(split)) : asked.shortest;
+            pack_factors(uint4(split, fit_inside(inside, split, least)), item.factors);
             g.queue[level & 1][at] = item;
             uint* grid = g.args + TESS_ARGS_SPLIT + 3 * level;
             uint2 size = grid_size(at + 1);
@@ -447,7 +459,7 @@ void classify(inout PatchItem item, Asked asked, uint level)
         InterlockedAdd(g.counters[TESS_SPLIT_DROPPED], 1);
     }
     q = min(q, MAX_DICE * FACTOR_ONE);
-    pack_factors(uint4(q, fit_inside(asked.inside, q)), item.factors);
+    pack_factors(uint4(q, fit_inside(asked.inside, q, asked.shortest)), item.factors);
     push_dice(item);
 }
 
@@ -677,7 +689,7 @@ void patches(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         small = max_component(asked.edges) <= BATCH_DICE * FACTOR_ONE && all(tri < k.vertex_count);
         if (small)
         {
-            q = uint4(asked.edges, fit_inside(asked.inside, asked.edges));
+            q = uint4(asked.edges, fit_inside(asked.inside, asked.edges, asked.shortest));
             pattern = root.patterns.patterns[pattern_index(q)];
         }
     }

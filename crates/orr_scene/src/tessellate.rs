@@ -32,7 +32,8 @@ pub use crate::pattern::{BARY_ONE, MAX_VERTICES, Pattern, factor_pattern};
 /// `patterns.bin`: the build script's pattern table.
 static TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/patterns.bin"));
 
-/// The fixed-point factors packed in `GeneratedClusterGpu::factors`, of the edges and inside.
+/// The fixed-point factors packed in `GeneratedClusterGpu::factors`, of the edges and inside, where
+/// under 3 is nothing and the short edge.
 pub fn unpack_factors(packed: [u32; 2]) -> [u32; 4] {
     let [a, b] = packed;
     [a & 0xffff, a >> 16, b & 0xffff, b >> 16]
@@ -53,7 +54,7 @@ fn vertex_count() -> usize {
 /// Pattern `index` of the table.
 pub fn pattern(index: u32) -> Pattern {
     assert!((index as usize) < PATTERNS, "pattern index {index}");
-    crate::pattern::generate(crate::pattern::counts(index as usize))
+    crate::pattern::entry(index as usize)
 }
 
 /// The largest pattern: the vertex and triangle limits of generated clusters.

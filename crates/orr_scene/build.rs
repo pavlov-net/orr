@@ -16,7 +16,7 @@ pub mod pattern;
 /// (four u32), then every vertex's key (u32), then every triangle as three u8, padded to 4
 /// bytes.
 fn write_patterns(out: &Path) {
-    let table = (0..pattern::PATTERNS).map(|i| pattern::generate(pattern::counts(i)));
+    let table = (0..pattern::PATTERNS).map(pattern::entry);
     let mut heads = Vec::new();
     let mut vertices = Vec::new();
     let mut triangles = Vec::new();
