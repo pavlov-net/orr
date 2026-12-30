@@ -47,7 +47,7 @@ use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
 use crate::splats::{SplatField, SplatsDesc};
 use crate::subd::{self, SubdDesc};
-use crate::table::{Column, Table, TableCopy, grown, grown_to_hold};
+use crate::table::{Column, Table, TableCopy, grown, grown_large, grown_to_hold};
 use crate::tessellate::Patterns;
 use crate::time::FrameTime;
 use crate::traverse::Cuts;
@@ -549,11 +549,16 @@ pub(crate) struct Group {
     /// Producer entries, pages and hung groups that read it.
     users: u32,
     /// The buffers of this frame's and last frame's transforms, and while a view of the scene has
-    /// motion blur a third of the frame before's; each updated frame they change places.
+    /// motion blur a third of the frame before's; each updated frame they change places. A
+    /// CPU-written group has the second from its first write or move after the frame that made it.
     pub(crate) buffers: Vec<Allocation<u8>>,
     pub(crate) order: BufferOrder,
     /// Its [`GroupGpu::spins`], from the first [`SceneWriter::spins`].
     pub(crate) spins: Option<Allocation<SpinGpu>>,
+    /// The frame wrote it without memory for last frame's transforms.
+    pub(crate) anew: bool,
+    /// The first frame that may try [`Self::make_previous`] again after one found no memory for it.
+    pub(crate) motion_retry: u64,
     pub(crate) created_frame: u64,
     /// No submitted frame has updated it: it has no transforms of a frame before.
     pub(crate) fresh: bool,
@@ -646,6 +651,11 @@ pub(crate) struct PageGroup {
     aggregate_start: f32,
 }
 
+/// `bytes` of transforms of a group.
+fn transform_buffer(device: &Device, bytes: u64) -> Result<Allocation<u8>> {
+    Ok(device.gpu_malloc(MemoryKind::DeviceLocal, bytes, "transforms")?)
+}
+
 impl Group {
     /// Whether an update has anything to do for it.
     pub(crate) fn turns(&self) -> bool {
@@ -654,7 +664,7 @@ impl Group {
             || self.moved_from.is_some()
             || self.page_changed()
             || match self.writer {
-                GroupWriter::Cpu => self.order.previous != self.order.current,
+                GroupWriter::Cpu => self.order.previous != self.order.current || self.anew,
                 GroupWriter::Gpu => true,
                 GroupWriter::Page => false,
             }
@@ -662,6 +672,16 @@ impl Group {
 
     pub(crate) fn page_changed(&self) -> bool {
         self.page.is_some_and(|p| p.changed)
+    }
+
+    /// What an update of it as group `id` may change.
+    pub(crate) fn before_turn(&self, id: u32) -> TurnedGroup {
+        TurnedGroup {
+            id,
+            buffers: self.buffers.len(),
+            order: self.order,
+            anew: self.anew,
+        }
     }
 
     /// Ends what an update did for it, whose list was submitted.
@@ -699,7 +719,7 @@ impl Group {
             return Ok(None);
         }
         let bytes = self.buffers[0].size();
-        let buffer = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, bytes, "transforms")?;
+        let buffer = transform_buffer(device, bytes)?;
         let at = buffer.gpu();
         self.buffers.push(buffer);
         // A CPU group's buffers are copied whole before anything reads them.
@@ -748,6 +768,19 @@ impl Group {
         };
     }
 
+    /// Whether it has a buffer for last frame's transforms.
+    pub(crate) fn has_previous(&self) -> bool {
+        self.buffers.len() > 1
+    }
+
+    /// Makes the buffer for last frame's transforms of a CPU-written group that has none. Fails
+    /// without device memory, leaving the group as it was.
+    pub(crate) fn make_previous(&mut self, device: &Device) -> Result<()> {
+        let bytes = self.buffers[0].size();
+        self.buffers.push(transform_buffer(device, bytes)?);
+        Ok(())
+    }
+
     /// Drops slots `first..end` from the runs it places or poses.
     fn leave_slots(&mut self, first: u32, end: u32) {
         let before = self.slots.range(..first).next_back();
@@ -786,6 +819,8 @@ impl Group {
             buffers: Vec::new(),
             order: BufferOrder::FIRST,
             spins: None,
+            anew: false,
+            motion_retry: 0,
             created_frame: frame,
             fresh: true,
             extent: Some((origin, origin + orr_math::Vec3::from_array(header.extent))),
@@ -835,7 +870,7 @@ impl Group {
                 log2_scale_min: p.log2_scale_min,
                 log2_scale_step: p.log2_scale_step,
                 aggregate_start: p.aggregate_start,
-                _pad: 0,
+                anew: 0,
             };
         }
         GroupGpu {
@@ -848,6 +883,7 @@ impl Group {
             spins: self.spins.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
             count: self.count,
             format: 0,
+            anew: self.anew.into(),
             anchor_cell: self.anchor.cell.to_array(),
             anchor_offset: self.anchor.offset.to_array(),
             frame,
@@ -1405,14 +1441,23 @@ pub(crate) struct SceneCpu {
 pub(crate) struct Update {
     /// The entries of `pending_foci` it took: the frame may add others after it.
     pub(crate) foci: usize,
-    /// The groups it did anything for, each with its buffers' number and order before.
-    pub(crate) groups: Vec<(u32, usize, BufferOrder)>,
+    /// The groups it did anything for, as they were before.
+    pub(crate) groups: Vec<TurnedGroup>,
     /// The pages it expanded.
     pub(crate) pages: Vec<u32>,
     /// These as they were before it, the foci where it took others.
     pub(crate) focused: Option<Vec<FocusPoint>>,
     origin_cell: IVec3,
     air: Air,
+}
+
+/// What an update changes of group `id`, as it was before.
+pub(crate) struct TurnedGroup {
+    id: u32,
+    /// How many buffers it had.
+    buffers: usize,
+    order: BufferOrder,
+    anew: bool,
 }
 
 impl SceneCpu {
@@ -1446,8 +1491,8 @@ impl SceneCpu {
         self.pending_foci.drain(..update.foci);
         // One update may give every copy new entries, the next ones none.
         self.entry_jobs = Vec::new();
-        for (id, ..) in update.groups {
-            if let Some(g) = &mut self.groups[id as usize] {
+        for turned in update.groups {
+            if let Some(g) = &mut self.groups[turned.id as usize] {
                 g.submitted();
             }
         }
@@ -1478,11 +1523,12 @@ impl SceneCpu {
         let Some(update) = self.update.take() else {
             return;
         };
-        for (id, buffers, order) in update.groups {
-            if let Some(g) = &mut self.groups[id as usize] {
+        for turned in update.groups {
+            if let Some(g) = &mut self.groups[turned.id as usize] {
                 // What fills one it made was lost too.
-                g.buffers.truncate(buffers);
-                g.order = order;
+                g.buffers.truncate(turned.buffers);
+                g.order = turned.order;
+                g.anew = turned.anew;
             }
         }
         if let Some(foci) = update.focused {
@@ -1856,8 +1902,9 @@ impl SceneCpu {
 
 impl Scene {
     /// The first of `count` consecutive free slots. Without a free run that long the slot
-    /// tables grow as [`grown`] says. Fails past [`MAX_SLOTS`] or what a slot table or the device's
-    /// PTLAS can hold, or without device memory for the grown tables, leaving them as they were.
+    /// tables grow as [`grown_large`] says. Fails past [`MAX_SLOTS`] or what a slot table or the
+    /// device's PTLAS can hold, or without device memory for the grown tables, leaving them as they
+    /// were.
     fn take_slots(&self, cpu: &mut SceneCpu, device: &Device, count: u32) -> Result<u32> {
         // A run of no slots takes none, and its start names no slot.
         if count == 0 {
@@ -1872,7 +1919,7 @@ impl Scene {
             .min(t.instances.limit())
             .min(t.slot_state.limit())
             .min(cpu.ptlas.slot_limit(device));
-        let slots = grown("instance slots", held, count, limit)?;
+        let slots = grown_large("instance slots", held, count, limit)?;
         let instances = t.instances.room(device, slots)?;
         let slot_state = t.slot_state.room(device, slots)?;
         let blocks = t.blocks.room(device, block_words(slots))?;
@@ -1881,10 +1928,12 @@ impl Scene {
         if let Some(cuts) = &mut cpu.cuts {
             cuts.follow_slots(device, slots)?;
         }
-        t.instances.grow(instances, slots);
-        t.slot_state.grow(slot_state, slots);
-        t.blocks.grow(blocks, block_words(slots));
-        cpu.ptlas.grow_slots(partitions, slots);
+        let records = &mut cpu.records;
+        t.instances.grow_with(device, instances, slots, records);
+        t.slot_state.grow_with(device, slot_state, slots, records);
+        t.blocks
+            .grow_with(device, blocks, block_words(slots), records);
+        cpu.ptlas.grow_slots(device, partitions, slots, records);
         cpu.slot_holds.resize(slots as usize, SlotHold::FREE);
         cpu.slots.grow(held, slots);
         Ok(cpu
@@ -2790,8 +2839,8 @@ impl Scene {
     }
 
     /// The first of `count` consecutive free entries of the emissive list. Without a free run
-    /// that long the list grows as [`grown`] says. Fails past what the list can hold or without
-    /// device memory for the grown list, leaving it as it was.
+    /// that long the list grows as [`grown_large`] says. Fails past what the list can hold or
+    /// without device memory for the grown list, leaving it as it was.
     fn take_entries(&self, cpu: &mut SceneCpu, device: &Device, count: u32) -> Result<u32> {
         // A run of no entries takes none, and its start names no entry.
         if count == 0 {
@@ -2803,11 +2852,13 @@ impl Scene {
         let t = &self.tables;
         let held = t.emissive.capacity();
         let limit = t.emissive.limit().min(t.emissive_lists.limit());
-        let entries = grown("emissive list entries", held, count, limit)?;
+        let entries = grown_large("emissive list entries", held, count, limit)?;
         let list = t.emissive.room(device, entries)?;
         let gathered = t.emissive_lists.room(device, entries)?;
-        t.emissive.grow(list, entries);
-        t.emissive_lists.grow(gathered, entries);
+        let records = &mut cpu.records;
+        t.emissive.grow_with(device, list, entries, records);
+        t.emissive_lists
+            .grow_with(device, gathered, entries, records);
         cpu.emissive.grow(held, entries);
         Ok(cpu
             .emissive
@@ -3104,11 +3155,13 @@ impl<'f> SceneWriter<'f> {
         kind: Option<GroupKind>,
     ) -> Result<TransformGroupId> {
         let bytes = u64::from(desc.count.max(1)) * size_of::<AffineRows>() as u64;
-        let buffers = [0, 1].map(|_| {
-            self.device
-                .gpu_malloc::<u8>(MemoryKind::DeviceLocal, bytes, "transforms")
-        });
-        let [a, b] = buffers;
+        let count = match desc.writer {
+            GroupWriter::Cpu => 1,
+            GroupWriter::Gpu | GroupWriter::Page => 2,
+        };
+        let buffers = (0..count)
+            .map(|_| transform_buffer(self.device, bytes))
+            .collect::<Result<Vec<_>>>()?;
         let group = Group {
             writer: desc.writer,
             kind,
@@ -3117,9 +3170,11 @@ impl<'f> SceneWriter<'f> {
             users: 0,
             count: desc.count,
             anchor: WorldPos::new(desc.anchor, self.cell_log2),
-            buffers: vec![a?, b?],
+            buffers,
             order: BufferOrder::FIRST,
             spins: None,
+            anew: false,
+            motion_retry: 0,
             created_frame: self.frame,
             fresh: true,
             extent: None,

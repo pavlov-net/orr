@@ -591,6 +591,8 @@ struct SlotTables {
     cuts: Allocation<SlotCutGpu>,
     /// `CutGpu.listed`.
     listed: Allocation<u32>,
+    /// Whether a frame has read them.
+    used: bool,
 }
 
 impl SlotTables {
@@ -599,6 +601,7 @@ impl SlotTables {
         Ok(Self {
             cuts: device.gpu_malloc(MemoryKind::DeviceLocal, n, "slot cuts")?,
             listed: device.gpu_malloc(MemoryKind::DeviceLocal, n, "listed slots")?,
+            used: false,
         })
     }
 }
@@ -921,7 +924,9 @@ impl Cuts {
         })
     }
 
-    pub(crate) fn gpu(&self) -> GpuPtr<CutGpu> {
+    /// The record of the cut tables, for the frame that reads them next.
+    pub(crate) fn gpu(&mut self) -> GpuPtr<CutGpu> {
+        self.slot_tables.used = true;
         self.record.gpu()
     }
 
@@ -1031,7 +1036,12 @@ impl Cuts {
             self.sizes.models = models;
         }
         if let Some(slot_tables) = slot_tables {
-            self.slot_tables = slot_tables;
+            let old = std::mem::replace(&mut self.slot_tables, slot_tables);
+            // Slots taken bit by bit in one frame outgrow tables that no frame reads.
+            if !old.used {
+                device.gpu_free_unused(old.cuts);
+                device.gpu_free_unused(old.listed);
+            }
             self.sizes.slots = slots;
         }
         Ok(())

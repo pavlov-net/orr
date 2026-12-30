@@ -42,9 +42,9 @@ use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{
-    COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_STEP_SHIFT, RT_WRITTEN,
-    RUN_CUT_SHIFT, assert_clean, device, load_meshes, mount_pending, read_buffer, read_texture,
-    renderer_desc, table_entries, visible_clusters, wait,
+    COPY_FAR, CUT_FELL_BACK, ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT,
+    RT_WRITTEN, RUN_CUT_SHIFT, assert_clean, device, load_meshes, mount_pending, read_buffer,
+    read_texture, renderer_desc, table_entries, visible_clusters, wait,
 };
 use orr_scene::{
     BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
@@ -5899,6 +5899,7 @@ fn place_rigs_of(
         spacing,
         stride,
         range,
+        DVec3::ZERO,
     )
 }
 
@@ -5913,6 +5914,7 @@ fn place_rigs_in(
     spacing: f32,
     stride: u32,
     range: f32,
+    focus: DVec3,
 ) -> Rigs {
     let scene = w.scenes.create_scene(desc).unwrap();
     let history = w.scenes.create_view_history().unwrap();
@@ -5939,7 +5941,7 @@ fn place_rigs_in(
         })
         .unwrap();
     let mut s = f.scene(scene).unwrap();
-    f.add_focus(scene, focus_at(DVec3::ZERO)).unwrap();
+    f.add_focus(scene, focus_at(focus)).unwrap();
     let group = s
         .create_transform_group(&TransformGroupDesc {
             count,
@@ -6402,7 +6404,7 @@ fn elements_refused_runs_trace_their_baked_level_where_the_raster_draws_them() {
         part_instances: Some(cap),
         ..SceneDesc::default()
     };
-    let rigs = place_rigs_in(&mut w, &desc, model, 1000, 40, 2.2, 0, 6.09);
+    let rigs = place_rigs_in(&mut w, &desc, model, 1000, 40, 2.2, 0, 6.09, DVec3::ZERO);
     let eye = DVec3::new(0.0, 7.0, 12.0);
     let target = DVec3::new(0.0, 0.0, 1.0);
     let focus = DVec3::new(0.3, 0.0, 2.1);
@@ -6788,6 +6790,63 @@ fn the_pool_grants_runs_to_the_copies_nearest_the_focus_first() {
     assert_clean();
 }
 
+/// More posed copies than a scene's run state table starts with room for: those that find no state
+/// trace at rest, where a pose at rest draws them, until the table has grown to hold each copy's.
+/// States held before a grow keep their runs across it, and copies out of their animation range
+/// give theirs back.
+#[test]
+fn run_states_grow_to_the_posed_copies_and_go_when_they_rest() {
+    const COPIES: u32 = 4500;
+    let _serial = serial();
+    let mut w = finest_world();
+    let model = w.model("rig");
+    let desc = SceneDesc {
+        part_instances: Some(8 * (RIG_PARTS - 1)),
+        ..SceneDesc::default()
+    };
+    let away = DVec3::new(3000.0, 0.0, 0.0);
+    let rigs = place_rigs_in(&mut w, &desc, model, COPIES, 75, 2.2, 0, 1000.0, away);
+    let (eye, target) = (DVec3::new(0.0, 7.0, 12.0), DVec3::new(0.0, 0.0, 1.0));
+    let mut frame = 1;
+    let mut waited = Vec::new();
+    for (focus, states) in [(DVec3::ZERO, COPIES), (away, 0), (DVec3::ZERO, COPIES)] {
+        let start = Instant::now();
+        let first = frame;
+        loop {
+            let mut shot = Shot::at(eye, target, frame);
+            shot.focus = Some(focus);
+            let g = shoot_rigs(&mut w, &rigs, &shot, "sway", 0.0, 0.0);
+            let r = rays(&g.view, &trace::MODULE, "pixels", 0);
+            assert_parity(&g, &r, 0.995, &format!("frame {frame}, focus {focus}"));
+            let rt = last_rt(&mut w, frame);
+            let held = slot_states(&g, &rigs.placed);
+            let mut entries: Vec<u32> = held.iter().map(|h| h.0.runs).filter(|&e| e != 0).collect();
+            let parts: u32 = held.iter().map(|h| h.1.runs[0].count).sum();
+            assert_eq!(
+                (entries.len() as u32, parts),
+                (rt.run_states, rt.parts),
+                "frame {frame}: {rt:?}"
+            );
+            entries.sort_unstable();
+            entries.dedup();
+            assert_eq!(entries.len() as u32, rt.run_states, "copies share a state");
+            frame += 1;
+            if rt.run_states == states {
+                break;
+            }
+            assert!(start.elapsed() < tests::gpu::load_patience(), "{rt:?}");
+        }
+        waited.push(frame - first - 1);
+    }
+    assert!(
+        (1..8).contains(&waited[0]),
+        "short for {} frames",
+        waited[0]
+    );
+    assert_eq!(waited[2], 0, "the table keeps its room");
+    assert_clean();
+}
+
 /// 1000 copies of `model` posed or not as the focus crosses their field trace where the raster
 /// draws them, holding `parts(posed)` part instances with `posed` copies posed once the part
 /// pool has grown to what they ask.
@@ -7014,8 +7073,8 @@ def Xform "Door"
     path
 }
 
-/// The door moved `x` m along x by the pose of its part.
-fn place_door(w: &mut World, x: f32) -> Placed {
+/// The door moved `x` m along x by the pose of its part, and the group that holds the pose.
+fn place_door(w: &mut World, x: f32) -> (Placed, TransformGroupId) {
     let model = w.model("door");
     let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
     let history = w.scenes.create_view_history().unwrap();
@@ -7071,13 +7130,14 @@ fn place_door(w: &mut World, x: f32) -> Placed {
         .unwrap();
     drop(s);
     wait(f.end(&[]).unwrap());
-    Placed {
+    let placed = Placed {
         scene,
         ranges: vec![range],
         group,
         history,
         count: 1,
-    }
+    };
+    (placed, pose)
 }
 
 /// `hung`'s page, hung from a palette whose joint moves it `x` m along x.
@@ -7665,9 +7725,9 @@ fn a_rigid_model_with_an_empty_part_0_draws_and_traces_where_its_pose_says() {
         assert!(n > 100, "{n} pixels of the door");
         sum / f64::from(n)
     };
-    let still = place_door(&mut w, 0.0);
+    let (still, _) = place_door(&mut w, 0.0);
     let at_rest = shoot(&mut w, &still, &Shot::at(eye, target, 1));
-    let moved = place_door(&mut w, 0.4);
+    let (moved, _) = place_door(&mut w, 0.4);
     // The part's BLAS follows its cut, a frame or two after the copy first takes a pose.
     for frame in 2..6 {
         shoot(&mut w, &moved, &Shot::at(eye, target, frame));
@@ -7944,9 +8004,9 @@ fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold
 /// The tables a scene keeps by instance slot grow under frames in flight. One frame hides the
 /// first of two posed rigs, a write into the tables as they are, and then places rigs behind
 /// the camera that take more slots than the tables hold; the two frames after place more, so
-/// each move copies what the frame before it wrote. Every frame from the first on traces the
-/// surfaces the settled frames after do: nothing of the first rig, and the second posed as before
-/// on the part run it held.
+/// each move copies what the frame before it wrote, the last frame in groups that each outgrow
+/// the tables. Every frame from the first on traces the surfaces the settled frames after do:
+/// nothing of the first rig, and the second posed as before on the part run it held.
 #[test]
 fn slot_tables_grow_under_frames_in_flight_and_writes_before_a_grow_land_in_them() {
     fn bytes(traced: &[trace::Traced]) -> &[u8] {
@@ -7993,13 +8053,16 @@ fn slot_tables_grow_under_frames_in_flight_and_writes_before_a_grow_land_in_them
     assert!(hits(&shown, first) > 500 && hits(&shown, second) > 500);
 
     let mut later = Vec::new();
-    for (i, count) in [2, 8, 54].into_iter().enumerate() {
+    let placed: [&[u32]; 3] = [&[2], &[8], &[8, 16, 30]];
+    for (i, counts) in placed.into_iter().enumerate() {
         let write = &mut |s: &mut SceneWriter<'_>| {
             if i == 0 {
                 let hidden = InstanceRange { first, count: 1 };
                 s.set_instance_flags(hidden, InstanceFlags(0));
             }
-            rigs_behind(s, model, rigs.pose, count);
+            for &count in counts {
+                rigs_behind(s, model, rigs.pose, count);
+            }
         };
         later.push(next(&mut w, write).0);
     }
@@ -9142,7 +9205,9 @@ fn traced_dag_cuts_hit_what_the_raster_drew_and_close_without_cracks() {
     let placed = place(&mut w, &items);
     let eye = DVec3::new(0.3, 1.2, 4.0);
     let target = DVec3::new(0.0, 0.0, -10.0);
-    shoot(&mut w, &placed, &Shot::at(eye, target, 1));
+    // From afar the copies trace coarse cuts, which the next frame's updates replace.
+    let afar = target + 5.0 * (eye - target);
+    shoot(&mut w, &placed, &Shot::at(afar, target, 1));
     let g = shoot(&mut w, &placed, &Shot::at(eye, target, 2));
     let cuts = last_stats(&mut w, 3).cuts;
     assert!(cuts.rt_built >= 1, "built BLAS: {cuts:?}");

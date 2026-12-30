@@ -2857,7 +2857,11 @@ impl<'a> Frame<'a> {
             let producers = cpu.producers.iter().any(Option::is_some);
             let work = cpu.work(&core.model_cpu, &core.chains);
             let run_copies = u32::try_from(work.run_copies).unwrap_or(u32::MAX);
-            cpu.ptlas.follow_copies(device, run_copies, self.id)?;
+            let period = response_period(core.fif);
+            match (cpu.ptlas).follow_copies(device, run_copies, self.id, period) {
+                Err(e) if e.is_out_of_memory() => short.push(e),
+                r => r?,
+            }
             cpu.ptlas.set_classes(&core.run_classes.1);
             let tlas = cpu.ptlas.tlas(device, core.fif, producers)?;
             let layout = cpu.ptlas.layout();
@@ -2897,7 +2901,7 @@ impl<'a> Frame<'a> {
             let cuts = cpu.cuts.as_mut().expect("made above");
             cuts.follow_models(device, table_size)?;
             cuts.follow_entries(device, core.mounts.mesh_pages.entries())?;
-            match cuts.fit(device, self.id, response_period(core.fif), floors) {
+            match cuts.fit(device, self.id, period, floors) {
                 Err(e) if e.is_out_of_memory() => short.push(e),
                 r => r?,
             }
@@ -2924,7 +2928,7 @@ impl<'a> Frame<'a> {
                 }
                 let before = g.record(index as u32);
                 let update = cpu.update.as_mut().expect("begun above");
-                (update.groups).push((index as u32, g.buffers.len(), g.order));
+                update.groups.push(g.before_turn(index as u32));
                 let fresh = g.fresh;
                 // `before` already holds a move's new anchor: a moved group's record goes up
                 // whatever the comparison below finds.
@@ -2932,11 +2936,25 @@ impl<'a> Frame<'a> {
                 // Last frame's transforms, relative to the anchor before a move this frame; a
                 // group made this frame has none.
                 let moved = moved_from.filter(|&from| from != g.anchor && !fresh);
-                let changes = match g.writer {
+                let written = match g.writer {
                     GroupWriter::Cpu => (g.written || moved.is_some()) && !fresh,
                     GroupWriter::Gpu => !fresh,
                     GroupWriter::Page => false,
                 };
+                let mut changes = written;
+                if written && !g.has_previous() {
+                    changes = self.id >= g.motion_retry
+                        && match g.make_previous(device) {
+                            Err(e) if e.is_out_of_memory() => {
+                                short.push(e);
+                                g.motion_retry = self.id + period;
+                                false
+                            }
+                            r => r.map(|()| true)?,
+                        };
+                }
+                // Without the memory it shows no motion this frame.
+                g.anew = written && !changes;
                 if cpu.keeps_before && changes {
                     match g.keep_before(device) {
                         Ok(Some((at, words))) => {
@@ -2969,7 +2987,7 @@ impl<'a> Frame<'a> {
                     GroupWriter::Gpu if changes => g.step_gpu(),
                     GroupWriter::Page | GroupWriter::Gpu => {}
                 }
-                if let Some(from) = moved.filter(|_| g.count > 0) {
+                if let Some(from) = moved.filter(|_| changes && g.count > 0) {
                     let to = g.anchor;
                     for earlier in [Some(g.previous()), g.before()].into_iter().flatten() {
                         shifts.push(group_shift::Root {
@@ -3050,6 +3068,14 @@ impl<'a> Frame<'a> {
             }
             let (run_states, run_state_free, run_state_released, run_state_capacity) =
                 cpu.ptlas.run_state_tables();
+            let part_poses_before = match cpu.keeps_before {
+                false => GpuPtr::NULL,
+                // As a group without the room (`Group::keep_before`).
+                true => match cpu.ptlas.part_poses_before(device) {
+                    Err(e) if e.is_out_of_memory() => GpuPtr::NULL,
+                    at => at?,
+                },
+            };
             let origin = crate::world::render_origin(cpu.origin_cell, core.cell_log2);
             let air = cpu.air.updated(device, &mut cpu.air_cells)?;
             let air_now = window.put(device, &air.about(origin))?;
@@ -3091,6 +3117,7 @@ impl<'a> Frame<'a> {
                 part_slots: cpu.ptlas.part_slots(),
                 part_pixels: cpu.ptlas.part_pixels(),
                 part_poses: cpu.ptlas.part_poses(),
+                part_poses_before: part_poses_before.cast(),
                 zone_frames: cpu.ptlas.zone_frames(),
                 origin_cell: cpu.origin_cell.extend(core.cell_log2 as i32).to_array(),
                 delta_time: self.time.delta,

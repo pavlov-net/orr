@@ -186,7 +186,7 @@ public float3 partition_translation(int3 cell, int3 origin_cell, uint cell_log2)
 [Host] static const uint CLUSTER_BLAS_STRIDE = 16;
 [Host] static const uint MOVE_STRIDE = 8;
 [Host] public static const uint PTLAS_WRITE_STRIDE = 104;
-[Host] static const uint PTLAS_UPDATE_STRIDE = 16;
+[Host] public static const uint PTLAS_UPDATE_STRIDE = 16;
 [Host] static const uint PTLAS_TRANSLATE_STRIDE = 16;
 [Host] public static const uint PTLAS_COMMAND_STRIDE = 24;
 public static const uint CLASSIC_INSTANCE_STRIDE = 64;
