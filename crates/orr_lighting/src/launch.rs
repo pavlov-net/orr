@@ -8,6 +8,7 @@ mod stages;
 
 pub(crate) use memory::{
     LaunchMemory, ListedLaunches, SlotLayout, SlotParts, SourceMemory, full_paths, path_block,
+    view_slot_bytes,
 };
 pub(crate) use stages::{PathPipeline, PathPipelines};
 pub use stages::{PathStageSizes, Role, StageSize, path_stage_sizes};

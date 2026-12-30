@@ -2,10 +2,14 @@
 //! lays them out: [`PATH_HOT_WORDS`] words of every slot and a record by the source, which the
 //! launch's header (`LaunchHeader`) places.
 
+use std::sync::Arc;
+
+use bytemuck::Zeroable;
 use orr_gpu::{Allocation, CommandList, Device, GpuPtr, Hazards, MemoryKind, Stages};
 
 use crate::Error;
 use crate::scene::FRAME_SLOTS;
+use crate::scratch::Range;
 use crate::shaders::types::{CompanionList, LaunchHeader, RayList, ReplayList};
 use crate::shaders::{
     path::state::{
@@ -94,36 +98,21 @@ impl SlotLayout {
             replays: GpuPtr::NULL,
         }
     }
-
-    /// The words of a slot: its hot words and its record.
-    fn slot_words(self) -> u64 {
-        u64::from(PATH_HOT_WORDS) + u64::from(self.record_words)
-    }
 }
 
 /// The slots of a slice of one source's paths in the pipeline and their records.
 pub(crate) struct SourceMemory {
     pub(super) slots: u32,
     layout: SlotLayout,
+    parts: SlotParts,
     pub(super) header: Allocation<LaunchHeader>,
-    _hot: Allocation<[u32; 4]>,
-    cold: Option<Allocation<[u32; 4]>>,
-    manifold: Option<Allocation<[u32; 4]>>,
-    chain: Option<Allocation<[u32; 4]>>,
-    spectral: Option<Allocation<[u32; 4]>>,
-    debug: Option<Allocation<[u32; 4]>>,
-    bounces: Option<Bounces>,
+    words: Arc<[Range]>,
+    /// Where bounces run in launches of their own, the lists of the paths that go on past them:
+    /// [`PATH_BOUNCE_LAUNCHES`] [`RayList`]s, then two words a slot (`bounce_slots`).
+    bounce_list: Option<Allocation<[u32; 4]>>,
     companions: Option<Companions>,
-    _records: Allocation<[u32; 4]>,
     _block_light: Option<Allocation<[u32; 2]>>,
     replays: Option<Replays>,
-}
-
-/// The bounces of a view's paths (`path_bounce`), and the lists of the paths that go on past them.
-struct Bounces {
-    words: Allocation<[u32; 4]>,
-    /// [`PATH_BOUNCE_LAUNCHES`] [`RayList`]s, then two words a slot (`bounce_slots`).
-    list: Allocation<[u32; 4]>,
 }
 
 /// The list of a view's companion wavelengths (`CompanionList`): the list itself, an empty one
@@ -172,60 +161,39 @@ pub(crate) struct CompanionDispatches {
 
 impl SourceMemory {
     /// The slots of `items` paths, as many as a launch runs at most, laid out as `layout`, with
-    /// their cold and manifold words where their strides are nonzero, their chain words
-    /// (`PATH_CHAIN_WORDS`) where `chain` does, their spectral words (`PathSpectral`) where
-    /// `spectral` does, their debug word where `debug` does and their bounce where `bounces` does.
+    /// what `parts` says beside them, their words in `words`, a range of each of [`slot_words`],
+    /// or else in memory of their own.
     pub(crate) fn new(
         device: &Device,
+        words: Option<Arc<[Range]>>,
         items: u32,
         layout: SlotLayout,
         parts: SlotParts,
         name: &str,
     ) -> Result<Self, Error> {
-        let SlotParts {
-            cold_words,
-            manifold_words,
-            chain,
-            spectral,
-            debug,
-            bounces,
-            companions,
-        } = parts;
         let slots = slots(items, layout, parts);
-        let n = u64::from(slots);
-        let words = |count: u32, what: &str| {
-            device.gpu_malloc::<[u32; 4]>(
-                MemoryKind::DeviceLocal,
-                u64::from(count) * n,
-                &format!("{name} {what}"),
-            )
+        let words = match words {
+            Some(words) => words,
+            None => slot_words(layout, parts)
+                .iter()
+                .map(|(what, words)| {
+                    let bytes = u64::from(*words) * u64::from(slots) * SLOT_WORD;
+                    Range::of(device, bytes, &format!("{name} {what}"))
+                })
+                .collect::<Result<_, Error>>()?,
         };
-        let hot = words(PATH_HOT_WORDS, "paths")?;
-        let cold = (cold_words != 0)
-            .then(|| words(cold_words, "path interiors"))
-            .transpose()?;
-        let manifold = (manifold_words != 0)
-            .then(|| words(manifold_words, "path manifold walks"))
-            .transpose()?;
-        let chain = chain
-            .then(|| words(PATH_CHAIN_WORDS, "path chains"))
-            .transpose()?;
-        let spectral = spectral
-            .then(|| words(PATH_SPECTRAL_WORDS, "path wavelengths"))
-            .transpose()?;
-        let debug = debug.then(|| words(1, "path debug views")).transpose()?;
-        let bounces = bounces
+        let bounce_list = parts
+            .bounces
             .then(|| {
                 let lists = u64::from(PATH_BOUNCE_LAUNCHES) * size_of::<RayList>() as u64;
-                let list = lists + 2 * n * size_of::<u32>() as u64;
-                let name = format!("{name} bounce lists");
-                Ok::<_, Error>(Bounces {
-                    words: words(PATH_BOUNCE_WORDS, "path bounces")?,
-                    list: device.gpu_malloc(MemoryKind::DeviceLocal, list.div_ceil(16), &name)?,
-                })
+                let list = lists + 2 * u64::from(slots) * size_of::<u32>() as u64;
+                device.gpu_malloc(
+                    MemoryKind::DeviceLocal,
+                    list.div_ceil(SLOT_WORD),
+                    &format!("{name} bounce lists"),
+                )
             })
             .transpose()?;
-        let records = words(layout.record_words, "path records")?;
         let block_light = (layout.blocks != 0)
             .then(|| {
                 device.gpu_malloc::<[u32; 2]>(
@@ -242,44 +210,43 @@ impl SourceMemory {
                 Replays::new(device, others * layout.blocks, slots, name)
             })
             .transpose()?;
-        let companions = companions
+        let companions = parts
+            .companions
             .then(|| Companions::new(device, items, slots, name))
             .transpose()?;
-        let mut header = device.gpu_malloc::<LaunchHeader>(MemoryKind::Upload, 1, name)?;
-        header.as_mut_slice().expect("mapped")[0] = LaunchHeader {
-            hot: hot.gpu(),
-            cold: cold.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
-            manifold: manifold.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
-            records: records.gpu(),
-            chain: chain.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
-            spectral: spectral.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
-            debug: debug.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
+        let header = LaunchHeader {
             companions: companions.as_ref().map_or(GpuPtr::NULL, |c| c.list.gpu()),
-            bounces: bounces.as_ref().map_or(GpuPtr::NULL, |b| b.words.gpu()),
-            bounce_list: bounces
+            bounce_list: bounce_list
                 .as_ref()
-                .map_or(GpuPtr::NULL, |b| b.list.gpu().cast()),
+                .map_or(GpuPtr::NULL, |l| l.gpu().cast()),
             block_light: block_light.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
             replays: replays
                 .as_ref()
                 .map_or(layout.replays, |r| r.list.gpu().cast()),
+            ..LaunchHeader::zeroed()
         };
         Ok(Self {
             slots,
             layout,
-            header,
-            _hot: hot,
-            cold,
-            manifold,
-            chain,
-            spectral,
-            debug,
-            bounces,
+            parts,
+            header: placed_header(device, header, &words, name)?,
+            words,
+            bounce_list,
             companions,
-            _records: records,
             _block_light: block_light,
             replays,
         })
+    }
+
+    /// Moves its slots to `words`.
+    fn follow(&mut self, device: &Device, words: &Arc<[Range]>, name: &str) -> Result<(), Error> {
+        if !Arc::ptr_eq(words, &self.words) {
+            let header = self.header.as_slice().expect("mapped")[0];
+            // Frames before may still read theirs.
+            self.header = placed_header(device, header, words, name)?;
+            self.words = Arc::clone(words);
+        }
+        Ok(())
     }
 
     /// Empties its companions' list for the paths of a frame in frame slot `slot`, where it
@@ -357,7 +324,7 @@ impl SourceMemory {
     /// The extents of the launches over the paths that go on past each of their first
     /// [`PATH_BOUNCE_LAUNCHES`] bounces, where the slots keep theirs.
     pub(super) fn bounce_launches(&self) -> Option<GpuPtr<RayList>> {
-        self.bounces.as_ref().map(|b| b.list.gpu().cast())
+        self.bounce_list.as_ref().map(|l| l.gpu().cast())
     }
 
     /// Its launch header, which places its slots.
@@ -373,7 +340,7 @@ impl SourceMemory {
     /// Whether it holds the slots [`Self::new`] makes of `items` paths laid out as `layout` with
     /// `parts`; slots that keep a companion list also serve launches that need none.
     pub(crate) fn fits(&self, items: u32, layout: SlotLayout, parts: SlotParts) -> bool {
-        let held = self.parts();
+        let held = self.parts;
         let listed = self
             .companions
             .as_ref()
@@ -388,24 +355,71 @@ impl SourceMemory {
                         ..parts
                     })
     }
+}
 
-    fn parts(&self) -> SlotParts {
-        SlotParts {
-            cold_words: self
-                .cold
-                .as_ref()
-                .map_or(0, |a| (a.len() / u64::from(self.slots)) as u32),
-            manifold_words: self
-                .manifold
-                .as_ref()
-                .map_or(0, |a| (a.len() / u64::from(self.slots)) as u32),
-            chain: self.chain.is_some(),
-            spectral: self.spectral.is_some(),
-            debug: self.debug.is_some(),
-            bounces: self.bounces.is_some(),
-            companions: self.companions.is_some(),
-        }
-    }
+/// Bytes of a word of a slot.
+const SLOT_WORD: u64 = 16;
+
+/// The words of each part of a slot laid out as `layout` with `parts`, named, 0 for a part it does
+/// not hold, in the order [`placed_header`] takes them.
+fn slot_words(layout: SlotLayout, parts: SlotParts) -> [(&'static str, u32); 8] {
+    let only = |held: bool, words: u32| if held { words } else { 0 };
+    [
+        ("paths", PATH_HOT_WORDS),
+        ("path interiors", parts.cold_words),
+        ("path manifold walks", parts.manifold_words),
+        ("path chains", only(parts.chain, PATH_CHAIN_WORDS)),
+        (
+            "path wavelengths",
+            only(parts.spectral, PATH_SPECTRAL_WORDS),
+        ),
+        ("path debug views", only(parts.debug, 1)),
+        ("path bounces", only(parts.bounces, PATH_BOUNCE_WORDS)),
+        ("path records", layout.record_words),
+    ]
+}
+
+/// The bytes of each of [`slot_words`] for the slots of a slice of a view of `extent` pixels with
+/// `parts`, whose pipeline may run sparse paths where `sparse`.
+pub(crate) fn view_slot_bytes(extent: [u32; 2], parts: SlotParts, sparse: bool) -> [u64; 8] {
+    let layout = SlotLayout::view(sparse, GpuPtr::NULL);
+    let slots = u64::from(slots(extent[0] * extent[1], layout, parts));
+    slot_words(layout, parts).map(|(_, words)| u64::from(words) * slots * SLOT_WORD)
+}
+
+/// `header` over the slots whose words lie in `words`, a range of each of [`slot_words`].
+fn placed_header(
+    device: &Device,
+    header: LaunchHeader,
+    words: &[Range],
+    name: &str,
+) -> Result<Allocation<LaunchHeader>, Error> {
+    let [
+        hot,
+        cold,
+        manifold,
+        chain,
+        spectral,
+        debug,
+        bounces,
+        records,
+    ] = words
+    else {
+        unreachable!("a range per part");
+    };
+    let mut placed = device.gpu_malloc(MemoryKind::Upload, 1, name)?;
+    placed.as_mut_slice().expect("mapped")[0] = LaunchHeader {
+        hot: hot.gpu(),
+        cold: cold.gpu(),
+        manifold: manifold.gpu(),
+        records: records.gpu(),
+        chain: chain.gpu(),
+        spectral: spectral.gpu(),
+        debug: debug.gpu(),
+        bounces: bounces.gpu(),
+        ..header
+    };
+    Ok(placed)
 }
 
 impl Companions {
@@ -608,19 +622,6 @@ pub(crate) struct SlotParts {
     pub(crate) companions: bool,
 }
 
-impl SlotParts {
-    /// The words they take of a slot.
-    fn slot_words(self) -> u64 {
-        let word = |part: bool, words: u32| u64::from(if part { words } else { 0 });
-        u64::from(self.cold_words)
-            + u64::from(self.manifold_words)
-            + word(self.chain, PATH_CHAIN_WORDS)
-            + word(self.spectral, PATH_SPECTRAL_WORDS)
-            + word(self.debug, 1)
-            + word(self.bounces, PATH_BOUNCE_WORDS)
-    }
-}
-
 /// Entries of the companion list of `items` paths in launches of `slots`: three a path, in at most
 /// COMPANION_LAUNCHES launches.
 fn companion_capacity(items: u32, slots: u32) -> u32 {
@@ -628,9 +629,15 @@ fn companion_capacity(items: u32, slots: u32) -> u32 {
     u32::try_from((3 * u64::from(items)).min(most)).unwrap_or(u32::MAX)
 }
 
+/// The bytes of a slot laid out as `layout` with `parts`.
+fn slot_bytes(layout: SlotLayout, parts: SlotParts) -> u64 {
+    let words = slot_words(layout, parts);
+    SLOT_WORD * words.iter().map(|(_, n)| u64::from(*n)).sum::<u64>()
+}
+
 /// The slots of a launch of `items` paths laid out as `layout` with `parts`.
 fn slots(items: u32, layout: SlotLayout, parts: SlotParts) -> u32 {
-    let most = MAX_SLOT_BYTES / (16 * (layout.slot_words() + parts.slot_words()));
+    let most = MAX_SLOT_BYTES / slot_bytes(layout, parts);
     let most = if parts.bounces {
         most.min(MAX_BOUNCE_SLOTS)
     } else {
@@ -657,12 +664,14 @@ pub(crate) struct LaunchMemory {
 }
 
 impl LaunchMemory {
-    /// Slots for a slice of a view of `extent` pixels with `parts`, whose pipeline may run sparse
-    /// paths where `sparse`, made again where those it holds do not fit. Its paths list those that
-    /// run again with its full ones, which are made before it.
+    /// Slots in `words`, ranges of [`view_slot_bytes`], for a slice of a view of `extent` pixels
+    /// with `parts`, whose pipeline may run sparse paths where `sparse`, made again where those it
+    /// holds do not fit. Its paths list those that run again with its full ones, which are made
+    /// before it.
     pub(crate) fn view(
         &mut self,
         device: &Device,
+        words: &Arc<[Range]>,
         extent: [u32; 2],
         parts: SlotParts,
         sparse: bool,
@@ -672,14 +681,18 @@ impl LaunchMemory {
             .as_ref()
             .and_then(|full| full.replays.as_ref())
             .map_or(GpuPtr::NULL, |r| r.list.gpu().cast());
-        fitted(
+        let name = "launched view";
+        let memory = fitted(
             &mut self.view,
             device,
+            Some(words),
             extent[0] * extent[1],
             SlotLayout::view(sparse, replays),
             parts,
-            "launched view",
-        )
+            name,
+        )?;
+        memory.follow(device, words, name)?;
+        Ok(memory)
     }
 
     /// As [`Self::view`], for its full paths, one of each block ([`path_block`]), which keep the
@@ -698,6 +711,7 @@ impl LaunchMemory {
         fitted(
             &mut self.full,
             device,
+            None,
             paths,
             SlotLayout::full(sparse, blocks),
             parts,
@@ -733,6 +747,7 @@ impl LaunchMemory {
         fitted(
             &mut self.update,
             device,
+            None,
             update,
             SlotLayout::update(),
             parts,
@@ -756,10 +771,11 @@ impl LaunchMemory {
 }
 
 /// The slots `memory` holds, made again for `items` paths laid out as `layout` with `parts` where
-/// they do not fit.
+/// they do not fit, in `words` or else in memory of their own.
 fn fitted<'a>(
     memory: &'a mut Option<SourceMemory>,
     device: &Device,
+    words: Option<&Arc<[Range]>>,
     items: u32,
     layout: SlotLayout,
     parts: SlotParts,
@@ -770,11 +786,11 @@ fn fitted<'a>(
         .is_some_and(|m| m.fits(items, layout, parts))
     {
         *memory = None;
-        let made = SourceMemory::new(device, items, layout, parts, name)?;
+        let made = SourceMemory::new(device, words.cloned(), items, layout, parts, name)?;
         log::debug!(
             "{name}: {} slots of {} bytes",
             made.slots,
-            16 * (made.layout.slot_words() + parts.slot_words())
+            slot_bytes(layout, parts)
         );
         *memory = Some(made);
     }

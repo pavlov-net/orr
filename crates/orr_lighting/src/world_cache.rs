@@ -18,6 +18,15 @@ use crate::{Error, KernelSet, pipeline};
 const RESOLVE_GROUP: u64 = 256;
 const RESOLVE_ROW: u64 = 4096;
 
+/// The dispatch of `groups` workgroups of cells.
+fn resolve_grid(groups: u64) -> [u32; 3] {
+    [
+        groups.min(RESOLVE_ROW) as u32,
+        groups.div_ceil(RESOLVE_ROW) as u32,
+        1,
+    ]
+}
+
 /// Largest [`WorldCacheSettings::capacity_log2`]: 2.25 GiB of cells.
 pub const MAX_CAPACITY_LOG2: u32 = 26;
 
@@ -96,6 +105,8 @@ struct Pace {
     frame: u64,
     /// The last that updated the cache.
     updated: u64,
+    /// How many have.
+    updates: u64,
 }
 
 impl Pace {
@@ -125,6 +136,7 @@ impl Pace {
         self.frame = frame;
         if updates {
             self.updated = frame;
+            self.updates += 1;
         }
         turn
     }
@@ -317,6 +329,8 @@ impl WorldCache {
                 idle: s.cell_lifetime / 2,
             },
         );
+        let groups = capacity.div_ceil(RESOLVE_GROUP);
+        let swept = groups.div_ceil(u64::from(resolve::SWEEP_TURNS));
         let root = self.resolve_roots.write(
             slot,
             resolve::Root {
@@ -330,23 +344,18 @@ impl WorldCache {
                 frame: pass.frame as u32,
                 lights_changed: u32::from(self.since_change == 0),
                 folds: u32::from(pass.features.contains(SceneFeatures::INTERIORS)),
-                _pad0: 0,
+                // The next part each time.
+                sweep_first: (self.pace.updates * swept % groups * RESOLVE_GROUP) as u32,
                 _pad1: 0,
                 _pad2: 0,
             },
         );
-        let groups = capacity.div_ceil(RESOLVE_GROUP);
-        let grid = [
-            groups.min(RESOLVE_ROW) as u32,
-            groups.div_ceil(RESOLVE_ROW) as u32,
-            1,
-        ];
         if self.pace.updated == pass.frame {
             list.dispatch(&pipelines.begin, root, [1, 1, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch(&pipelines.resolve, root, grid);
+            list.dispatch(&pipelines.resolve, root, resolve_grid(groups));
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch(&pipelines.sweep, root, grid);
+            list.dispatch(&pipelines.sweep, root, resolve_grid(swept));
         }
         list.dispatch(&pipelines.finish, root, [1, 1, 1]);
         turn
