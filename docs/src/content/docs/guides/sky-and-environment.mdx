@@ -5,6 +5,7 @@ sidebar:
   order: 6
 ---
 
+import { Tabs, TabItem } from "@astrojs/starlight/components";
 import Renders from "../../../components/Renders.astro";
 
 By default, a fresh scene has no environment and no participating medium, so rays that miss geometry
@@ -83,14 +84,24 @@ both the sky background and path-traced bounce lighting.
 Add `orr_atmosphere` and [`orr_shaders`](/rust/orr_shaders/) to `[dependencies]`, and `orr_shaders` with its `build`
 feature to `[build-dependencies]`:
 
-```toml
-[dependencies]
-orr_atmosphere = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
-orr_shaders = { git = "https://github.com/pavlov-net/orr", rev = "<commit>" }
+<Tabs syncKey="orr-source">
+  <TabItem label="A release">
+    Use the version your other orr crates have:
 
-[build-dependencies]
-orr_shaders = { git = "https://github.com/pavlov-net/orr", rev = "<commit>", features = ["build"] }
-```
+    ```sh
+    cargo add orr_atmosphere@<version> orr_shaders@<version>
+    cargo add --build orr_shaders@<version> --features build
+    ```
+  </TabItem>
+  <TabItem label="The main branch">
+    Use the commit your other orr crates have:
+
+    ```sh
+    cargo add --git https://github.com/pavlov-net/orr --rev <commit> orr_atmosphere orr_shaders
+    cargo add --git https://github.com/pavlov-net/orr --rev <commit> --build orr_shaders --features build
+    ```
+  </TabItem>
+</Tabs>
 
 ### 2. Link the sky and medium in `build.rs`
 
