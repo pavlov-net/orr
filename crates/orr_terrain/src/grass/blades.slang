@@ -99,8 +99,7 @@ public static const uint FIELD_CASTER_ITEMS = 1; // caster items asked for
 public static const uint FIELD_BLADES = 2;       // blades the draw's first pass kept
 public static const uint FIELD_FREE = 3;         // pages no draw item kept from the last frame
 public static const uint FIELD_TAKEN = 4;        // draw items that asked for one of them
-public static const uint FIELD_KEEPS = 5;        // 1 where this frame's items may keep the last one's pages
-[Host] public static const uint FIELD_COUNTS = 6;
+[Host] public static const uint FIELD_COUNTS = 5;
 
 public struct DrawTile
 {
@@ -116,16 +115,41 @@ public struct TileItems
     public uint4 count;
 }
 
+// An `ISite.cover` as one blade has it.
+public struct RootCover
+{
+    public uint scales;         // its `above` and `height` as halves
+    public uint shares;         // its density and dryness in 12 bits each, and the palette entry picked
+}
+
 // What the site has where a candidate blade is rooted.
 public struct Rooted
 {
     public float height;        // `ISite.height`
-    public uint cover;          // of `ISite.cover`: `above` and `height` as halves
-    public uint more;           // its density and dryness in 12 bits each, and the palette entry picked
+    public RootCover cover;
 }
 
 // Pages of a draw item that hold nothing.
 public static const uint NO_PAGE = 0xffffffffu;
+
+// What a field keeps of its site's answers, in pages of a draw item each, and which item has which.
+public struct Roots
+{
+    public TileItems* tile_items; // per tile its draw items this frame
+    public TileItems* tile_items_before; // and in the last frame, by that frame's tiles
+    public uint* pages;         // per draw item its page, or NO_PAGE
+    public uint* pages_before;  // and the last frame's
+    public Rooted* rooted;      // pages of SLICE candidates
+    public uint* known;         // per page the windows whose candidates it holds
+    public uint* turns;         // per page the `turn` of the last frame whose items kept it
+    public uint* free;          // FIELD_FREE pages
+    public uint page_count;
+    public uint turn;           // counts the frames recorded
+    public uint keeps;          // whether the last frame's pages hold what the site has now
+    public int before_x;        // the last frame's `Field.tile_x`
+    public int before_z;
+    public uint _pad0;
+}
 
 // How a field's blades answer the air in a frame.
 public struct BladeSway
@@ -145,19 +169,11 @@ public struct Field
     public uint* caster_items;  // this frame's caster items: an exact one's slice is its cell and 256 times its residue (`caster_candidate`), a chord one's as CHORD_*_SHIFT say
     public uint* counts;        // FIELD_*
     public uint* draw_args;     // the draw's task workgroups x, y, z; then the caster kernel's; then 1
-    public TileItems* tile_items; // per tile its draw items this frame
-    public TileItems* tile_items_before; // and in the last frame, by that frame's tiles
-    public uint* pages;         // per draw item its page of `rooted`, or NO_PAGE
-    public uint* pages_before;  // and the last frame's
-    public Rooted* rooted;      // pages of SLICE candidates
-    public uint* page_known;    // per page the windows whose candidates it holds
-    public uint* page_turns;    // per page the `turn` of the last frame that had an item for it
-    public uint* free_pages;    // FIELD_FREE of them
-    public uint* last_turn;     // the `turn` of the last frame that ran, as one recorded may never
     public uint* tile_ranks;    // per tile the item kernel listed: the candidate ranks its cover's bound leaves it
     public PaletteEntry* palettes; // `palette_count` entries
     public ClearingTile* clearings; // `clearing_side` x `clearing_side` slots: a world tile's is its place modulo the side
     public float* profiles;     // the clearing profiles' rows
+    public Roots roots;
     public float4 planes[5];    // the view's frustum in the entry's space: m inside it are dot(xyz, p) + w
     public int tile_x;          // the first tile's place on the world's lattice
     public int tile_z;
@@ -219,12 +235,7 @@ public struct Field
     public float height_mean;   // m: a blade's on average, before its palette and cover scale it
     public float depth_per_height; // m: what the blades over a m^2 hide of a plane, whichever way it faces, per m of their height
     public float3 soil;         // the albedo of the ground under the blades on the whole, linear Rec.2020
-    public uint page_count;
-    public uint turn;           // counts the frames recorded
-    public uint keeps;          // whether the last recorded frame's pages hold what the site has now
-    public int before_x;        // the last frame's `tile_x`
-    public int before_z;
-    public uint _pad0;
+    public uint2 _pad0;
 }
 
 public struct Blade
@@ -432,8 +443,7 @@ float tuft_gather(Field* f, uint tile, float2 square)
     return lerp(f.tuft_least, f.tuft_most, uniform_noise(at * f.tuft_scale));
 }
 
-// Candidate blade `index` of `tile` before the site is asked about it: `field_blade` and `blade_drawn` give
-// its root its height.
+// Candidate blade `index` of `tile` before the site is asked about it: its root's height is 0.
 // Blades gather in tufts, one to each square of their cell: the ranks that share a square are
 // the tuft's blades, so an exact caster item's cluster holds one tuft.
 public Blade blade_place(Field* f, uint tile, uint index)
@@ -488,37 +498,31 @@ public Blade field_blade(Field* f, uint tile, uint index)
     return b;
 }
 
-// `Rooted.cover` and `Rooted.more`: the site's cover at the root of blade `b`.
-uint2 cover_words(Field* f, Blade b)
+// The site's cover at the root of blade `b`.
+RootCover root_cover(Field* f, Blade b)
 {
     Cover c = Site.cover(f.site, b.root.xz);
     uint2 share = uint2(saturate(float2(c.density, c.dryness)) * 4095.0 + 0.5);
     uint palette = palette_pick(c.palette, b.seed + 6, f.palette_count);
-    return uint2(pack_half2x16(float2(c.above, c.height)), share.x | share.y << 12 | palette << 24);
+    return { pack_half2x16(float2(c.above, c.height)), share.x | share.y << 12 | palette << 24 };
 }
 
-// What the site has at the root of blade `b`, all of it.
+// What the site has at the root of blade `b`.
 public Rooted blade_rooted(Field* f, Blade b)
 {
-    uint2 cover = cover_words(f, b);
-    return { Site.height(f.site, b.root.xz), cover.x, cover.y };
+    return { Site.height(f.site, b.root.xz), root_cover(f, b) };
 }
 
-// Gives blade `b` what the site's cover, as `cover_words` has it, grows at its root: how much stands,
-// its height's scale, its palette entry and the ground's dryness.
-public void blade_cover(inout Blade b, uint2 words)
+// Gives blade `b` what `cover` grows at its root: how much stands, its height's scale, its palette entry
+// and the ground's dryness.
+public void blade_cover(inout Blade b, RootCover cover)
 {
-    float2 scales = unpack_half2x16(words.x);
+    float2 scales = unpack_half2x16(cover.scales);
     b.root.y += scales.x;
     b.height *= scales.y;
-    b.stand = float(words.y & 0xfff) / 4095.0;
-    b.dryness = float((words.y >> 12) & 0xfff) / 4095.0;
-    b.palette = words.y >> 24;
-}
-
-public void blade_cover(Field* f, inout Blade b)
-{
-    blade_cover(b, cover_words(f, b));
+    b.stand = float(cover.shares & 0xfff) / 4095.0;
+    b.dryness = float((cover.shares >> 12) & 0xfff) / 4095.0;
+    b.palette = cover.shares >> 24;
 }
 
 // Grows blade `b` of `tile`, which has its cover: its height as its palette entry and the
@@ -571,7 +575,7 @@ public bool blade_stands(Field* f, uint tile, inout Blade b, uint index, float k
 {
     if (!rank_kept(f, tile, b, index, keep))
         return false;
-    blade_cover(f, b);
+    blade_cover(b, root_cover(f, b));
     return covered_stands(f, tile, b);
 }
 
@@ -606,16 +610,22 @@ public float blade_lod(Field* f, uint item, inout Blade b, float distance)
     return (item & ITEM_COARSE) != 0 ? COARSE_WIDTH * widen : widen;
 }
 
-// What draw item `item` draws of blade `b`, candidate `index` of its tile, where the site has `at`: the
-// width's scale, or 0 where its distance drops it or no blade stands there.
-public float blade_drawn(Field* f, uint item, inout Blade b, uint index, Rooted at)
+// What draw item `item` draws of blade `b`, candidate `index` of its tile: the width's scale, or 0 where
+// its distance drops it or no blade stands there. `at` is what the site has at its root, `known` or asked
+// for here: in full if `keep`, and otherwise without the cover where the distance drops the blade.
+public float blade_drawn(Field* f, uint item, inout Blade b, uint index, inout Rooted at, bool known, bool keep)
 {
     uint tile = item_tile(item);
+    if (!known)
+        at.height = Site.height(f.site, b.root.xz);
     b.root.y = at.height;
     float d = distance(field_eye(f), b.root);
-    if (!rank_kept(f, tile, b, index, band_keep(field_bands(f), (item & ITEM_TUFTS) != 0, d)))
+    bool ranked = rank_kept(f, tile, b, index, band_keep(field_bands(f), (item & ITEM_TUFTS) != 0, d));
+    if (!known && (ranked || keep))
+        at.cover = root_cover(f, b);
+    if (!ranked)
         return 0.0;
-    blade_cover(b, uint2(at.cover, at.more));
+    blade_cover(b, at.cover);
     if (!covered_stands(f, tile, b))
         return 0.0;
     float widen = blade_lod(f, item, b, d);

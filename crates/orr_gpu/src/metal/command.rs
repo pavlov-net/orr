@@ -377,8 +377,9 @@ impl<'q> CommandList<'q> {
         self.failed.take()
     }
 
-    /// Sets `flag` when the list ends without a submit.
-    pub(crate) fn when_lost(&mut self, flag: &Arc<AtomicBool>) {
+    /// Sets `flag` when the list ends without a submit that runs it. What records changes to memory
+    /// that later frames build on learns so that they never happened.
+    pub fn when_lost(&mut self, flag: &Arc<AtomicBool>) {
         self.lost.push(Arc::clone(flag));
     }
 

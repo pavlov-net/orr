@@ -92,7 +92,7 @@ void task(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
     uint tile = item_tile(item);
     uint base = item_slice(item) * SLICE;
     bool second = root.second != 0;
-    uint page = listed ? f.pages[index] : NO_PAGE;
+    uint page = listed ? f.roots.pages[index] : NO_PAGE;
     if (lane < RECORDS)
         survivors[lane] = 0;
     if (lane < SLICE / 32)
@@ -111,7 +111,7 @@ void task(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
             before = now;
         previous = before;
         candidates = mask;
-        known = page != NO_PAGE ? f.page_known[page] : 0;
+        known = page != NO_PAGE ? f.roots.known[page] : 0;
         payload.placement = now;
         payload.item = item;
     }
@@ -132,18 +132,14 @@ void task(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
     {
         uint blade = base + lane;
         Blade b = blade_place(f, tile, blade);
-        Rooted at;
-        if ((known & (1u << (lane / WINDOW))) != 0)
-        {
-            at = f.rooted[page * SLICE + lane];
-        }
-        else
-        {
-            at = blade_rooted(f, b);
-            if (page != NO_PAGE)
-                f.rooted[page * SLICE + lane] = at;
-        }
-        float widen = blade_drawn(f, item, b, blade, at);
+        bool held = (known & (1u << (lane / WINDOW))) != 0;
+        bool keep = !held && page != NO_PAGE;
+        Rooted at = Rooted();
+        if (held)
+            at = f.roots.rooted[page * SLICE + lane];
+        float widen = blade_drawn(f, item, b, blade, at, held, keep);
+        if (keep)
+            f.roots.rooted[page * SLICE + lane] = at;
         if (widen > 0.0)
         {
             k.root_height = float4(b.root, b.height);
@@ -154,8 +150,9 @@ void task(uint3 group: SV_GroupID, uint lane: SV_GroupThreadID)
         }
     }
     GroupMemoryBarrierWithGroupSync();
-    if (lane == 0 && page != NO_PAGE)
-        f.page_known[page] = known | (candidates & ~rejected);
+    uint asked = candidates & ~rejected & ~known;
+    if (lane == 0 && page != NO_PAGE && asked != 0)
+        f.roots.known[page] = known | asked;
 
     // Reserve records before compaction so a dropped record leaves no hole in the mesh.
     if (lane < RECORDS && survivors[lane] != 0)

@@ -32,7 +32,8 @@ void main(uint3 id: SV_DispatchThreadID)
             continue;
         Blade b = blade_place(f, tile, id.x);
         // A coarse ribbon is wider to hold the same area.
-        float widen = blade_drawn(f, item & ~ITEM_COARSE, b, id.x, blade_rooted(f, b));
+        Rooted at = Rooted();
+        float widen = blade_drawn(f, item & ~ITEM_COARSE, b, id.x, at, false, false);
         areas.x += widen * b.width * b.height * ((item & ITEM_TUFTS) != 0 ? TUFT_BLADE_AREA : 1.0);
     }
     Blade b = field_blade(f, tile, id.x);

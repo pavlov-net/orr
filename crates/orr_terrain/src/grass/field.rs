@@ -14,13 +14,12 @@ use orr::scene::{
 };
 use orr::{Renderer, SceneWriter};
 use orr_math::{DVec3, IVec2, Mat4, Vec2, Vec3, Vec3Swizzles};
-use orr_shaders::bytemuck::Zeroable;
 
 use super::clearing::{
     Clearing, ClearingProfile, Clearings, FrameUpload, ProfileId, Tables, Window,
 };
 use super::palette::{PALETTE_CAPACITY, Palette};
-use super::roots::{Roots, Turn};
+use super::roots::{Answers, Roots};
 use super::settings::{Capacity, GrassSettings, Look, TILE, Traced, capacity};
 use crate::gpu::{BladeSway, DrawTile, Field, PaletteEntry};
 use crate::shaders::grass::blades::{CASTER_SLICE_CHORD, CASTER_SLICE_EXACT, FULL_STEPS};
@@ -561,7 +560,15 @@ impl Grass {
         let sway_before = self.sway.replace((now, sway)).map_or(sway, |(_, was)| was);
         let (profile_rows, profile_stride, profile_table) = self.clearings.begin_frame();
         let sun = input.sun.direction.normalize_or_zero();
-        let mut written = Field {
+        let roots = self.roots.write(
+            window.first,
+            Answers {
+                origin,
+                palettes: self.palettes.len(),
+                site_version: input.site_version,
+            },
+        );
+        self.fields.as_mut_slice().expect("upload memory is mapped")[slot as usize] = Field {
             site: input.site.address().0,
             items: self.items.gpu(),
             rejected: self.rejected.gpu(),
@@ -573,6 +580,7 @@ impl Grass {
             palettes: self.tables.gpu().offset(slot).cast(),
             clearings: self.clearing_tables.tiles.gpu(),
             profiles: self.clearing_tables.profiles.gpu(),
+            roots,
             planes,
             tile_x: window.first.x,
             tile_z: window.first.y,
@@ -636,16 +644,8 @@ impl Grass {
             height_mean: s.mean_height(),
             depth_per_height: s.depth_per_height(),
             soil: look.soil.map(|c| c.max(0.0)),
-            ..Field::zeroed()
+            _pad0: [0; 2],
         };
-        let turn = Turn::new(
-            window.first,
-            origin,
-            self.palettes.len(),
-            input.site_version,
-        );
-        self.roots.write(turn, &mut written);
-        self.fields.as_mut_slice().expect("upload memory is mapped")[slot as usize] = written;
         self.written = Some(field);
         Ok(field)
     }
@@ -700,7 +700,7 @@ impl Grass {
             let groups = self.capacity.items.div_ceil(64);
             cx.cmd.dispatch(cx.pipeline(p.take), root, [groups, 1, 1]);
         }
-        self.roots.record();
+        self.roots.record(cx.cmd);
         cx.cmd.end_pass();
         compute(cx.cmd, Hazards::DRAW_ARGUMENTS);
         if self.capacity.caster_items > 0 {

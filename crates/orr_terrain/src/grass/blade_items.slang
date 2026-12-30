@@ -28,46 +28,42 @@ void clear()
 {
     for (uint i = 0; i < FIELD_COUNTS; i++)
         root.field.counts[i] = 0;
-    Field* f = root.field;
-    f.counts[FIELD_KEEPS] = f.keeps != 0 && *f.last_turn == f.turn - 1 ? 1 : 0;
-    *f.last_turn = f.turn;
 }
 
 // `count` items of `tile` with `flags` from the list `items` of `capacity`: slices
-// `first_slice`, then every `step` on.
-void list(uint* items, uint* counter, uint capacity, uint tile, uint count, uint first_slice, uint step, uint flags)
+// `first_slice`, then every `step` on. Returns the place of the first, which may lie past the end.
+uint list(uint* items, uint* counter, uint capacity, uint tile, uint count, uint first_slice, uint step, uint flags)
 {
     uint first;
     InterlockedAdd(*counter, count, first);
     for (uint j = 0; j < count && first + j < capacity; j++)
         items[first + j] = tile | ((first_slice + j * step) << ITEM_SLICE_SHIFT) | flags;
+    return first;
 }
 
-// `list` for the draw items `kind` of a tile, blades' or tufts' of one of its halves: each keeps the page
-// that it had in the last frame, whose items `before` are.
+// Lists `count` draw items of a tile, of `kind`: the blades or tufts of one of its halves. Each keeps the
+// page that it had in the last frame, whose items `before` are.
 void list_draws(Field* f, inout TileItems now, TileItems before, uint kind, uint tile, uint count, uint flags)
 {
-    uint first;
-    InterlockedAdd(f.counts[FIELD_ITEMS], count, first);
+    uint first = list(f.items, f.counts + FIELD_ITEMS, f.item_capacity, tile, count, kind & 1, 2, flags);
     count = min(count, f.item_capacity - min(first, f.item_capacity));
     now.first[kind] = first;
     now.count[kind] = count;
     for (uint j = 0; j < count; j++)
     {
-        f.items[first + j] = tile | (((kind & 1) + 2 * j) << ITEM_SLICE_SHIFT) | flags;
-        uint page = j < before.count[kind] ? f.pages_before[before.first[kind] + j] : NO_PAGE;
-        f.pages[first + j] = page;
+        uint page = j < before.count[kind] ? f.roots.pages_before[before.first[kind] + j] : NO_PAGE;
+        f.roots.pages[first + j] = page;
         if (page != NO_PAGE)
-            f.page_turns[page] = f.turn;
+            f.roots.turns[page] = f.roots.turn;
     }
 }
 
 // The draw items that the last frame listed for `tile`.
 TileItems items_before(Field* f, uint tile)
 {
-    int2 at = int2(tile % f.tiles, tile / f.tiles) + int2(f.tile_x, f.tile_z) - int2(f.before_x, f.before_z);
-    if (f.counts[FIELD_KEEPS] != 0 && all(at >= 0) && all(at < int(f.tiles)))
-        return f.tile_items_before[uint(at.y) * f.tiles + uint(at.x)];
+    int2 at = tile_world(f, tile) - int2(f.roots.before_x, f.roots.before_z);
+    if (f.roots.keeps != 0 && all(at >= 0) && all(at < int(f.tiles)))
+        return f.roots.tile_items_before[uint(at.y) * f.tiles + uint(at.x)];
     return TileItems();
 }
 
@@ -77,11 +73,11 @@ TileItems items_before(Field* f, uint tile)
 void unused(uint3 id: SV_DispatchThreadID)
 {
     Field* f = root.field;
-    if (id.x >= f.page_count || (f.counts[FIELD_KEEPS] != 0 && f.page_turns[id.x] == f.turn))
+    if (id.x >= f.roots.page_count || (f.roots.keeps != 0 && f.roots.turns[id.x] == f.roots.turn))
         return;
     uint n;
     InterlockedAdd(f.counts[FIELD_FREE], 1, n);
-    f.free_pages[n] = id.x;
+    f.roots.free[n] = id.x;
 }
 
 // Gives them, empty, to the items that have none, as far as they go.
@@ -90,16 +86,15 @@ void unused(uint3 id: SV_DispatchThreadID)
 void take(uint3 id: SV_DispatchThreadID)
 {
     Field* f = root.field;
-    if (id.x >= min(f.counts[FIELD_ITEMS], f.item_capacity) || f.pages[id.x] != NO_PAGE)
+    if (id.x >= min(f.counts[FIELD_ITEMS], f.item_capacity) || f.roots.pages[id.x] != NO_PAGE)
         return;
     uint n;
     InterlockedAdd(f.counts[FIELD_TAKEN], 1, n);
     if (n >= f.counts[FIELD_FREE])
         return;
-    uint page = f.free_pages[n];
-    f.pages[id.x] = page;
-    f.page_turns[page] = f.turn;
-    f.page_known[page] = 0;
+    uint page = f.roots.free[n];
+    f.roots.pages[id.x] = page;
+    f.roots.known[page] = 0;
 }
 
 // Every rank of a tile has the same squares and the same vertical bound.
@@ -135,7 +130,7 @@ void tiles(uint3 id: SV_DispatchThreadID)
     uint tile = id.x;
     if (tile >= f.tiles * f.tiles)
         return;
-    f.tile_items[tile] = TileItems();
+    f.roots.tile_items[tile] = TileItems();
     // What rays trace is decided by `cast_distance`, which is at least the distance on the
     // ground plane: a tile farther than a range that way holds nothing inside it. Rays trace
     // every rank the cover leaves, whatever the draw keeps.
@@ -241,7 +236,7 @@ void tiles(uint3 id: SV_DispatchThreadID)
         if (tufts[side] != 0)
             list_draws(f, now, before, 2 + side, tile, tufts[side], ITEM_TUFTS);
     }
-    f.tile_items[tile] = now;
+    f.roots.tile_items[tile] = now;
 }
 
 [shader("compute")]

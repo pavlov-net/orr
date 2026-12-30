@@ -37,7 +37,7 @@
 //! that record says where the origin lies in whatever the site reads.
 //!
 //! The field keeps the height and the cover under the blades it draws from frame to frame, for up to
-//! [`GrassSettings::kept_blades`] of them, and asks the site only for blades that come into view. When
+//! [`GrassSettings::kept_blades`] of them, and asks the site only for those that come into view and for the blades rays trace. When
 //! the ground or its cover changes, change [`FrameInput::site_version`] with it, or the blades
 //! in view stay as they were.
 //!
