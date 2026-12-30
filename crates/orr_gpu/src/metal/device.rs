@@ -128,9 +128,15 @@ impl Shared {
         }
     }
 
+    /// The last value of `timeline`, a queue's, that has completed.
+    pub(super) fn completed(&self, timeline: u32) -> u64 {
+        let unreported = self.file_loads_unreported(timeline);
+        (self.timelines[timeline as usize].completed()).min(unreported - 1)
+    }
+
     /// What the GPU has completed so far.
     pub(crate) fn completed_progress(&self) -> Progress {
-        let queues = std::array::from_fn(|i| self.timelines[i].completed());
+        let queues = std::array::from_fn(|i| self.completed(i as u32));
         Progress {
             queues,
             lists: lock(&self.lists).first_unresolved(&queues),

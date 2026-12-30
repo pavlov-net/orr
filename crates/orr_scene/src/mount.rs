@@ -462,8 +462,7 @@ struct Staging {
     points: Vec<TimelinePoint>,
     /// The latest bind of mip tails, which every later batch waits on.
     bound: Option<TimelinePoint>,
-    /// The batches that load from the archive's Metal IO file, whose outcome the mount
-    /// checks before it finishes.
+    /// The batches that load from the archive's Metal IO file.
     file_loads: Vec<TimelinePoint>,
 }
 
@@ -3208,13 +3207,9 @@ async fn finish_mount(loading: &Loading, device: &Device, task: &MountTask) {
         let points = std::mem::take(&mut s.points);
         (s.last, points, std::mem::take(&mut s.file_loads))
     };
-    // Loads from a Metal IO file report failure only once they have run.
-    if let Some(&last) = file_loads.last() {
-        let checked = match completion(device, last).await {
-            Ok(()) => device.check_file_loads(&file_loads).map_err(Error::from),
-            Err(e) => Err(e),
-        };
-        if let Err(e) = checked {
+    // The builds read what these load, and Metal stops a queue's wait for loads that take long.
+    for p in file_loads {
+        if let Err(e) = completion(device, p).await {
             task.fail(e);
         }
     }

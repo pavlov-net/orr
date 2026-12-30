@@ -41,29 +41,19 @@ pub(super) struct IoQueue {
     /// The event's last value, held while a command buffer takes the next and commits, so the
     /// serial queue runs them in the order of their values.
     last: Mutex<u64>,
-    /// The outcomes of committed file loads, by the point of their submit.
-    outcomes: Mutex<Outcomes>,
-    /// Notified as each command buffer's completion handler records its outcome.
-    resolved: Condvar,
+    /// The submits whose file loads Metal has not reported yet.
+    pending: Mutex<Vec<TimelinePoint>>,
+    /// Notified as each command buffer's completion handler reports its loads.
+    reported: Condvar,
 }
 
-/// The submits whose file loads have not reported yet, and those whose loads failed with
-/// Metal's reason, until [`Device::check_file_loads`] takes them.
-#[derive(Default)]
-struct Outcomes {
-    pending: Vec<TimelinePoint>,
-    failed: Vec<(TimelinePoint, String)>,
-}
-
-impl Outcomes {
-    /// The lowest pending value of `timeline`; `u64::MAX` when none is pending.
-    fn unreported(&self, timeline: u32) -> u64 {
-        (self.pending.iter())
-            .filter(|p| p.timeline == timeline)
-            .map(|p| p.value)
-            .min()
-            .unwrap_or(u64::MAX)
-    }
+/// The lowest value of `timeline` in `pending`; `u64::MAX` when there is none.
+fn unreported(pending: &[TimelinePoint], timeline: u32) -> u64 {
+    (pending.iter())
+        .filter(|p| p.timeline == timeline)
+        .map(|p| p.value)
+        .min()
+        .unwrap_or(u64::MAX)
 }
 
 impl IoQueue {
@@ -82,8 +72,8 @@ impl IoQueue {
             queue: Obj(queue),
             event: Obj(event),
             last: Mutex::new(0),
-            outcomes: Mutex::default(),
-            resolved: Condvar::new(),
+            pending: Mutex::default(),
+            reported: Condvar::new(),
         })
     }
 }
@@ -97,14 +87,13 @@ impl Shared {
         let Some(io) = self.io.get() else {
             return true;
         };
-        let outcomes = lock(&io.outcomes);
-        let (outcomes, _) = io
-            .resolved
-            .wait_timeout_while(outcomes, timeout, |o| {
-                o.unreported(point.timeline) <= point.value
+        let (pending, _) = io
+            .reported
+            .wait_timeout_while(lock(&io.pending), timeout, |p| {
+                unreported(p, point.timeline) <= point.value
             })
             .unwrap_or_else(PoisonError::into_inner);
-        outcomes.unreported(point.timeline) > point.value
+        unreported(&pending, point.timeline) > point.value
     }
 
     /// The first value of `timeline` whose submit's file loads Metal has not reported yet;
@@ -112,7 +101,7 @@ impl Shared {
     pub(super) fn file_loads_unreported(&self, timeline: u32) -> u64 {
         self.io
             .get()
-            .map_or(u64::MAX, |io| lock(&io.outcomes).unreported(timeline))
+            .map_or(u64::MAX, |io| unreported(&lock(&io.pending), timeline))
     }
 }
 
@@ -170,26 +159,6 @@ impl Device {
             }),
         }
     }
-
-    /// Fails when the file loads of a submit that signals one of `points`, which have all
-    /// completed, failed, leaving their destinations undefined. Asked once per point.
-    pub fn check_file_loads(&self, points: &[TimelinePoint]) -> Result<(), Error> {
-        let Some(io) = self.shared.io.get() else {
-            return Ok(());
-        };
-        let mut outcomes = lock(&io.outcomes);
-        let mut failed = outcomes.failed.extract_if(.., |(p, _)| points.contains(p));
-        match failed.next() {
-            None => Ok(()),
-            Some((_, message)) => {
-                failed.for_each(drop);
-                Err(Error::Metal {
-                    call: "MTLIOCommandBuffer",
-                    message,
-                })
-            }
-        }
-    }
 }
 
 /// Why a completed IO command buffer failed; none when its commands ran.
@@ -215,7 +184,8 @@ fn compression(m: MetalIoMethod) -> MTLIOCompressionMethod {
 impl CommandList<'_> {
     /// Loads `bytes` bytes at `offset` of `file` into `dst`. A list's file loads complete
     /// before any of its other commands run, after what its submit waits for; unlike its
-    /// commands, they don't wait for the work submitted to its queue before it. Needs
+    /// commands, they don't wait for the work submitted to its queue before it. A load that
+    /// fails leaves its destination undefined and is the submit's [`Device::failure`]. Needs
     /// [`Caps::file_loads`](crate::Caps).
     pub fn load_from_file(&mut self, file: &IoFile, offset: u64, dst: GpuPtr<u8>, bytes: u64) {
         let (buffer, at) = self.queue.shared.locate(dst.address(), bytes);
@@ -315,9 +285,7 @@ impl Queue {
         *last += 1;
         let value = *last;
         buffer.signalEvent_value(&io.event, value);
-        // Failed loads leave their destinations undefined: keep the point for
-        // `Device::check_file_loads`.
-        lock(&io.outcomes).pending.push(point);
+        lock(&io.pending).push(point);
         let shared = Arc::downgrade(&self.shared);
         let kind = self.kind;
         let done = RcBlock::new(move |b: NonNull<ProtocolObject<dyn MTLIOCommandBuffer>>| {
@@ -330,15 +298,17 @@ impl Queue {
             let Some(io) = shared.io.get() else {
                 return;
             };
-            let mut outcomes = lock(&io.outcomes);
-            outcomes.pending.retain(|&p| p != point);
+            // Ahead of the report, so that whoever sees the point complete finds it.
             if let Some(why) = failed {
-                outcomes
-                    .failed
-                    .push((point, format!("{kind:?} queue file loads: {why}")));
+                let e = Error::Metal {
+                    call: "MTLIOCommandBuffer",
+                    message: format!("{kind:?} queue file loads: {why}"),
+                };
+                let timeline = &shared.timelines[point.timeline as usize];
+                timeline.issued.fail(point.value, e);
             }
-            drop(outcomes);
-            io.resolved.notify_all();
+            lock(&io.pending).retain(|&p| p != point);
+            io.reported.notify_all();
         });
         // SAFETY: Metal copies the block, which captures only `Send` values.
         unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&done)) };

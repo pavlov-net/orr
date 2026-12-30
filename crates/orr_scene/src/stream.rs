@@ -1962,11 +1962,6 @@ impl Streaming {
     ) -> Result<Vec<TimelinePoint>> {
         let mut points = self.finish_tile_moves(frame, output, w.device)?;
         for mut batch in loading.take_streams(w.device) {
-            if let Err(e) = w.device.check_file_loads(&batch.points) {
-                fail_loads(&mut batch.loads, e.into(), |l| {
-                    matches!(l.src, Src::File(..))
-                });
-            }
             // The CLAS batch is the task's last submit.
             let last = batch.points.last();
             let clas_failed = last.is_some_and(|&p| w.device.failure(p).is_some());

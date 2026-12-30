@@ -497,8 +497,7 @@ impl Queue {
 
     /// The last value of this queue's timeline that has completed.
     pub fn completed(&self) -> u64 {
-        let unreported = self.shared.file_loads_unreported(self.timeline());
-        (self.shared.timelines[self.timeline() as usize].completed()).min(unreported - 1)
+        self.shared.completed(self.timeline())
     }
 
     /// Waits until `point` has completed. Fails with [`Device::failure`] when it has but its
@@ -603,7 +602,7 @@ impl Device {
     }
 
     /// Why the submit that signals `point`, which has completed, did not run whole: a CPU step
-    /// of it failed. Kept for a queue's last 256 such submits.
+    /// or a file load of it failed. Kept for a queue's last 256 such submits.
     pub fn failure(&self, point: TimelinePoint) -> Option<Error> {
         self.shared.failure(point)
     }
