@@ -95,11 +95,12 @@ void list_block(SceneRoot* s, uint b)
     // Past the end of the tables the kernels would write over other memory.
     if (at >= root.room)
         return;
-    s.blocks[BLOCK_FIRST + 2 * at + 1] = b;
-    *block_state(s, b) = BLOCK_IDLE | (at << BLOCK_PLACE_SHIFT);
+    *listed_block(s, at) = b;
+    *block_state(s, b) = BLOCK_AWAKE | (at << BLOCK_PLACE_SHIFT);
 }
 
-// One thread per block: lists those that had work last frame or that a write woke.
+// One thread per block: lists those that had work last frame or that a write woke, and the lone slots
+// of those that had it for one slot.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void awake_blocks(uint3 id: SV_DispatchThreadID)
@@ -107,36 +108,52 @@ void awake_blocks(uint3 id: SV_DispatchThreadID)
     uint b = grid_thread(id);
     if (b * SLOT_BLOCK >= root.slots)
         return;
-    uint* state = block_state(root.scene, b);
-    uint was = *state & BLOCK_STATE;
-    if (was == BLOCK_AWAKE)
+    SceneRoot* s = root.scene;
+    uint work = *block_work(s, b);
+    uint* state = block_state(s, b);
+    if (work != 0)
+        *block_work(s, b) = 0;
+    uint walk = (work % BLOCK_HIDDEN) / BLOCK_WORK;
+    // A lone slot beside hidden copies would take room beside the block's.
+    if (walk > 1 || (walk == 1 && work >= BLOCK_HIDDEN))
     {
-        list_block(root.scene, b);
+        list_block(s, b);
+        return;
+    }
+    if (walk == 1)
+    {
+        uint at;
+        InterlockedAdd(s.blocks[BLOCK_LONE_COUNT], 1, at);
+        *lone_slot(s, at) = b * SLOT_BLOCK + work % BLOCK_WORK;
+        *state = BLOCK_LONE | (at << BLOCK_PLACE_SHIFT);
         return;
     }
     // Until `wake_blocks` has looked at it, a block new to sleep may hold hidden copies.
-    if (was == BLOCK_IDLE)
-        InterlockedAdd(root.scene.blocks[BLOCK_HELD], 1);
+    if ((*state & BLOCK_STATE) == BLOCK_AWAKE)
+        InterlockedAdd(s.blocks[BLOCK_HELD], 1);
     *state = BLOCK_ASLEEP;
 }
 
 // One thread per block, after `aggregates`: lists the sleeping blocks that hold a copy whose page's
-// aggregate does not stand this frame, and counts those whose copies are all hidden. The aggregates'
-// own blocks never sleep.
+// aggregate does not stand this frame, and counts those whose copies are all hidden.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void wake_blocks(uint3 id: SV_DispatchThreadID)
 {
     uint b = grid_thread(id);
     SceneRoot* s = root.scene;
-    if (b * SLOT_BLOCK >= root.slots || (*block_state(s, b) & BLOCK_STATE) != BLOCK_ASLEEP)
+    if (b * SLOT_BLOCK >= root.slots)
         return;
+    uint state = *block_state(s, b);
+    if ((state & BLOCK_STATE) == BLOCK_AWAKE)
+        return;
+    uint lone = (state & BLOCK_STATE) == BLOCK_LONE ? *lone_slot(s, state >> BLOCK_PLACE_SHIFT) : ~0u;
     uint end = min((b + 1) * SLOT_BLOCK, root.slots);
     bool held = false;
     for (uint slot = b * SLOT_BLOCK; slot < end;)
     {
         CopyGpu c = s.copies[slot];
-        if ((c.page_flags & COPY_PLACED) == 0)
+        if ((c.page_flags & COPY_PLACED) == 0 || slot == lone)
         {
             slot++;
             continue;
@@ -160,7 +177,7 @@ void wake_blocks(uint3 id: SV_DispatchThreadID)
         InterlockedAdd(s.blocks[BLOCK_HELD], 1);
 }
 
-// One thread: sizes the kernels over the blocks listed so far.
+// One thread: sizes the kernels over the blocks and lone slots listed so far.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void size_blocks()
@@ -168,13 +185,23 @@ void size_blocks()
     uint* blocks = root.scene.blocks;
     uint n = blocks[BLOCK_COUNT];
     uint listed = min(n, root.room);
+    uint lone = min(blocks[BLOCK_LONE_COUNT], (root.room - listed) * SLOT_BLOCK);
+    orr_assert(lone == blocks[BLOCK_LONE_COUNT], "no room for %u lone slots beside %u blocks", blocks[BLOCK_LONE_COUNT], listed);
     blocks[BLOCK_LISTED] = listed;
-    write_grid(blocks + BLOCK_ARGS, listed);
-    uint taken = listed + blocks[BLOCK_HELD];
+    blocks[BLOCK_LONE_LISTED] = lone;
+    uint walked = listed + (lone + SLOT_BLOCK - 1) / SLOT_BLOCK;
+    write_grid(blocks + BLOCK_ARGS, walked);
+    uint taken = walked + blocks[BLOCK_HELD];
     blocks[BLOCK_TAKEN] = taken;
     blocks[BLOCK_ASKED] = root.last != 0 ? max(blocks[BLOCK_ASKED], taken) : taken;
     // The last pass keeps what the next frame starts from.
-    blocks[root.last != 0 ? BLOCK_COUNT : BLOCK_HELD] = 0;
+    if (root.last == 0)
+    {
+        blocks[BLOCK_HELD] = 0;
+        return;
+    }
+    blocks[BLOCK_COUNT] = 0;
+    blocks[BLOCK_LONE_COUNT] = 0;
 }
 
 // Whether the `count` copies from slot `first` may come in for their page's aggregate: the blocks of
@@ -188,7 +215,7 @@ bool copies_fit(SceneRoot* s, uint first, uint count)
     for (uint b = first / SLOT_BLOCK; b <= (first + count - 1) / SLOT_BLOCK; b++)
     {
         uint* state = block_state(s, b);
-        if ((*state & BLOCK_STATE) != BLOCK_ASLEEP)
+        if ((*state & BLOCK_STATE) == BLOCK_AWAKE)
             continue;
         asleep++;
         // Pages may share a block.
@@ -326,9 +353,12 @@ void animate(uint3 id: SV_DispatchThreadID)
 
     // A copy that stood aside last frame too has had the kernels after this one see it so.
     bool aggregate = aggregated(g) && inst.group_index + 1 == g.count;
-    bool idle = !keeps_awake(inst.flags, inst.page_flags) || (aside && !aggregate && (flags & RT_STOOD_IN) != 0);
+    bool hidden = !keeps_awake(inst.flags, inst.page_flags);
+    bool idle = hidden || (aside && !aggregate && (flags & RT_STOOD_IN) != 0);
     if (!idle || was || (flags & RT_WRITTEN) != 0 || st.runs != 0 || found.pixels != 0 || fade != 0 || st.marks != 0)
-        *block_state(s, slot / SLOT_BLOCK) = BLOCK_AWAKE | ((grid_thread(id) / SLOT_BLOCK) << BLOCK_PLACE_SHIFT);
+        InterlockedAdd(*block_work(s, slot / SLOT_BLOCK), BLOCK_WORK + slot % SLOT_BLOCK);
+    else if (hidden && !aside && (inst.page_flags & COPY_PLACED) != 0)
+        InterlockedAdd(*block_work(s, slot / SLOT_BLOCK), BLOCK_HIDDEN);
 }
 
 // One workgroup, after `animate`: puts the run states given back this frame on the free stack,

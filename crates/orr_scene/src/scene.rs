@@ -38,8 +38,8 @@ use crate::shaders::runs::{
     ROW_PRODUCER, ROW_SET, ROW_SLOT_SHIFT, ROW_SOLID,
 };
 use crate::shaders::tables::{
-    BLOCK_ARGS, BLOCK_FIRST, CHAIN_RUNS, CHAIN_STILL_RUNS, COPY_CHOSEN, COPY_PAGED, COPY_PLACED,
-    PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED, SLOT_BLOCK,
+    BLOCK_ARGS, BLOCK_FIRST, BLOCK_WORDS, CHAIN_RUNS, CHAIN_STILL_RUNS, COPY_CHOSEN, COPY_PAGED,
+    COPY_PLACED, PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED, SLOT_BLOCK,
 };
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::shares::scene_malloc;
@@ -445,7 +445,7 @@ pub struct ChosenInstancesDesc<'a> {
 
 /// Words of `SceneRoot.blocks` for `slots` instance slots.
 fn block_words(slots: u32) -> u32 {
-    BLOCK_FIRST + 2 * slots.div_ceil(SLOT_BLOCK)
+    BLOCK_FIRST + BLOCK_WORDS * slots.div_ceil(SLOT_BLOCK)
 }
 
 pub(crate) struct Tables {

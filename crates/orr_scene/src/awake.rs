@@ -6,6 +6,9 @@
 //! aggregate wake theirs on the GPU, which lets them take what the frame opens and leaves the
 //! others' aggregates standing until the CPU has read what they asked for. So the CPU knows the
 //! most blocks that can be awake in a frame, and the blocks awake already always keep their room.
+//!
+//! The lone slots of sleeping blocks take a block's room per 64 of them, so a block takes no more
+//! room asleep than awake.
 
 use std::collections::VecDeque;
 
