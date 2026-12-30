@@ -167,13 +167,20 @@ pub fn usd_dir() -> PathBuf {
 /// Runs an example and ends the process, while a worker may still be in a job that nobody waits for
 /// ([`Workers`]). One that panicked ends it with 101, as Rust does.
 pub fn run(example: impl FnOnce()) {
-    let ran = std::panic::catch_unwind(AssertUnwindSafe(example));
-    exit(if ran.is_ok() { 0 } else { 101 });
+    run_for_status(|| {
+        example();
+        0
+    })
+}
+
+/// [`run`] for a program that returns the status to end with.
+pub fn run_for_status(program: impl FnOnce() -> i32) -> ! {
+    exit(std::panic::catch_unwind(AssertUnwindSafe(program)).unwrap_or(101))
 }
 
 /// Ends the process with `status` at once. A return from `main` would take the driver and the Slang
 /// compiler apart under workers that still compile, which nothing can interrupt, and crash.
-fn exit(status: i32) -> ! {
+pub fn exit(status: i32) -> ! {
     // A reader that closed the pipe has all it wanted.
     let _ = io::stdout().flush();
     #[cfg(unix)]
@@ -734,16 +741,22 @@ pub fn mount_all_at(
     sources: Vec<PackSource>,
     first_frame: u64,
 ) -> (Vec<MountId>, u64) {
-    let limit = Duration::from_mins(1);
-    try_mount_all_at(renderer, sources, first_frame, limit).unwrap_or_else(|e| panic!("{e}"))
+    let start = Instant::now();
+    // On a first run, the pipelines' compiles go ahead of the mount.
+    let waiting = || match start.elapsed() > Duration::from_mins(10) {
+        true => Err("mounting takes too long".to_owned()),
+        false => Ok(()),
+    };
+    try_mount_all_at(renderer, sources, first_frame, waiting).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// [`mount_all_at`], or why the mounts aren't there after `limit`.
+/// [`mount_all_at`], or why the mounts aren't there. Calls `waiting` after each frame, whose error
+/// ends the wait.
 pub fn try_mount_all_at(
     renderer: &mut Renderer,
     sources: Vec<PackSource>,
     first_frame: u64,
-    limit: Duration,
+    mut waiting: impl FnMut() -> Result<(), String>,
 ) -> Result<(Vec<MountId>, u64), String> {
     let mounts: Vec<MountId> = sources.into_iter().map(|s| renderer.mount(s)).collect();
     let pending = |r: &Renderer| {
@@ -752,7 +765,6 @@ pub fn try_mount_all_at(
             .any(|&m| matches!(r.mount_state(m), LoadState::Pending))
     };
     let mut frame = 0;
-    let start = Instant::now();
     while pending(renderer) || frame < first_frame {
         frame += 1;
         let f = renderer
@@ -763,10 +775,7 @@ pub fn try_mount_all_at(
             })
             .map_err(|e| e.to_string())?;
         f.end().map_err(|e| e.to_string())?;
-        // On a first run, the pipelines' compiles go ahead of the mount.
-        if start.elapsed() > limit {
-            return Err("mounting takes too long".into());
-        }
+        waiting()?;
         if pending(renderer) {
             std::thread::sleep(Duration::from_millis(1));
         }

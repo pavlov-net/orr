@@ -1,13 +1,12 @@
 //! Ctrl+C. The frames that the GPU has begun end before the program does: what ends a program sooner
 //! can fault the GPU.
 
-use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::Result;
 
 /// What shells take for a program that Ctrl+C ended.
-pub(crate) const EXIT_CODE: u8 = 130;
+pub(crate) const EXIT_CODE: i32 = 130;
 
 /// Whether the GPU may be at work.
 static WORKING: AtomicBool = AtomicBool::new(false);
@@ -17,7 +16,7 @@ static ASKED: AtomicBool = AtomicBool::new(false);
 pub(crate) fn listen() -> Result<()> {
     let listening = ctrlc::try_set_handler(|| {
         if !WORKING.load(Ordering::Relaxed) || ASKED.swap(true, Ordering::Relaxed) {
-            process::exit(EXIT_CODE.into());
+            orr_examples::exit(EXIT_CODE);
         }
         log::warn!("stopping after the frames under way; press Ctrl+C again to end at once");
     });

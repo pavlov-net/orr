@@ -22,7 +22,7 @@ use orr_examples::fly::Camera;
 use orr_examples::linked::KERNELS;
 use orr_examples::scene::{direction, sun};
 use orr_examples::{
-    Workers, enable_reconstruction, entries, fixed_time, try_device, try_mount_all_at,
+    StartingReconstruction, Workers, entries, fixed_time, try_device, try_mount_all_at,
     try_read_blob,
 };
 
@@ -35,8 +35,8 @@ use crate::{Result, cook, stop};
 /// The frame id the scene is created after, so that renders repeat.
 const FIRST_FRAME: u64 = 8;
 const DOME: &str = "dome";
-/// How long the path tracing pipelines may take before the log says that they compile.
-const CACHED_PATHS: Duration = Duration::from_secs(5);
+/// How long loading may take before the log says why.
+const LONG_LOAD: Duration = Duration::from_secs(5);
 /// The most frames that a render waits for what streams in.
 const LOADING_FRAMES: u32 = 1200;
 /// How long the GPU may take for the frames that are under way.
@@ -145,6 +145,9 @@ impl Session {
             None => None,
         };
         let gpu = gpu()?;
+        // A window can turn it on later.
+        let denoiser = (window || picture.output.reconstruction != Reconstruction::Off)
+            .then(StartingReconstruction::new);
         let mut desc = RendererDesc {
             kernels: &KERNELS,
             ..RendererDesc::default()
@@ -157,16 +160,22 @@ impl Session {
         // Goes after the renderer if this fails.
         let _finished = Finished(gpu);
         let mut renderer = Renderer::new(gpu, desc)?;
-        // A window can turn it on later.
-        let denoises = (window || picture.output.reconstruction != Reconstruction::Off)
-            && enable_reconstruction(&mut renderer);
         let workers = Workers::machine(renderer.loading());
         let dome = dome.map(PackSource::Memory);
         // Which starts to compile the kernels.
         let history = renderer.create_view_history()?;
         let sources = std::iter::once(scene.source.clone()).chain(dome).collect();
-        let (mounts, frame) = try_mount_all_at(&mut renderer, sources, FIRST_FRAME, Duration::MAX)?;
-        stop::check()?;
+        let started = Instant::now();
+        let mut said = false;
+        let mut waiting = || {
+            if !said && started.elapsed() > LONG_LOAD {
+                log::info!("still loading; the first time, compiling the kernels takes minutes");
+                said = true;
+            }
+            stop::check().map_err(|e| e.to_string())
+        };
+        let (mounts, frame) = try_mount_all_at(&mut renderer, sources, FIRST_FRAME, &mut waiting)?;
+        let denoises = denoiser.is_some_and(|d| d.enable(&mut renderer));
         let mut cast = Cast::new(&renderer, mounts[0], scene, &look.motion, picture.size)?;
         let dome = match mounts.get(1) {
             Some(&mount) => Some(renderer.dome(mount, AssetId::from_name(DOME))?),
@@ -178,14 +187,8 @@ impl Session {
         let stage =
             renderer.create_scene(&SceneDesc::default(), &SceneLightingSettings::default())?;
         if !window {
-            let started = Instant::now();
-            let mut said = false;
             while renderer.paths_outstanding() > 0 {
-                stop::check()?;
-                if !said && started.elapsed() > CACHED_PATHS {
-                    log::info!("compiling the kernels, which takes minutes the first time");
-                    said = true;
-                }
+                waiting()?;
                 std::thread::sleep(Duration::from_millis(10));
             }
             renderer.wait_paths()?;
@@ -198,7 +201,7 @@ impl Session {
                 false => no_air(),
             }
         };
-        let mut sky = AtmosphereState::new(gpu, &atmosphere, 0)?;
+        let mut sky = AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0)?;
         sky.skip_fades();
 
         let frame = frame + 1;

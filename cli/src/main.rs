@@ -18,7 +18,6 @@ mod view;
 
 use std::error::Error;
 use std::io::{self, ErrorKind, Write as _};
-use std::process::ExitCode;
 
 use args::{Cli, Command};
 use clap::Parser as _;
@@ -37,7 +36,12 @@ fn print_json(value: &serde_json::Value) -> Result<()> {
     print(&serde_json::to_string_pretty(value)?)
 }
 
-fn main() -> ExitCode {
+fn main() {
+    // Kernels may still compile when a command ends early.
+    orr_examples::run_for_status(program);
+}
+
+fn program() -> i32 {
     let cli = Cli::parse();
     env_logger::Builder::new()
         // Not the libraries', whose names start with orr too.
@@ -47,12 +51,12 @@ fn main() -> ExitCode {
         .init();
     let ran = stop::listen().and_then(|()| run(&cli.command));
     match ran {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => {
             // What else stopping made fail says nothing.
             let (code, problem) = match stop::asked() {
-                true => (ExitCode::from(stop::EXIT_CODE), "stopped".to_owned()),
-                false => (ExitCode::FAILURE, e.to_string()),
+                true => (stop::EXIT_CODE, "stopped".to_owned()),
+                false => (1, e.to_string()),
             };
             // Nothing is left to do if this fails too.
             let _ = writeln!(io::stderr(), "orr: {problem}");
