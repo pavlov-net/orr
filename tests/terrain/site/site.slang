@@ -1,5 +1,6 @@
 // The ground of the terrain area's tests: level but for hills where x is above 0, all of it grown but
-// for a path along x. Its data is where the field's space lies in the world: xyz of a float4, m.
+// for a path along x. Its data is a float4: xyz where the field's space lies in the world, and w how far all of
+// the ground is raised, m.
 module site;
 
 import orr_terrain;
@@ -10,7 +11,8 @@ public struct PathSite : ISite
 {
     static float3 origin(uint64_t data)
     {
-        return ((float4*)data)[0].xyz;
+        float4 at = ((float4*)data)[0];
+        return float3(at.x, at.y - at.w, at.z);
     }
 
     public static float height(uint64_t data, float2 xz)

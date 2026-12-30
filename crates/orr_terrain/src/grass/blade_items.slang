@@ -1,4 +1,5 @@
-// The blade field's work lists for a frame, from the camera alone. `clear` zeroes the counts.
+// The blade field's work lists for a frame, from the camera alone. `clear` zeroes the counts
+// and settles whether they may keep the last frame's pages.
 // `tiles` runs one thread per tile: a tile within range whose cover grows any grass lists, where its
 // box meets the view's frustum, a draw item for each half of it and each of the ranks its cover's bound
 // leaves it (`Field.tile_ranks`, which the other stages read) that any point of the half keeps, blades
@@ -8,6 +9,8 @@
 // for each square of its cells sized to its chords (`chord_square_cells`), one for each run
 // of the chords its stride leaves (`block_stride`).
 // `args` sizes the draw and the caster dispatch to the lists.
+// A draw item that the last frame had too keeps its page of what the site has under its blades. `unused`
+// lists the pages that none kept, and `take` gives them to the items without one.
 #include "orr_root.h"
 import orr_terrain.grass.blades;
 import orr_scene.visibility;
@@ -25,6 +28,9 @@ void clear()
 {
     for (uint i = 0; i < FIELD_COUNTS; i++)
         root.field.counts[i] = 0;
+    Field* f = root.field;
+    f.counts[FIELD_KEEPS] = f.keeps != 0 && *f.last_turn == f.turn - 1 ? 1 : 0;
+    *f.last_turn = f.turn;
 }
 
 // `count` items of `tile` with `flags` from the list `items` of `capacity`: slices
@@ -60,12 +66,8 @@ void list_draws(Field* f, inout TileItems now, TileItems before, uint kind, uint
 TileItems items_before(Field* f, uint tile)
 {
     int2 at = int2(tile % f.tiles, tile / f.tiles) + int2(f.tile_x, f.tile_z) - int2(f.before_x, f.before_z);
-    if (f.keeps != 0 && all(at >= 0) && all(at < int(f.tiles)))
-    {
-        TileItems t = f.tile_items_before[uint(at.y) * f.tiles + uint(at.x)];
-        if (t.turn == f.turn - 1)
-            return t;
-    }
+    if (f.counts[FIELD_KEEPS] != 0 && all(at >= 0) && all(at < int(f.tiles)))
+        return f.tile_items_before[uint(at.y) * f.tiles + uint(at.x)];
     return TileItems();
 }
 
@@ -75,7 +77,7 @@ TileItems items_before(Field* f, uint tile)
 void unused(uint3 id: SV_DispatchThreadID)
 {
     Field* f = root.field;
-    if (id.x >= f.page_count || (f.keeps != 0 && f.page_turns[id.x] == f.turn))
+    if (id.x >= f.page_count || (f.counts[FIELD_KEEPS] != 0 && f.page_turns[id.x] == f.turn))
         return;
     uint n;
     InterlockedAdd(f.counts[FIELD_FREE], 1, n);
@@ -133,6 +135,7 @@ void tiles(uint3 id: SV_DispatchThreadID)
     uint tile = id.x;
     if (tile >= f.tiles * f.tiles)
         return;
+    f.tile_items[tile] = TileItems();
     // What rays trace is decided by `cast_distance`, which is at least the distance on the
     // ground plane: a tile farther than a range that way holds nothing inside it. Rays trace
     // every rank the cover leaves, whatever the draw keeps.
@@ -230,7 +233,6 @@ void tiles(uint3 id: SV_DispatchThreadID)
     f.draw_tiles[tile] = draw;
     TileItems before = items_before(f, tile);
     TileItems now = TileItems();
-    now.turn = f.turn;
     uint coarse = tile_coarse(f, tile) ? ITEM_COARSE : 0;
     for (uint side = 0; side < 2; side++)
     {

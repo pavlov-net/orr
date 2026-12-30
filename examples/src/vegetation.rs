@@ -319,7 +319,11 @@ impl Settings {
             trees: 10_000,
             species: 4,
             grass: true,
-            blades: GrassSettings::default(),
+            // The rasters answer as fast as what the field would keep of them.
+            blades: GrassSettings {
+                kept_blades: 0,
+                ..GrassSettings::default()
+            },
             dlss: false,
             upscale: UpscaleQuality::Auto,
             parts: Parts::All,
@@ -1735,6 +1739,7 @@ impl DenseVegetation {
                 over_sky: SUN_OVER_SKY,
             },
             site: self.meadow,
+            site_version: 0,
         };
         let field = grass.write(materials, w, &input).expect("grass");
         w.set_surface_data(field.address());

@@ -90,6 +90,10 @@ struct Bed {
     grounds: Allocation<[f32; 4]>,
     _sky: Allocation<DomeGpu>,
     sun: LightId,
+    /// m: how far the ground is raised.
+    raised: f32,
+    /// Whether frames are dropped once their scene is updated, so that the GPU never runs them.
+    dropping: bool,
     /// The frames begun.
     frame: u32,
 }
@@ -195,6 +199,8 @@ impl Bed {
                 .unwrap(),
             _sky: sky,
             sun,
+            raised: 0.0,
+            dropping: false,
             frame,
         }
     }
@@ -232,8 +238,11 @@ impl Bed {
         let mut f = self.r.begin_frame(desc).unwrap();
         let id = f.id();
         let slot = id % self.grounds.len();
-        self.grounds.as_mut_slice().unwrap()[slot as usize] =
-            field.origin(look.eye).as_vec3().extend(0.0).to_array();
+        self.grounds.as_mut_slice().unwrap()[slot as usize] = field
+            .origin(look.eye)
+            .as_vec3()
+            .extend(self.raised)
+            .to_array();
         let rotation = look.rotation();
         let written = {
             let mut s = f.scene(self.scene).unwrap();
@@ -248,12 +257,16 @@ impl Bed {
                 clip_from_eye: PROJECTION.clip_from_view(EXTENT) * Mat4::from_quat(rotation),
                 sun: look.sun,
                 site: self.grounds.gpu().offset(slot).cast::<PathData>(),
+                site_version: self.raised.to_bits().into(),
             };
             let written = field.write(&mut f.materials(), &mut s, &input).unwrap();
             s.set_surface_data(written.address());
             written
         };
         f.update_scenes(&mut |c| field.record(c).unwrap()).unwrap();
+        if self.dropping {
+            return (written, id);
+        }
         if let Some(view) = view {
             let draw = f.mesh_pipeline(field.pipeline());
             let mut blades =
@@ -624,7 +637,8 @@ fn a_tile_draws_what_the_ground_takes_as_drawn() {
 }
 
 /// A field keeps what the site has under the blades it draws while the eye moves, and asks again for
-/// what comes into view and where the field's origin steps.
+/// what comes into view, and about all of it where the field's origin steps, the site changes or the last
+/// frame never ran.
 #[test]
 fn a_field_keeps_what_the_site_has_under_its_blades() {
     let settings = GrassSettings {
@@ -657,11 +671,27 @@ fn a_field_keeps_what_the_site_has_under_its_blades() {
         sunlight: 0.0,
         reference: false,
     };
-    // Among the hills: in place, a step on, over a tile's border, and past where the origin steps.
+    // Among the hills: in place, a step on, over a tile's border, past where the origin steps, and there
+    // once the ground has risen. The GPU runs neither the first frame nor one that crosses a border.
     let mut taken = Vec::new();
-    for x in [12.5, 12.5, 12.9, 17.0, 109.0, 109.0] {
+    for (x, raised, dropped) in [
+        (12.5, 0.0, true),
+        (12.5, 0.0, false),
+        (12.5, 0.0, false),
+        (12.9, 0.0, false),
+        (17.0, 0.0, false),
+        (25.0, 0.0, true),
+        (25.0, 0.0, false),
+        (109.0, 0.0, false),
+        (109.0, 0.25, false),
+    ] {
+        bed.raised = raised;
+        bed.dropping = dropped;
         let look = Look::from(DVec2::new(x, 20.0), Vec3::new(0.4, -0.15, -1.0).normalize());
         let (written, id) = bed.frame(&mut field, look, Some(&view));
+        if dropped {
+            continue;
+        }
         let items = field.counts(id).items;
         let kept = run(&kept::MODULE, items, |items_of| kept::Root {
             field: written,
@@ -680,11 +710,9 @@ fn a_field_keeps_what_the_site_has_under_its_blades() {
         assert_eq!(pages.len(), kept.len(), "items share pages at {x}");
         taken.push(f64::from(kept[0][3]) / f64::from(items));
     }
-    assert_eq!(
-        [taken[0], taken[1], taken[4], taken[5]],
-        [1.0, 0.0, 1.0, 0.0],
-        "{taken:?}"
-    );
+    for (k, all) in [(0, 1.0), (1, 0.0), (4, 1.0), (5, 1.0), (6, 1.0)] {
+        assert_eq!(taken[k], all, "{k} of {taken:?}");
+    }
     assert!(taken[2] < 0.5 && taken[3] < 0.9, "{taken:?}");
     bed.r.destroy_view_history(history);
     bed.remove(field);

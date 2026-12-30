@@ -30,9 +30,9 @@ void main(uint3 id: SV_DispatchThreadID)
         uint item = f.items[i];
         if (item_tile(item) != tile || item_slice(item) != id.x / SLICE)
             continue;
-        Blade b = field_blade(f, tile, id.x);
+        Blade b = blade_place(f, tile, id.x);
         // A coarse ribbon is wider to hold the same area.
-        float widen = blade_drawn(f, item & ~ITEM_COARSE, b, id.x);
+        float widen = blade_drawn(f, item & ~ITEM_COARSE, b, id.x, blade_rooted(f, b));
         areas.x += widen * b.width * b.height * ((item & ITEM_TUFTS) != 0 ? TUFT_BLADE_AREA : 1.0);
     }
     Blade b = field_blade(f, tile, id.x);
