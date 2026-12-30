@@ -142,7 +142,8 @@ public struct CloudsGpu
     public float flow_top;
     /// The ground's greatest height, m.
     public float highest;
-    uint _pad0;  ///< zero
+    /// Shifts how convective every column is.
+    public float convection;
     /// What the shadow maps were made for.
     public ShadowFrame* frame;
     /// Per block of the airflow, the farthest it moved air along the ground and up or down, m.
@@ -225,16 +226,16 @@ float2 weather_uv(CloudsGpu* c, float3 up)
     return float2(atan2(d.y, d.x) / TWO_PI + 0.5, clamp(acos(clamp(d.z, -1.0, 1.0)) / PI, 0.5 / float(WEATHER_HEIGHT), 1.0 - 0.5 / float(WEATHER_HEIGHT)));
 }
 
-// `w`, of the weather map, with its ice cover shifted.
-float4 with_ice(CloudsGpu* c, float4 w)
+// `w`, of the weather map, with its ice cover and convection shifted.
+float4 shifted(CloudsGpu* c, float4 w)
 {
-    return float4(w.xy, saturate(w.z + c.ice), w.w);
+    return float4(w.xy, saturate(w.zw + float2(c.ice, c.convection)));
 }
 
 // The weather map there.
 float4 weather_over(CloudsGpu* c, float3 up)
 {
-    return with_ice(c, c.weather.get<Texture2D<float4>>().SampleLevel(c.wrap.get(), weather_uv(c, up), 0.0));
+    return shifted(c, c.weather.get<Texture2D<float4>>().SampleLevel(c.wrap.get(), weather_uv(c, up), 0.0));
 }
 
 // The most of the weather map within `WEATHER_REACH` of there.
@@ -242,7 +243,7 @@ float4 most_weather(CloudsGpu* c, float3 up)
 {
     uint2 size = uint2(WEATHER_WIDTH, WEATHER_HEIGHT) / WEATHER_BLOCK;
     uint2 block = min(uint2(weather_uv(c, up) * float2(size)), size - 1);
-    return with_ice(c, c.weather_bounds.get<Texture2D<float4>>().Load(int3(int2(block), 0)));
+    return shifted(c, c.weather_bounds.get<Texture2D<float4>>().Load(int3(int2(block), 0)));
 }
 
 // The weather over the zenith `up`: the ice's comes with the wind aloft.
@@ -471,6 +472,7 @@ public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width, out floa
     // condenses at an altitude, whichever air rises past it, and more of it the more air rose.
     float above = p.altitude - c.bottom;
     float altitude = p.altitude;
+    float3 here = p.up * (c.atmosphere.planet_radius + altitude);
     p = without_ground(c, p);
     float4 w = weather_at(c, p.up);
     float cover = (w.x - 0.5) * 8.0 + c.cover + (altitude - p.altitude) / LIFT;
@@ -485,7 +487,9 @@ public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width, out floa
     if (!wet && !icy)
         return 0.0;
 
-    float3 q = p.up * (c.atmosphere.planet_radius + p.altitude);
+    // Sheets keep the stretch that the ground gave their air over hours. Convection turns a cloud's
+    // billows over within minutes, so they show none of it.
+    float3 q = lerp(p.up * (c.atmosphere.planet_radius + p.altitude), here, w.w);
     // Droplets that rose from the base at a speed proportional to the cloud's depth have been blown
     // this far off by the wind's change with height, along a parabola.
     float rise = max(p.altitude - c.bottom, 0.0);

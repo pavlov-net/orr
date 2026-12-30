@@ -141,13 +141,16 @@ pub struct View {
     pub clock: f64,
 }
 
-/// The clouds' weather: its seed and how much more cloud, and high ice cloud, than usual it has.
+/// The clouds' weather: its seed and how much more cloud, and high ice cloud, than usual it has, and
+/// how much more heaped its clouds are.
 #[derive(Clone, Copy, Deserialize)]
 pub struct Weather {
     pub seed: u32,
     pub cover: f32,
     #[serde(default)]
     pub ice: f32,
+    #[serde(default)]
+    pub convection: f32,
     /// Altitudes the clouds lie between, m.
     pub bottom: f32,
     pub top: f32,

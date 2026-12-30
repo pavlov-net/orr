@@ -164,6 +164,9 @@ pub struct Clouds {
     pub cover: f32,
     /// More or less high ice cloud everywhere: 1 veils the whole sky and -1 leaves none.
     pub ice: f32,
+    /// More or less heaped cloud everywhere: 1 heaps all of it up into cumulus and -1 spreads it out
+    /// into sheets.
+    pub convection: f32,
     /// Altitude of the lowest cloud bases, m.
     pub bottom: f32,
     /// Altitude the highest clouds stay under, m.
@@ -188,6 +191,7 @@ impl Default for Clouds {
             seed: 1,
             cover: 0.0,
             ice: 0.0,
+            convection: 0.0,
             bottom: 900.0,
             top: 13_000.0,
             density: 0.05,

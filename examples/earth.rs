@@ -5,10 +5,10 @@
 //! `--view NAME` picks a [`VIEWS`] entry, which `--eye LATITUDE,LONGITUDE,KILOMETERS`, `--target
 //! LATITUDE,LONGITUDE`, `--fov DEGREES` and `--sun ELEVATION,AZIMUTH` change. `--ev EV100` sets the
 //! exposure, `--texels N` asks for N normal texels across every pixel, `--extent WxH` sizes the
-//! image, `--cover N`, `--ice N` and `--seed N` change the clouds, `--clear` leaves them out, and
-//! `--reference` renders without real-time approximations. In a window WASD, Q and E
-//! fly, shift flies faster and dragging with the right mouse button looks around; the terrain stays
-//! as fine as the first view needed, and `--still` holds that view and averages it.
+//! image, `--cover N`, `--ice N`, `--convection N` and `--seed N` change the clouds, `--clear`
+//! leaves them out, and `--reference` renders without real-time approximations. In a window WASD, Q
+//! and E fly, shift flies faster and dragging with the right mouse button looks around; the terrain
+//! stays as fine as the first view needed, and `--still` holds that view and averages it.
 //!
 //! `--region DIR` shows a [`region`] instead, from data already on disk: its ground, its scenes,
 //! what moves through it and its own views and flight. Its ground is cooked once, with all of its
@@ -238,6 +238,7 @@ fn weather_of(region: &Region, weather: &region::Weather, options: &Options) -> 
         seed: weather.seed,
         cover: weather.cover,
         ice: weather.ice,
+        convection: weather.convection,
         bottom: weather.bottom,
         top: weather.top,
         wind: Wind {
@@ -256,6 +257,7 @@ fn asked(clouds: Clouds, options: &Options) -> Clouds {
         seed: numbers(options, "--seed").map_or(clouds.seed, |[n]| n as u32),
         cover: numbers(options, "--cover").map_or(clouds.cover, |[n]| n as f32),
         ice: numbers(options, "--ice").map_or(clouds.ice, |[n]| n as f32),
+        convection: numbers(options, "--convection").map_or(clouds.convection, |[n]| n as f32),
         steps: numbers(options, "--steps").map_or(clouds.steps, |[n]| n as u32),
         ..clouds
     }

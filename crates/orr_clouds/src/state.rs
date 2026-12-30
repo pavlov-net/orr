@@ -498,6 +498,7 @@ impl CloudState {
         r.density = d.density;
         r.cover = d.cover;
         r.ice = d.ice;
+        r.convection = d.convection;
         r.steps = d.steps;
         let pole = d.pole.normalize();
         let prime = (d.prime - pole * d.prime.dot(pole)).normalize();
