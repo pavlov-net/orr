@@ -60,7 +60,7 @@ impl Chain {
     fn select(&self, placement: Affine3, eye: Vec3, focal: f32) -> Option<u32> {
         let center = placement.transform_point3(self.center.into());
         let m = placement.matrix3;
-        let scale = [m.x_axis, m.y_axis, m.z_axis].map(|a| a.length_squared());
+        let scale = [m.x_axis, m.y_axis, m.z_axis].map(Vec3::length_squared);
         let scale = scale.into_iter().fold(0.0, f32::max).sqrt();
         let diameter = 2.0 * self.radius * scale * focal;
         let distance = center.distance(eye);
