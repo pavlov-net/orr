@@ -66,6 +66,13 @@ With [Bazelisk](https://github.com/bazelbuild/bazelisk) installed:
 bazelisk run //examples:viewer
 ```
 
+[The `orr` command](https://orr.graphics/start/cli/) plays your own USD or glTF scene in a window, or
+renders it to a film or an image:
+
+```sh
+bazelisk run --config=release //cli:orr -- render boat.usd --out boat.mp4
+```
+
 [Setup](https://orr.graphics/start/setup/) covers prerequisites (including DLSS on Windows and
 Linux and MetalFX on macOS), [Create your app](https://orr.graphics/start/your-app/) walks through depending
 on orr from your own project, and [Try the examples](https://orr.graphics/start/examples/) lists

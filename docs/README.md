@@ -40,7 +40,7 @@ SHA-256.
 To add or replace one, with git set up to push to orr_media:
 
 ```sh
-bun run pictures:add --note "scene-viewer examples/usd/glass_bar.usda --camera Bar --ev100 9, orr 25026e0d, RTX 5090, DLSS ray reconstruction" path/to/glass-bar.png
+bun run pictures:add --note "orr render examples/usd/glass_bar.usda --camera Bar --ev100 9, orr 25026e0d, RTX 5090, DLSS ray reconstruction" path/to/glass-bar.png
 ```
 
 The note goes into the JSON file, for whoever has to make the picture again: the command, orr's commit,

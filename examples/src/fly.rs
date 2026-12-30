@@ -72,20 +72,33 @@ impl Camera {
 
     /// `--view`'s value: `x,y,z,yaw,pitch,fov`, the angles in degrees.
     pub fn parse(view: &str) -> Self {
-        let v: Vec<f32> = view
-            .split(',')
-            .map(|x| x.trim().parse().expect("a --view number"))
-            .collect();
-        let [x, y, z, yaw, pitch, fov] = v[..] else {
-            panic!("--view takes x,y,z,yaw,pitch,fov");
-        };
-        Camera {
+        Self::try_parse(view).unwrap_or_else(|e| panic!("--view: {e}"))
+    }
+
+    /// [`Self::parse`], or what is wrong with `view`.
+    pub fn try_parse(view: &str) -> Result<Self, String> {
+        let numbers: Result<Vec<f64>, _> = view.split(',').map(|n| n.trim().parse()).collect();
+        let numbers = numbers.map_err(|e| e.to_string())?;
+        let numbers: [f64; 6] =
+            (numbers.try_into()).map_err(|_| "expected X,Y,Z,YAW,PITCH,FOV".to_owned())?;
+        let camera = Self::from_view(numbers);
+        let sees = camera.fov_y > 0.0 && camera.fov_y < std::f32::consts::PI;
+        if !sees || numbers.iter().any(|n| !n.is_finite()) {
+            return Err("the field of view is between 0 and 180 degrees".into());
+        }
+        Ok(camera)
+    }
+
+    /// The camera of the numbers of a `--view` value.
+    pub(crate) fn from_view([x, y, z, angles @ ..]: [f64; 6]) -> Self {
+        let [yaw, pitch, fov_y] = angles.map(|a| a.to_radians() as f32);
+        Self {
             name: "view",
-            position: Vec3::new(x, y, z).as_dvec3(),
-            yaw: yaw.to_radians(),
-            pitch: pitch.to_radians(),
+            position: DVec3::new(x, y, z),
+            yaw,
+            pitch,
             roll: 0.0,
-            fov_y: fov.to_radians(),
+            fov_y,
         }
     }
 

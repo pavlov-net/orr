@@ -1,0 +1,133 @@
+---
+title: The orr command
+description: Render, play, cook and measure USD and glTF scenes from a terminal, without writing any code.
+sidebar:
+  order: 5
+---
+
+import Renders from "../../../components/Renders.astro";
+
+`orr` is a program in orr's repository that renders a USD stage, a glTF file or a cooked `.orr` file
+to a film or an image, or plays it in a window. Whatever the scene has runs: its animation, skinned
+characters, hair, moving instances and physics.
+
+Install [Bazelisk](https://github.com/bazelbuild/bazelisk) and your system's
+[OS dependencies](/start/setup/#2-install-os-dependencies-and-platform-sdks), then run it from
+your `orr` checkout:
+
+```sh
+bazelisk run --config=release //cli:orr -- render boat.usd --out boat.mp4
+bazelisk run --config=release //cli:orr -- view boat.usd
+```
+
+The rest of this page writes `orr` for `bazelisk run --config=release //cli:orr --`. On Windows and
+Linux, add `--dlss` before `//cli:orr` to download NVIDIA's DLSS SDK and denoise with it. `orr doctor`
+says what your machine can run and what it lacks.
+
+:::note[The first run]
+The first render compiles orr's path tracing kernels, which takes a few minutes. Later ones take them
+from a cache on disk. Cooked scenes stay in a cache too, so a scene opens faster the second time.
+:::
+
+## Render a film or an image
+
+The name after `--out` decides what you get:
+
+| `--out` | Result |
+| --- | --- |
+| `boat.mp4`, `.mov` or `.mkv` | A film, encoded by [`ffmpeg`](https://ffmpeg.org/) 7.1 or newer |
+| `boat.png` | One image as a display shows it |
+| `boat.exr` | One image of the scene's light, linear Rec.2020 in cd/m² |
+| `boat.####.png` or `.exr` | Numbered images |
+
+A film lasts as long as the scene's animation, or 10 seconds without one. `--duration` and `--fps`
+change that, `--frames 24-47` renders a part of it, and `--time` picks the moment of a single image.
+`--orbit` circles the scene once, in 18 seconds or as long as `--duration` says.
+
+```sh
+orr render boat.usd --out boat.mp4 --fps 24 --size 1280x720
+orr render boat.usd --out turntable.mp4 --orbit
+orr render boat.usd --out dusk.png --camera Bow --sun 4,250 --time 2.5
+```
+
+### Quality
+
+`--quality realtime`, the default, is the picture a game would show, denoised. With DLSS or MetalFX it renders
+fewer pixels and upscales them; `--reconstruction native` renders them all. `draft` starts from fewer still. `--quality reference` traces every path to its end and takes the mean of 1024 samples a
+frame, which is slow and has no denoiser. `--samples` changes how many it takes, and `--time-limit`
+ends each frame after some seconds with the samples it has by then. Motion blur and depth of field come out
+of the samples themselves.
+
+```sh
+orr render boat.usd --out boat.exr --quality reference --samples 4096
+```
+
+### Long renders
+
+Ctrl+C stops a render after the frames under way. A film that it cuts short stays beside its place as
+`boat.partial.mp4`. Numbered images can go on from where they stopped. `--resume` keeps the ones that are already there, and `--chunk 3/10`
+renders the third of ten parts, so that several machines can share the work:
+
+```sh
+orr render boat.usd --out "frames/boat.####.exr" --quality reference --resume
+orr render boat.usd --out "frames/boat.####.exr" --quality reference --chunk 3/10
+```
+
+### Light, camera and passes
+
+A scene without a dome light gets a physical sky, and one without any light also a sun. `--sun` turns the sun,
+`--dome studio.exr` lights the scene with a panorama instead, `--no-sky` leaves the sky out, and `--fog`
+adds height fog. `--ev100` fixes the exposure.
+
+orr looks through the scene's first camera, or frames the whole scene if it has none. `--camera` picks another
+by its name, `--view` looks from a place you give, and `--path` moves the camera along
+[a file of places](/guides/frames/#the-cameras-path).
+
+`--pass` renders one part of the picture: `diffuse-albedo`, `specular-albedo`, `normal`, `roughness`,
+`direct`, `indirect`, `media`, `subsurface` or `caustics`.
+
+`orr render --help` lists every option, and `-h` only the common ones.
+
+## Play a scene in a window
+
+```sh
+orr view examples/usd/glass_bar.usda --camera Bar --ev100 9
+```
+
+<Renders
+  shots={[
+    { name: "glass-bar", alt: "Three shelves of clear, green and brown bottles and glasses on a terracotta wall behind a steel counter, in low sunlight." },
+  ]}
+  caption="The repository's own glass bar, a good scene to try it on."
+/>
+
+WASD moves, Q and E sink and rise, Shift moves faster, and dragging with the right mouse button looks
+around. Space pauses. The panel moves along the scene's time, switches between real time and the reference,
+and changes the exposure, the suns and the atmosphere. H hides it. `L` logs where you are as `--view` and
+the lines of a `--path` file take it.
+
+`orr view` takes the same options for the camera, light, motion and quality as `orr render`.
+
+## The other commands
+
+| Command | What it does |
+| --- | --- |
+| `orr info SCENE` | Lists the cameras, clips, bodies and size of a scene. |
+| `orr cook SCENE -o FILE.orr` | Cooks a scene once, so that it opens without cooking. It also takes a [manifest](/guides/assets/). |
+| `orr verify FILE.orr` | Checks a cooked file for damage. |
+| `orr probe SCENE --pixel X,Y` | Says what one pixel shows and why: the model, material, level of detail and textures. |
+| `orr compare A.png B.png` | Measures how different two images look, by NVIDIA's FLIP. `--out` draws where, and `--max` fails past a limit. |
+| `orr bench SCENE` | Times a scene's frames and each pass in them. |
+| `orr doctor` | Checks the GPU, denoising, film encoding and windows of this machine. |
+
+`info`, `compare`, `bench`, `doctor` and `render` print JSON with `--json`, for scripts. Every command
+exits with an error code when it fails.
+
+For a large glTF scene, cook it from a manifest with two options on its source:
+
+```toml
+gltf = { path = "world.gltf", settings = { layout = "meshes", mesh = { lod = "dag" } } }
+```
+
+`layout` cooks each mesh once and places its copies as instances, and `lod` cooks cluster levels of
+detail that stream from disk. Without `lod`, the file's whole geometry loads when it opens.
