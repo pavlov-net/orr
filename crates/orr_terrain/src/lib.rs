@@ -1,7 +1,7 @@
 //! Terrain on orr: the ground, what grows on it and the sea beside it.
 //!
 //! [`ground`] shows an application's land under its own materials, [`grass`] draws and traces
-//! fields of blades derived each frame, with nothing stored per blade, and [`ocean`] lays a wind sea
+//! fields of blades derived each frame, and [`ocean`] lays a wind sea
 //! out to the horizon, whose waves calm toward the land's shores. Each works without the others.
 
 pub mod grass;

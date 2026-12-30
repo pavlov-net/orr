@@ -57,7 +57,7 @@ use crate::specialize::{
     MAY_FROST, MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LEARNED_LIGHT, MAY_LOCAL,
     MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE,
     MAY_SCATTERING, MAY_SMOKE, MAY_SPARSE_PATHS, MAY_STAGES, MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW,
-    MAY_WALK, may_manifolds, scene_bit, scene_words, splits_bounce,
+    MAY_WALK, may_manifolds, packs_paths, scene_bit, scene_words, splits_bounce,
 };
 use crate::subsurface::{SubsurfaceDepth, SubsurfaceTable};
 use crate::support::{LEARNED_LIGHT, Masked, MaskedFrame, MaskedSupport, Runs};
@@ -2109,8 +2109,9 @@ pub fn path_mask(
 /// starts, where they may walk; the words of manifold next-event estimation, where a directional
 /// light may reach them through the surfaces of solid glass; the light they find past chain
 /// vertices, where they may gather caustic photons; their wavelengths, where they may split by
-/// wavelength; what a debug view shows of their first vertex, where they may show one; and their
-/// bounces, where launches of their own run them.
+/// wavelength; what a debug view shows of their first vertex, where they may show one; their
+/// bounces, where launches of their own run them; and what a raygen holds of them, where one launch
+/// may leave them for another.
 fn slot_parts(may: u128) -> SlotParts {
     // The stride follows the selected pipeline's mask, including when it covers a narrower
     // request. All stages address the same slots with `path_cold_words`.
@@ -2147,6 +2148,7 @@ fn slot_parts(may: u128) -> SlotParts {
         spectral: may & MAY_DISPERSION != 0,
         debug: may & MAY_DEBUG != 0,
         bounces: splits_bounce(may),
+        packs: packs_paths(may),
         companions: false,
     }
 }
@@ -3232,6 +3234,7 @@ impl LightingKernels {
                 spectral: false,
                 debug: false,
                 bounces: false,
+                packs: false,
                 ..parts
             };
             paths.record(
@@ -3464,6 +3467,7 @@ impl LightingKernels {
             chain: false,
             debug: false,
             bounces: false,
+            packs: false,
             ..slot_parts(set.may())
         };
         if !view

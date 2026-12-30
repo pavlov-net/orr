@@ -164,10 +164,6 @@ name = "nvidia-forest"
 path = "nvidia-forest.rs"
 
 [[example]]
-name = "scene-viewer"
-path = "scene-viewer.rs"
-
-[[example]]
 name = "gpui-overlay"
 path = "gpui-overlay.rs"
 required-features = ["gpui"]

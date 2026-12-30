@@ -164,6 +164,13 @@ public uint4* path_bounce(PathRoot r, uint slot)
     return r.launch.bounces + slot * PATH_BOUNCE_WORDS;
 }
 
+// The words the slice's `slot`th path keeps where its group of threads leaves it for another launch
+// (PATH_PACKED_WORDS).
+public uint4* path_packed(PathRoot r, uint slot)
+{
+    return r.launch.bounces + slot * PATH_PACKED_WORDS;
+}
+
 // The spectral words of the slice's `slot`th path (`PathSpectral`), where its paths may split by
 // wavelength.
 public uint4* path_spectral(PathRoot r, uint slot)

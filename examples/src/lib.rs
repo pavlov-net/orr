@@ -167,15 +167,23 @@ pub fn usd_dir() -> PathBuf {
 /// Runs an example and ends the process, while a worker may still be in a job that nobody waits for
 /// ([`Workers`]). One that panicked ends it with 101, as Rust does.
 pub fn run(example: impl FnOnce()) {
-    let ran = std::panic::catch_unwind(AssertUnwindSafe(example));
-    exit(if ran.is_ok() { 0 } else { 101 });
+    run_for_status(|| {
+        example();
+        0
+    })
 }
 
-/// Ends the process with `status` at once. A return from `main` would take the driver and the Slang
-/// compiler apart under workers that still compile, which nothing can interrupt, and crash.
-fn exit(status: i32) -> ! {
+/// [`run`] for a program that returns the status to end with.
+pub fn run_for_status(program: impl FnOnce() -> i32) -> ! {
+    let status = std::panic::catch_unwind(AssertUnwindSafe(program)).unwrap_or(101);
     // A reader that closed the pipe has all it wanted.
     let _ = io::stdout().flush();
+    exit(status)
+}
+
+/// Ends the process with `status` at once, without what is left to print. A return from `main` would take the driver and the Slang
+/// compiler apart under workers that still compile, which nothing can interrupt, and crash.
+pub fn exit(status: i32) -> ! {
     #[cfg(unix)]
     // SAFETY: `_exit` takes any status and does not return.
     unsafe {
@@ -200,8 +208,13 @@ pub fn init_logging() {
 /// NGX offers them, and the validation and diagnostics the environment asks for
 /// ([`DeviceDesc::from_env`]). Starts [`init_logging`].
 pub fn device() -> &'static Device {
-    static DEVICE: OnceLock<Device> = OnceLock::new();
-    DEVICE.get_or_init(|| {
+    try_device().expect("device")
+}
+
+/// [`device`], or why there is none.
+pub fn try_device() -> Result<&'static Device, &'static orr::gpu::Error> {
+    static DEVICE: OnceLock<Result<Device, orr::gpu::Error>> = OnceLock::new();
+    let made = DEVICE.get_or_init(|| {
         init_logging();
         #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
         let hooks = DlssSdk::device_hooks(PROJECT_ID);
@@ -238,10 +251,11 @@ pub fn device() -> &'static Device {
                 .then_some(orr::gpu::CounterDesc {
                     sdk: perf_sdk.as_deref(),
                 }),
-            ..DeviceDesc::from_env().expect("device settings")
+            ..DeviceDesc::from_env()?
         };
-        Device::new(&desc).expect("device")
-    })
+        Device::new(&desc)
+    });
+    made.as_ref()
 }
 
 /// The platform's ray reconstruction, upscaling and frame generation: DLSS, or MetalFX on Apple.
@@ -539,16 +553,11 @@ impl Options {
     /// films step by a fixed amount, so they repeat exactly.
     pub fn clock(&self, i: u64, started: Instant) -> f64 {
         if self.headless || self.record.is_some() {
-            self.fixed_seconds(i)
+            // At a film's rate, or at 60 Hz.
+            i as f64 / f64::from(self.record.as_ref().map_or(60, Record::rate))
         } else {
             started.elapsed().as_secs_f64()
         }
-    }
-
-    /// Seconds that `frames` frames take at a film's rate, or at 60 Hz.
-    pub fn fixed_seconds(&self, frames: u64) -> f64 {
-        let rate = self.record.as_ref().map_or(60, Record::rate);
-        frames as f64 / f64::from(rate)
     }
 
     /// Whether `flag` is one of the example's own arguments.
@@ -565,49 +574,60 @@ impl Options {
 
     /// `--extent`'s value, or `default`.
     pub fn extent(&self, default: [u32; 2]) -> [u32; 2] {
-        self.value("--extent").map_or(default, parse_extent)
+        (self.value("--extent")).map_or(default, |v| {
+            parse_extent(v).unwrap_or_else(|e| panic!("{e}"))
+        })
     }
 
     /// `--reconstruction`'s value. Without it a window or a film upscales at the size that suits its
     /// extent and a headless run has none.
     pub fn reconstruction(&self) -> Reconstruction {
-        let fixed = |mode| Reconstruction::Upscale(UpscaleQuality::Fixed(mode));
         match self.value("--reconstruction") {
-            Some("off") => Reconstruction::Off,
-            Some("native") => Reconstruction::Dlaa,
-            Some("upscale") => Reconstruction::default(),
-            Some("quality") => fixed(UpscaleMode::Quality),
-            Some("balanced") => fixed(UpscaleMode::Balanced),
-            Some("performance") => fixed(UpscaleMode::Performance),
-            Some("ultra-performance") => fixed(UpscaleMode::UltraPerformance),
-            Some(other) => panic!(
-                "--reconstruction {other}: expected off, native, upscale, quality, balanced, \
-                 performance or ultra-performance"
-            ),
+            Some(mode) => parse_reconstruction(mode).unwrap_or_else(|e| panic!("{e}")),
             None if self.headless => Reconstruction::Off,
             None => Reconstruction::default(),
         }
     }
 
-    /// Has `write` write the image to [`Options::out_path`].
+    /// Has `write` write the image to `out`, or to `<name>.png` beside the executable.
     pub fn save(&self, name: &str, write: impl FnOnce(&Path) -> io::Result<()>) {
-        save(&self.out_path(name), write);
-    }
-
-    /// `out`, or `<name>.png` beside the executable.
-    pub fn out_path(&self, name: &str) -> PathBuf {
-        self.out.clone().unwrap_or_else(|| {
+        let out = self.out.clone().unwrap_or_else(|| {
             std::env::current_exe()
                 .expect("executable path")
                 .with_file_name(format!("{name}.png"))
-        })
+        });
+        save(&out, write);
     }
 }
 
+/// `--reconstruction`'s value.
+pub fn parse_reconstruction(mode: &str) -> Result<Reconstruction, String> {
+    let fixed = |mode| Reconstruction::Upscale(UpscaleQuality::Fixed(mode));
+    Ok(match mode {
+        "off" => Reconstruction::Off,
+        "native" => Reconstruction::Dlaa,
+        "upscale" => Reconstruction::default(),
+        "quality" => fixed(UpscaleMode::Quality),
+        "balanced" => fixed(UpscaleMode::Balanced),
+        "performance" => fixed(UpscaleMode::Performance),
+        "ultra-performance" => fixed(UpscaleMode::UltraPerformance),
+        _ => {
+            return Err(
+                "expected off, native, upscale, quality, balanced, performance or \
+                 ultra-performance"
+                    .into(),
+            );
+        }
+    })
+}
+
 /// The pixels of `WxH`.
-pub fn parse_extent(value: &str) -> [u32; 2] {
-    let (w, h) = value.split_once('x').expect("an extent takes WxH");
-    [w, h].map(|n| n.parse().expect("an extent's pixels"))
+pub fn parse_extent(value: &str) -> Result<[u32; 2], String> {
+    let sides = value.split_once('x').and_then(|(w, h)| {
+        let side = |s: &str| s.parse().ok().filter(|&n: &u32| n > 0);
+        Some([side(w)?, side(h)?])
+    });
+    sides.ok_or_else(|| "it takes a width and a height, such as 1920x1080".into())
 }
 
 /// `texels` of Rgba16Float read back from an image `size` pixels large, as a display shows them:
@@ -722,6 +742,23 @@ pub fn mount_all_at(
     sources: Vec<PackSource>,
     first_frame: u64,
 ) -> (Vec<MountId>, u64) {
+    let start = Instant::now();
+    // On a first run, the pipelines' compiles go ahead of the mount.
+    let waiting = || match start.elapsed() > Duration::from_mins(10) {
+        true => Err("mounting takes too long".to_owned()),
+        false => Ok(()),
+    };
+    try_mount_all_at(renderer, sources, first_frame, waiting).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`mount_all_at`], or why the mounts aren't there. Calls `waiting` after each frame, whose error
+/// ends the wait.
+pub fn try_mount_all_at(
+    renderer: &mut Renderer,
+    sources: Vec<PackSource>,
+    first_frame: u64,
+    mut waiting: impl FnMut() -> Result<(), String>,
+) -> Result<(Vec<MountId>, u64), String> {
     let mounts: Vec<MountId> = sources.into_iter().map(|s| renderer.mount(s)).collect();
     let pending = |r: &Renderer| {
         mounts
@@ -738,12 +775,16 @@ pub fn mount_all_at(
                 scenes: &[],
                 display: None,
             })
-            .expect("begin frame");
-        f.end().expect("end frame");
-        // On a first run, the pipelines' compiles go ahead of the mount.
-        assert!(start.elapsed() < Duration::from_secs(600), "mount pending");
+            .map_err(|e| e.to_string())?;
+        f.end().map_err(|e| e.to_string())?;
+        waiting()?;
         if pending(renderer) {
-            std::thread::sleep(Duration::from_millis(1));
+            // Longer the longer it takes, or a mount behind compiles would outlast `first_frame`.
+            let (short, long) = (Duration::from_millis(1), Duration::from_secs(1));
+            std::thread::sleep(match frame < first_frame {
+                true => (start.elapsed() / 5).clamp(short, long),
+                false => short,
+            });
         }
     }
     if frame > first_frame {
@@ -751,10 +792,10 @@ pub fn mount_all_at(
     }
     for &m in &mounts {
         if let LoadState::Failed(e) = renderer.mount_state(m) {
-            panic!("mount failed: {e}");
+            return Err(format!("mount failed: {e}"));
         }
     }
-    (mounts, frame)
+    Ok((mounts, frame))
 }
 
 /// The wind over an example's scene: a gentle breeze.
@@ -780,12 +821,16 @@ pub fn entry_head(archive: &Archive, id: AssetId) -> Option<Vec<u8>> {
 
 /// Blob `i` of `entry` in `archive`, decoded.
 pub fn read_blob(archive: &Archive, entry: &Entry, i: usize) -> Vec<u8> {
-    let b = &archive.blobs(entry)[i];
+    try_read_blob(archive, entry, i).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`read_blob`], or what is wrong with it.
+pub fn try_read_blob(archive: &Archive, entry: &Entry, i: usize) -> Result<Vec<u8>, String> {
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", archive.name(entry));
+    let b = (archive.blobs(entry).get(i)).ok_or_else(|| failed(&"it lacks a blob"))?;
     let mut bytes = vec![0; b.raw_len as usize];
-    archive
-        .read(b, &mut bytes)
-        .unwrap_or_else(|e| panic!("{}: {e}", archive.name(entry)));
-    bytes
+    archive.read(b, &mut bytes).map_err(|e| failed(&e))?;
+    Ok(bytes)
 }
 
 /// The options of a cook of downloaded files: the examples share a cache of what they cooked, so a

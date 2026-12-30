@@ -43,7 +43,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -94,7 +93,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -102,6 +101,12 @@ name = "android-properties"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc7eb209b1518d6bb87b283c20095f5228ecda460da70b44f0802523dea6da04"
+
+[[package]]
+name = "anstyle"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "anyhow"
@@ -198,7 +203,7 @@ dependencies = [
  "num-traits",
  "pastey",
  "rayon",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "v_frame",
  "y4m",
 ]
@@ -290,7 +295,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -514,6 +519,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
+dependencies = [
+ "clap_builder",
+ "clap_derive",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
+dependencies = [
+ "anstyle",
+ "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "clap_lex"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -673,6 +717,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctrlc"
+version = "3.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e3856ec917bc75acd6f710368fe26b352b5d274c20642d2c0a3ee620e27f818"
+dependencies = [
+ "dispatch2",
+ "nix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ctt"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -693,7 +748,7 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "profiling",
  "rayon",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "zstd 0.14.6",
 ]
 
@@ -735,7 +790,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37ed3d6075f0b2641e25873f4b8d84e3c7a1eb6a48bbe47fd991ba67f08c7492"
 dependencies = [
  "cc",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -828,6 +883,7 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -1131,7 +1187,7 @@ dependencies = [
  "cfg-if",
  "document-features",
  "num-traits",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1575,7 +1631,7 @@ dependencies = [
  "spin 0.10.1",
  "strum",
  "taffy",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "tiny-skia-path",
  "ttf-parser",
  "unicode-segmentation",
@@ -2148,7 +2204,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "walkdir",
  "windows-link 0.2.1",
 ]
@@ -2545,7 +2601,7 @@ dependencies = [
  "bitflags 2.13.2",
  "cc",
  "float-cmp 0.10.0",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3238,7 +3294,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "strum",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "windows-sys 0.61.2",
  "zip",
  "zmij",
@@ -3257,7 +3313,7 @@ dependencies = [
  "serde_json",
  "syn 3.0.10",
  "textwrap",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3270,7 +3326,7 @@ dependencies = [
  "derive_more",
  "openusd",
  "openusd-build",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3295,7 +3351,7 @@ dependencies = [
  "orr_pack",
  "orr_scene",
  "orr_shaders",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3313,6 +3369,29 @@ dependencies = [
  "orr",
  "orr_color",
  "orr_shaders",
+]
+
+[[package]]
+name = "orr_cli"
+version = "0.0.3"
+dependencies = [
+ "bytemuck",
+ "clap",
+ "ctrlc",
+ "egui",
+ "env_logger",
+ "exr",
+ "image",
+ "log",
+ "nv-flip",
+ "orr",
+ "orr_atmosphere",
+ "orr_color",
+ "orr_cook",
+ "orr_examples",
+ "orr_jolt",
+ "serde_json",
+ "test_util",
 ]
 
 [[package]]
@@ -3363,7 +3442,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "tiff",
  "toml",
  "tracy-client",
@@ -3382,7 +3461,7 @@ dependencies = [
  "lye",
  "orr_gpu",
  "orr_math",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "uuid",
 ]
 
@@ -3458,7 +3537,7 @@ dependencies = [
  "orr_shaders",
  "raw-window-handle",
  "raw-window-metal",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "tracy-client",
  "tracy-client-sys",
  "windows-link 0.101.0",
@@ -3496,7 +3575,7 @@ dependencies = [
  "orr",
  "orr_shaders",
  "rustc-hash",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3512,7 +3591,7 @@ dependencies = [
  "orr_pack",
  "orr_scene",
  "orr_shaders",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3532,7 +3611,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "vulkan-memory-allocator-sys",
 ]
 
@@ -3547,7 +3626,7 @@ dependencies = [
  "objc2-metal-fx",
  "orr_gpu",
  "orr_math",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3559,7 +3638,7 @@ dependencies = [
  "orr_color",
  "orr_gpu",
  "orr_shaders",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3583,7 +3662,7 @@ dependencies = [
  "orr_window",
  "png",
  "raw-window-handle",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3599,7 +3678,7 @@ dependencies = [
  "orr_color",
  "orr_io",
  "orr_math",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "zstd 0.14.6",
 ]
 
@@ -3617,7 +3696,7 @@ dependencies = [
  "orr_pack",
  "orr_shaders",
  "rustc-hash",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3633,7 +3712,7 @@ dependencies = [
  "orr_color",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3644,7 +3723,7 @@ dependencies = [
  "orr_color",
  "orr_math",
  "orr_shaders",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3659,7 +3738,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "orr_color",
  "raw-window-handle",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "windows-core 0.101.0",
  "windows-future 0.101.0",
  "windows-link 0.101.0",
@@ -4015,7 +4094,7 @@ dependencies = [
  "rand",
  "rand_chacha",
  "simd_helpers",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "v_frame",
  "wasm-bindgen",
 ]
@@ -4674,6 +4753,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "strsim"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+
+[[package]]
 name = "strum"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4853,11 +4938,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.24"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
 dependencies = [
- "thiserror-impl 2.0.24",
+ "thiserror-impl 2.0.27",
 ]
 
 [[package]]
@@ -4873,13 +4958,14 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.24"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -5267,7 +5353,7 @@ dependencies = [
  "log",
  "peniko",
  "smallvec",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]

@@ -389,47 +389,83 @@ public static const uint MOVER_FRAMES = 30;
 /// `SceneRoot.blocks`: the instance slots in blocks of SLOT_BLOCK, of which the kernels over the slots
 /// walk those that are awake (`awake_slot`). A block sleeps while each of its slots is empty, or holds
 /// a PAGE_COPY_AGGREGATED copy that is hidden or stands aside for its page's aggregate, and nothing is
-/// left to do for it. The tables that hold what a frame finds for each slot (`CutGpu.slots`) have room
-/// for the awake blocks alone, and for those that hidden copies may wake.
+/// left to do for it. A block with one slot to walk, such as the aggregate's, sleeps too, and the
+/// kernels walk that lone slot after the blocks. The tables that hold what a frame finds for each slot
+/// (`CutGpu.slots`) have room for the awake blocks, the lone slots and the blocks that hidden copies
+/// may wake.
 [Host] public static const uint SLOT_BLOCK = 64;
 public static const uint BLOCK_COUNT = 0;         ///< blocks listed so far this frame
-public static const uint BLOCK_LISTED = 1;        ///< blocks the frame's kernels walk
+[Host] public static const uint BLOCK_LISTED = 1; ///< blocks the frame's kernels walk
 public static const uint BLOCK_ASKED = 2;         ///< blocks the frame would walk with room for all
-public static const uint BLOCK_TAKEN = 3;         ///< blocks with room: those listed and BLOCK_HELD
+public static const uint BLOCK_TAKEN = 3;         ///< blocks with room: those listed, the lone slots' and BLOCK_HELD
 [Host] public static const uint BLOCK_ARGS = 4;   ///< the indirect dispatch over them, a workgroup each
 /// sleeping blocks of pages whose copies are in, for the hidden ones among them
 public static const uint BLOCK_HELD = 7;
-/// Two words per block from here: the BLOCK_* state of block $i$, and the $i$th listed block.
-[Host] public static const uint BLOCK_FIRST = 8;
+public static const uint BLOCK_LONE_COUNT = 8;    ///< lone slots listed so far this frame
+public static const uint BLOCK_LONE_LISTED = 9;   ///< lone slots the frame's kernels walk
+/// Words per block from BLOCK_FIRST: the BLOCK_* state of block $i$, the $i$th listed block, the
+/// BLOCK_WORK of block $i$, and the $i$th lone slot.
+[Host] public static const uint BLOCK_WORDS = 4;
+[Host] public static const uint BLOCK_FIRST = 12; ///< the first block's words
 /// The low bits of a block's state word.
 [Host] public static const uint BLOCK_STATE = 3;
 [Host] public static const uint BLOCK_ASLEEP = 0; ///< not listed unless one of its copies wakes it
-public static const uint BLOCK_AWAKE = 1;  ///< has work next frame too
-public static const uint BLOCK_IDLE = 2;   ///< listed this frame, and none of its slots found work yet
+public static const uint BLOCK_AWAKE = 1;  ///< listed this frame
+[Host] public static const uint BLOCK_LONE = 2; ///< asleep but for one lone slot
 /// Beside the state of a sleeping block: BLOCK_ASKED counts it this frame.
 public static const uint BLOCK_WANTED = 4;
-/// From this bit up, a listed block's place in the frame's list.
+/// From this bit up, the place of a listed block, or of a block's lone slot, in the frame's list.
 [Host] public static const uint BLOCK_PLACE_SHIFT = 3;
 
-/// The state word of block `b`. BLOCK_AWAKE has the next frame walk it.
+/// What a block's slots have for the next frame, a sum: per slot that must be walked, BLOCK_WORK and
+/// the slot's place in the block; per hidden copy, BLOCK_HIDDEN.
+public static const uint BLOCK_WORK = 1 << 16;
+public static const uint BLOCK_HIDDEN = 1 << 24; ///< a block's hidden copies, counted from this bit up
+
+/// The state word of block `b`.
 public uint* block_state(SceneRoot* s, uint b)
 {
-    return s.blocks + BLOCK_FIRST + 2 * b;
+    return s.blocks + BLOCK_FIRST + BLOCK_WORDS * b;
 }
 
-/// Where the tables of the awake blocks hold slot `slot`, whose block the frame walks.
+/// The $i$th block the frame lists.
+public uint* listed_block(SceneRoot* s, uint i)
+{
+    return s.blocks + BLOCK_FIRST + BLOCK_WORDS * i + 1;
+}
+
+/// The BLOCK_WORK of block `b`, which decides whether the next frame walks it.
+public uint* block_work(SceneRoot* s, uint b)
+{
+    return s.blocks + BLOCK_FIRST + BLOCK_WORDS * b + 2;
+}
+
+/// The $i$th lone slot the frame lists.
+public uint* lone_slot(SceneRoot* s, uint i)
+{
+    return s.blocks + BLOCK_FIRST + BLOCK_WORDS * i + 3;
+}
+
+/// Where the tables of the awake blocks hold slot `slot`, which the frame walks.
 public uint awake_place(SceneRoot* s, uint slot)
 {
-    return (*block_state(s, slot / SLOT_BLOCK) >> BLOCK_PLACE_SHIFT) * SLOT_BLOCK + slot % SLOT_BLOCK;
+    uint state = *block_state(s, slot / SLOT_BLOCK);
+    uint at = state >> BLOCK_PLACE_SHIFT;
+    if ((state & BLOCK_STATE) == BLOCK_LONE)
+        return s.blocks[BLOCK_LISTED] * SLOT_BLOCK + at;
+    return at * SLOT_BLOCK + slot % SLOT_BLOCK;
 }
 
 /// The slot whose entry is number `place` of the tables of the awake blocks.
 public uint placed_slot(SceneRoot* s, uint place)
 {
-    return s.blocks[BLOCK_FIRST + 2 * (place / SLOT_BLOCK) + 1] * SLOT_BLOCK + place % SLOT_BLOCK;
+    uint listed = s.blocks[BLOCK_LISTED];
+    if (place >= listed * SLOT_BLOCK)
+        return *lone_slot(s, place - listed * SLOT_BLOCK);
+    return *listed_block(s, place / SLOT_BLOCK) * SLOT_BLOCK + place % SLOT_BLOCK;
 }
 
-/// This frame's cut of slot `slot`, whose block the frame walks.
+/// This frame's cut of slot `slot`, which the frame walks.
 public SlotCutGpu* slot_cut(SceneRoot* s, uint slot)
 {
     return s.cut.slots + awake_place(s, slot);
@@ -1317,8 +1353,8 @@ uint chain_step_at(ModelGpu* model, uint current, float distance)
 
 // The step the copy takes this frame and its fade, from what it held. A pixel chain's copy that
 // the views met in `pixels` last frame, fewer than the fresh step asks (`COVERAGE_PIXELS`),
-// takes the step one past it, but none farther than it held, unless the fresh step is the last,
-// as the paper refines a plant's LOD by its screen coverage last frame. ~0 never holds.
+// keeps a coarser step it held, up to the one past the fresh step, unless the fresh step is the
+// last, as the paper refines a plant's LOD by its screen coverage last frame. ~0 never holds.
 void decide_step(ModelGpu* model, float distance, uint pixels, inout uint step, inout uint fade)
 {
     if ((model.chain_flags & (CHAIN_PIXELS | CHAIN_POSED)) != 0)
@@ -1328,7 +1364,7 @@ void decide_step(ModelGpu* model, float distance, uint pixels, inout uint step, 
         bool lost = (step & CHAIN_SEEN) == 0 || held > chain_last(model);
         uint next = lost || (model.chain_flags & CHAIN_PIXELS) != 0 ? fresh_step(model, distance) : chain_step_at(model, held, distance);
         if (!lost && next < chain_last(model) && pixels < (next == 0 ? SOURCE_COVERAGE_PIXELS : COVERAGE_PIXELS))
-            next = min(next + 1, held);
+            next = clamp(held, next, next + 1);
         step = next | CHAIN_SEEN;
         fade = 0;
         return;

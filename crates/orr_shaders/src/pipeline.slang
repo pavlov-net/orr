@@ -320,6 +320,14 @@ public bool group_any(bool live)
     return live;
 }
 
+/// How many threads of the group `live` holds on, under UNIFORM_REORDER, as `group_any` asks them;
+/// here, whether it holds on this one.
+[ForceInline]
+public uint group_count(bool live)
+{
+    return live ? 1 : 0;
+}
+
 /// Traces `ray` running only intersection and any-hit shaders: what it found, to read, reorder
 /// and invoke. Raygen only.
 [ForceInline]

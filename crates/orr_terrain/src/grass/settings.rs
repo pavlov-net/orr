@@ -74,6 +74,10 @@ pub struct GrassSettings {
     pub width: [f32; 2],
     /// The most the site's `Cover.height` scales a blade.
     pub cover_height_max: f32,
+    /// The drawn candidates whose height and cover the field keeps from frame to frame, at most, at
+    /// 12 bytes each. It asks the site again for those past them in every frame, and for every pixel
+    /// that shows one. 0 keeps none, which suits a site that only reads a texture or two.
+    pub kept_blades: u32,
 }
 
 impl Default for GrassSettings {
@@ -98,6 +102,7 @@ impl Default for GrassSettings {
             tuft_likeness: 0.6,
             width: [0.006, 0.0115],
             cover_height_max: 1.0,
+            kept_blades: 1 << 21,
         }
     }
 }

@@ -67,13 +67,26 @@ pub(crate) fn splits_first(may: u128) -> bool {
     const { assert!(WHOLE & MAY_SOURCES == 0) };
     may & WHOLE == 0
 }
+/// Whether launches over a list of the paths that go on can run a view's paths that may meet `may`:
+/// only Metal's threads can run as another of their launch (`launch_as`).
+fn lists_paths(may: u128) -> bool {
+    cfg!(target_vendor = "apple") && splits_first(may) && may & MAY_VIEW != 0
+}
+/// What a path keeps outside its slot's words from one bounce to the next: the layer or medium it
+/// left last, a walk of its shadow ray or of its own, or a snapshot for its companions.
+fn trailing() -> u128 {
+    MAY_LAYERS | MAY_INTERIORS | MAY_SCATTERING | MAY_DISPERSION | may_manifolds()
+}
 /// Whether the bounces of a view's paths that may meet `may` run in launches of their own, which
-/// keep nothing of a path but its slot's words: no layer or medium it left last, no walk of
-/// its shadow ray or of its own and no snapshot for its companions. Only Metal's hits can be kept
-/// for a later launch to invoke (`keep_traced`).
+/// keep nothing of a path but its slot's words. Only Metal's hits can be kept for a later launch to
+/// invoke (`keep_traced`).
 pub(crate) fn splits_bounce(may: u128) -> bool {
-    let whole = MAY_LAYERS | MAY_INTERIORS | MAY_SCATTERING | MAY_DISPERSION | may_manifolds();
-    cfg!(target_vendor = "apple") && splits_first(may) && may & MAY_VIEW != 0 && may & whole == 0
+    lists_paths(may) && may & trailing() == 0
+}
+/// Whether a view's paths that may meet `may`, whose bounces don't run in launches of their own,
+/// may be left by their groups of threads for a launch over those that go on (`leaves_paths`).
+pub(crate) fn packs_paths(may: u128) -> bool {
+    lists_paths(may) && may & trailing() != 0
 }
 /// The words that a scene which may hold `features` decides alone, every one but the lowest: each
 /// bit clear only where the feature is ruled out.

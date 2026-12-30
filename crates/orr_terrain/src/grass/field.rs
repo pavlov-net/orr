@@ -19,6 +19,7 @@ use super::clearing::{
     Clearing, ClearingProfile, Clearings, FrameUpload, ProfileId, Tables, Window,
 };
 use super::palette::{PALETTE_CAPACITY, Palette};
+use super::roots::{Answers, Roots};
 use super::settings::{Capacity, GrassSettings, Look, TILE, Traced, capacity};
 use crate::gpu::{BladeSway, DrawTile, Field, PaletteEntry};
 use crate::shaders::grass::blades::{CASTER_SLICE_CHORD, CASTER_SLICE_EXACT, FULL_STEPS};
@@ -40,6 +41,8 @@ pub struct Pipelines {
     clear: PipelineId,
     list: PipelineId,
     size: PipelineId,
+    unused: PipelineId,
+    take: PipelineId,
     casters: PipelineId,
     draw: MeshPipelineId,
     /// The site they are linked with.
@@ -65,6 +68,8 @@ impl Pipelines {
             clear: compute(&blade_items::MODULE, "clear")?,
             list: compute(&blade_items::MODULE, "tiles")?,
             size: compute(&blade_items::MODULE, "args")?,
+            unused: compute(&blade_items::MODULE, "unused")?,
+            take: compute(&blade_items::MODULE, "take")?,
             casters: compute(&blade_casters::MODULE, "main")?,
             draw,
             site: renderer.kernels().site,
@@ -129,6 +134,11 @@ pub struct FrameInput<S: 'static> {
     pub sun: Sun,
     /// What every call of the site gets as its data.
     pub site: GpuPtr<S>,
+    /// Change this whenever the site would answer `height` or `cover` differently at some point of
+    /// the world. The field keeps their answers for the blades it draws
+    /// ([`GrassSettings::kept_blades`]) and asks for all of them again when it differs from the
+    /// last frame's.
+    pub site_version: u64,
 }
 
 /// The sun as grass that rays don't trace is shaded by: blades past the cast range, and the ground
@@ -184,6 +194,8 @@ pub struct Grass {
     counts: Allocation<u32>,
     args: Allocation<u32>,
     tile_ranks: Allocation<u32>,
+    /// What it keeps of the site's answers.
+    roots: Roots,
     /// One per frame in flight and one more, and as many palette tables.
     fields: Allocation<Field>,
     tables: Allocation<[PaletteEntry; PALETTE_CAPACITY]>,
@@ -279,6 +291,7 @@ impl Grass {
             counts: buffer(FIELD_COUNTS as u32, "grass counts")?,
             args: buffer(8, "grass args")?,
             tile_ranks: buffer(tiles * tiles, "grass tile ranks")?,
+            roots: Roots::new(gpu, tiles * tiles, capacity, s.kept_blades)?,
             fields: gpu.gpu_malloc(MemoryKind::Upload, slots, "grass fields")?,
             tables: gpu.gpu_malloc(MemoryKind::Upload, slots, "grass palettes")?,
             readback,
@@ -547,6 +560,14 @@ impl Grass {
         let sway_before = self.sway.replace((now, sway)).map_or(sway, |(_, was)| was);
         let (profile_rows, profile_stride, profile_table) = self.clearings.begin_frame();
         let sun = input.sun.direction.normalize_or_zero();
+        let roots = self.roots.write(
+            window.first,
+            Answers {
+                origin,
+                palettes: self.palettes.len(),
+                site_version: input.site_version,
+            },
+        );
         self.fields.as_mut_slice().expect("upload memory is mapped")[slot as usize] = Field {
             site: input.site.address().0,
             items: self.items.gpu(),
@@ -559,6 +580,7 @@ impl Grass {
             palettes: self.tables.gpu().offset(slot).cast(),
             clearings: self.clearing_tables.tiles.gpu(),
             profiles: self.clearing_tables.profiles.gpu(),
+            roots,
             planes,
             tile_x: window.first.x,
             tile_z: window.first.y,
@@ -670,6 +692,15 @@ impl Grass {
         cx.cmd.dispatch(cx.pipeline(p.list), root, [groups, 1, 1]);
         compute(cx.cmd, Hazards::empty());
         cx.cmd.dispatch(cx.pipeline(p.size), root, [1, 1, 1]);
+        let pages = self.roots.page_count();
+        if pages > 0 {
+            let groups = pages.div_ceil(64);
+            cx.cmd.dispatch(cx.pipeline(p.unused), root, [groups, 1, 1]);
+            compute(cx.cmd, Hazards::empty());
+            let groups = self.capacity.items.div_ceil(64);
+            cx.cmd.dispatch(cx.pipeline(p.take), root, [groups, 1, 1]);
+        }
+        self.roots.record(cx.cmd);
         cx.cmd.end_pass();
         compute(cx.cmd, Hazards::DRAW_ARGUMENTS);
         if self.capacity.caster_items > 0 {
@@ -750,5 +781,6 @@ impl Grass {
             + (size_of::<Field>() + size_of::<[PaletteEntry; PALETTE_CAPACITY]>()) as u64
                 * self.fields.len()
             + size_of::<crate::gpu::ClearingTile>() as u64 * self.clearing_tables.tiles.len()
+            + self.roots.bytes()
     }
 }

@@ -598,6 +598,7 @@ fn run(options: &Options) -> Option<Screenshot> {
                     over_sky: SUN_OVER_SKY,
                 },
                 site: land(1, grass.origin(eye), ground.address(id).0),
+                site_version: 0,
             };
             let scene = &mut f.scene(scene).expect("scene writer");
             grass

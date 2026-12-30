@@ -680,6 +680,7 @@ impl Shown {
                     over_sky: SUN_OVER_SKY,
                 },
                 site,
+                site_version: 0,
             };
             grass
                 .write(materials, scene, &input)

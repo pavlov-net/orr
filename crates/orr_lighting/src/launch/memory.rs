@@ -18,7 +18,7 @@ use crate::shaders::{
         PATH_SPARSE_VIEW_RECORD_WORDS, PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS,
         PATH_VIEW_RECORD_WORDS, SNAPSHOT_WORDS, SPARSE_FEED_WORDS, SPARSE_FEEDS,
     },
-    path::{COMPANION_LAUNCHES, PATH_BOUNCE_LAUNCHES, PATH_BOUNCE_WORDS},
+    path::{COMPANION_LAUNCHES, PATH_BOUNCE_LAUNCHES, PATH_BOUNCE_WORDS, PATH_PACKED_WORDS},
 };
 
 /// Bytes the slots of a source's paths take at most. A source whose paths need more runs them in
@@ -118,7 +118,7 @@ pub(crate) struct SourceMemory {
     parts: SlotParts,
     pub(super) header: Allocation<LaunchHeader>,
     words: Arc<[Range]>,
-    /// Where bounces run in launches of their own, the lists of the paths that go on past them:
+    /// Where launches run the paths that others left, the lists of those ([`SlotParts::lists_paths`]):
     /// [`PATH_BOUNCE_LAUNCHES`] [`RayList`]s, then two words a slot (`bounce_slots`).
     bounce_list: Option<Allocation<[u32; 4]>>,
     companions: Option<Companions>,
@@ -194,7 +194,7 @@ impl SourceMemory {
                 .collect::<Result<_, Error>>()?,
         };
         let bounce_list = parts
-            .bounces
+            .lists_paths()
             .then(|| {
                 let lists = u64::from(PATH_BOUNCE_LAUNCHES) * size_of::<RayList>() as u64;
                 let list = lists + 2 * u64::from(slots) * size_of::<u32>() as u64;
@@ -330,7 +330,7 @@ impl SourceMemory {
     }
 
     /// The extents of the launches over the paths that go on past each of their first
-    /// [`PATH_BOUNCE_LAUNCHES`] bounces, where the slots keep theirs.
+    /// [`PATH_BOUNCE_LAUNCHES`] launches, where the slots keep theirs.
     pub(super) fn bounce_launches(&self) -> Option<GpuPtr<RayList>> {
         self.bounce_list.as_ref().map(|l| l.gpu().cast())
     }
@@ -382,7 +382,10 @@ fn slot_words(layout: SlotLayout, parts: SlotParts) -> [(&'static str, u32); 8] 
             only(parts.spectral, PATH_SPECTRAL_WORDS),
         ),
         ("path debug views", only(parts.debug, 1)),
-        ("path bounces", only(parts.bounces, PATH_BOUNCE_WORDS)),
+        (
+            "path bounces",
+            only(parts.bounces, PATH_BOUNCE_WORDS) + only(parts.packs, PATH_PACKED_WORDS),
+        ),
         ("path records", layout.record_words),
     ]
 }
@@ -617,7 +620,8 @@ fn empty_list(
 /// words, which paths that may gather caustic photons keep; the spectral words, which paths that
 /// may split by wavelength keep; the debug word, which paths whose pipeline may show a debug
 /// view keep; their bounces, which a view's paths whose bounces run in launches of their
-/// own keep; and the list of companion wavelengths, which a view's real-time paths that may split
+/// own keep; the word that a view's paths keep where one launch may leave them for
+/// another; and the list of companion wavelengths, which a view's real-time paths that may split
 /// keep.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SlotParts {
@@ -627,7 +631,15 @@ pub(crate) struct SlotParts {
     pub(crate) spectral: bool,
     pub(crate) debug: bool,
     pub(crate) bounces: bool,
+    pub(crate) packs: bool,
     pub(crate) companions: bool,
+}
+
+impl SlotParts {
+    /// Whether launches over lists of the paths that go on run them.
+    fn lists_paths(self) -> bool {
+        self.bounces || self.packs
+    }
 }
 
 /// Entries of the companion list of `items` paths in launches of `slots`: three a path, in at most

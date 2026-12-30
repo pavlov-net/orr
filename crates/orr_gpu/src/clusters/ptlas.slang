@@ -1,6 +1,6 @@
 // The build of a partitioned TLAS's stand-in, a plain TLAS over all its instances. Its memory
-// holds a header (object.slang), a translation per partition, the global one last, the last
-// PtlasWrite of each instance, and what `put_instance` makes of it.
+// holds a header (object.slang), a translation per partition, the global one last, what it keeps of
+// each instance (`keep`), and what `put_instance` makes of it.
 #include "orr_root.h"
 
 import orr_shaders.abi;
@@ -15,7 +15,7 @@ struct Root
     uint* count;
     uint* failures;    // the builds `check` and `check_writes` have rejected
     float4* translations;
-    uint* writes;
+    uint* kept; // PTLAS_KEPT_WORDS per instance
     uint64_t instance_records;
     uint64_t* table;
     uint instances;
@@ -65,7 +65,7 @@ void check_writes(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         if (command[0] != PTLAS_WRITE || i >= command[1])
             continue;
         uint* r = record(get64(command, 2), i, command[4]);
-        if ((r[18] >> 24) == 0)
+        if (command[4] == PTLAS_NAMED_STRIDE ? (r[0] & PTLAS_BAD_NAME) == 0 : (r[18] >> 24) == 0)
             continue;
         uint before;
         InterlockedExchange(*root.count, 0u, before);
@@ -81,8 +81,8 @@ void clear(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
     uint i = item_of(group, thread);
     if (i < root.instances)
-        for (uint w = 0; w < WRITE_WORDS; w++)
-            root.writes[i * WRITE_WORDS + w] = 0;
+        for (uint w = 0; w < PTLAS_KEPT_WORDS; w++)
+            root.kept[i * PTLAS_KEPT_WORDS + w] = 0;
     if (i <= root.partitions)
         root.translations[i] = float4(0);
 }
@@ -105,7 +105,7 @@ void grids()
     }
 }
 
-// Applies record `i` of the command of op `root.op`.
+// Applies record `i` of the command of op `root.op`, unless it names an instance written in place.
 [shader("compute")]
 [numthreads(ITEMS, 1, 1)]
 void apply(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
@@ -114,24 +114,20 @@ void apply(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     for (uint c = 0; c < min(*root.count, OPS); c++)
     {
         uint* command = record(root.commands, c, PTLAS_COMMAND_STRIDE);
-        if (command[0] != root.op || i >= command[1])
+        if (command[0] != root.op || i >= command[1] || command[4] == PTLAS_NAMED_STRIDE)
             continue;
         uint* r = record(get64(command, 2), i, command[4]);
         if (root.op == PTLAS_WRITE)
         {
-            if (r[22] < root.instances)
-                for (uint w = 0; w < WRITE_WORDS; w++)
-                    root.writes[r[22] * WRITE_WORDS + w] = r[w];
+            PtlasWrite v = load_write(r);
+            if (v.instance_index < root.instances)
+                keep(root.kept + v.instance_index * PTLAS_KEPT_WORDS, v);
         }
         else if (root.op == PTLAS_UPDATE)
         {
-            if (r[0] < root.instances)
-            {
-                uint* write = root.writes + r[0] * WRITE_WORDS;
-                write[20] = r[1];
-                write[24] = r[2];
-                write[25] = r[3];
-            }
+            PtlasUpdate v = load_update(r);
+            if (v.instance_index < root.instances)
+                keep(root.kept + v.instance_index * PTLAS_KEPT_WORDS, v);
         }
         else
         {
@@ -151,7 +147,7 @@ void place(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         put_tlas_header(root.header, root.structure, root.instance_records, root.table);
     if (i >= root.instances)
         return;
-    uint* r = root.writes + i * WRITE_WORDS;
-    float4 translation = root.translations[min(r[23], root.partitions)];
-    put_instance(root.instance_records, root.table, i, placed(r, translation.xyz));
+    uint* kept = root.kept + i * PTLAS_KEPT_WORDS;
+    float4 translation = root.translations[min(kept_partition(kept), root.partitions)];
+    put_instance(root.instance_records, root.table, i, placed(kept, translation.xyz));
 }

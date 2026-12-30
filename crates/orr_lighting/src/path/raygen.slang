@@ -1639,6 +1639,30 @@ struct PathTrail
 
     uint snapshot;  // 1 past its snapshot where its last vertex split it, else 0
 
+    // Keeps `slot`'s path as `run_path` leaves it, with what the raygen runs `next` and
+    // whether the path `starts_inside` an interior, for the launch that takes it on. No debug view
+    // runs its paths so, and `rays` counts for those alone.
+    void store(PathRoot r, uint slot, uint next, bool starts_inside)
+    {
+        uint bits = uint(chain) | (uint(walked) << 1) | (uint(gathers) << 2) | (uint(starts_inside) << 3) | (next << 4);
+        *path_packed(r, slot) = uint4(bits, snapshot, asuint(exterior), 0);
+    }
+
+    // The trail of `slot`'s path as `store` kept it.
+    static PathTrail load(PathRoot r, uint slot, out uint next, out bool starts_inside)
+    {
+        uint4 w = *path_packed(r, slot);
+        PathTrail t = {};
+        t.chain = (w.x & 1) != 0;
+        t.walked = (w.x & 2) != 0;
+        t.gathers = (w.x & 4) != 0;
+        starts_inside = (w.x & 8) != 0;
+        next = w.x >> 4;
+        t.snapshot = w.y;
+        t.exterior = asfloat(w.z);
+        return t;
+    }
+
     // Takes from a vertex's `payload` what it left for the raygen beside what the path does next.
     [mutating]
     void take(inout Payload payload)
@@ -2489,18 +2513,50 @@ void settle_first(PathRoot r, uint slot, PathWords at, uint4 w0)
     }
 }
 
-// Runs the view path in hot words `at` to its end from `next`, NEXT_FIRST where it starts on the
-// G-buffer's surface, where `live`: the rays it traced, as `count_ray` counts them. Where it is
-// not, under UNIFORM_REORDER, the thread runs its group's loop with nothing to invoke.
-uint run_path<M : IMedium>(PathRoot r, uint slot, PathWords at, uint next, bool live)
+// Whether a view's paths run in the loop of a launch whose groups may leave some: `packs_paths` in
+// `specialize.rs`.
+bool packs_paths()
 {
-    PathTrail trail = {};
+    return UNIFORM_REORDER && splits_first()
+        && (may_any(MAY_LAYERS | MAY_INTERIORS | MAY_SCATTERING | MAY_DISPERSION) || may2(MAY2_MANIFOLDS));
+}
+
+// Whether the root's launch may leave paths for the next one. A group of threads runs until its
+// longest path ends, so the few it is left with run on packed into full groups.
+bool leaves_paths(PathRoot r) { return packs_paths() && r.launched == PATHS_LEFT; }
+
+// The threads of a group of 64 below which it leaves its paths. Leaving more costs more than their
+// idle threads do.
+static const uint LEAVES_BELOW = 48;
+
+// Whether the path in hot words `at` has work left for `run_path`, at the start of a round.
+bool path_goes_on(PathWords at, uint next, PathTrail trail)
+{
+    return (load_coherent(at).w & (HOT_RAY | HOT_SHADOW)) != 0 || next != NEXT_RAY || trail.gathers || trail.snapshot != 0;
+}
+
+// Runs the view path in hot words `at` from `next`, NEXT_FIRST where it starts on the G-buffer's
+// surface, with `trail`, where `live`: to its end, or where the launch `leaves` paths, until few of
+// its group go on. Whether it goes on, and `next` and `trail` as the launch that takes it on needs
+// them. Where it is not live, under UNIFORM_REORDER, the thread runs its group's loop with nothing
+// to invoke.
+bool run_path<M : IMedium>(PathRoot r, uint slot, PathWords at, inout uint next, inout PathTrail trail, bool live, bool leaves)
+{
     // The hit of the path's ray or of a walk's last step, which the trace that met it records: a
     // hit object is never copied.
     Traced h = traced_nothing();
-    for (;;)
+    for (uint round = 0;; round++)
     {
-        if (UNIFORM_REORDER && !group_any(live))
+        if (packs_paths())
+        {
+            live = live && path_goes_on(at, next, trail);
+            uint going = group_count(live);
+            if (going == 0)
+                break;
+            if (leaves && round != 0 && going < LEAVES_BELOW)
+                return live;
+        }
+        else if (UNIFORM_REORDER && !group_any(live))
             break;
         Payload p;
         bool invokes = false;
@@ -2637,7 +2693,7 @@ uint run_path<M : IMedium>(PathRoot r, uint slot, PathWords at, uint next, bool 
             trail.take(e);
         }
     }
-    return trail.rays;
+    return false;
 }
 
 // Whether `first_vertices` starts the view path of `pixel`, whose G-buffer depth is `depth`.
@@ -2729,6 +2785,13 @@ public void first_vertices(PathRoot r)
     uint slot = launch_index().x;
     if (slot >= r.slice_count)
         return;
+    // Empties the lists that the launches after it fill (`list_path`).
+    if (UNIFORM_REORDER && slot == 0 && from_view(r) && r.launch.bounce_list != nullptr)
+    {
+        RayList none = { 0, 1, 1, 0 };
+        for (uint k = 0; k < PATH_BOUNCE_LAUNCHES; k++)
+            r.launch.bounce_list[k] = none;
+    }
     uint2 pixel = full_launch(r) ? start_full_pixel(r, slot) : slot_pixel(r, slot);
     PathTrail trail = {};
     if (from_update(r))
@@ -2747,11 +2810,24 @@ public void first_vertices(PathRoot r)
     trail.gather();
 }
 
-// The slots of the paths that go on past bounce `bounce`, which `end_bounces` lists and the
-// launches over the next bounce read, while they list those of the one after it.
+// The slots of the paths that go on past bounce `bounce`, or that a launch leaves (0), which it lists
+// (`list_path`) and the launches after it read, while they list those that go on past them.
 uint* bounce_slots(PathRoot r, uint bounce)
 {
     return (uint*)(r.launch.bounce_list + PATH_BOUNCE_LAUNCHES) + (bounce & 1) * r.slice_count;
+}
+
+// Lists the path of `slot`, where it `goes_on`, as one that goes on past bounce `bounce`, or that
+// the launch leaves (0). Every lane of the wave takes part.
+void list_path(PathRoot r, uint bounce, uint slot, bool goes_on)
+{
+    RayList* list = r.launch.bounce_list + bounce;
+    uint end;
+    uint place = wave_append(list, goes_on, end);
+    if (goes_on)
+        bounce_slots(r, bounce)[place] = slot;
+    if (WaveIsFirstLane() && end != 0)
+        InterlockedMax(list.groups_x, end);
 }
 
 // The slot of the path this thread of a launch over those that go on past bounce `bounce` takes,
@@ -2786,12 +2862,6 @@ public void trace_bounces<M : IMedium>(PathRoot r)
     bool starts = true;
     if (r.launched == 0)
     {
-        if (slot == 0)
-        {
-            RayList none = { 0, 1, 1, 0 };
-            for (uint k = 0; k < PATH_BOUNCE_LAUNCHES; k++)
-                r.launch.bounce_list[k] = none;
-        }
         uint2 pixel = slot_pixel(r, slot);
         starts = launch_runs(r, pixel) && starts_first(r, pixel, gbuffer_depth(r, pixel));
     }
@@ -2865,13 +2935,7 @@ public void end_bounces(PathRoot r)
         else
             goes_on = p.words.y == PAYLOAD_GOES_PAST;
     }
-    RayList* list = r.launch.bounce_list + r.launched;
-    uint end;
-    uint place = wave_append(list, goes_on, end);
-    if (goes_on)
-        bounce_slots(r, r.launched)[place] = slot;
-    if (WaveIsFirstLane() && end != 0)
-        InterlockedMax(list.groups_x, end);
+    list_path(r, r.launched, slot, goes_on);
 }
 
 // The last: the raygen that runs the whole vertex of each listed path's hit, and leaves the path
@@ -2921,15 +2985,20 @@ void add_replay(PathRoot r, uint2 pixel, float3 light, bool second, bool blurred
 
 // A pixel and its companions enter the same inlined path loop. Only the pixel starts at the
 // camera, runs a frost pass or writes the view's outputs. A path that runs again does all the first
-// did but write them (`add_replay`).
+// did but write them (`add_replay`). Where a launch leaves paths for another (`leaves_paths`), the
+// one that ends a path does all that comes after it.
 public void view_paths<M : IMedium>(PathRoot r)
 {
     uint slot = launch_index().x;
     bool companion = companion_launch(r);
     CompanionList* list = r.launch.companions;
-    uint item = r.slice_base + slot;
     bool replays = replays_paths(r);
     bool own = companion || replays ? launch_inside() : slot < r.slice_count;
+    bool leaves = leaves_paths(r);
+    bool resumes = packs_paths() && r.launched == PATHS_RESUMED;
+    if (resumes)
+        own = listed_slot(r, 0, slot);
+    uint item = r.slice_base + slot;
     bool full = own && !companion && full_slots(r);
     uint2 pixel = full ? start_full_pixel(r, slot) : item_pixel(r, item);
     if (!companion && !replays)
@@ -2976,9 +3045,10 @@ public void view_paths<M : IMedium>(PathRoot r)
         depth = gbuffer_depth(r, pixel);
     bool surface = !lens && depth > 0.0;
     bool started = primary && !replays && starts_first(r, pixel, depth);
-    if (primary && !started)
+    if (primary && !started && !resumes)
         store_coherent(record, reinterpret<uint4>(lights));
     bool carried = false;
+    bool goes_on = false;
     uint rays = 0;
     // A surface's path runs on the view's share of pixels; the sky shows in all.
     bool everywhere = lens || depth == 0.0;
@@ -3007,7 +3077,14 @@ public void view_paths<M : IMedium>(PathRoot r)
         if (UNIFORM_REORDER || live)
         {
             bool starts_inside = false;
-            if (!companion && (!UNIFORM_REORDER || live) && (second || !started))
+            uint next = surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY;
+            PathTrail trail = {};
+            if (resumes && !second)
+            {
+                if (live)
+                    trail = PathTrail.load(r, slot, next, starts_inside);
+            }
+            else if (!companion && (!UNIFORM_REORDER || live) && (second || !started))
             {
                 starts_inside = start_path(r, slot, pixel, at, path_cold(r, slot), surface && !second ? 1.0 / r.pixel_fraction : 1.0, layers && !second, second, splits && !second);
                 if (lens)
@@ -3021,9 +3098,21 @@ public void view_paths<M : IMedium>(PathRoot r)
                 }
                 start_feeds(r, slot, at, !second && full_feeds(r, pixel));
             }
-            rays = run_path<M>(r, slot, at, surface && (second || !layers && !started) ? NEXT_FIRST : NEXT_RAY, live);
+            if (run_path<M>(r, slot, at, next, trail, live, leaves && !second))
+            {
+                trail.store(r, slot, next, starts_inside);
+                goes_on = true;
+                live = false;
+                own = false;
+                two = false;
+            }
+            rays = trail.rays;
             if (!UNIFORM_REORDER || live)
             {
+                // A path that `packs_paths` ends on its first surface, with no ray left to trace, has
+                // yet to settle.
+                if (packs_paths() && !second)
+                    settle_first(r, slot, at, load_coherent(at));
                 radiance = path_radiance(r, slot, at);
                 walked = pre_exposure * path_walked(r, slot);
                 if (!second && notes_learned(r) && (learned_state(r, pixel) & LEARNED_SETTLED) != 0 && learned_whole(r, pixel))
@@ -3124,7 +3213,9 @@ public void view_paths<M : IMedium>(PathRoot r)
         if (frost_pass(r) && !two)
             *layer_background(r, pixel) = guide_luminance(pre_exposure * radiance);
     }
-    if (full && walks_for_block(r))
+    if (leaves)
+        list_path(r, 0, slot, goes_on);
+    if (full && !goes_on && walks_for_block(r))
         store_block_light(r, pixel, kept);
     if (tracks_may() && left && shows_light)
         list_replay(r, pixel);
@@ -3167,7 +3258,9 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
             own = false;
         }
     }
-    run_path<M>(r, slot, at, NEXT_RAY, own);
+    uint next = NEXT_RAY;
+    PathTrail trail = {};
+    run_path<M>(r, slot, at, next, trail, own, false);
     if (!own)
         return;
     float3 radiance = path_radiance(r, slot, at);

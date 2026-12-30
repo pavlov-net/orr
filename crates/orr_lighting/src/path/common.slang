@@ -45,6 +45,9 @@ import orr_lighting.specialize;
 // A view launch runs its pixels' paths or their companion wavelengths.
 [Host] static const uint COMPANIONS_NONE = 0;
 [Host] static const uint COMPANIONS_RUN = 1;
+// Or its groups may leave their last paths (`leaves_paths`), and a launch over those takes them on.
+[Host] public static const uint PATHS_LEFT = 2;
+[Host] public static const uint PATHS_RESUMED = 3;
 
 // A companion entry's first word (`CompanionList`): its hero's item (bits 0-28), whether it is its
 // pixel's first (bit 29), and its pixel's companions, less one (bits 30-31).
