@@ -38,7 +38,7 @@ use crate::shaders::clusters::{
     args, convert, copies, entries, gather, instance, moves, pack, ptlas as ptlas_kernels, runs,
 };
 use crate::shaders::orr_shaders::metal_triangle::METAL_MAX_GEOMETRY_INDEX;
-use crate::shaders::rtas::{PTLAS_TRANSLATE, PTLAS_UPDATE, PTLAS_WRITE, PTLAS_WRITE_STRIDE};
+use crate::shaders::rtas::{PTLAS_TRANSLATE, PTLAS_UPDATE, PTLAS_WRITE};
 use crate::shaders::types::Batch;
 use crate::workspace::Blocks;
 use crate::{
@@ -479,7 +479,7 @@ struct Ptlas {
     limits: PtlasLimits,
     grids: u64,
     translations: u64,
-    writes: u64,
+    kept: u64,
     instances: u64,
     table: u64,
     bytes: u64,
@@ -496,14 +496,14 @@ impl Ptlas {
         let grids = u64::from(HEADER_BYTES);
         let translations = u64::from(WIDE_ALIGN);
         const { assert!(HEADER_BYTES + 12 * ptlas_kernels::OPS <= WIDE_ALIGN) };
-        let writes = translations + TRANSLATION_BYTES * (u64::from(limits.partitions) + 1);
-        let instances = (writes + u64::from(PTLAS_WRITE_STRIDE) * n).next_multiple_of(16);
+        let kept = translations + TRANSLATION_BYTES * (u64::from(limits.partitions) + 1);
+        let instances = (kept + 4 * u64::from(instance::KEPT_WORDS) * n).next_multiple_of(16);
         let table = instances + LAYOUT.instance * built;
         Self {
             limits,
             grids,
             translations,
-            writes,
+            kept,
             instances,
             table,
             bytes: table + LAYOUT.entry * built,
@@ -1577,7 +1577,7 @@ impl<'a, 'q> Recorder<'a, 'q> {
             count: io.count,
             failures: self.clusters.failures(&self.shared)?,
             translations: pointer(state + p.translations),
-            writes: pointer(state + p.writes),
+            kept: pointer(state + p.kept),
             instance_records: state + p.instances,
             table: pointer(state + p.table),
             instances: p.limits.instances,

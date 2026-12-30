@@ -266,7 +266,7 @@ impl Recorder<'_, '_> {
             commands: state.commands,
             count: state.count,
             translations: state.translations,
-            writes: state.writes,
+            kept: state.kept,
             header: state.header,
             records,
             table: pointer(table),

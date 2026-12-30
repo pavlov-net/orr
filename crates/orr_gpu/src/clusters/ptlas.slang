@@ -1,6 +1,6 @@
 // The build of a partitioned TLAS's stand-in, a plain TLAS over all its instances. Its memory
-// holds a header (object.slang), a translation per partition, the global one last, the last
-// PtlasWrite of each instance, and what `put_instance` makes of it.
+// holds a header (object.slang), a translation per partition, the global one last, what it keeps of
+// each instance (`keep_write`), and what `put_instance` makes of it.
 #include "orr_root.h"
 
 import orr_shaders.abi;
@@ -15,7 +15,7 @@ struct Root
     uint* count;
     uint* failures;    // the builds `check` and `check_writes` have rejected
     float4* translations;
-    uint* writes;
+    uint* kept; // KEPT_WORDS per instance
     uint64_t instance_records;
     uint64_t* table;
     uint instances;
@@ -81,8 +81,8 @@ void clear(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
     uint i = item_of(group, thread);
     if (i < root.instances)
-        for (uint w = 0; w < WRITE_WORDS; w++)
-            root.writes[i * WRITE_WORDS + w] = 0;
+        for (uint w = 0; w < KEPT_WORDS; w++)
+            root.kept[i * KEPT_WORDS + w] = 0;
     if (i <= root.partitions)
         root.translations[i] = float4(0);
 }
@@ -120,18 +120,12 @@ void apply(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         if (root.op == PTLAS_WRITE)
         {
             if (r[22] < root.instances)
-                for (uint w = 0; w < WRITE_WORDS; w++)
-                    root.writes[r[22] * WRITE_WORDS + w] = r[w];
+                keep_write(root.kept + r[22] * KEPT_WORDS, r);
         }
         else if (root.op == PTLAS_UPDATE)
         {
             if (r[0] < root.instances)
-            {
-                uint* write = root.writes + r[0] * WRITE_WORDS;
-                write[20] = r[1];
-                write[24] = r[2];
-                write[25] = r[3];
-            }
+                keep_update(root.kept + r[0] * KEPT_WORDS, r);
         }
         else
         {
@@ -151,7 +145,7 @@ void place(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         put_tlas_header(root.header, root.structure, root.instance_records, root.table);
     if (i >= root.instances)
         return;
-    uint* r = root.writes + i * WRITE_WORDS;
-    float4 translation = root.translations[min(r[23], root.partitions)];
-    put_instance(root.instance_records, root.table, i, placed(r, translation.xyz));
+    uint* kept = root.kept + i * KEPT_WORDS;
+    float4 translation = root.translations[min(kept_partition(kept), root.partitions)];
+    put_instance(root.instance_records, root.table, i, placed(kept, translation.xyz));
 }

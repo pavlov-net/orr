@@ -21,8 +21,8 @@ struct Root
 {
     uint64_t commands; // PtlasCommand records (`orr_gpu.rtas`)
     uint* count;
-    float4* translations; // `ptlas.slang`'s, as are the writes
-    uint* writes;
+    float4* translations; // `ptlas.slang`'s, as is `kept`
+    uint* kept;
     uint* header;
     uint64_t records; // the entries' instances, then per entry a word of the instance table
     uint64_t* table;
@@ -114,19 +114,19 @@ uint* entry_of()
     return numbers() + root.room;
 }
 
-float3 translation_of(uint* r)
+float3 translation_of(uint* kept)
 {
-    return root.translations[min(r[23], root.partitions)].xyz;
+    return root.translations[min(kept_partition(kept), root.partitions)].xyz;
 }
 
-float3 place_of(uint* r)
+float3 place_of(uint* kept)
 {
-    return float3(asfloat(r[3]), asfloat(r[7]), asfloat(r[11])) + translation_of(r);
+    return float3(asfloat(kept[3]), asfloat(kept[7]), asfloat(kept[11])) + translation_of(kept);
 }
 
-bool has_blas(uint* r)
+bool has_blas(uint* kept)
 {
-    return (r[24] | r[25]) != 0;
+    return kept_blas(kept) != 0;
 }
 
 uint scramble(uint v)
@@ -209,11 +209,11 @@ void settle(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         if (command[0] != root.op || i >= command[1])
             continue;
         uint n = record(get64(command, 2), i, command[4])[root.op == PTLAS_WRITE ? 22 : 0];
-        uint* r = root.writes + n * WRITE_WORDS;
-        if (n >= root.instances || !has_blas(r))
+        uint* kept = root.kept + n * KEPT_WORDS;
+        if (n >= root.instances || !has_blas(kept))
             continue;
         uint had = entry_of()[n];
-        float3 p = place_of(r);
+        float3 p = place_of(kept);
         if (had != 0 && all(abs(homes()[had - 1].xyz - p) <= root.cell))
             continue;
         uint e = take(p);
@@ -247,8 +247,8 @@ void place(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     uint n = used ? numbers()[e] : NONE;
     if (n != NONE)
     {
-        uint* r = root.writes + n * WRITE_WORDS;
-        v = placed(r, translation_of(r));
+        uint* kept = root.kept + n * KEPT_WORDS;
+        v = placed(kept, translation_of(kept));
         // A cluster BLAS without triangles has no structure.
         if (v.blas != 0 && (v.blas & CLASSIC_TAG) == 0 && get64((uint*)v.blas, 2) == 0)
             v.blas = 0;
@@ -256,7 +256,7 @@ void place(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (v.blas != 0)
     {
         InterlockedAdd(root.counters.live, 1u);
-        if (any(abs(place_of(root.writes + n * WRITE_WORDS) - home) > FAR_CELLS * root.cell))
+        if (any(abs(place_of(root.kept + n * KEPT_WORDS) - home) > FAR_CELLS * root.cell))
             InterlockedAdd(root.counters.far, 1u);
     }
     else if (used || root.whole == 0)
@@ -310,8 +310,8 @@ void enter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     if (thread < ITEMS / 32)
         lives[thread] = 0;
     GroupMemoryBarrierWithGroupSync();
-    uint* r = root.writes + n * WRITE_WORDS;
-    bool lives_here = n < root.instances && has_blas(r);
+    uint* kept = root.kept + n * KEPT_WORDS;
+    bool lives_here = n < root.instances && has_blas(kept);
     if (lives_here)
         InterlockedOr(lives[word], bit);
     GroupMemoryBarrierWithGroupSync();
@@ -335,7 +335,7 @@ void enter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         InterlockedAdd(root.counters.lost, 1u);
         return;
     }
-    float3 p = place_of(r);
+    float3 p = place_of(kept);
     homes()[e] = float4(p, 0);
     numbers()[e] = n;
     entry_of()[n] = e + 1;
