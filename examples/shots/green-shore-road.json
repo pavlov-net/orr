@@ -1,0 +1,10 @@
+{
+  "about": "A highway between a rock slope and a lake, from the road.",
+  "region": "green",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [504071.5, 5555508, 641.8], "target": [504291.6, 5555626, 648.5], "fov": 44, "sun": [35, 140], "ev100": 13.3, "clock": 9000.0}
+    ]
+  }
+}

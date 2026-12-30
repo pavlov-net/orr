@@ -1,0 +1,10 @@
+{
+  "about": "A highway beside a creek under a cliff, from the road.",
+  "region": "canyon",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [566712, 5610723.3, 499.9], "target": [566473.6, 5610791, 538.8], "fov": 46, "sun": [34, 108], "ev100": 12.8, "clock": 9000.0}
+    ]
+  }
+}

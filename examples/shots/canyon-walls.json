@@ -1,0 +1,10 @@
+{
+  "about": "Late sun on a canyon's cliffs and scree above a bend in the road.",
+  "region": "canyon",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [565300, 5610400, 967.8], "target": [566300, 5611250, 770], "fov": 52, "sun": [24, 258], "ev100": 12.9, "clock": 9000.0}
+    ]
+  }
+}

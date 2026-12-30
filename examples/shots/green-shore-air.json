@@ -1,0 +1,10 @@
+{
+  "about": "A highway rounding a wooded point above a blue lake.",
+  "region": "green",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [504288, 5555524.3, 707.2], "target": [504777.4, 5555760, 639.7], "fov": 50, "sun": [36, 180], "ev100": 13.4, "clock": 9000.0}
+    ]
+  }
+}

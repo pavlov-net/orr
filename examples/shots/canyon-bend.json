@@ -1,0 +1,10 @@
+{
+  "about": "A highway curving under a cut in the rock, high over a canyon.",
+  "region": "canyon",
+  "grade": "film",
+  "changes": {
+    "views": [
+      {"name": "still", "eye": [565843, 5610539.5, 627.6], "target": [565765.5, 5610776.6, 634], "fov": 48, "sun": [48, 190], "ev100": 12.7, "clock": 9000.0}
+    ]
+  }
+}
