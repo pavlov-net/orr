@@ -4,8 +4,8 @@ use std::path::Path;
 
 use exr::prelude::{ReadChannels, ReadLayers, Vec2};
 use nv_flip::{DEFAULT_PIXELS_PER_DEGREE, FlipImageFloat, FlipImageRgb8, FlipImageRgbF32};
+use orr::math::DVec3;
 use orr_color::{Chromaticity, RgbPrimaries};
-use orr_math::DVec3;
 use serde_json::json;
 use test_util::images::FlipError;
 

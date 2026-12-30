@@ -3,9 +3,9 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use orr::gpu::Texture;
 use orr::output::{Display, Recording, RecordingDesc, ScreenshotRequest};
 use orr_examples::path::CameraPath;
 use serde_json::json;
@@ -13,13 +13,15 @@ use serde_json::json;
 use crate::args::{Level, Render};
 use crate::look::{Picture, REFERENCE_SETTLE};
 use crate::scene::Scene;
-use crate::session::{Session, Shot};
+use crate::session::{Session, Shot, gpu};
 use crate::{Result, print_json};
 
 /// Seconds of film of a scene that nothing says the length of.
 const SECONDS: f64 = 10.0;
 /// Samples in each frame of the reference.
 const SAMPLES: u32 = 1024;
+/// The most images written at once.
+const WRITERS: usize = 4;
 /// How often the log says how far a render is.
 const REPORT_EVERY: Duration = Duration::from_secs(10);
 
@@ -148,6 +150,8 @@ pub(crate) fn render(args: &Render) -> Result<()> {
     // Everything that can be wrong with the options, before the cook, which can take long.
     let out = Out::of(&args.out)?;
     check(args, &out)?;
+    args.look.quality.check()?;
+    gpu()?;
     let film = |frames| {
         Recording::new(RecordingDesc {
             path: args.out.clone(),
@@ -173,16 +177,14 @@ pub(crate) fn render(args: &Render) -> Result<()> {
         let eye = &picture.eye;
         (args.orbit).then(|| CameraPath::orbit(picture.center, eye.position, eye.fov_y))
     });
-    let fps = f64::from(args.fps);
-    let speed = f64::from(motion.speed);
     let frames = match (&out, args.frames) {
         (Out::Image, _) => 0..1,
         (_, Some([first, last])) => first..last + 1,
         _ => {
-            let animation = Some(scene.seconds()? / speed).filter(|s| *s > 0.0);
+            let animation = Some(scene.seconds / f64::from(motion.speed)).filter(|s| *s > 0.0);
             let along = path.as_ref().map(CameraPath::seconds);
             let seconds = args.duration.or(along).or(animation).unwrap_or(SECONDS);
-            0..(seconds * fps).round().max(1.0) as u64
+            0..(seconds * f64::from(args.fps)).round().max(1.0) as u64
         }
     };
     let frames = match args.chunk {
@@ -201,10 +203,7 @@ pub(crate) fn render(args: &Render) -> Result<()> {
             out: &out,
             picture: &picture,
             path: path.as_ref(),
-            fps,
-            speed,
             runs: &runs,
-            count,
         };
         let recording = match out {
             Out::Film => Some(film(count)?),
@@ -238,22 +237,27 @@ struct Job<'a> {
     out: &'a Out,
     picture: &'a Picture,
     path: Option<&'a CameraPath>,
-    fps: f64,
-    speed: f64,
-    /// The frames to render.
+    /// The frames to render, one at least.
     runs: &'a [Range<u64>],
-    /// How many those are.
-    count: u64,
 }
 
 impl Job<'_> {
     fn run(&self, scene: &Scene, recording: Option<Recording>) -> Result<()> {
-        let mut session = Session::new(scene, &self.args.look, self.picture, true)?;
+        let mut session = Session::new(scene, &self.args.look, self.picture, false)?;
         if !session.denoises && self.picture.lighting.reference.is_none() {
             log::info!("the frames aren't denoised");
         }
-        let image = session.image(self.picture.size)?;
-        let mut sink = Sink::new(recording, self, &session)?;
+        let mut sink = match recording {
+            Some(mut film) => {
+                let size = self.picture.size;
+                let display = film.open_display(session.gpu, size, session.frames_in_flight)?;
+                Sink::Film(film.into(), display.into())
+            }
+            None => Sink::Images {
+                pending: VecDeque::new(),
+                writers: VecDeque::new(),
+            },
+        };
         let reference = self.picture.lighting.reference.is_some();
         let settle = self.args.settle.unwrap_or(match () {
             () if reference => REFERENCE_SETTLE,
@@ -270,8 +274,8 @@ impl Job<'_> {
             false => 0.0,
         };
         let limit = (self.args.time_limit).map_or(Duration::MAX, Duration::from_secs_f64);
-        let mut progress = Progress::new(self.count);
-        let mut last = None;
+        let mut progress = Progress::new(self.runs.iter().map(|r| r.end - r.start).sum());
+        let delta = (1.0 / (f64::from(self.args.fps) * f64::from(samples))) as f32;
         for (r, run) in self.runs.iter().enumerate() {
             for n in run.clone() {
                 if n == run.start {
@@ -279,40 +283,41 @@ impl Job<'_> {
                     let before = n.saturating_sub(1);
                     let unseen = |i| Shot {
                         cut: r > 0 && i == 0,
-                        target: Some(&image),
                         ..self.shot(before, 0.0, 1.0 / 60.0)
                     };
                     session.settle(settle, unseen, |session| sink.update(session))?;
                 }
                 session.mean.restart(0);
                 let began = Instant::now();
-                let delta = (1.0 / (self.fps * f64::from(samples))) as f32;
                 for i in 0..samples {
                     let ends = i + 1 == samples || began.elapsed() >= limit;
                     let shot = self.shot(n, open * f64::from(i), delta);
                     if ends {
-                        sink.take(&mut session, shot, &image, n)?;
-                        last = Some(n);
+                        sink.take(&mut session, shot, self.out.file(&self.args.out, n))?;
                         break;
                     }
-                    let target = Some(&image);
-                    session.frame(None, Shot { target, ..shot }, |_, _| Ok(()))?;
+                    session.frame(None, shot)?;
                     sink.update(&mut session)?;
                 }
                 progress.done();
             }
         }
-        let last = last.ok_or("there was nothing to render")?;
-        sink.finish(session, || self.shot(last, 0.0, 1.0 / 60.0))
+        // No earlier than the last sample, or the bodies would start over.
+        let last = self.runs[self.runs.len() - 1].end - 1;
+        sink.finish(session, || self.shot(last + 1, 0.0, 1.0 / 60.0))
     }
 
     /// Frame `n`, `share` of the way to the next one.
     fn shot(&self, n: u64, share: f64, delta: f32) -> Shot<'_> {
         let seconds = match self.out {
             Out::Image => self.args.time,
-            _ => (n as f64 + share) / self.fps,
+            _ => (n as f64 + share) / f64::from(self.args.fps),
         };
-        let mut shot = Shot::of(self.picture, seconds * self.speed, delta);
+        let mut shot = Shot::of(
+            self.picture,
+            seconds * f64::from(self.args.look.motion.speed),
+            delta,
+        );
         if let Some(path) = self.path {
             shot.eye = path.at(seconds);
         }
@@ -363,49 +368,25 @@ enum Sink {
     Images {
         /// The images whose frames haven't completed, by their ids.
         pending: VecDeque<(u64, PathBuf)>,
-        out: Out,
-        path: PathBuf,
+        /// Each writes a file.
+        writers: VecDeque<JoinHandle<Result<(), String>>>,
     },
 }
 
 impl Sink {
-    fn new(recording: Option<Recording>, job: &Job<'_>, session: &Session) -> Result<Self> {
-        Ok(match recording {
-            Some(mut film) => {
-                let size = job.picture.size;
-                let display = film.open_display(session.gpu, size, session.frames_in_flight)?;
-                Self::Film(film.into(), display.into())
-            }
-            None => Self::Images {
-                pending: VecDeque::new(),
-                out: job.out.clone(),
-                path: job.args.out.clone(),
-            },
-        })
-    }
-
-    /// Renders `shot` as frame `n`, with the help of `image`.
-    fn take<'a>(
-        &mut self,
-        session: &mut Session,
-        mut shot: Shot<'a>,
-        image: &'a Texture,
-        n: u64,
-    ) -> Result<()> {
+    /// Renders `shot` as the film's next frame, or as the image `file`.
+    fn take(&mut self, session: &mut Session, mut shot: Shot<'_>, file: PathBuf) -> Result<()> {
         match self {
             Self::Film(_, display) => {
-                session.frame(Some(display), shot, |_, _| Ok(()))?;
+                session.frame(Some(display), shot)?;
             }
-            Self::Images { pending, out, path } => {
-                let file = out.file(path, n);
+            Self::Images { pending, .. } => {
                 let extension = file.extension().unwrap_or_default();
                 shot.screenshot = Some(match extension.eq_ignore_ascii_case("exr") {
                     true => ScreenshotRequest::SceneReferred { rec709: false },
                     false => ScreenshotRequest::Display { include_ui: false },
                 });
-                let target = Some(image);
-                let id = session.frame(None, Shot { target, ..shot }, |_, _| Ok(()))?;
-                pending.push_back((id, file));
+                pending.push_back((session.frame(None, shot)?, file));
             }
         }
         self.update(session)
@@ -415,7 +396,9 @@ impl Sink {
     fn update(&mut self, session: &mut Session) -> Result<()> {
         match self {
             Self::Film(film, _) => Ok(film.update(session.renderer.completed_stats())?),
-            Self::Images { pending, .. } => save(session, pending, session.completed()),
+            Self::Images { pending, writers } => {
+                save(session, pending, writers, session.completed())
+            }
         }
     }
 
@@ -424,7 +407,7 @@ impl Sink {
         match self {
             Self::Film(mut film, mut display) => {
                 while !film.done() {
-                    session.frame(Some(&mut display), after(), |_, _| Ok(()))?;
+                    session.frame(Some(&mut display), after())?;
                     film.update(session.renderer.completed_stats())?;
                 }
                 display.wait_idle();
@@ -432,9 +415,13 @@ impl Sink {
                 drop(display);
                 film.finish()?;
             }
-            Self::Images { mut pending, .. } => {
+            Self::Images {
+                mut pending,
+                mut writers,
+            } => {
                 session.wait()?;
-                save(&mut session, &mut pending, u64::MAX)?;
+                save(&mut session, &mut pending, &mut writers, u64::MAX)?;
+                writers.into_iter().try_for_each(written)?;
                 if let Some((_, file)) = pending.front() {
                     return Err(format!("{} never arrived", file.display()).into());
                 }
@@ -444,10 +431,11 @@ impl Sink {
     }
 }
 
-/// Writes the images of frames at or before `completed`. Each file takes its name when it is whole.
+/// Has `writers` write the images of frames at or before `completed`.
 fn save(
     session: &mut Session,
     pending: &mut VecDeque<(u64, PathBuf)>,
+    writers: &mut VecDeque<JoinHandle<Result<(), String>>>,
     completed: u64,
 ) -> Result<()> {
     if pending.is_empty() {
@@ -457,13 +445,27 @@ fn save(
         let Some((_, file)) = pending.pop_front_if(|(id, _)| *id == image.frame) else {
             return Err("an image arrived out of order".into());
         };
-        let failed = |e: std::io::Error| format!("{}: {e}", file.display());
-        let extension = file.extension().unwrap_or_default().to_string_lossy();
-        let partial = file.with_extension(format!("partial.{extension}"));
-        image.save(&partial).map_err(failed)?;
-        std::fs::rename(&partial, &file).map_err(failed)?;
+        if writers.len() == WRITERS
+            && let Some(first) = writers.pop_front()
+        {
+            written(first)?;
+        }
+        writers.push_back(std::thread::spawn(move || {
+            // Each file takes its name when it is whole.
+            let extension = file.extension().unwrap_or_default().to_string_lossy();
+            let partial = file.with_extension(format!("partial.{extension}"));
+            (image.save(&partial))
+                .and_then(|()| std::fs::rename(&partial, &file))
+                .map_err(|e| format!("{}: {e}", file.display()))
+        }));
     }
     Ok(())
+}
+
+/// Waits for a file.
+fn written(writer: JoinHandle<Result<(), String>>) -> Result<()> {
+    let result = writer.join();
+    Ok(result.map_err(|_| "the thread that writes an image panicked")??)
 }
 
 #[cfg(test)]

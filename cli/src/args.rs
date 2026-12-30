@@ -4,8 +4,7 @@ use std::convert::Infallible;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use orr::lighting::MAX_BOUNCES;
-use orr::math::DVec3;
+use orr::lighting::{MAX_BOUNCES, MAX_PHOTONS};
 use orr::output::Reconstruction;
 use orr_atmosphere::HeightFog;
 use orr_cook::{Quality as CookQuality, Subdivision, VariantSelection};
@@ -127,7 +126,7 @@ impl From<Surface> for Subdivision {
 #[derive(Args)]
 pub(crate) struct Look {
     /// The size of the image in pixels [default: 1920 wide, and as tall as the camera's shape makes it]
-    #[arg(long, value_name = "WxH", value_parser = parse_size)]
+    #[arg(long, value_name = "WxH", value_parser = orr_examples::parse_extent)]
     pub(crate) size: Option<[u32; 2]>,
     #[command(flatten)]
     pub(crate) lens: Lens,
@@ -147,7 +146,7 @@ pub(crate) struct Lens {
     #[arg(long, value_name = "NAME")]
     pub(crate) camera: Option<String>,
     /// Look from a place instead: a position in meters, then yaw, pitch and field of view in degrees
-    #[arg(long, value_name = "X,Y,Z,YAW,PITCH,FOV", value_parser = parse_view, allow_hyphen_values = true, conflicts_with = "camera")]
+    #[arg(long, value_name = "X,Y,Z,YAW,PITCH,FOV", value_parser = Camera::try_parse, allow_hyphen_values = true, conflicts_with = "camera")]
     pub(crate) view: Option<Camera>,
     /// Blur what is out of focus as this f-number does, 0 for none [default: the camera's]
     #[arg(long, value_name = "N", value_parser = at_least_0, hide_short_help = true)]
@@ -223,7 +222,7 @@ pub(crate) struct Quality {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(..=i64::from(MAX_BOUNCES)), hide_short_help = true)]
     pub(crate) bounces: Option<u32>,
     /// Caustic photons in each sample of the reference, 0 for none
-    #[arg(long, value_name = "N", hide_short_help = true)]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(..=i64::from(MAX_PHOTONS)), hide_short_help = true)]
     pub(crate) photons: Option<u32>,
     /// What denoises and upscales real time: off, native, upscale, quality, balanced, performance or
     /// ultra-performance [default: upscale]
@@ -232,6 +231,20 @@ pub(crate) struct Quality {
     /// Another number gives other noise
     #[arg(long, value_name = "N", default_value_t = 0, hide_short_help = true)]
     pub(crate) seed: u32,
+}
+
+impl Quality {
+    /// Whether these go together.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let reference = self.quality == Level::Reference;
+        if self.photons.is_some() && !reference {
+            return Err("--photons is for --quality reference".into());
+        }
+        if self.reconstruction.is_some() && reference {
+            return Err("--reconstruction isn't for --quality reference".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -471,30 +484,6 @@ fn parse_numbers<const N: usize>(text: &str) -> Result<[f64; N], String> {
         .collect::<Result<Vec<f64>, _>>()?;
     let count = numbers.len();
     (numbers.try_into()).map_err(|_| format!("it takes {N} numbers, not {count}"))
-}
-
-fn parse_view(text: &str) -> Result<Camera, String> {
-    let [x, y, z, angles @ ..] = parse_numbers::<6>(text)?;
-    let [yaw, pitch, fov_y] = angles.map(|a| a.to_radians() as f32);
-    if !(fov_y > 0.0 && fov_y < std::f32::consts::PI) {
-        return Err("the field of view is between 0 and 180 degrees".into());
-    }
-    Ok(Camera {
-        name: "view",
-        position: DVec3::new(x, y, z),
-        yaw,
-        pitch,
-        roll: 0.0,
-        fov_y,
-    })
-}
-
-fn parse_size(text: &str) -> Result<[u32; 2], String> {
-    let sides = text.split_once('x').and_then(|(w, h)| {
-        let side = |s: &str| s.parse().ok().filter(|&n: &u32| n > 0);
-        Some([side(w)?, side(h)?])
-    });
-    sides.ok_or_else(|| "it takes a width and a height, such as 1920x1080".into())
 }
 
 fn parse_pixel(text: &str) -> Result<[u32; 2], String> {

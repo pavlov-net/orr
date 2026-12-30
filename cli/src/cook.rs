@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use orr::pack::{Archive, AssetId, Class, Target, names};
+use orr::pack::names::ModelName;
+use orr::pack::{Archive, Class, Target};
 use orr_cook::{
     ArchiveSpec, AssetSpec, CookOptions, Cooked, GltfSettings, Manifest, Source, Subdivision,
     UsdSettings,
 };
-use orr_examples::entries;
 use test_util::dirs::{STORE_BYTES, store};
 
 use crate::args::{Cook, Usd, Verify};
@@ -43,15 +43,16 @@ pub(crate) fn scene_in_memory(
     usd: &Usd,
     strict: bool,
 ) -> Result<Arc<[u8]>> {
-    let mut cooked = scene(path, name, usd, &Target::Memory, &options())?;
-    warn(&cooked, strict)?;
-    Ok(cooked.memory.pop().ok_or("the cook wrote no pack")?)
+    pack(scene(path, name, usd, &Target::Memory, &options())?, strict)
 }
 
 /// Cooks one asset into a pack.
 pub(crate) fn one(name: &str, source: Source) -> Result<Arc<[u8]>> {
-    let mut cooked = asset(name, source, &Target::Memory, &options())?;
-    warn(&cooked, false)?;
+    pack(asset(name, source, &Target::Memory, &options())?, false)
+}
+
+fn pack(mut cooked: Cooked, strict: bool) -> Result<Arc<[u8]>> {
+    warn(&cooked, strict)?;
     Ok(cooked.memory.pop().ok_or("the cook wrote no pack")?)
 }
 
@@ -98,7 +99,7 @@ fn scene(
         )
         .into());
     }
-    let cook = |subdivision| {
+    let cook = |subdivision, target| {
         let source = Source::Usd {
             path: path.to_owned(),
             settings: UsdSettings {
@@ -111,35 +112,39 @@ fn scene(
         asset(name, source, target, options).map_err(failed)
     };
     if let Some(surface) = usd.subdivision {
-        return Ok(cook(surface.into())?);
+        return Ok(cook(surface.into(), target)?);
     }
-    let cooked = cook(Subdivision::Cage)?;
-    let archive = match (target, cooked.memory.first()) {
-        (_, Some(pack)) => Archive::from_memory(Arc::clone(pack))?,
-        (Target::File(file), None) => Archive::open(file)?,
-        (Target::Memory, None) => return Err("the cook wrote no pack".into()),
-    };
-    let own = AssetId::from_name(&names::ModelName::WHOLE.subd(name));
-    let others = entries(&archive, Class::Subd).any(|e| e.id != own);
-    drop(archive);
-    if !others {
-        return Ok(cooked);
+    // In memory first, so that a file only ever gets what is settled on. The cache keeps the entries.
+    let trial = cook(Subdivision::Cage, &Target::Memory)?;
+    let own = ModelName::WHOLE.subd(name);
+    let mut entries = trial.report.assets.iter().flat_map(|a| &a.entries);
+    if entries.any(|e| e.class == Class::Subd.name() && e.name != own) {
+        drop(trial);
+        log::info!("some subdivision surfaces move or repeat, so they cook as refined meshes");
+        return Ok(cook(Subdivision::Refined, target)?);
     }
-    log::info!("some subdivision surfaces move or repeat, so they cook as refined meshes");
-    Ok(cook(Subdivision::Refined)?)
+    match target {
+        Target::Memory => Ok(trial),
+        Target::File(_) => {
+            drop(trial);
+            Ok(cook(Subdivision::Cage, target)?)
+        }
+    }
 }
 
 /// Logs what a cook warned of, or fails for it if `strict`.
 fn warn(cooked: &Cooked, strict: bool) -> Result<()> {
-    let mut warnings = Vec::new();
+    let mut count = 0;
     for asset in &cooked.report.assets {
-        warnings.extend(&asset.warnings);
-        warnings.extend(asset.entries.iter().flat_map(|e| &e.warnings));
+        let own = asset.warnings.iter().map(|w| (&asset.name, w));
+        let entries = asset.entries.iter();
+        let entries = entries.flat_map(|e| e.warnings.iter().map(move |w| (&e.name, w)));
+        for (name, warning) in own.chain(entries) {
+            log::warn!("{name}: {warning}");
+            count += 1;
+        }
     }
-    for warning in &warnings {
-        log::warn!("{warning}");
-    }
-    match warnings.len() {
+    match count {
         n if strict && n > 0 => Err(format!("the cook gave {n} warnings").into()),
         _ => Ok(()),
     }
@@ -151,51 +156,54 @@ pub(crate) fn cook(args: &Cook) -> Result<()> {
         quality: args.quality.into(),
         ..options()
     };
-    // Each file takes its name when everything is whole.
-    let mut files: Vec<[PathBuf; 2]> = Vec::new();
-    let mut unfinished = |out: &Path| {
-        let partial = out.with_extension("partial.orr");
-        files.push([partial.clone(), out.to_owned()]);
-        partial
-    };
-    let cooked = if has_extension(&args.file, &["toml"]) {
+    let manifest;
+    let out;
+    let cook: &dyn Fn(bool) -> Result<Cooked> = if has_extension(&args.file, &["toml"]) {
         if args.out.is_some() || args.usd.given() {
             return Err("a manifest says itself what to cook, and into which files".into());
         }
-        let mut manifest = Manifest::load(&args.file)?;
-        for archive in &mut manifest.archives {
-            if let Target::File(file) = &mut archive.output {
-                *file = unfinished(file);
+        manifest = Manifest::load(&args.file)?;
+        &|in_memory| {
+            let mut manifest = manifest.clone();
+            if in_memory {
+                for archive in &mut manifest.archives {
+                    archive.output = Target::Memory;
+                }
             }
+            Ok(orr_cook::cook(&manifest, &options)?)
         }
-        orr_cook::cook(&manifest, &options).map_err(Into::into)
     } else {
-        let out = (args.out.clone()).unwrap_or_else(|| args.file.with_extension("orr"));
+        out = (args.out.clone()).unwrap_or_else(|| args.file.with_extension("orr"));
         if !is_pack(&out) {
             return Err(format!("{}: a cooked scene is an .orr file", out.display()).into());
         }
         if is_pack(&args.file) {
             return Err(format!("{} is cooked already", args.file.display()).into());
         }
-        let name = args.file.file_stem().unwrap_or_default().to_string_lossy();
-        let target = Target::File(unfinished(&out));
-        scene(&args.file, &name, &args.usd, &target, &options)
-    };
-    let cooked = cooked.and_then(|cooked| warn(&cooked, args.strict).map(|()| cooked));
-    let cooked = match cooked {
-        Ok(cooked) => cooked,
-        Err(e) => {
-            for [partial, _] in files.iter().filter(|[partial, _]| partial.exists()) {
-                std::fs::remove_file(partial)?;
-            }
-            return Err(e);
+        &|in_memory| {
+            let name = args.file.file_stem().unwrap_or_default().to_string_lossy();
+            let target = match in_memory {
+                true => Target::Memory,
+                false => Target::File(out.clone()),
+            };
+            scene(&args.file, &name, &args.usd, &target, &options)
         }
     };
+    if args.strict {
+        // Before any file changes.
+        warn(&cook(true)?, true)?;
+    }
+    let cooked = cook(false)?;
+    warn(&cooked, false)?;
     let mut lines = Vec::new();
-    for ([partial, out], archive) in files.iter().zip(&cooked.report.archives) {
-        std::fs::rename(partial, out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for archive in &cooked.report.archives {
+        let output =
+            (archive.output.as_deref()).map_or_else(|| "memory".into(), Path::to_string_lossy);
         let (entries, mb) = (archive.entries, archive.bytes as f64 * 1e-6);
-        lines.push(format!("{}: {entries} entries, {mb:.1} MB", out.display()));
+        let unchanged = if archive.written { "" } else { ", unchanged" };
+        lines.push(format!(
+            "{output}: {entries} entries, {mb:.1} MB{unchanged}"
+        ));
     }
     print(&lines.join("\n"))
 }

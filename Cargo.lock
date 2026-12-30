@@ -3377,7 +3377,6 @@ dependencies = [
  "orr_cook",
  "orr_examples",
  "orr_jolt",
- "orr_math",
  "serde_json",
  "test_util",
 ]

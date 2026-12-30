@@ -14,8 +14,8 @@ use orr::output::{
 use orr::pack::instance::InstancePageInfo;
 use orr::pack::{AssetId, Class};
 use orr::scene::{
-    DirectionalLight, FrameTime, Lens, Light, LightId, LoadState, MountId, PackSource, Projection,
-    RendererDesc, SceneDesc, SceneId, TextureFilter, ViewHistoryId,
+    DirectionalLight, FrameTime, Lens, Light, LightId, PackSource, Projection, RendererDesc,
+    SceneDesc, SceneId, TextureFilter, ViewHistoryId,
 };
 use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_atmosphere::{Aerosol, Atmosphere, AtmosphereState, MAX_SKY_LIGHTS, Ozone, Rayleigh};
@@ -23,7 +23,10 @@ use orr_cook::{Source, TextureSettings, Usage};
 use orr_examples::fly::Camera;
 use orr_examples::linked::KERNELS;
 use orr_examples::scene::{direction, sun};
-use orr_examples::{Workers, enable_reconstruction, entries, fixed_time, read_blob, try_device};
+use orr_examples::{
+    Workers, enable_reconstruction, entries, fixed_time, try_device, try_mount_all_at,
+    try_read_blob,
+};
 
 use crate::args::Look;
 use crate::look::Picture;
@@ -51,6 +54,8 @@ pub(crate) struct Session {
     pub(crate) renderer: Renderer,
     _workers: Workers,
     pub(crate) gpu: &'static Device,
+    /// What frames without a display render into.
+    image: Option<Texture>,
     pub(crate) stage: SceneId,
     pub(crate) history: ViewHistoryId,
     pub(crate) clock: Clock,
@@ -93,8 +98,6 @@ pub(crate) struct Shot<'a> {
     pub(crate) delta: f32,
     /// Whether nothing carries over from the last frame.
     pub(crate) cut: bool,
-    /// The image to draw, if not the display.
-    pub(crate) target: Option<&'a Texture>,
     pub(crate) screenshot: Option<ScreenshotRequest>,
     pub(crate) probe: Option<[u32; 2]>,
     pub(crate) ui: Option<&'a mut DrawUi<'a>>,
@@ -111,7 +114,6 @@ impl<'a> Shot<'a> {
             seconds,
             delta,
             cut: false,
-            target: None,
             screenshot: None,
             probe: None,
             ui: None,
@@ -119,9 +121,16 @@ impl<'a> Shot<'a> {
     }
 }
 
+/// The GPU, or why there is none to use.
+pub(crate) fn gpu() -> Result<&'static Device> {
+    let gpu = try_device().map_err(|e| format!("{e}; `orr doctor` says what is missing"))?;
+    Ok(gpu)
+}
+
 impl Session {
-    /// Loads `scene`. `waits` until every kernel has compiled, so that each frame has its light.
-    pub(crate) fn new(scene: &Scene, look: &Look, picture: &Picture, waits: bool) -> Result<Self> {
+    /// Loads `scene`. Without a window it waits until every kernel has compiled, so that each frame
+    /// has its light.
+    pub(crate) fn new(scene: &Scene, look: &Look, picture: &Picture, window: bool) -> Result<Self> {
         let light = &look.light;
         let dome = match &light.dome {
             Some(path) => {
@@ -137,25 +146,25 @@ impl Session {
             }
             None => None,
         };
-        let gpu = try_device().map_err(|e| format!("{e}; `orr doctor` says what is missing"))?;
+        let gpu = gpu()?;
         let mut desc = RendererDesc {
             kernels: &KERNELS,
             ..RendererDesc::default()
         };
         if let Some(page) = entries(&scene.archive, Class::InstancePage).next() {
-            let page = InstancePageInfo::parse(&read_blob(&scene.archive, page, 0))?;
+            let page = InstancePageInfo::parse(&try_read_blob(&scene.archive, page, 0)?)?;
             desc.cell_log2 = page.header.cell_log2;
         }
         let mut renderer = Renderer::new(gpu, desc)?;
         // A window can turn it on later.
-        let denoises = (!waits || picture.output.reconstruction != Reconstruction::Off)
+        let denoises = (window || picture.output.reconstruction != Reconstruction::Off)
             && enable_reconstruction(&mut renderer);
         let workers = Workers::machine(renderer.loading());
         let dome = dome.map(PackSource::Memory);
-        let (mounts, frame) = mount(
-            &mut renderer,
-            std::iter::once(scene.source.clone()).chain(dome),
-        )?;
+        // Which starts to compile the kernels.
+        let history = renderer.create_view_history()?;
+        let sources = std::iter::once(scene.source.clone()).chain(dome).collect();
+        let (mounts, frame) = try_mount_all_at(&mut renderer, sources, FIRST_FRAME, Duration::MAX)?;
         let mut cast = Cast::new(&renderer, mounts[0], scene, &look.motion, picture.size)?;
         let dome = match mounts.get(1) {
             Some(&mount) => Some(renderer.dome(mount, AssetId::from_name(DOME))?),
@@ -166,8 +175,7 @@ impl Session {
         }
         let stage =
             renderer.create_scene(&SceneDesc::default(), &SceneLightingSettings::default())?;
-        let history = renderer.create_view_history()?;
-        if waits {
+        if !window {
             log::info!("compiling the kernels, which takes minutes the first time");
             renderer.wait_paths()?;
         }
@@ -228,8 +236,18 @@ impl Session {
         f.end()?;
 
         let frames_in_flight = desc.frames_in_flight;
-        let length = scene.seconds()?;
+        let length = scene.seconds;
+        let image = match window {
+            true => None,
+            false => {
+                let [w, h] = picture.size;
+                let usage = TextureUsage::STORAGE | TextureUsage::SAMPLED;
+                let desc = TextureDesc::d2(Format::Rgba8Unorm, w, h, usage);
+                Some(gpu.create_texture(&desc, TextureMemory::Dedicated, "orr image")?)
+            }
+        };
         Ok(Self {
+            image,
             moves: length > 0.0 || player.moves(),
             player,
             skies,
@@ -254,15 +272,13 @@ impl Session {
         })
     }
 
-    /// An image to render into instead of a display.
-    pub(crate) fn image(&self, [w, h]: [u32; 2]) -> Result<Texture> {
-        let usage = TextureUsage::STORAGE | TextureUsage::SAMPLED;
-        let desc = TextureDesc::d2(Format::Rgba8Unorm, w, h, usage);
-        Ok((self.gpu).create_texture(&desc, TextureMemory::Dedicated, "orr image")?)
+    /// Renders a frame, into the session's own image without a display, and returns its id.
+    pub(crate) fn frame(&mut self, display: Option<&mut Display>, shot: Shot<'_>) -> Result<u64> {
+        self.frame_with(display, shot, |_, _| Ok(()))
     }
 
-    /// Renders a frame and returns its id. `edit` changes the scene in it.
-    pub(crate) fn frame(
+    /// The same, after `edit` has changed the scene.
+    pub(crate) fn frame_with(
         &mut self,
         display: Option<&mut Display>,
         shot: Shot<'_>,
@@ -270,6 +286,7 @@ impl Session {
     ) -> Result<u64> {
         self.now += f64::from(shot.delta);
         let listed = [self.stage];
+        let offscreen = display.is_none();
         let mut f = self.renderer.begin_frame(FrameDesc {
             time: FrameTime {
                 absolute: self.now,
@@ -284,14 +301,14 @@ impl Session {
         edit(&mut w, &mut self.sky)?;
         self.player.play(&mut w, shot.seconds, self.clock)?;
         drop(w);
-        let (extent, target) = match (shot.target, f.display()) {
-            (Some(t), _) => {
-                let [w, h, _] = t.desc().extent;
-                ([w, h], ViewTarget::Texture(t))
+        let (extent, target) = match (f.display(), &self.image) {
+            (Some((_, extent)), _) => (extent, ViewTarget::Display),
+            (None, Some(image)) if offscreen => {
+                let [w, h, _] = image.desc().extent;
+                ([w, h], ViewTarget::Texture(image))
             }
-            (None, Some((_, extent))) => (extent, ViewTarget::Display),
             // A window that shows nothing now.
-            (None, None) => {
+            _ => {
                 self.last = Some((id, f.end()?));
                 return Ok(id);
             }
@@ -323,16 +340,18 @@ impl Session {
         let mut recorded = Ok(());
         f.update_scenes(&mut |c| recorded = self.sky.record(c, &[]))?;
         recorded?;
-        let mut mean = self.mean.hook(id, extent, false)?;
+        let mut mean = match shot.lighting.reference {
+            Some(_) => Some(self.mean.hook(id, extent, false)?),
+            None => None,
+        };
         let mut shown = shot.ui;
         let mut ui = |pass: &mut UiPass<'_, '_>| {
             if let Some(ui) = shown.as_mut() {
                 ui(pass, id);
             }
         };
-        let averages = shot.lighting.reference.is_some();
         let mut hooks = ViewHooks {
-            scene_referred: averages.then_some(&mut mean as &mut dyn FnMut(&mut HookPass<'_, '_>)),
+            scene_referred: (mean.as_mut()).map(|m| m as &mut dyn FnMut(&mut HookPass<'_, '_>)),
             ui: Some(&mut ui),
             ..ViewHooks::default()
         };
@@ -355,7 +374,7 @@ impl Session {
             if i >= frames && !self.renderer.residency().busy() {
                 return Ok(());
             }
-            self.frame(None, shot(i), |_, _| Ok(()))?;
+            self.frame(None, shot(i))?;
             after(self)?;
         }
         log::warn!("not all of the scene has streamed in; it may not fit the GPU's memory");
@@ -418,37 +437,5 @@ fn no_air() -> Atmosphere {
         },
         night_background: false,
         ..earth
-    }
-}
-
-/// Mounts packs, and returns them with the id of the last frame that took.
-fn mount(
-    renderer: &mut Renderer,
-    sources: impl Iterator<Item = PackSource>,
-) -> Result<(Vec<MountId>, u64)> {
-    let mounts: Vec<MountId> = sources.map(|s| renderer.mount(s)).collect();
-    let mut frame = 0;
-    loop {
-        let mut pending = false;
-        for &mount in &mounts {
-            match renderer.mount_state(mount) {
-                LoadState::Pending => pending = true,
-                LoadState::Ready => {}
-                LoadState::Failed(e) => return Err(e.to_string().into()),
-            }
-        }
-        if !pending && frame >= FIRST_FRAME {
-            return Ok((mounts, frame));
-        }
-        frame += 1;
-        let desc = FrameDesc {
-            time: fixed_time(frame),
-            scenes: &[],
-            display: None,
-        };
-        renderer.begin_frame(desc)?.end()?;
-        if pending {
-            std::thread::sleep(Duration::from_millis(1));
-        }
     }
 }

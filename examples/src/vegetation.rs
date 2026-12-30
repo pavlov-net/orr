@@ -428,7 +428,7 @@ impl Settings {
                 "--merge-resident" => s.merge_resident = true,
                 "--stream-load" => s.stream_load = true,
                 "--no-chain" => s.chain = false,
-                "--extent" => s.extent = crate::parse_extent(value()),
+                "--extent" => s.extent = crate::parse_extent(value()).expect("--extent"),
                 "--script" => s.scripts = vec![Script::parse(value())],
                 "--script-frames" => s.script_frames = Some(number(value()) as u64),
                 "--exact-frame" => s.exact_frame = Some(number(value()) as u64),

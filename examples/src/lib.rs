@@ -545,16 +545,11 @@ impl Options {
     /// films step by a fixed amount, so they repeat exactly.
     pub fn clock(&self, i: u64, started: Instant) -> f64 {
         if self.headless || self.record.is_some() {
-            self.fixed_seconds(i)
+            // At a film's rate, or at 60 Hz.
+            i as f64 / f64::from(self.record.as_ref().map_or(60, Record::rate))
         } else {
             started.elapsed().as_secs_f64()
         }
-    }
-
-    /// Seconds that `frames` frames take at a film's rate, or at 60 Hz.
-    pub fn fixed_seconds(&self, frames: u64) -> f64 {
-        let rate = self.record.as_ref().map_or(60, Record::rate);
-        frames as f64 / f64::from(rate)
     }
 
     /// Whether `flag` is one of the example's own arguments.
@@ -571,7 +566,9 @@ impl Options {
 
     /// `--extent`'s value, or `default`.
     pub fn extent(&self, default: [u32; 2]) -> [u32; 2] {
-        self.value("--extent").map_or(default, parse_extent)
+        (self.value("--extent")).map_or(default, |v| {
+            parse_extent(v).unwrap_or_else(|e| panic!("{e}"))
+        })
     }
 
     /// `--reconstruction`'s value. Without it a window or a film upscales at the size that suits its
@@ -584,18 +581,14 @@ impl Options {
         }
     }
 
-    /// Has `write` write the image to [`Options::out_path`].
+    /// Has `write` write the image to `out`, or to `<name>.png` beside the executable.
     pub fn save(&self, name: &str, write: impl FnOnce(&Path) -> io::Result<()>) {
-        save(&self.out_path(name), write);
-    }
-
-    /// `out`, or `<name>.png` beside the executable.
-    pub fn out_path(&self, name: &str) -> PathBuf {
-        self.out.clone().unwrap_or_else(|| {
+        let out = self.out.clone().unwrap_or_else(|| {
             std::env::current_exe()
                 .expect("executable path")
                 .with_file_name(format!("{name}.png"))
-        })
+        });
+        save(&out, write);
     }
 }
 
@@ -621,9 +614,12 @@ pub fn parse_reconstruction(mode: &str) -> Result<Reconstruction, String> {
 }
 
 /// The pixels of `WxH`.
-pub fn parse_extent(value: &str) -> [u32; 2] {
-    let (w, h) = value.split_once('x').expect("an extent takes WxH");
-    [w, h].map(|n| n.parse().expect("an extent's pixels"))
+pub fn parse_extent(value: &str) -> Result<[u32; 2], String> {
+    let sides = value.split_once('x').and_then(|(w, h)| {
+        let side = |s: &str| s.parse().ok().filter(|&n: &u32| n > 0);
+        Some([side(w)?, side(h)?])
+    });
+    sides.ok_or_else(|| "it takes a width and a height, such as 1920x1080".into())
 }
 
 /// `texels` of Rgba16Float read back from an image `size` pixels large, as a display shows them:
@@ -738,6 +734,17 @@ pub fn mount_all_at(
     sources: Vec<PackSource>,
     first_frame: u64,
 ) -> (Vec<MountId>, u64) {
+    let limit = Duration::from_mins(1);
+    try_mount_all_at(renderer, sources, first_frame, limit).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`mount_all_at`], or why the mounts aren't there after `limit`.
+pub fn try_mount_all_at(
+    renderer: &mut Renderer,
+    sources: Vec<PackSource>,
+    first_frame: u64,
+    limit: Duration,
+) -> Result<(Vec<MountId>, u64), String> {
     let mounts: Vec<MountId> = sources.into_iter().map(|s| renderer.mount(s)).collect();
     let pending = |r: &Renderer| {
         mounts
@@ -754,10 +761,12 @@ pub fn mount_all_at(
                 scenes: &[],
                 display: None,
             })
-            .expect("begin frame");
-        f.end().expect("end frame");
+            .map_err(|e| e.to_string())?;
+        f.end().map_err(|e| e.to_string())?;
         // On a first run, the pipelines' compiles go ahead of the mount.
-        assert!(start.elapsed() < Duration::from_secs(600), "mount pending");
+        if start.elapsed() > limit {
+            return Err("mounting takes too long".into());
+        }
         if pending(renderer) {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -767,10 +776,10 @@ pub fn mount_all_at(
     }
     for &m in &mounts {
         if let LoadState::Failed(e) = renderer.mount_state(m) {
-            panic!("mount failed: {e}");
+            return Err(format!("mount failed: {e}"));
         }
     }
-    (mounts, frame)
+    Ok((mounts, frame))
 }
 
 /// The wind over an example's scene: a gentle breeze.
@@ -796,12 +805,16 @@ pub fn entry_head(archive: &Archive, id: AssetId) -> Option<Vec<u8>> {
 
 /// Blob `i` of `entry` in `archive`, decoded.
 pub fn read_blob(archive: &Archive, entry: &Entry, i: usize) -> Vec<u8> {
-    let b = &archive.blobs(entry)[i];
+    try_read_blob(archive, entry, i).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`read_blob`], or what is wrong with it.
+pub fn try_read_blob(archive: &Archive, entry: &Entry, i: usize) -> Result<Vec<u8>, String> {
+    let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", archive.name(entry));
+    let b = (archive.blobs(entry).get(i)).ok_or_else(|| failed(&"it lacks a blob"))?;
     let mut bytes = vec![0; b.raw_len as usize];
-    archive
-        .read(b, &mut bytes)
-        .unwrap_or_else(|e| panic!("{}: {e}", archive.name(entry)));
-    bytes
+    archive.read(b, &mut bytes).map_err(|e| failed(&e))?;
+    Ok(bytes)
 }
 
 /// The options of a cook of downloaded files: the examples share a cache of what they cooked, so a

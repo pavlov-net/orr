@@ -185,12 +185,14 @@ fn playback_controls(ui: &mut egui::Ui, playback: &mut Playback) {
         ui.label(format!("{:.2} s", playback.seconds));
     });
     if playback.length > 0.0 {
-        let mut at = playback.seconds.rem_euclid(playback.length);
+        let was = playback.seconds.rem_euclid(playback.length);
+        let mut at = was;
         let slider = egui::Slider::new(&mut at, 0.0..=playback.length)
             .show_value(false)
             .text("time");
         if ui.add(slider).changed() {
-            playback.seconds = at;
+            // Within the same round, as going back starts the bodies over.
+            playback.seconds += at - was;
         }
     }
     ui.add(log_slider(

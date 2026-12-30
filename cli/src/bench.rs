@@ -9,7 +9,7 @@ use serde_json::{Map, json};
 use crate::args::Bench;
 use crate::look::Picture;
 use crate::scene::Scene;
-use crate::session::{Session, Shot};
+use crate::session::{Session, Shot, gpu};
 use crate::{Result, print, print_json};
 
 /// Frames rendered first, which load and compile.
@@ -21,18 +21,13 @@ const PASSES: usize = 24;
 
 pub(crate) fn bench(args: &Bench) -> Result<()> {
     let motion = &args.look.motion;
+    args.look.quality.check()?;
+    gpu()?;
     let scene = Scene::open(&args.source, motion.clip.as_deref())?;
     let picture = Picture::new(&scene, &args.look, None, false)?;
-    let mut session = Session::new(&scene, &args.look, &picture, true)?;
-    let image = session.image(picture.size)?;
-    let shot = |i: u32| Shot {
-        target: Some(&image),
-        ..Shot::of(
-            &picture,
-            f64::from(i) * STEP * f64::from(motion.speed),
-            STEP as f32,
-        )
-    };
+    let mut session = Session::new(&scene, &args.look, &picture, false)?;
+    let speed = f64::from(motion.speed);
+    let shot = |i: u32| Shot::of(&picture, f64::from(i) * STEP * speed, STEP as f32);
     session.settle(SETTLE, |_| shot(0), |_| Ok(()))?;
     let mut stats: Vec<FrameStats> = Vec::new();
     let mut first = None;
@@ -40,7 +35,7 @@ pub(crate) fn bench(args: &Bench) -> Result<()> {
     let count = args.frames + session.frames_in_flight;
     let started = Instant::now();
     for i in 0..count {
-        let id = session.frame(None, shot(i), |_, _| Ok(()))?;
+        let id = session.frame(None, shot(i))?;
         let first = *first.get_or_insert(id);
         let timed = first..first + u64::from(args.frames);
         let done = session.renderer.completed_stats().iter();
@@ -63,11 +58,11 @@ pub(crate) fn bench(args: &Bench) -> Result<()> {
         ("cpu", spread(&cpu)),
     ];
     let [w, h] = picture.size;
-    let gpu = &session.gpu.caps().device_name;
+    let gpu_name = &session.gpu.caps().device_name;
     if args.json {
         let ms = |[p50, p90]: [f64; 2]| json!({"p50_ms": p50, "p90_ms": p90});
         let mut report = Map::new();
-        report.insert("gpu_name".into(), json!(gpu));
+        report.insert("gpu_name".into(), json!(gpu_name));
         report.insert("size".into(), json!([w, h]));
         report.insert("frames".into(), json!(stats.len()));
         report.insert("wall_ms".into(), json!(wall_ms));
@@ -79,7 +74,7 @@ pub(crate) fn bench(args: &Bench) -> Result<()> {
         return print_json(&report.into());
     }
     let mut text = format!(
-        "{gpu}, {w} x {h}, {} frames, {wall_ms:.2} ms each on the clock\n\n  median     90%\n",
+        "{gpu_name}, {w} x {h}, {} frames, {wall_ms:.2} ms each on the clock\n\n  median     90%\n",
         stats.len()
     );
     let line = |name: &str, [p50, p90]: [f64; 2]| format!("{p50:8.2}{p90:8.2} ms  {name}\n");

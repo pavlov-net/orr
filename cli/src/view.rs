@@ -10,7 +10,7 @@ use crate::args::{Level, View};
 use crate::look::{Picture, REFERENCE_SETTLE};
 use crate::panel::{Panel, Playback, Settings};
 use crate::scene::Scene;
-use crate::session::{Session, Shot, sun_ids};
+use crate::session::{Session, Shot, gpu, sun_ids};
 
 /// Opens a window, or says why none opens.
 pub(crate) fn open([w, h]: [u32; 2]) -> Result<Window, String> {
@@ -23,6 +23,8 @@ pub(crate) fn open([w, h]: [u32; 2]) -> Result<Window, String> {
 
 pub(crate) fn view(args: &View) -> Result<()> {
     let look = &args.look;
+    look.quality.check()?;
+    gpu()?;
     let scene = Scene::open(&args.source, look.motion.clip.as_deref())?;
     // What the panel switches between.
     let mut picture = Picture::real_time(&scene, look, false)?;
@@ -31,7 +33,7 @@ pub(crate) fn view(args: &View) -> Result<()> {
     let mut window = open([w, h])
         .map_err(|e| format!("no window opens here: {e}"))?
         .lock_on_click();
-    let mut session = Session::new(&scene, look, &picture, false)?;
+    let mut session = Session::new(&scene, look, &picture, true)?;
     session.clock.looping = true;
     let overlay = Overlay::new(session.frames_in_flight);
     window.attach_egui(overlay.context());
@@ -113,7 +115,7 @@ pub(crate) fn view(args: &View) -> Result<()> {
         shot.cut = settings.reference != applied.reference;
         let mut ui = |pass: &mut UiPass<'_, '_>, id| panel.overlay.paint(pass, id);
         shot.ui = Some(&mut ui);
-        session.frame(Some(&mut display), shot, |w, sky| {
+        session.frame_with(Some(&mut display), shot, |w, sky| {
             if settings.atmosphere != applied.atmosphere {
                 sky.set(&settings.atmosphere);
             }

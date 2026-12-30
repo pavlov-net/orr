@@ -1,8 +1,6 @@
 //! What the options about the picture ask of the renderer.
 
-use orr::lighting::{
-    GuideKind, LightingDebugView, MAX_PHOTONS, ReferenceSettings, ThinLens, ViewLighting,
-};
+use orr::lighting::{GuideKind, LightingDebugView, ReferenceSettings, ThinLens, ViewLighting};
 use orr::math::camera::rh::view as looking;
 use orr::math::{Quat, Vec3};
 use orr::output::{
@@ -37,7 +35,7 @@ const MAX_COC: f32 = 0.04;
 pub(crate) struct Picture {
     pub(crate) eye: Camera,
     pub(crate) near: f32,
-    /// The middle of the scene.
+    /// The middle of the scene, if the camera frames it.
     pub(crate) center: Vec3,
     pub(crate) size: [u32; 2],
     pub(crate) lens: Lens,
@@ -70,26 +68,12 @@ impl Picture {
     /// The same in real time, whatever quality the options ask for.
     pub(crate) fn real_time(scene: &Scene, look: &Look, framing: bool) -> Result<Self> {
         let quality = &look.quality;
-        if quality.quality != Level::Reference && quality.photons.is_some() {
-            return Err("--photons is for --quality reference".into());
-        }
-        if quality.quality == Level::Reference && quality.reconstruction.is_some() {
-            return Err("--reconstruction isn't for --quality reference".into());
-        }
-        if quality.photons.is_some_and(|n| n > MAX_PHOTONS) {
-            return Err(format!("--photons takes up to {MAX_PHOTONS}").into());
-        }
-        let bounds = scene.bounds()?;
-        let (lo, hi) = match bounds == Aabb::EMPTY {
-            true => (Vec3::NEG_ONE, Vec3::ONE),
-            false => (Vec3::from(bounds.min), Vec3::from(bounds.max)),
-        };
-        let center = (lo + hi) * 0.5;
         let named = look.lens.camera.as_deref();
         let picked = match look.lens.view {
             None if !framing => pick_camera(scene, named)?,
             _ => None,
         };
+        let mut center = Vec3::ZERO;
         let (eye, near) = match (look.lens.view, picked) {
             (Some(eye), _) => (eye, NEAR),
             (None, Some(c)) => {
@@ -97,7 +81,15 @@ impl Picture {
                 let eye = Camera::placed("scene", c.position, c.rotation, c.frame.fov_y());
                 (eye, c.near)
             }
-            (None, None) => frame(center, ((hi - lo).length() * 0.5).max(0.01)),
+            (None, None) => {
+                let bounds = scene.bounds()?;
+                let (lo, hi) = match bounds == Aabb::EMPTY {
+                    true => (Vec3::NEG_ONE, Vec3::ONE),
+                    false => (Vec3::from(bounds.min), Vec3::from(bounds.max)),
+                };
+                center = (lo + hi) * 0.5;
+                frame(center, ((hi - lo).length() * 0.5).max(0.01))
+            }
         };
         let frame = picked.map(|c| c.frame);
         let lens = lens(look, frame)?;

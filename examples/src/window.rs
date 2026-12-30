@@ -372,11 +372,6 @@ impl Window {
             .request_inner_size(PhysicalSize::new(width, height));
     }
 
-    /// Whether it writes a film.
-    pub fn is_film(&self) -> bool {
-        self.film.is_some()
-    }
-
     /// Whether this frame is a film's first, after those that let it settle.
     pub fn starts_film(&self) -> bool {
         self.film.as_ref().is_some_and(|f| f.borrow().starts())

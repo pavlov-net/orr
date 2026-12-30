@@ -6,6 +6,7 @@ use std::sync::Arc;
 use orr::math::{Affine3, DVec3};
 use orr::pack::clip::Clip;
 use orr::pack::mesh::{MeshHeader, MeshInfo};
+use orr::pack::model::ModelHeader;
 use orr::pack::skeleton::{SkeletonInfo, Trs};
 use orr::pack::{AffineRows, AssetId, names};
 use orr::scene::{
@@ -15,7 +16,6 @@ use orr::scene::{
     tessellation,
 };
 use orr::{Renderer, SceneWriter};
-use orr_examples::entry_head;
 use orr_jolt::jolt::World;
 use orr_jolt::{Assembly, PhysicsAsset, ShowDesc, Shown, Simulation, SimulationDesc, SpawnDesc};
 
@@ -105,6 +105,8 @@ pub(crate) struct Player {
     actors: Vec<Actor>,
     partitions: Vec<PartitionId>,
     physics: Option<Physics>,
+    /// The time that the actors show.
+    shown: Option<f64>,
 }
 
 struct Physics {
@@ -181,7 +183,7 @@ impl Cast {
             still.copies.push(Affine3::IDENTITY);
         }
         let carried = physics.as_deref().map(PhysicsAsset::info);
-        for page in scene.pages()? {
+        for page in &scene.pages {
             let header = &page.info.header;
             if carried.is_some_and(|p| p.rest_sources.contains(&header.source)) {
                 continue;
@@ -200,7 +202,7 @@ impl Cast {
                 log::warn!("{LEFT_OUT} of instances that move are left out");
                 continue;
             }
-            let (origin, records) = scene.records(&page)?;
+            let (origin, records) = scene.records(page)?;
             for (prototype, at) in records {
                 if let Some(still) = &mut placed[usize::from(prototype)] {
                     still.origin = origin.as_dvec3();
@@ -211,7 +213,7 @@ impl Cast {
         }
         for body in carried.iter().flat_map(|p| &p.bodies) {
             for carried in &body.models {
-                if still(renderer, mount, scene, carried.model)?.is_some() {
+                if needs_placing(&scene.model(carried.model)?) {
                     log::warn!("{LEFT_OUT} of rigid bodies are left out");
                 }
             }
@@ -257,6 +259,7 @@ impl Cast {
             actors: Vec::new(),
             partitions: Vec::new(),
             physics: None,
+            shown: None,
         };
         let mut lit = Lights {
             suns: Vec::new(),
@@ -421,7 +424,11 @@ impl Cast {
             player.physics = Some(Physics::new(w, mount, asset, step_seconds, &mut actors)?);
         }
         player.actors = actors;
-        player.show(w, 0.0)?;
+        let start = Clock {
+            length: 0.0,
+            looping: false,
+        };
+        player.show(w, 0.0, start)?;
         Ok((player, lit))
     }
 }
@@ -454,10 +461,9 @@ impl Actor {
     }
 
     fn write(&self, w: &mut SceneWriter<'_>) -> Result<()> {
-        let binds = &self.skeleton.inverse_binds;
-        let skin: Vec<AffineRows> = (self.pose.iter().zip(binds))
-            .map(|(&pose, &bind)| (pose * bind).into())
-            .collect();
+        let mut skin = vec![Affine3::IDENTITY; self.pose.len()];
+        self.skeleton.palette(&self.pose, &mut skin);
+        let skin: Vec<AffineRows> = skin.into_iter().map(Into::into).collect();
         let palette = self.palette.expect("a palette");
         let count = self.copies * skin.len() as u32;
         for copy in w
@@ -497,15 +503,19 @@ impl Player {
             physics.advance(&mut self.actors, seconds, clock)?;
             physics.simulation.write(w)?;
         }
-        self.show(w, clock.at(seconds))
+        self.show(w, seconds, clock)
     }
 
-    fn show(&mut self, w: &mut SceneWriter<'_>, seconds: f64) -> Result<()> {
+    fn show(&mut self, w: &mut SceneWriter<'_>, seconds: f64, clock: Clock) -> Result<()> {
+        let at = clock.at(seconds);
         for &partition in &self.partitions {
-            w.set_partition_time(partition, seconds)?;
+            w.set_partition_time(partition, at)?;
+        }
+        if self.shown.replace(seconds) == Some(seconds) {
+            return Ok(());
         }
         for actor in &mut self.actors {
-            actor.sample(seconds);
+            actor.sample(at);
             // A character without a clip falls.
             if let Some(physics) = &self.physics
                 && actor.clip.is_none()
@@ -665,19 +675,25 @@ fn hair(
 
 /// The hair and the cage of model `id`, if it has either and no skeleton.
 fn still(renderer: &Renderer, mount: MountId, scene: &Scene, id: AssetId) -> Result<Option<Still>> {
-    let header = scene.model(id)?.header;
-    let cage = header.subd != AssetId::NONE;
-    if header.skeleton != AssetId::NONE || !(cage || header.groom != AssetId::NONE) {
+    let header = scene.model(id)?;
+    if !needs_placing(&header) {
         return Ok(None);
     }
     let model = renderer.model(mount, id)?;
     Ok(Some(Still {
         model,
-        grooms: sections(renderer, scene, model, id)?,
-        cage,
+        grooms: sections(renderer, model, &header)?,
+        cage: header.subd != AssetId::NONE,
         origin: DVec3::ZERO,
         copies: Vec::new(),
     }))
+}
+
+/// Whether a model has hair or a cage, and no skeleton.
+fn needs_placing(header: &ModelHeader) -> bool {
+    let [skeleton, subd, groom] =
+        [header.skeleton, header.subd, header.groom].map(|id| id != AssetId::NONE);
+    !skeleton && (subd || groom)
 }
 
 /// The actor of skeleton `id`.
@@ -707,7 +723,7 @@ fn posed(
     actors: &mut Vec<Actor>,
     id: AssetId,
 ) -> Result<Option<Posed>> {
-    let header = scene.model(id)?.header;
+    let header = scene.model(id)?;
     if header.skeleton == AssetId::NONE {
         return Ok(None);
     }
@@ -715,23 +731,23 @@ fn posed(
         log::warn!("the subdivision cages of what a skeleton moves are left out");
     }
     let model = renderer.model(mount, id)?;
-    let mesh = match entry_head(&scene.archive, header.mesh) {
-        Some(head) => Some(MeshInfo::parse(&head)?),
-        None => None,
+    let mesh = match header.mesh {
+        AssetId::NONE => None,
+        mesh => Some(MeshInfo::parse(&scene.head(mesh)?)?),
     };
     Ok(Some(Posed {
         model,
         actor: actor(scene, actors, header.skeleton)?,
         skinned: (mesh.as_ref()).is_some_and(|m| m.header.attributes & MeshHeader::SKIN != 0),
         joints: mesh.map_or_default(|m| m.parts.iter().map(|p| p.joint).collect()),
-        grooms: sections(renderer, scene, model, id)?,
+        grooms: sections(renderer, model, &header)?,
     }))
 }
 
 /// How many sections the groom of a model has: 0 without one.
-fn sections(renderer: &Renderer, scene: &Scene, model: ModelId, id: AssetId) -> Result<u32> {
-    if scene.model(id)?.header.groom == AssetId::NONE {
-        return Ok(0);
+fn sections(renderer: &Renderer, model: ModelId, header: &ModelHeader) -> Result<u32> {
+    match header.groom {
+        AssetId::NONE => Ok(0),
+        _ => Ok(renderer.groom_sections(model)?.len() as u32),
     }
-    Ok(renderer.groom_sections(model)?.len() as u32)
 }

@@ -151,18 +151,7 @@ impl CameraPath {
                 camera.position = center + d;
                 camera
             }
-            Way::Keys(keys) => {
-                let [x, y, z, angles @ ..] = between(keys, seconds);
-                let [yaw, pitch, fov_y] = angles.map(|a| a.to_radians() as f32);
-                Camera {
-                    name: "path",
-                    position: DVec3::new(x, y, z),
-                    yaw,
-                    pitch,
-                    roll: 0.0,
-                    fov_y,
-                }
-            }
+            Way::Keys(keys) => Camera::from_view(between(keys, seconds)),
         }
     }
 }
