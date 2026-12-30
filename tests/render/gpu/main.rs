@@ -737,13 +737,18 @@ fn not_run(watch: &Watchdog, scenes: &[&Scene], why: &str, scene_reports: &mut V
 fn device() -> Result<&'static Device, String> {
     let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(PathBuf::from);
     let records = test_util::dirs::compile_records();
+    let hooks = ();
     #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
-    let hooks = orr::output::dlss::DlssSdk::device_hooks(shot::PROJECT_ID);
+    let hooks = (
+        hooks,
+        orr::output::dlss::DlssSdk::device_hooks(shot::PROJECT_ID),
+    );
+    #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
+    let hooks = (hooks, orr::output::anr::AnrSdk::device_hooks());
     let desc = DeviceDesc {
         name: "orr-render-test",
         pipeline_store: store.as_deref(),
         compile_records: records.as_deref(),
-        #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
         hooks: Some(&hooks),
         queues: QueueRequest {
             render_compute: true,

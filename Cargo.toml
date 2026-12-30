@@ -39,6 +39,7 @@ homepage = "https://orr.graphics/"
 # Default features off, so a member that doesn't name `dlss` doesn't turn it back on under
 # `--no-default-features`.
 orr = { path = "crates/orr", version = "0.0.3", default-features = false }
+orr_anr = { path = "crates/orr_anr", version = "0.0.3" }
 orr_animation = { path = "crates/orr_animation", version = "0.0.3" }
 orr_atmosphere = { path = "crates/orr_atmosphere", version = "0.0.3" }
 orr_color = { path = "crates/orr_color", version = "0.0.3" }
@@ -227,6 +228,9 @@ opt-level = 0
 opt-level = 0
 
 [profile.dev.package.orr_window]
+opt-level = 0
+
+[profile.dev.package.orr_anr]
 opt-level = 0
 
 [profile.dev.package.orr_dlss]

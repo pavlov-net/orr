@@ -45,6 +45,38 @@ pub trait DeviceHooks {
     }
 }
 
+/// No additions.
+impl DeviceHooks for () {}
+
+/// Both sets of additions, the first's before the second's.
+impl<A: DeviceHooks, B: DeviceHooks> DeviceHooks for (A, B) {
+    fn instance_extensions(&self, entry: &lye::Entry) -> Vec<CString> {
+        let mut names = self.0.instance_extensions(entry);
+        names.extend(self.1.instance_extensions(entry));
+        names
+    }
+
+    fn device_extensions(
+        &self,
+        instance: &lye::Instance,
+        adapter: vk::PhysicalDevice,
+    ) -> Vec<CString> {
+        let mut names = self.0.device_extensions(instance, adapter);
+        names.extend(self.1.device_extensions(instance, adapter));
+        names
+    }
+
+    fn device_features(&self, adapter: vk::PhysicalDevice, features: &mut Features<'_>) {
+        self.0.device_features(adapter, features);
+        self.1.device_features(adapter, features);
+    }
+
+    fn device_created(&self, raw: &RawDevice<'_>) {
+        self.0.device_created(raw);
+        self.1.device_created(raw);
+    }
+}
+
 impl fmt::Debug for dyn DeviceHooks + '_ {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("DeviceHooks")

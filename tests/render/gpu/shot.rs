@@ -17,6 +17,7 @@ use orr::output::{Reconstruction, UpscaleMode, UpscaleQuality};
 use orr::pack::layout::{CameraFrame, CameraSource};
 use orr::scene::{Light, LightId, PartitionId, ResidencyStats, ViewHistoryId};
 use orr::{Renderer, SceneWriter};
+use test_util::denoiser::{self, Denoiser};
 use tests::render::scene::Scene;
 use tests::render::shot::{
     COLD_RUNS, ColdRuns, Frozen, RATE, Shot, State, Trace, WINDOW, luminances,
@@ -394,15 +395,14 @@ pub(crate) const PROJECT_ID: orr_output::dlss::Uuid =
     orr_output::dlss::Uuid::from_u128(0xa7d5_5611_a5e0_435a_ad62_11f4_3976_3c56);
 
 /// Gives `renderer` the platform's ray reconstruction, DLSS recording the preset of each feature
-/// it makes, or MetalFX on Apple; or Open Image Denoise's where `ORR_DENOISER` asks for it; or says
-/// why it has none.
+/// it makes, or MetalFX on Apple; or Open Image Denoise's or ANR's where `ORR_DENOISER` asks for it;
+/// or says why it has none.
 pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
     let rr = Arc::new(Rr::default());
     let none = || "this device runs no ray reconstruction".to_owned();
     #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
-    if test_util::denoiser::asks_for_oidn() {
-        let weights =
-            test_util::denoiser::oidn_weights().ok_or("the weights' variable is not set")?;
+    if denoiser::asked() == Denoiser::Oidn {
+        let weights = denoiser::oidn_weights().ok_or("the weights' variable is not set")?;
         let inner = orr::output::Oidn::new(renderer.device(), &weights)
             .map_err(|e| format!("Open Image Denoise: {e}"))?;
         let on = renderer.set_reconstruction(controlled::Controlled {
@@ -410,6 +410,20 @@ pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
             rr: Arc::clone(&rr),
         });
         return on.then_some(rr).ok_or_else(none);
+    }
+    if denoiser::asked() == Denoiser::Anr {
+        return cfg_select! {
+            all(feature = "anr", not(target_vendor = "apple")) => {{
+                let inner = orr::output::Anr::new(renderer.device())
+                    .map_err(|e| format!("ANR: {e}"))?;
+                let on = renderer.set_reconstruction(controlled::Controlled {
+                    inner,
+                    rr: Arc::clone(&rr),
+                });
+                on.then_some(rr).ok_or_else(none)
+            }}
+            _ => Err("orr is built without ANR".into()),
+        };
     }
     cfg_select! {
         all(feature = "dlss", not(target_vendor = "apple")) => {{
@@ -433,7 +447,10 @@ pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
 
 /// A backend whose features drop their history on every frame while [`Rr`]'s `reset` is set.
 #[cfg(any(
-    all(any(feature = "dlss", feature = "oidn"), not(target_vendor = "apple")),
+    all(
+        any(feature = "anr", feature = "dlss", feature = "oidn"),
+        not(target_vendor = "apple")
+    ),
     all(feature = "metalfx", target_vendor = "apple")
 ))]
 mod controlled {

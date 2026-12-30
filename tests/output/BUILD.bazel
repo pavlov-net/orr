@@ -17,6 +17,30 @@ area_test(
 )
 
 area_test(
+    name = "anr_test",
+    areas = [
+        "output",
+        "gpu",
+    ],
+    crate_root = "anr.rs",
+    kernels = ["//crates/orr_output"],
+    # It fails without ANR, so a build that leaves ANR out skips it.
+    target_compatible_with = select({
+        "//bazel:anr_windows": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_math",
+        "//crates/orr_output",
+        "//crates/orr_scene",
+        "@crates//bytemuck",
+        "@crates//half",
+        "@crates//log",
+    ],
+)
+
+area_test(
     name = "display_test",
     areas = [
         "output",

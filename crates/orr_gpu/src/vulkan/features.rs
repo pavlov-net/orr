@@ -825,6 +825,7 @@ pub(super) fn select(
     e.replicated.shader_replicated_composites = 1;
     e.matrix.cooperative_matrix = 1;
     e.float8.shader_float8 = 1;
+    e.float8.shader_float8_cooperative_matrix = q.float8.shader_float8_cooperative_matrix;
     e.decompression.memory_decompression = 1;
     e.frame_boundary.frame_boundary = 1;
     e.occupancy.compute_occupancy_priority = 1;

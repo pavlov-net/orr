@@ -1,0 +1,30 @@
+[package]
+name = "orr_anr"
+description = "Apex Neural Rendering's ray reconstruction, super resolution and frame generation on Vulkan."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://orr.graphics/rust/orr_anr/"
+keywords = ["denoising", "upscaling", "frame-generation", "vulkan"]
+categories = ["rendering", "api-bindings"]
+
+# The crate is empty on Apple targets, where orr_gpu has no Vulkan backend.
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+libloading.workspace = true
+log.workspace = true
+# VK_NV_cuda_kernel_launch is a provisional extension.
+lye = { workspace = true, features = ["provisional"] }
+orr_gpu.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+bindgen.workspace = true
+
+[target.'cfg(not(target_vendor = "apple"))'.dev-dependencies]
+half.workspace = true
+
+[lints]
+workspace = true

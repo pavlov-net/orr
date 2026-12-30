@@ -80,9 +80,14 @@ use_repo(crate, "crates")
 crate.annotation(
     crate = "orr_examples",
     crate_features = [
+        "anr",
         "gpui",
         "jolt",
     ],
+)
+crate.annotation(
+    crate = "tests",
+    crate_features = ["anr"],
 )
 
 # Crates whose files other build scripts read. openpbr-bsdf-src's `SOURCE_DIR` is under the
@@ -388,6 +393,16 @@ http_archive(
         "Windows",
     ]
 ]
+
+# The SDK of Apex Neural Rendering (ANR), for `--anr`: its headers, library, models and kernels.
+http_archive(
+    name = "anr_windows",
+    add_prefix = "sdk",
+    build_file = "//bazel:anr.BUILD.bazel",
+    sha256 = "133fb21666cba908aeea554005a0463a582e08c9dd7ca56679d7294549d30451",
+    strip_prefix = "anr-sdk-windows-x64-0.2.0",
+    url = "https://github.com/apex-compute/ANR/releases/download/v0.2.0/anr-sdk-windows-x64-0.2.0.zip",
+)
 
 # The weights of Open Image Denoise 3's temporal denoiser (Apache 2.0), as 8-bit integers: Intel's
 # network, and a smaller one that ZDisket pruned from it. Renovate follows both repositories'

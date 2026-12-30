@@ -58,10 +58,15 @@
 //!   [Open Image Denoise 3](https://www.openimagedenoise.org/) on Vulkan targets, with `Oidn` as
 //!   its backend, for GPUs without DLSS (no-op on Apple targets). The application brings the
 //!   network's weights.
+//! - `anr` — [ANR](https://github.com/apex-compute/ANR)'s ray reconstruction, upscaling and frame
+//!   generation on Vulkan targets, with `Anr` as its backend (no-op on Apple targets). The
+//!   application brings ANR's SDK.
 //! - `dlss-debug-overlay` — loads NGX development DLLs to draw the DLSS overlay.
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
 
 mod accumulate;
+#[cfg(all(feature = "anr", not(target_vendor = "apple")))]
+mod anr_backend;
 mod display;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 mod dlss_backend;
@@ -79,7 +84,7 @@ mod local_exposure;
 mod metalfx_backend;
 #[cfg(any(
     all(feature = "metalfx", target_vendor = "apple"),
-    all(feature = "oidn", not(target_vendor = "apple"))
+    all(any(feature = "anr", feature = "oidn"), not(target_vendor = "apple"))
 ))]
 mod modes;
 mod motion_blur;
@@ -102,6 +107,8 @@ mod shaders {
 }
 
 pub use accumulate::{Accumulated, AccumulatedImage, Accumulator};
+#[cfg(all(feature = "anr", not(target_vendor = "apple")))]
+pub use anr_backend::Anr;
 pub use display::{CalibrationPattern, DisplayRequest, PatternLevels, ResolvedDisplay};
 pub use dof::{DepthOfFieldPass, DofHoleMask, DofPath};
 pub use export::{
@@ -127,6 +134,8 @@ pub use metalfx_backend::MetalFx;
 pub use motion_blur::MotionBlurPass;
 #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
 pub use oidn_backend::Oidn;
+#[cfg(all(feature = "anr", not(target_vendor = "apple")))]
+pub use orr_anr as anr;
 pub use orr_color::Primaries;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 pub use orr_dlss as dlss;
@@ -160,6 +169,10 @@ pub enum Error {
     /// The display's present thread failed to start, or stopped.
     #[error("present thread: {0}")]
     Thread(String),
+    /// From ANR.
+    #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
+    #[error(transparent)]
+    Anr(#[from] orr_anr::AnrError),
     /// From DLSS.
     #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
     #[error(transparent)]

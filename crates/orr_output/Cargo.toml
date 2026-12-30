@@ -25,6 +25,9 @@ metalfx = ["dep:orr_metalfx"]
 # Ray reconstruction through Open Image Denoise's network on any Vulkan GPU. On Apple targets it
 # does nothing.
 oidn = ["dep:orr_oidn"]
+# Ray reconstruction, upscaling and frame generation through ANR, whose SDK `ANR_SDK` names. On
+# Apple targets it does nothing.
+anr = ["dep:orr_anr"]
 # Sends every Reflex marker as a PCL Stats event too and marks the PC latency ping that
 # `DisplayWatch` receives, for the NVIDIA overlay and FrameView. Windows only.
 pcl-stats = ["dep:cc"]
@@ -53,6 +56,7 @@ cc = { workspace = true, optional = true }
 orr_shaders = { workspace = true, features = ["build"] }
 
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
+orr_anr = { workspace = true, optional = true }
 orr_dlss = { workspace = true, optional = true }
 orr_oidn = { workspace = true, optional = true }
 
