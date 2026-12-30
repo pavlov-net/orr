@@ -27,7 +27,7 @@ use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
 use orr_examples::window::Window;
-use orr_examples::{Options, Workers, assert_clean, device, enable_reconstruction, fixed_time};
+use orr_examples::{Options, StartingReconstruction, Workers, assert_clean, device, fixed_time};
 
 const HEADLESS_EXTENT: [u32; 2] = [480, 270];
 const HEADLESS_FRAMES: u64 = 120;
@@ -41,6 +41,10 @@ const ACCUMULATE_AFTER: u32 = 30;
 const REFERENCE_DEPTH: u32 = 64;
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
         options.save("viewer", |path| c.save(path));
@@ -50,7 +54,9 @@ fn main() {
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Screenshot> {
+    let reference = options.has("--reference");
     let gpu = device();
+    let starting = (!options.headless && !reference).then(StartingReconstruction::new);
     let mut window = (!options.headless)
         .then(|| Window::for_run(options, "orr viewer", options.extent([1920, 1080])));
     let desc = RendererDesc {
@@ -61,14 +67,13 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         .as_ref()
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    let reference = options.has("--reference");
-    if !options.headless && !reference {
-        enable_reconstruction(&mut renderer);
-    }
     let _workers = Workers::machine(renderer.loading());
-    let mut showcase = Showcase::load(&mut renderer, gpu);
-    let scene = showcase.scene;
     let history = renderer.create_view_history().expect("view history");
+    let mut showcase = Showcase::load(&mut renderer);
+    if let Some(r) = starting {
+        r.enable(&mut renderer);
+    }
+    let scene = showcase.scene;
     options.wait_for_paths(&mut renderer);
     let frame = showcase.frame;
     let listed = [scene];

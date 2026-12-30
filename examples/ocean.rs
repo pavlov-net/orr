@@ -39,7 +39,7 @@ use orr_examples::scene::direction;
 use orr_examples::sea::Sea;
 use orr_examples::window::Window;
 use orr_examples::{
-    Islet, LensSwitches, Options, Workers, assert_clean, device, fixed_time, mount_at,
+    Islet, LensSwitches, Options, Workers, assert_clean, device, fixed_time, mount_at, spawn_cook,
 };
 use orr_terrain::ground::{
     self, Beds, FrameInput, Ground, GroundDesc, GroundSettings, Layer, Stones,
@@ -70,6 +70,10 @@ const SEA_DEPTH: f32 = 60.0;
 const ORBIT_RATE: f64 = 0.03;
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
         options.save("ocean", |path| c.save(path));
@@ -93,6 +97,7 @@ fn camera(t: f64, height: f32, dive: bool, sun: Vec3) -> (Vec3, Vec3) {
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Screenshot> {
+    let pack = spawn_cook(cook);
     let gpu = device();
     let mut window = (!options.headless)
         .then(|| Window::for_run(options, "orr ocean", options.extent([1920, 1080])));
@@ -105,7 +110,12 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
     let _workers = Workers::machine(renderer.loading());
-    let (mount, mut frame) = mount_at(&mut renderer, PackSource::Memory(cook()), FIRST_FRAME);
+    let history = renderer.create_view_history().expect("view history");
+    let (mount, mut frame) = mount_at(
+        &mut renderer,
+        PackSource::Memory(pack.join().expect("cook")),
+        FIRST_FRAME,
+    );
 
     let number = |name: &str, or: f32| {
         options.value(name).map_or(or, |v| {
@@ -115,8 +125,12 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     };
     let to_sun = direction([number("--sun", SUN[0]), SUN[1]]);
     let extent = options.extent(HEADLESS_EXTENT);
-    let mut sky =
-        AtmosphereState::new(gpu, &Atmosphere::earth(DVec3::ZERO, Vec3::Y), 0).expect("atmosphere");
+    let mut sky = AtmosphereState::new(
+        &renderer.pipeline_jobs(),
+        &Atmosphere::earth(DVec3::ZERO, Vec3::Y),
+        0,
+    )
+    .expect("atmosphere");
     let ocean = Ocean {
         spectrum: Spectrum {
             wind_speed: number("--wind", 9.0),
@@ -139,7 +153,6 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             &SceneLightingSettings::default(),
         )
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let layers = [
         // Sand with a few stones out of the rock, which stands in blocks.

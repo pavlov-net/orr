@@ -697,15 +697,22 @@ fn stop_workers_returns_each_worker_after_its_job() {
     );
     assert_eq!(s, f, "a worker returned in the middle of a job");
     assert!(s < JOBS, "workers ran every job before stopping");
-    let mut rest = 0;
-    while loading.run_one() {
-        rest += 1;
+    // They come ahead of the pipelines the renderer has queued.
+    for ran in s..JOBS {
+        assert_eq!(started.load(Ordering::SeqCst), ran);
+        assert!(loading.run_one());
     }
-    assert_eq!(s + rest, JOBS);
-    assert!(!loading.run_one());
-    loading.spawn(|| {});
+    assert_eq!(finished.load(Ordering::SeqCst), JOBS);
+    let s = Arc::clone(&started);
+    loading.spawn(move || {
+        s.fetch_add(1, Ordering::SeqCst);
+    });
     loading.run_worker();
-    assert!(loading.run_one(), "a stopped run_worker ran a job");
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        JOBS,
+        "a stopped run_worker ran a job"
+    );
 }
 
 #[test]

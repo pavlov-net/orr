@@ -206,7 +206,7 @@ impl UiFrames {
         let gpu = device();
         Self {
             painter: Painter::new(gpu, 2).unwrap(),
-            kernels: OutputKernels::new(gpu).unwrap(),
+            kernels: OutputKernels::new(&tests::gpu::at_first_use(gpu)).unwrap(),
             layer: UiLayer::new(gpu, extent).unwrap(),
             roots: Vec::from_fn(3, |_| ComposeRoot::new(gpu).unwrap()),
             frame: 0,
@@ -752,7 +752,7 @@ fn compose_ui_matches_model() {
         mapped[..n * 8].copy_from_slice(bytemuck::cast_slice(&linear));
         mapped[n * 8..].copy_from_slice(bytemuck::cast_slice(&ui));
     }
-    let kernels = OutputKernels::new(gpu).unwrap();
+    let kernels = OutputKernels::new(&tests::gpu::at_first_use(gpu)).unwrap();
     for (display, format) in displays() {
         let backbuffer = Target::new(format, extent, "backbuffer");
         let presented = Target::new(format, extent, "presented");

@@ -2,23 +2,26 @@
 
 use std::any::Any;
 use std::marker::PhantomData;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, DEFAULT_ENVIRONMENT, Device, GpuAddress, GpuPtr,
-    Hazards, MemoryKind, ROOT_ALIGN, Stages,
+    Hazards, MemoryKind, PipelineJobs, ROOT_ALIGN, Stages,
 };
 use orr_scene::{ClusterBlocks, LightTables, SceneFeatures, SceneRoot, SkyStats};
 
-use crate::caustics::{CausticSettings, CausticStats, Caustics, dispatch_grid, feedback_ids};
-use crate::environment::EnvironmentBake;
+use crate::caustics::{
+    CausticPipelines, CausticSettings, CausticStats, Caustics, dispatch_grid, feedback_ids,
+};
+use crate::environment::{BakePipelines, EnvironmentBake};
 use crate::shaders::light_sampling::{directional, tiles};
 use crate::shaders::types::{
     DirectionalState, EmissiveSelection, EnvironmentGpu, LightSample, LightSetGpu, LightSetStats,
     ListBlock, WorldCacheGpu,
 };
 use crate::world_cache::{ResolvePipelines, WorldCache, WorldCacheStats};
-use crate::{Error, KernelSet, pipeline};
+use crate::{Error, KernelSet, job};
 
 /// Frames whose scene-pass roots and statistics are kept apart, so the CPU can write one
 /// frame's while the GPU still reads earlier ones.
@@ -257,6 +260,42 @@ impl Retired {
     }
 }
 
+/// The pipelines of the scene pass, which the scenes of a renderer share.
+pub struct SceneKernels {
+    pub(crate) bake: BakePipelines,
+    pub(crate) caustics: CausticPipelines,
+    cache: ResolvePipelines,
+    directional: ComputePipeline,
+    select: ComputePipeline,
+    lists_weigh: ComputePipeline,
+    lists_place: ComputePipeline,
+    lists_finish: ComputePipeline,
+    presample: ComputePipeline,
+    /// The kernels bake an environment other than the default map, which may radiate whatever
+    /// the scene holds for it.
+    linked_environment: bool,
+}
+
+impl SceneKernels {
+    /// `jobs` makes the pipelines. `kernels` replaces the crate's kernels that share a kernel
+    /// name with one of its modules, as a build linking another environment or medium produces
+    /// them.
+    pub fn new(jobs: &PipelineJobs, kernels: &KernelSet) -> Result<Self, Error> {
+        Ok(Self {
+            bake: BakePipelines::new(jobs, kernels)?,
+            caustics: CausticPipelines::new(jobs, kernels)?,
+            cache: ResolvePipelines::new(jobs, kernels)?,
+            directional: job(jobs, kernels, &directional::MODULE, "main")?,
+            select: job(jobs, kernels, &tiles::MODULE, "select")?,
+            lists_weigh: job(jobs, kernels, &tiles::MODULE, "lists_weigh")?,
+            lists_place: job(jobs, kernels, &tiles::MODULE, "lists_place")?,
+            lists_finish: job(jobs, kernels, &tiles::MODULE, "lists_finish")?,
+            presample: job(jobs, kernels, &tiles::MODULE, "presample")?,
+            linked_environment: kernels.environment != DEFAULT_ENVIRONMENT,
+        })
+    }
+}
+
 /// Lighting state of one scene: the baked environment, the directional light states, the
 /// light selection, the presampled light tiles, the caustics' photon source and grid, and the
 /// world cache. What follows the scene's content is made by the scene pass that first finds
@@ -265,13 +304,8 @@ impl Retired {
 pub struct SceneLighting {
     device: Device,
     settings: SceneLightingSettings,
+    kernels: Arc<SceneKernels>,
     environment: EnvironmentBake,
-    directional: ComputePipeline,
-    select: ComputePipeline,
-    lists_weigh: ComputePipeline,
-    lists_place: ComputePipeline,
-    lists_finish: ComputePipeline,
-    presample: ComputePipeline,
     /// For the light tables of the last scene pass recorded.
     per: PerTable,
     /// What grown light tables replaced, by the frame whose scene pass replaced it: that pass
@@ -286,9 +320,6 @@ pub struct SceneLighting {
     cluster_blocks: ClusterBlocks<ListBlock>,
     /// None until a scene pass finds something a tile sample can name.
     tiles: Option<Allocation<LightSample>>,
-    /// The kernels bake an environment other than the default map, which may radiate whatever
-    /// the scene holds for it.
-    linked_environment: bool,
     shadow_overflows: Allocation<u32>,
     reference_counts: Allocation<u32>,
     readback: Allocation<LightSetStats>,
@@ -299,7 +330,6 @@ pub struct SceneLighting {
     cache: Option<WorldCache>,
     /// Whether a view has asked for the cache's premultiplied light, which the next pass makes.
     premultiplied_asked: AtomicBool,
-    cache_pipelines: ResolvePipelines,
     caustics: Caustics,
     /// One past the frame whose first view has recorded its update paths.
     first_view: AtomicU64,
@@ -317,25 +347,18 @@ pub struct SceneLighting {
 
 impl SceneLighting {
     /// Lighting for a scene; what it holds per light and per emissive list entry follows the
-    /// scene's light tables from pass to pass. `kernels` replaces the crate's kernels that
-    /// share a kernel name with one of its modules, as a build linking another environment or
-    /// medium produces them.
+    /// scene's light tables from pass to pass.
     pub fn new(
         device: &Device,
-        kernels: &KernelSet,
+        kernels: &Arc<SceneKernels>,
         settings: &SceneLightingSettings,
     ) -> Result<Self, Error> {
         check_settings(settings)?;
         Ok(Self {
             device: device.clone(),
             settings: *settings,
+            kernels: Arc::clone(kernels),
             environment: EnvironmentBake::new(device, kernels)?,
-            directional: pipeline(device, kernels, &directional::MODULE, "main")?,
-            select: pipeline(device, kernels, &tiles::MODULE, "select")?,
-            lists_weigh: pipeline(device, kernels, &tiles::MODULE, "lists_weigh")?,
-            lists_place: pipeline(device, kernels, &tiles::MODULE, "lists_place")?,
-            lists_finish: pipeline(device, kernels, &tiles::MODULE, "lists_finish")?,
-            presample: pipeline(device, kernels, &tiles::MODULE, "presample")?,
             per: PerTable::new(device, LightTables::default())?,
             replaced: Vec::new(),
             retired: Retired::default(),
@@ -344,7 +367,6 @@ impl SceneLighting {
             cluster_room: 0,
             cluster_blocks: ClusterBlocks::new(device, 0, 0, "emissive list blocks")?,
             tiles: None,
-            linked_environment: kernels.environment != DEFAULT_ENVIRONMENT,
             shadow_overflows: device_local(device, 1, "shadow overflows")?,
             reference_counts: device_local(device, 2, "reference counts")?,
             readback: device.gpu_malloc(
@@ -357,7 +379,6 @@ impl SceneLighting {
             tile_roots: Ring::new(device, "light tile roots")?,
             cache: None,
             premultiplied_asked: AtomicBool::new(false),
-            cache_pipelines: ResolvePipelines::new(device, kernels)?,
             caustics: Caustics::new(device, kernels, &settings.caustics)?,
             first_view: AtomicU64::new(0),
             first_photons: AtomicU64::new(0),
@@ -429,7 +450,7 @@ impl SceneLighting {
         let sampled = pass.features.contains(SceneFeatures::LOCAL_LIGHTS)
             || pass.tables.entries > 0
             || pass.features.contains(SceneFeatures::ENVIRONMENT)
-            || self.linked_environment;
+            || self.kernels.linked_environment;
         // Every allocation first, so a pass that finds one missing changes nothing.
         let per = grown
             .then(|| PerTable::new(&self.device, pass.tables))
@@ -546,28 +567,28 @@ impl SceneLighting {
         list.begin_pass("lighting scene", false);
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
         self.environment.record_bake(list, bake_root);
-        list.dispatch(&self.directional, directional_root, [1, 1, 1]);
+        list.dispatch(&self.kernels.directional, directional_root, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         self.environment.record_reduce(list);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        list.dispatch(&self.select, tile_root, [1, 1, 1]);
+        list.dispatch(&self.kernels.select, tile_root, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::DRAW_ARGUMENTS);
         if now.tables.producers > 0 {
             let groups = self.cluster_blocks.groups();
-            list.dispatch_indirect(&self.lists_weigh, tile_root, groups);
+            list.dispatch_indirect(&self.kernels.lists_weigh, tile_root, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             let producers = dispatch_grid(now.tables.producers);
-            list.dispatch(&self.lists_place, tile_root, producers);
+            list.dispatch(&self.kernels.lists_place, tile_root, producers);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-            list.dispatch_indirect(&self.lists_finish, tile_root, groups);
+            list.dispatch_indirect(&self.kernels.lists_finish, tile_root, groups);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         }
         if self.tiles.is_some() {
             let groups = LIGHT_TILES * LIGHT_TILE_SIZE / 64;
-            list.dispatch(&self.presample, tile_root, [groups, 1, 1]);
+            list.dispatch(&self.kernels.presample, tile_root, [groups, 1, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         }
-        let turn = cache.record(list, &self.cache_pipelines, slot, pass);
+        let turn = cache.record(list, &self.kernels.cache, slot, pass);
         self.caustics.record(
             list,
             slot,

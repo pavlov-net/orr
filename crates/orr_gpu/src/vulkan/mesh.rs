@@ -10,6 +10,7 @@ use super::driver_cpu::DriverCpu;
 use super::garbage::Item;
 use super::pipeline::StageParts;
 use super::texture::{vk_compare, vk_format};
+use crate::later::Later;
 use crate::raster::RasterTargets;
 use crate::{
     Blend, BlendFactor, BlendOp, ColorTarget, Cull, Error, Fill, FrontFace, MeshPipelineDesc,
@@ -20,11 +21,21 @@ use crate::{
 /// [`crate::CommandList::begin_rendering`]. Dropping it destroys it once the GPU is done
 /// with the work submitted before the drop and with the command lists open at it.
 pub struct MeshPipeline {
-    pub(super) raw: vk::Pipeline,
+    pub(crate) made: Later<MadeMesh>,
+}
+
+pub(crate) struct MadeMesh {
+    raw: vk::Pipeline,
     shared: Arc<Shared>,
 }
 
-impl Drop for MeshPipeline {
+impl MeshPipeline {
+    pub(super) fn raw(&self) -> Result<vk::Pipeline, Error> {
+        Ok(self.made.get()?.raw)
+    }
+}
+
+impl Drop for MadeMesh {
     fn drop(&mut self) {
         self.shared.defer_after_submitted(Item::Pipeline(self.raw));
     }
@@ -292,8 +303,10 @@ impl Device {
     ) -> Result<MeshPipeline, Error> {
         let _zone = crate::zone!("create pipeline", name);
         Ok(MeshPipeline {
-            raw: self.shared.create_mesh(d, self.creation_flags, name)?,
-            shared: Arc::clone(&self.shared),
+            made: Later::Made(MadeMesh {
+                raw: self.shared.create_mesh(d, self.creation_flags, name)?,
+                shared: Arc::clone(&self.shared),
+            }),
         })
     }
 

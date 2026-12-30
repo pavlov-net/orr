@@ -5,8 +5,8 @@
 
 use orr_gpu::{
     AddressMode, Allocation, CommandList, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards,
-    ImageSlots, MemoryKind, OutputFormat, SamplerDesc, SamplerIndex, ShaderStage, SpecData, Stages,
-    StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureUsage, ViewDesc,
+    ImageSlots, MemoryKind, OutputFormat, PipelineJobs, SamplerDesc, SamplerIndex, SpecData,
+    Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureUsage, ViewDesc,
 };
 use orr_scene::{Glare, ViewConstants};
 
@@ -108,11 +108,9 @@ pub(crate) struct GlareKernels {
 }
 
 impl GlareKernels {
-    pub(crate) fn new(gpu: &Device) -> Result<Self> {
-        let pipeline = |entry, name| -> Result<ComputePipeline> {
-            let stage = ShaderStage::new(gpu, &glare::MODULE, entry, SpecData::default())?;
-            Ok(gpu.create_compute_pipeline(&stage, name)?)
-        };
+    pub(crate) fn new(jobs: &PipelineJobs) -> Result<Self> {
+        let gpu = jobs.device();
+        let pipeline = |entry, name| jobs.compute(&glare::MODULE, entry, SpecData::default(), name);
         let weights: Vec<[f32; 4]> = GLARE_TABLES
             .iter()
             .flatten()

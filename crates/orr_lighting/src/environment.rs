@@ -2,17 +2,19 @@
 //! into an equal-area octahedral map, then reduced to its mean and an importance pyramid for
 //! sampling.
 
+use std::sync::Arc;
+
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, Format, GpuPtr, Hazards, ImageSlots,
-    MemoryKind, Stages, StorageImageIndex, Texture, TextureDesc, TextureMemory, TextureUsage,
-    ViewDesc,
+    MemoryKind, PipelineJobs, Stages, StorageImageIndex, Texture, TextureDesc, TextureMemory,
+    TextureUsage, ViewDesc,
 };
 use orr_scene::SceneRoot;
 
-use crate::scene::Roots;
+use crate::scene::{Roots, SceneKernels};
 use crate::shaders::environment::{bake, pyramid};
 use crate::shaders::types::EnvironmentGpu;
-use crate::{Error, KernelSet, pipeline};
+use crate::{Error, KernelSet, job};
 
 /// Texels per side of the baked map.
 pub const ENVIRONMENT_SIZE: u32 = 256;
@@ -24,10 +26,24 @@ const PYRAMID_ROOTS: usize = LEVELS as usize + 1;
 /// Floats in the importance pyramid: every level from `ENVIRONMENT_SIZE`$^2$ down to 1.
 const PYRAMID_LEN: u64 = (4 * ENVIRONMENT_SIZE as u64 * ENVIRONMENT_SIZE as u64 - 1) / 3;
 
-pub(crate) struct EnvironmentBake {
+pub(crate) struct BakePipelines {
     bake: ComputePipeline,
     mean: ComputePipeline,
     build: ComputePipeline,
+}
+
+impl BakePipelines {
+    pub(crate) fn new(jobs: &PipelineJobs, kernels: &KernelSet) -> Result<Self, Error> {
+        Ok(Self {
+            bake: job(jobs, kernels, &bake::MODULE, "main")?,
+            mean: job(jobs, kernels, &pyramid::MODULE, "mean")?,
+            build: job(jobs, kernels, &pyramid::MODULE, "build")?,
+        })
+    }
+}
+
+pub(crate) struct EnvironmentBake {
+    kernels: Arc<SceneKernels>,
     map: Texture,
     _slots: ImageSlots,
     storage: StorageImageIndex,
@@ -40,7 +56,7 @@ pub(crate) struct EnvironmentBake {
 }
 
 impl EnvironmentBake {
-    pub(crate) fn new(device: &Device, kernels: &KernelSet) -> Result<Self, Error> {
+    pub(crate) fn new(device: &Device, kernels: &Arc<SceneKernels>) -> Result<Self, Error> {
         let desc = TextureDesc::d2(
             Format::Rgba16Float,
             ENVIRONMENT_SIZE,
@@ -87,9 +103,7 @@ impl EnvironmentBake {
             );
         }
         Ok(Self {
-            bake: pipeline(device, kernels, &bake::MODULE, "main")?,
-            mean: pipeline(device, kernels, &pyramid::MODULE, "mean")?,
-            build: pipeline(device, kernels, &pyramid::MODULE, "build")?,
+            kernels: Arc::clone(kernels),
             map,
             _slots: slots,
             storage,
@@ -118,17 +132,18 @@ impl EnvironmentBake {
             list.discard(&self.map);
             self.initialized = true;
         }
-        list.dispatch(&self.bake, root, [GROUPS, GROUPS, 1]);
+        list.dispatch(&self.kernels.bake.bake, root, [GROUPS, GROUPS, 1]);
     }
 
     /// The mean and pyramid; after the bake's writes are visible.
     pub(crate) fn record_reduce(&self, list: &mut CommandList<'_>) {
-        list.dispatch(&self.mean, self.pyramid_roots.at(0), [1, 1, 1]);
+        let p = &self.kernels.bake;
+        list.dispatch(&p.mean, self.pyramid_roots.at(0), [1, 1, 1]);
         for level in 1..=LEVELS {
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             let side = ENVIRONMENT_SIZE >> level;
             list.dispatch(
-                &self.build,
+                &p.build,
                 self.pyramid_roots.at(level as usize),
                 [side.div_ceil(8), side.div_ceil(8), 1],
             );

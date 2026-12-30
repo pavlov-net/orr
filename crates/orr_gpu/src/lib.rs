@@ -82,6 +82,7 @@ mod diagnostics;
 mod error;
 mod format;
 mod generated;
+mod later;
 mod memory;
 #[cfg(any(target_vendor = "apple", test))]
 #[path = "metal/nesting.rs"]
@@ -160,6 +161,7 @@ pub use error::VkResult;
 pub use error::{Error, Refused};
 pub use format::Format;
 pub use generated::{Generated, Sequence, SetKind};
+pub use later::{JobStage, PipelineJob, PipelineJobs};
 pub use memory::{
     HeapReport, LabelUsage, MemoryBreakdown, MemoryKind, MemoryPriority, MemoryReport, MemoryUsage,
     PoolUsage,

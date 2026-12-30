@@ -133,6 +133,12 @@ impl<'q> CommandList<'q> {
         }
     }
 
+    /// What a pipeline is made of, or none where it could not be made, which fails the list's
+    /// submit.
+    pub(super) fn usable<T>(&mut self, made: Result<T, Error>) -> Option<T> {
+        made.map_err(|e| self.fail(e)).ok()
+    }
+
     pub(super) fn queue(&self) -> &'q Queue {
         self.queue
     }
@@ -482,34 +488,46 @@ impl<'q> CommandList<'q> {
         }
     }
 
-    /// Binds `p`, whose kernel reads its root from GPU memory, and pushes the address of `root`.
-    fn bind_compute<R>(&mut self, p: &ComputePipeline, root: GpuPtr<R>) {
+    /// Binds `p`, whose kernel reads its root from GPU memory, and pushes the address of `root`;
+    /// whether it could.
+    fn bind_compute<R>(&mut self, p: &ComputePipeline, root: GpuPtr<R>) -> bool {
         assert_eq!(
             p.inline_root_bytes, 0,
             "an ORR_ROOT_INLINE kernel runs with dispatch_inline or dispatch_indirect_inline"
         );
-        self.bind(vk::PipelineBindPoint::COMPUTE, p.raw, root.address().0);
+        let Some(raw) = self.usable(p.raw()) else {
+            return false;
+        };
+        self.bind(vk::PipelineBindPoint::COMPUTE, raw, root.address().0);
+        true
+    }
+
+    /// [`Self::bind_compute`] for a kernel that holds its root in the push data.
+    fn bind_compute_inline<R: Pod>(&mut self, p: &ComputePipeline, root: &R) -> bool {
+        let Some(raw) = self.usable(p.raw()) else {
+            return false;
+        };
+        let point = vk::PipelineBindPoint::COMPUTE;
+        self.bind_inline(point, raw, p.inline_root_bytes, root);
+        true
     }
 
     /// Runs `p` over `groups` workgroups, at most 65,535 along an axis, with `root` as its root
     /// pointer.
     #[track_caller]
     pub fn dispatch<R>(&mut self, p: &ComputePipeline, root: GpuPtr<R>, groups: [u32; 3]) {
-        self.bind_compute(p, root);
-        self.dispatch_bound(groups);
+        if self.bind_compute(p, root) {
+            self.dispatch_bound(groups);
+        }
     }
 
     /// As [`Self::dispatch`], for a kernel declared with `ORR_ROOT_INLINE`: `root` is pushed with
     /// the dispatch.
     #[track_caller]
     pub fn dispatch_inline<R: Pod>(&mut self, p: &ComputePipeline, root: &R, groups: [u32; 3]) {
-        self.bind_inline(
-            vk::PipelineBindPoint::COMPUTE,
-            p.raw,
-            p.inline_root_bytes,
-            root,
-        );
-        self.dispatch_bound(groups);
+        if self.bind_compute_inline(p, root) {
+            self.dispatch_bound(groups);
+        }
     }
 
     #[track_caller]
@@ -775,7 +793,10 @@ impl<'q> CommandList<'q> {
             self.rendering.is_some(),
             "draw_mesh_tasks outside rendering"
         );
-        self.bind(vk::PipelineBindPoint::GRAPHICS, p.raw, root.address().0);
+        let Some(raw) = self.usable(p.raw()) else {
+            return;
+        };
+        self.bind(vk::PipelineBindPoint::GRAPHICS, raw, root.address().0);
         // SAFETY: recording inside rendering with a mesh pipeline bound.
         unsafe {
             self.queue.shared.mesh_fn.cmd_draw_mesh_tasks(
@@ -801,7 +822,10 @@ impl<'q> CommandList<'q> {
             self.rendering.is_some(),
             "draw_mesh_tasks_indirect_count outside rendering"
         );
-        self.bind(vk::PipelineBindPoint::GRAPHICS, p.raw, root.address().0);
+        let Some(raw) = self.usable(p.raw()) else {
+            return;
+        };
+        self.bind(vk::PipelineBindPoint::GRAPHICS, raw, root.address().0);
         let shared = &self.queue.shared;
         let stride = size_of::<MeshArgs>() as u64;
         let args_bytes = stride * u64::from(max);
@@ -845,8 +869,9 @@ impl<'q> CommandList<'q> {
         root: GpuPtr<R>,
         args: GpuPtr<DispatchArgs>,
     ) {
-        self.bind_compute(p, root);
-        self.dispatch_indirect_bound(args);
+        if self.bind_compute(p, root) {
+            self.dispatch_indirect_bound(args);
+        }
     }
 
     /// As [`Self::dispatch_indirect`], for a kernel declared with `ORR_ROOT_INLINE`.
@@ -856,13 +881,9 @@ impl<'q> CommandList<'q> {
         root: &R,
         args: GpuPtr<DispatchArgs>,
     ) {
-        self.bind_inline(
-            vk::PipelineBindPoint::COMPUTE,
-            p.raw,
-            p.inline_root_bytes,
-            root,
-        );
-        self.dispatch_indirect_bound(args);
+        if self.bind_compute_inline(p, root) {
+            self.dispatch_indirect_bound(args);
+        }
     }
 
     fn dispatch_indirect_bound(&mut self, args: GpuPtr<DispatchArgs>) {

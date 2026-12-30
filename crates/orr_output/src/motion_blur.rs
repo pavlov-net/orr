@@ -2,7 +2,7 @@
 
 use orr_gpu::{
     Allocation, CommandList, ComputePipeline, Device, Format, GpuPtr, Hazards, MemoryKind,
-    ShaderStage, SpecData, Stages, StorageImageIndex, TextureIndex,
+    PipelineJobs, SpecData, Stages, StorageImageIndex, TextureIndex,
 };
 use orr_scene::ViewConstants;
 
@@ -55,11 +55,9 @@ pub(crate) struct MotionBlurKernels {
 }
 
 impl MotionBlurKernels {
-    pub(crate) fn new(gpu: &Device) -> Result<Self> {
-        let pipeline = |entry, name| -> Result<ComputePipeline> {
-            let stage = ShaderStage::new(gpu, &motion_blur::MODULE, entry, SpecData::default())?;
-            Ok(gpu.create_compute_pipeline(&stage, name)?)
-        };
+    pub(crate) fn new(jobs: &PipelineJobs) -> Result<Self> {
+        let pipeline =
+            |entry, name| jobs.compute(&motion_blur::MODULE, entry, SpecData::default(), name);
         Ok(Self {
             tile_rows: pipeline("tile_rows", "motion_blur_tile_rows")?,
             tile_max: pipeline("tile_max", "motion_blur_tile_max")?,

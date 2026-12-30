@@ -2,8 +2,8 @@
 //! after the Cornell Box of Cornell University: a pendant behind 48 twisted fins, a glazed
 //! ceramic block, an iridescent metal ribbon and a solid glass block in a box open towards +Z,
 //! under a striped studio environment. The scene cooks at startup as one model, its glass
-//! tracing as a dielectric by its clusters' class, with no cook cache. The keys 1 to 7 switch
-//! between the glTF's cameras, and each averages its frames in a scene-referred hook. Windowed
+//! tracing as a dielectric by its clusters' class; later runs take it from a cache in the OS temp
+//! directory. The keys 1 to 7 switch between the glTF's cameras, and each averages its frames in a scene-referred hook. Windowed
 //! runs denoise with ray reconstruction, and an overlay shows frame and GPU pass times.
 //!
 //! `cornell-box [--assets DIR] [--camera NAME] [--reference] [--photons N] [--caustic-history N]
@@ -44,8 +44,8 @@ use orr_examples::overlay::Overlay;
 use orr_examples::perf::Perf;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
-    Options, Workers, assert_clean, device, enable_reconstruction, fixed_time, init_logging,
-    mount_at,
+    Options, StartingReconstruction, Workers, assert_clean, cached_cook, device, fixed_time,
+    init_logging, mount_at, spawn_cook,
 };
 
 const HEADLESS_EXTENT: [u32; 2] = [960, 540];
@@ -85,6 +85,10 @@ const MAX_BOUNCES: u32 = 8;
 const REFERENCE_DEPTH: u32 = 64;
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     init_logging();
     let options = Options::from_args();
     if let Some(c) = run(&options) {
@@ -141,7 +145,7 @@ fn cook(gltf: PathBuf, studio: PathBuf) -> Arc<[u8]> {
             ],
         )],
     };
-    let mut cooked = orr_cook::cook(&manifest, &Default::default()).expect("cook");
+    let mut cooked = orr_cook::cook(&manifest, &cached_cook()).expect("cook");
     // A camera the cook leaves out says why here.
     for w in cooked.report.assets.iter().flat_map(|a| &a.warnings) {
         log::warn!("{w}");
@@ -190,7 +194,9 @@ fn run(options: &Options) -> Option<Screenshot> {
     let reference = options.has("--reference");
     let title = |camera: &CameraSource| format!("orr cornell-box: {}", camera.name);
 
+    let pack = spawn_cook(move || cook(gltf, studio));
     let gpu = device();
+    let starting = (!options.headless && !reference).then(StartingReconstruction::new);
     let mut window = (!options.headless).then(|| Window::new("orr cornell-box", 1920, 1080));
     let desc = RendererDesc::default();
     let mut display = window.as_ref().map(|w| {
@@ -204,15 +210,16 @@ fn run(options: &Options) -> Option<Screenshot> {
         )
     });
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    if !options.headless && !reference {
-        enable_reconstruction(&mut renderer);
-    }
     let _workers = Workers::machine(renderer.loading());
+    let history = renderer.create_view_history().expect("view history");
     let (mount, mut frame) = mount_at(
         &mut renderer,
-        PackSource::Memory(cook(gltf, studio)),
+        PackSource::Memory(pack.join().expect("cook")),
         FIRST_FRAME,
     );
+    if let Some(r) = starting {
+        r.enable(&mut renderer);
+    }
     // The glTF's cameras, in the order of its scene's nodes.
     let cameras: Vec<CameraSource> = renderer
         .layout(mount, AssetId::from_name(&names::layout(BOX)))
@@ -245,7 +252,6 @@ fn run(options: &Options) -> Option<Screenshot> {
             },
         )
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     let model = renderer
         .model(mount, AssetId::from_name(BOX))

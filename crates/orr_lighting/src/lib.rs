@@ -119,8 +119,8 @@ pub use media::{
 pub use particles::ParticleDraw;
 pub use probe::{OriginProbe, OriginProbes, TracedViews};
 pub use scene::{
-    LIGHT_TILE_SIZE, LIGHT_TILES, LightingStats, SceneLighting, SceneLightingSettings, ScenePass,
-    WorldCacheSettings,
+    LIGHT_TILE_SIZE, LIGHT_TILES, LightingStats, SceneKernels, SceneLighting,
+    SceneLightingSettings, ScenePass, WorldCacheSettings,
 };
 pub use shaders::probe::OriginProbeGpu;
 pub use shaders::types::*;
@@ -133,7 +133,9 @@ pub use view::{
 };
 pub use world_cache::{MAX_CAPACITY_LOG2, WorldCacheStats};
 
-use orr_gpu::{ComputePipeline, Device, KernelSet, ShaderModule, ShaderStage, SpecData};
+use orr_gpu::{
+    ComputePipeline, Device, KernelSet, PipelineJobs, ShaderModule, ShaderStage, SpecData,
+};
 
 /// `specialize.slang`'s bits of `path_may` and masks of them: what the paths of a path pipeline
 /// may meet, which the low word of [`PathsRan`]'s masks holds.
@@ -203,4 +205,15 @@ fn pipeline(
     let m = kernels.module(own)?;
     let stage = ShaderStage::new(device, m, entry, SpecData::default())?;
     Ok(device.create_compute_pipeline(&stage, m.name)?)
+}
+
+/// [`pipeline`], made by a job.
+fn job(
+    jobs: &PipelineJobs,
+    kernels: &KernelSet,
+    own: &'static ShaderModule,
+    entry: &str,
+) -> Result<ComputePipeline, Error> {
+    let m = kernels.module(own)?;
+    Ok(jobs.compute(m, entry, SpecData::default(), m.name)?)
 }

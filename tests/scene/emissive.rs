@@ -1204,7 +1204,12 @@ fn a_copy_tracing_a_cut_it_built_samples_its_gathered_clusters() {
         Affine3::from_scale(Vec3::splat(33.0)),
     );
     let mut gathered = 0;
-    for _ in 0..8 {
+    let start = std::time::Instant::now();
+    while gathered < 7 {
+        assert!(
+            start.elapsed() < tests::gpu::load_patience(),
+            "the copy traced a cut it built in {gathered} frames"
+        );
         let root = run_frame(&mut scenes, s, None);
         let st: SlotStateGpu = read_buffer(root.slot_state.offset(u64::from(copy.first)), 1)[0];
         let record: ModelGpu = read_buffer(root.models.offset(u64::from(model.0)), 1)[0];
@@ -1279,7 +1284,6 @@ fn a_copy_tracing_a_cut_it_built_samples_its_gathered_clusters() {
             }
         }
     }
-    assert!(gathered > 0, "the copy never traced a cut it built");
     assert_clean();
 }
 

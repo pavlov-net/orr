@@ -32,7 +32,7 @@ use crate::features::SceneFeatures;
 use crate::groom::{self, GroomKernels};
 use crate::hits::HitGroups;
 use crate::lights::LightTables;
-use crate::loading::{self, Loading, Msg, failure};
+use crate::loading::{self, Loading, Msg, Urgency, failure};
 use crate::material::{MaterialId, MaterialTable, MaterialWriter};
 use crate::medium_proxy::{ProxyBlas, VolumeRef};
 use crate::memory::{PreprocessArenas, SceneMemory, UploadWindow};
@@ -844,8 +844,9 @@ pub(crate) fn insert<T>(slots: &mut Vec<Option<T>>, value: T) -> u32 {
 }
 
 impl Scenes {
-    /// Compiles orr_scene's pipelines on the calling thread, from `desc.kernels`' module
-    /// wherever it holds one for an orr_scene kernel, and starts the loading thread. With
+    /// Queues orr_scene's pipelines as jobs on [`Scenes::loading`], from `desc.kernels`' module
+    /// wherever it holds one for an orr_scene kernel, and starts the loading thread. A frame
+    /// that needs a pipeline no worker has made yet makes it. With
     /// the `hot-reload` feature it watches the sources of every module it creates a
     /// pipeline from.
     pub fn new(device: &Device, desc: &RendererDesc) -> Result<Self> {
@@ -859,8 +860,16 @@ impl Scenes {
             "culled_error_scale and hidden_detail_lead are at least 1"
         );
         let pools = PoolBytes::new(device, b);
+        let in_flight = Arc::new(crate::residency::InFlight::new(b.in_flight_bytes));
+        let loading = Arc::new(Loading::new(
+            desc.positioned_reads,
+            2 * b.in_flight_bytes,
+            Some(device),
+            Arc::clone(&in_flight),
+        )?);
+        let jobs = loading.pipeline_jobs(device, Urgency::Useful);
         let accel = Arc::new(AccelShared {
-            kernels: AccelKernels::new(device, desc.kernels)?,
+            kernels: AccelKernels::new(&jobs, desc.kernels)?,
             limits: AccelLimits {
                 clas_triangles: b.stream_clas_triangles,
                 micromaps: b.micromap_pages,
@@ -872,6 +881,7 @@ impl Scenes {
         let mounts = Mounts::new(
             device,
             b,
+            in_flight,
             pools,
             &accel,
             materials.streams.gpu(),
@@ -888,9 +898,9 @@ impl Scenes {
             address: [AddressMode::ClampToEdge; 3],
             ..SamplerDesc::default()
         })?;
-        let mut pipelines = Pipelines::new(device, desc.kernels)?;
+        let mut pipelines = Pipelines::new(device, desc.kernels, &loading)?;
         let generated = desc.generated_resolve && device.caps().generated_commands;
-        let raster = RasterPipelines::new(device, desc.kernels, &mut pipelines, generated)?;
+        let raster = RasterPipelines::new(device, desc.kernels, &mut pipelines, &jobs, generated)?;
         let ptlas = PtlasPipelines::new(device, desc.kernels, &mut pipelines)?;
         let sort = SortKernels::new(device, desc.kernels, &mut pipelines)?;
         let producers = ProducerKernels::new(device, desc.kernels, &mut pipelines, sort)?;
@@ -914,14 +924,7 @@ impl Scenes {
         let streams = materials.streams.gpu().address().0;
         let words = (materials.streams.size() / 4) as u32;
         let global = vec![Record::fill(0, streams, words, 0)];
-        // Last, so no failure after it leaves the threads running with no one to stop them.
-        let in_flight = Arc::clone(mounts.streaming.in_flight());
-        let loading = Arc::new(Loading::new(
-            desc.positioned_reads,
-            2 * b.in_flight_bytes,
-            Some(device),
-            in_flight,
-        )?);
+        // Last, so no failure after it leaves the thread running with no one to stop it.
         let thread = loading::spawn(&loading, device)?;
         Ok(Self {
             loading,
@@ -996,8 +999,9 @@ impl Scenes {
         })
     }
 
-    /// A compute pipeline of `module`'s `entry`, created on the calling thread from the
-    /// renderer's kernel set where it holds a module of the same kernel. With the
+    /// A compute pipeline of `module`'s `entry`, from the renderer's kernel set where it holds a
+    /// module of the same kernel. A job on [`Self::loading`] makes it, or its first use; one that
+    /// cannot be made fails the submit of each frame that runs it. With the
     /// `hot-reload` feature, editing the kernel's sources replaces the pipeline at a later
     /// step 1 ([`Frame::reloads`]); look it up each frame with [`Frame::pipeline`] or
     /// [`SceneCompute::pipeline`].
@@ -1016,8 +1020,8 @@ impl Scenes {
         Ok(id)
     }
 
-    /// A mesh pipeline of `module`'s `stages`, created on the calling thread, as
-    /// [`Self::compute_pipeline`] creates a compute one: hot reload replaces it with the
+    /// A mesh pipeline of `module`'s `stages`, made as [`Self::compute_pipeline`] makes a compute
+    /// one: hot reload replaces it with the
     /// module's other pipelines, so the stages of a drawn entry's draw change in the frame
     /// the resolve's linked geometry does. Look it up each frame with
     /// [`Frame::mesh_pipeline`].
@@ -1036,7 +1040,7 @@ impl Scenes {
     }
 
     /// From this call on a view's raster waits for the material resolve made for exactly what
-    /// its scene may hold, running queued loading jobs on this thread meanwhile, where it would
+    /// its scene may hold, which this thread makes unless another is making it, where it would
     /// otherwise run one made for more while that compiles. For tests and headless runs.
     pub fn wait_resolves(&mut self) {
         self.core.wait_resolves = true;
@@ -4118,16 +4122,17 @@ impl<'a> Frame<'a> {
             bins: core.raster.bins,
         };
         let may = features.surface_may();
-        let mut asked = vec![&mut core.raster.resolves];
-        if traced {
-            asked.push(&mut core.raster.cameras);
-        }
-        for kernel in asked {
-            kernel.ask(device, self.pipelines, self.jobs, may, core.wait_resolves);
-        }
+        core.raster.ask(
+            device,
+            self.pipelines,
+            self.jobs,
+            may,
+            traced,
+            core.wait_resolves,
+        );
         let run = core.raster.resolve_run(self.pipelines, may);
         let rays = traced.then(|| core.raster.camera_rays(self.pipelines, may));
-        let preprocess = match run.preprocess_layout(core.raster.bins) {
+        let preprocess = match run.preprocess_layout(core.raster.bins)? {
             Some(layout) => {
                 let memory = core.preprocess.allocate(device, layout);
                 if let Err(e) = &memory {

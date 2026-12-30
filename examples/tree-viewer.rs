@@ -57,8 +57,8 @@ use orr_examples::scene::{FOV_Y, sun};
 use orr_examples::shaders::tree_wind;
 use orr_examples::window::Window;
 use orr_examples::{
-    LensSwitches, Options, Workers, assert_clean, device, enable_reconstruction, entry_head,
-    fixed_time, mount_all_at,
+    LensSwitches, Options, StartingReconstruction, Workers, assert_clean, device, entry_head,
+    fixed_time, mount_all_at, spawn_cook,
 };
 
 const TREE: &str = "tree";
@@ -85,6 +85,10 @@ const USAGE: &str = "usage: tree-viewer <file.glb | file.gltf | archive.orr> [--
     [--frames N] [--headless] [--out file.png]";
 
 fn main() {
+    orr_examples::run(example);
+}
+
+fn example() {
     let options = Options::from_args();
     if let Some(c) = run(&options) {
         options.save("tree-viewer", |path| c.save(path));
@@ -389,6 +393,7 @@ fn cook_surroundings(half: f32) -> Arc<[u8]> {
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
+    let starting = StartingReconstruction::new();
     let args = Args::parse(&options.rest);
     let (path, hints) = if args.is_gltf() {
         (cook_tree(&args), wind_hints(&args.input))
@@ -419,6 +424,8 @@ fn run(options: &Options) -> Option<Screenshot> {
         joints.len()
     );
 
+    let half = (radius * 8.0).max(40.0);
+    let surroundings = spawn_cook(move || cook_surroundings(half));
     let mut switches = LensSwitches::new(options);
     let title = |s: &LensSwitches| format!("orr tree-viewer: {s}");
     let mut window = (!options.headless).then(|| Window::new(&title(&switches), 1920, 1080));
@@ -430,14 +437,15 @@ fn run(options: &Options) -> Option<Screenshot> {
         .as_ref()
         .map(|w| w.open_display(gpu, &DisplayRequest::default(), desc.frames_in_flight));
     let mut renderer = Renderer::new(gpu, desc).expect("renderer");
-    enable_reconstruction(&mut renderer);
     let _workers = Workers::machine(renderer.loading());
-    let surroundings = cook_surroundings((radius * 8.0).max(40.0));
+    let history = renderer.create_view_history().expect("view history");
+    let surroundings = surroundings.join().expect("cook");
     let (mounts, mut frame) = mount_all_at(
         &mut renderer,
         vec![PackSource::File(path), PackSource::Memory(surroundings)],
         FIRST_FRAME,
     );
+    starting.enable(&mut renderer);
     let tree = renderer
         .model(mounts[0], AssetId::from_name(&name))
         .unwrap_or_else(|e| panic!("model {name}: {e}"));
@@ -448,7 +456,8 @@ fn run(options: &Options) -> Option<Screenshot> {
         ground_albedo: orr_examples::rec2020(SOIL),
         ..Atmosphere::earth(DVec3::ZERO, Vec3::Y)
     };
-    let mut sky = AtmosphereState::new(gpu, &atmosphere, 0).expect("atmosphere");
+    let mut sky =
+        AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
     sky.skip_fades();
 
     let scene = renderer
@@ -460,7 +469,6 @@ fn run(options: &Options) -> Option<Screenshot> {
             &SceneLightingSettings::default(),
         )
         .expect("scene");
-    let history = renderer.create_view_history().expect("view history");
     options.wait_for_paths(&mut renderer);
     frame += 1;
     let listed = [scene];
