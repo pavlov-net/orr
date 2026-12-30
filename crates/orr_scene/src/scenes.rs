@@ -3176,7 +3176,7 @@ impl<'a> Frame<'a> {
             let _zone = orr_gpu::zone!("masks");
             list.begin_pass("masks", false);
             core.mounts
-                .build_masks(device, window, &mut list, self.id, &core.seq, &mut records)?;
+                .build_masks(device, window, &mut list, &core.seq, &mut records)?;
             list.end_pass();
         }
         let upload = orr_gpu::zone!("upload");
