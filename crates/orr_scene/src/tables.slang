@@ -420,7 +420,7 @@ public static const uint BLOCK_WANTED = 4;
 /// What a block's slots have for the next frame, a sum: per slot that must be walked, BLOCK_WORK and
 /// the slot's place in the block; per hidden copy, BLOCK_HIDDEN.
 public static const uint BLOCK_WORK = 1 << 16;
-public static const uint BLOCK_HIDDEN = 1 << 24;
+public static const uint BLOCK_HIDDEN = 1 << 24; ///< a block's hidden copies, counted from this bit up
 
 /// The state word of block `b`.
 public uint* block_state(SceneRoot* s, uint b)
