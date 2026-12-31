@@ -196,17 +196,18 @@ void select(uint3 id: SV_DispatchThreadID)
     }
 
     uint n = shown_clusters(s, inst, mesh, sm, cut);
-    // The room holds what the copy asks for once a view turns to it, so none is refused then.
     uint asked = n;
-    if (unseen && in_view < cut)
+    if (in_view < cut && (n == 0 || unseen))
     {
         bool count = n == 0 || hidden_sections(inst) != 0;
-        asked = max(n, count ? shown_clusters(s, inst, mesh, sm, in_view) : sm.cut_first[in_view + 1] - sm.cut_first[in_view]);
+        uint full = count ? shown_clusters(s, inst, mesh, sm, in_view) : sm.cut_first[in_view + 1] - sm.cut_first[in_view];
+        // The room holds what the copy asks for once a view turns to it, so none is refused then.
+        asked = max(n, full);
         // The coarser cut may have left nothing of the sections the copy shows.
         if (n == 0)
         {
             cut = in_view;
-            n = asked;
+            n = full;
         }
     }
     if (n == 0)
