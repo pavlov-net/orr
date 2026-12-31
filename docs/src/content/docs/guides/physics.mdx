@@ -1,0 +1,205 @@
+---
+title: Physics, cloth, and hair
+description: Simulate the rigid bodies, joints, and ragdolls of a USD scene with Jolt through orr_jolt, and add cloth, clothes, and hair.
+sidebar:
+  order: 13
+---
+
+import Renders from "../../../components/Renders.astro";
+
+[`orr_jolt`](/rust/orr_jolt/) connects orr to the physics engine
+[Jolt](https://github.com/jrouwe/JoltPhysics). It loads the bodies, collision shapes, joints and
+materials that you author in a USD file, simulates them, and moves the models in your scene with them.
+It also draws cloth, and simulates hair on the GPU.
+
+<Renders
+  shots={[
+    { name: "physics-yard", label: "The physics example", alt: "A stone yard with a pyramid of crates, balls of glass, metal and rubber, a broken plank bridge, a large mirror and a person walking." },
+    { name: "physics-shapes", label: "With --shapes", alt: "The same yard with crates, balls and planks drawn as collision shapes in flat colors, and lines for the joints of the person and the lamp's chain." },
+  ]}
+  caption="A yard whose bodies, colliders and joints come from a USD stage. The person's hair and clothes are simulated too."
+/>
+
+## Author physics in USD
+
+Use [UsdPhysics](https://openusd.org/release/api/usd_physics_page_front.html), which tools such as
+Houdini and Omniverse can write, or add it by hand:
+
+```usda
+def PhysicsScene "Physics"
+{
+}
+
+def Xform "Crate" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+)
+{
+    float physics:mass = 20
+    double3 xformOp:translate = (0, 3, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+
+    def Mesh "Box" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        prepend references = @crate_model.usda@
+    )
+    {
+        uniform token physics:approximation = "convexHull"
+    }
+}
+```
+
+The `PhysicsScene` holds the gravity, which is Earth's unless you say otherwise. A prim with
+`PhysicsRigidBodyAPI` is a body, and everything under it moves with it. A prim with
+`PhysicsCollisionAPI` can be hit. A collider under no body stands still, like a floor.
+
+What a mesh collides as is up to its `physics:approximation`. A body that moves is best off as a
+`convexHull`, or as a `convexDecomposition` if it is hollow or has arms, such as a chair. For the
+latter, [`UsdSettings::physics`](/rust/orr_cook/usdsettings/) sets how closely the hulls follow the
+mesh. A `Cube`, `Sphere` or `Capsule` prim makes a simple collider that nobody sees.
+
+Cook the file like any other USD source. Its physics goes into the same archive as its models.
+
+:::note
+Only USD files bring their physics along. For models from glTF, add bodies in code through
+[`Simulation::world_mut`](/rust/orr_jolt/simulation/), and have the models follow them with
+[`Simulation::follow`](/rust/orr_jolt/simulation/).
+:::
+
+## Load it
+
+Add `orr_jolt` to your dependencies. It builds Jolt from source, so it needs a compiler for C++17.
+
+`archive` is the [`Archive`](/rust/orr_pack/archive/) that you mounted, opened with
+`orr::pack::Archive::open`:
+
+```rust
+use std::sync::Arc;
+
+use orr::pack::{AssetId, names};
+use orr_jolt::PhysicsAsset;
+
+let id = AssetId::from_name(&names::physics("playground"));
+let physics = Arc::new(PhysicsAsset::load(archive, id)?);
+
+let mut layout = renderer.layout(mount, AssetId::from_name(&names::layout("playground")))?;
+physics.leave_out_models(&renderer, &mut layout);
+// Place the rest of the layout's partitions as usual.
+```
+
+The layout of a USD file places all its models where they start. `leave_out_models` takes out the ones
+that physics moves, so that they don't show twice. Place the others with `add_partition`, as in
+[Scenes, transforms, and lights](/guides/scenes/#placing-an-entire-gltf-or-usd-scene-at-once).
+
+## Start the simulation
+
+Do this inside a frame with `mut w = f.scene(scene)?`:
+
+```rust
+use orr_jolt::jolt::World;
+use orr_jolt::{ShowDesc, Simulation, SimulationDesc, SpawnDesc};
+
+let mut world = World::new();
+world.set_gravity(physics.info().worlds[0].gravity)?;
+let mut simulation = Simulation::new(world, SimulationDesc::default());
+
+let playground = simulation.spawn(&physics, &SpawnDesc::default())?;
+let shown = simulation.show(
+    &mut w,
+    [&playground],
+    &ShowDesc {
+        mount,
+        anchor: DVec3::ZERO,
+        flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+        rt_range: 100.0,
+        user_tag: 0,
+    },
+)?;
+```
+
+You can spawn an asset as often as you like, each time at another `SpawnDesc::position`. To take a copy
+away again, call `hide` and `despawn`.
+
+Everything else in Jolt is there through `simulation.world_mut()`: ray casts, forces, bodies made in
+code, and more.
+
+## Step it each frame
+
+```rust
+simulation.advance(delta, |step| {
+    // Push bodies and move kinematic ones here, once for each step.
+})?;
+for joint in simulation.broken_joints() {
+    // Play a sound, throw some splinters.
+}
+let mut w = f.scene(scene)?;
+simulation.write(&mut w)?;
+drop(w);
+```
+
+`advance` takes the seconds since the last frame and runs as many steps of a fixed length as fit, so
+the simulation behaves the same at any frame rate. `write` then blends between the last two steps, so
+that things move smoothly in every frame. It gives orr their motion too, for motion blur and ray
+reconstruction. If you put a body somewhere else, use `Simulation::teleport`, so that it doesn't
+smear.
+
+## Characters and ragdolls
+
+A character from USD can fall over if its colliders are bound to the joints of its skeleton. It is a
+ragdoll as soon as you spawn it, so to have it follow an [animation](/guides/characters/) first:
+
+1. Right after `spawn`, call `Assembly::set_ragdoll` with `false`, and `Simulation::place` with the
+   first pose of the animation.
+2. In each step, call `Assembly::animate` with the pose where the step ends. The character then pushes
+   things out of its way.
+3. When it should fall, call `set_ragdoll` with `true`.
+
+In every frame, `Assembly::skeleton_pose` gives the pose to draw, for `SkinnedPool::pose_cpu`. The
+crate's documentation has [the code for a frame](/rust/orr_jolt/#characters-and-ragdolls).
+
+## Cloth and clothes
+
+Cloth is made in code, from a list of points and triangles. `World::add_cloth` simulates it,
+`Simulation::attach` hangs it from other bodies, and `Simulation::show_soft_body` draws it with one of
+your materials. See [cloth and other soft bodies](/rust/orr_jolt/#cloth-and-other-soft-bodies).
+
+[Clothes](/rust/orr_jolt/#clothes) are cloth that follows a skeleton. You say how far each point may
+move away from the body, from nothing at the collar to a hand's width at the hem.
+
+Once there is cloth in the scene, call `Simulation::record` in `update_scenes` each frame.
+
+## Hair
+
+`orr_cook` cooks the curves of a USD file as hair. To make it move,
+[load it as a `HairAsset`](/rust/orr_jolt/#hair) and show it on a character or on any other body, and
+call `Simulation::record_hair` in `update_scenes`. The hair is simulated on the GPU.
+The materials in [`HairDesc::settings`](/rust/orr_jolt/hairdesc/) say how stiff it is and how well it
+keeps its style, from the root to the tip.
+
+Hair lies on convex hulls and falls through any other shape, so give the head a convex hull.
+
+<Renders
+  shots={[
+    { name: "physics-person", alt: "A person with short brown hair and an orange shirt in a sunny yard, in front of stacked crates, an olive tree and a lamp on a chain." },
+  ]}
+  caption="The person of the physics example. Jolt moves the hair and the clothes."
+/>
+
+## See what collides
+
+If something hovers or gets stuck, draw what Jolt sees. With the `debug-draw` feature,
+[`DebugPainter`](/rust/orr_jolt/debugpainter/) puts collision shapes, joints and contacts over the
+render.
+
+## Large worlds
+
+Jolt keeps the positions of bodies in single precision, which gets coarse a few kilometers from the
+origin. For a larger world, turn on the `double-precision` feature.
+
+## See it all together
+
+`examples/physics.rs` is a complete program, and `examples/physics/` has its character, clothes and
+smoke. Its USD files are in `examples/usd/`.
+
+```sh
+bazelisk run //examples:physics
+```

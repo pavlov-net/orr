@@ -1,0 +1,180 @@
+---
+title: Oceans and lakes
+description: Lay a wind-driven sea out to the horizon with orr_terrain, calm it along a shore, and float things on it.
+sidebar:
+  order: 11
+---
+
+import Renders from "../../../components/Renders.astro";
+
+[`orr_terrain`](/rust/orr_terrain/) also makes water that moves. You say how hard the wind blows, and
+it works out the waves, from long swell to ripples, with whitecaps where they break. The water is a
+sheet of real triangles out to the horizon, under an ordinary glass-like material, so it reflects,
+refracts and gets darker with depth like any other in orr.
+
+<Renders
+  shots={[
+    { name: "ocean", alt: "A blue sea with small whitecaps under a clear sky, a red buoy in front and a sandy islet with a rocky top behind it." },
+  ]}
+  caption="The ocean example, with an islet of orr_terrain's ground and a buoy that rides the waves."
+/>
+
+## Link the water
+
+Link the water's surface and displacement in your `build.rs`, as
+[Terrain and grass](/guides/terrain/#link-it-into-orrs-kernels) does for the ground:
+
+```rust
+Build::new()
+    .dep("orr_terrain")
+    .link(LinkPoint::Surface, "ocean", "orr_terrain.ocean.ocean_surface", "OceanSurface")
+    .link(LinkPoint::Displacement, "ocean", "orr_terrain.ocean.ocean_height", "OceanDisplacement")
+```
+
+If the sea has a shore, also link the type that describes your land, as `LinkPoint::Land`. The waves
+calm down as the water over it gets shallow.
+
+## Describe the sea
+
+[`Ocean`](/rust/orr_terrain/ocean/ocean/) describes the waves, and
+[`Spectrum`](/rust/orr_terrain/ocean/spectrum/) the wind that raises them.
+[`OceanState`](/rust/orr_terrain/ocean/oceanstate/) runs them, and
+[`OceanPatches`](/rust/orr_terrain/ocean/oceanpatches/) makes the sheet of water around the camera:
+
+```rust
+use orr_terrain::ocean::{self, Ocean, OceanPatches, OceanState, Shore, Spectrum};
+
+let pipelines = ocean::Pipelines::new(&mut renderer)?;
+let mut sea = OceanState::new(
+    gpu,
+    pipelines,
+    &Ocean {
+        spectrum: Spectrum { wind_speed: 8.0, ..Spectrum::default() },
+        shore: Some(Shore::default()),
+        ..Ocean::default()
+    },
+)?;
+// Cells of 4 m near the eye, in 12 rings that double in width.
+let mut patches = OceanPatches::new(gpu, pipelines, 4.0, 12)?;
+```
+
+For open water without land, leave `shore` out.
+
+## Put the water in the scene
+
+The water needs a material, a transform, and a producer, which is what the scene calls geometry that
+the GPU makes each frame. Set them up once, in a frame:
+
+```rust
+use orr::pack::material::{Material, slot};
+use orr::scene::{
+    BoundTexture, GroupKind, GroupWriter, MaterialGpu, ProducerId, TransformGroupDesc,
+};
+
+// Every producer in a scene needs an id of its own.
+const WATER: ProducerId = ProducerId(2);
+
+let mut water = MaterialGpu::new(
+    &Material {
+        specular_ior: 1.34,
+        specular_roughness: 0.0,
+        transmission_weight: 1.0,
+        // What is left of white light after 10 m of water.
+        transmission_color: [0.05, 0.6, 0.8],
+        transmission_depth: 10.0,
+        ..Material::default()
+    },
+    &[BoundTexture::NONE; slot::COUNT],
+);
+water.surface = u32::from(linked::surface::OCEAN);
+water.data = sea.data().0;
+let water = f.materials().create(&water)?;
+
+let placement = patches.follow(&mut sea, eye);
+let mut w = f.scene(scene)?;
+let sheet = w.create_transform_group(&TransformGroupDesc {
+    count: 1,
+    writer: GroupWriter::Cpu,
+    kind: GroupKind::Placements,
+    anchor: placement.anchor,
+})?;
+w.transforms(sheet, 0, 1)?[0] = placement.transform.into();
+let displacement = linked::displacement::OCEAN;
+// At most 16,384 clusters of triangles.
+let desc = patches.desc(&sea, displacement, &[water], (sheet, 0), 16_384);
+w.set_producer(WATER, Some(&desc))?;
+```
+
+What gives water its color is `transmission_color`, the light that is left after `transmission_depth`
+meters. Add `transmission_scatter` for murky water.
+
+## Move it each frame
+
+The sheet follows the camera, and the waves advance by the seconds since the last frame:
+
+```rust
+let mut w = f.scene(scene)?;
+let placement = patches.follow(&mut sea, eye);
+w.move_transform_group(sheet, placement.anchor)?;
+w.transforms(sheet, 0, 1)?[0] = placement.transform.into();
+drop(w);
+// The record the ground reads this frame, and the origin it was written for.
+sea.land(ground.origin(eye), land);
+
+f.update_scenes(&mut |cx| {
+    if cx.scene == scene {
+        sea.record(cx, delta).expect("waves");
+        patches.record(cx, &sea, WATER).expect("water");
+    }
+})?;
+```
+
+Call `land` only if the sea has a shore. It takes the same record as your ground and the origin that
+the record was written for. The water lies at height 0 and goes on under the land, so a shore is
+wherever your ground comes up through it. Let the ground go down to the depths you want beside it.
+
+## Float things on it
+
+[`OceanQueries`](/rust/orr_terrain/ocean/oceanqueries/) tells the CPU how high the water is at points
+you choose, a frame or more later, once the GPU has worked it out:
+
+```rust
+use orr_terrain::ocean::OceanQueries;
+
+// Up to 64 points a frame.
+let mut queries = OceanQueries::new(pipelines, 64);
+
+// Each frame, in `update_scenes`, after `sea.record`. `buoy` is a `DVec2` of its x and z in the
+// world, and `frame` is `f.id()`:
+queries.record(gpu, cx, &sea, frame, &[buoy]).expect("ocean query");
+
+// And at the start of a later one:
+if let Some(query) = queries.take(f.completed()).pop() {
+    let height = query.samples[0].height;
+}
+```
+
+Each sample also has the water's normal and velocity there. Use them to tilt a boat, or to work out
+where the water has moved in the meantime.
+
+## Look at it from below
+
+Set [`ViewLighting::camera_medium`](/rust/orr_lighting/viewlighting/) to the water's material while
+the camera is under the surface, so that the view fills with water instead of air.
+
+## Lakes
+
+If your scene already has a flat mesh for the water, you don't need patches. Link `OceanSheet`
+as a surface in place of `OceanSurface`, and give the mesh's material that surface's id and
+`OceanState::data`, as above. Then call [`OceanState::follow`](/rust/orr_terrain/ocean/oceanstate/)
+and `OceanState::record` each frame. The mesh stays flat, and the waves show in how it reflects and
+refracts.
+
+## See it all together
+
+`examples/ocean.rs` is a complete program, and `examples/src/sea.rs` has a water material with the
+measured colors of the clear sea.
+
+```sh
+bazelisk run //examples:ocean
+```
