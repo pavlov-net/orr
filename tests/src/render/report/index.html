@@ -182,7 +182,7 @@
       <dt>Event frame</dt><dd>{{ sh.event_frame }}</dd>
       <dt>Step lag</dt><dd>median {{ sh.lag_median }} · p90 {{ sh.lag_p90 }}</dd>
       {% if sh.overshoot %}<dt>Overshoot</dt><dd>{{ sh.overshoot }}</dd>{% endif %}
-      {% if sh.ghosting %}<dt>Ghosting</dt><dd>{{ sh.ghosting }}</dd>{% endif %}
+      {% if sh.ghosting %}<dt>Ghosting</dt><dd>{{ sh.ghosting | join(" · ") }}</dd>{% endif %}
     </dl>
 
     {% if sh.chart %}

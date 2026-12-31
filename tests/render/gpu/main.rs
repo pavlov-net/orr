@@ -642,6 +642,14 @@ fn judge_shot(
         })
         .collect();
     let step = shots::step(shot, 0, &runs.shipping[0]);
+    let ghosting: Vec<_> = shot
+        .events
+        .iter()
+        .filter_map(|e| {
+            let of = |runs| shots::Trace::ghosting(runs, e);
+            Some((e.name.clone(), [of(&runs.shipping)?, of(&runs.control)?]))
+        })
+        .collect();
     let percentile = |p: usize| {
         step.lags
             .get((step.lags.len() * p / 100).min(step.lags.len().saturating_sub(1)))
@@ -652,7 +660,7 @@ fn judge_shot(
         lag_median: percentile(50),
         lag_p90: percentile(90),
         overshoot: step.overshoot,
-        ghosting: None,
+        ghosting: ghosting.clone(),
         samples: (0..shot.frames as usize)
             .map(|f| StepSample {
                 frame: f as u32,
@@ -679,6 +687,7 @@ fn judge_shot(
         "cold_shipping": runs.cold.shipping.iter().map(trace).collect::<Vec<_>>(),
         "cold": runs.cold.starts.iter().map(|(i, t)| (shot.events[*i].name.clone(), t.iter().map(trace).collect::<Vec<_>>())).collect::<std::collections::BTreeMap<_, _>>(),
         "reference_means": runs.reference_means,
+        "ghosting": ghosting,
     });
     if let Err(e) = write_json(&records(out, &scene.path).join("shot.json"), &record) {
         report.outcome = failing(report.outcome, e);
@@ -704,7 +713,7 @@ fn bare_shot_report(scene: &Scene, shot: &Shot, outcome: Outcome) -> ShotReport 
             lag_median: None,
             lag_p90: None,
             overshoot: None,
-            ghosting: None,
+            ghosting: Vec::new(),
             samples: Vec::new(),
         },
         ratios: Vec::new(),
