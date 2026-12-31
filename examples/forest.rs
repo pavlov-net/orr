@@ -250,6 +250,8 @@ struct Args {
     cutoffs: Vec<f32>,
     rounds: usize,
     refs: u32,
+    /// Pictures in reference mode, not real time.
+    exact_refs: bool,
 }
 
 impl Args {
@@ -276,6 +278,7 @@ impl Args {
             cutoffs: Vec::new(),
             rounds: 3,
             refs: 0,
+            exact_refs: false,
         };
         let mut it = options.rest.iter();
         while let Some(flag) = it.next() {
@@ -308,6 +311,7 @@ impl Args {
                 "--props-half" => a.props_half = number(value()),
                 "--cutoffs" => a.cutoffs = value().split(',').map(|v| number(v) as f32).collect(),
                 "--rounds" => a.rounds = number(value()) as usize,
+                "--exact-refs" => a.exact_refs = true,
                 "--refs" => a.refs = number(value()) as u32,
                 "--extent" => {
                     value();
@@ -649,6 +653,8 @@ struct Bench {
     half: f64,
     frame: u64,
     last_display: Option<Screenshot>,
+    /// Stills are means of real-time frames.
+    live: bool,
     /// Whether copies switch along the pixel chain rather than all drawing the tree.
     chain: bool,
     /// With `--window`, what it presents to, then the window, which outlives it.
@@ -882,6 +888,7 @@ impl Bench {
             half,
             frame,
             last_display: None,
+            live: false,
             chain: !args.lod0,
             display,
             window,
@@ -938,11 +945,13 @@ impl Bench {
             not_rendering_scene: false,
             screenshot: capture.then_some(if reference {
                 ScreenshotRequest::SceneReferred { rec709: true }
+            } else if self.live {
+                ScreenshotRequest::SceneReferred { rec709: true }
             } else {
                 ScreenshotRequest::Display { include_ui: false }
             }),
             texture_filter: TextureFilter::Hardware,
-            target: if reference {
+            target: if reference || self.live {
                 ViewTarget::Radiance {
                     extent: self.extent,
                 }
@@ -1011,7 +1020,14 @@ impl Bench {
         let mut mean: Option<Screenshot> = None;
         for i in 0..frames {
             let shot = self
-                .frame(eye, look(eye, at), None, i == 0, true, true)
+                .frame(
+                    eye,
+                    look(eye, at),
+                    None,
+                    i == 0 && !self.live,
+                    !self.live,
+                    true,
+                )
                 .expect("still screenshot");
             match &mut mean {
                 Some(m) => m
@@ -1174,8 +1190,10 @@ impl Bench {
             let mut base: Option<(Screenshot, f64, Image)> = None;
             for (k, &px) in arms.iter().enumerate() {
                 set(px);
-                self.settle(script, true);
+                self.live = !args.exact_refs;
+                self.settle(script, args.exact_refs);
                 let shot = self.still(script, args.refs);
+                self.live = false;
                 let gain = base
                     .as_ref()
                     .map_or_else(|| STILL_GRAY / mean_luminance(&shot).max(1e-9), |b| b.1);
