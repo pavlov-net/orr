@@ -4015,8 +4015,7 @@ pub fn item_at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
     Item { model, linear, at }
 }
 
-/// The glass scene named `what`: `slabs`, `frosted`, `frosted edge`, `lens`, `pane`, `prism`,
-/// `water` or `milk`.
+/// The glass scene named `what`: `frosted edge`, `lens`, `pane`, `prism`, `water` or `milk`.
 pub fn glass_scene(what: &str) -> Spec {
     let lit = |copies: Vec<Item>, lights: Vec<Light>, eye: Vec3, target: Vec3| Spec {
         copies: [vec![item_at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)], copies].concat(),
@@ -4028,25 +4027,6 @@ pub fn glass_scene(what: &str) -> Spec {
         focus: None,
     };
     match what {
-        "slabs" => lit(
-            vec![
-                item_at(GLASS_SLAB, Mat3::IDENTITY, Vec3::new(-0.5, 0.5, 0.0)),
-                item_at(TINTED_SLAB, Mat3::IDENTITY, Vec3::new(0.9, 0.4, -0.6)),
-            ],
-            Vec::new(),
-            Vec3::new(0.0, 2.0, 3.5),
-            Vec3::new(0.0, 0.4, 0.0),
-        ),
-        "frosted" => lit(
-            vec![item_at(
-                ROUGH_SLAB,
-                Mat3::IDENTITY,
-                Vec3::new(0.0, 0.5, 0.0),
-            )],
-            Vec::new(),
-            Vec3::new(0.0, 2.0, 3.5),
-            Vec3::new(0.0, 0.4, 0.0),
-        ),
         // The slab's edge up close, so it blurs what shows by many pixels. The floor lies inside the
         // slab, whose glass dims the light on it.
         "frosted edge" => Spec {

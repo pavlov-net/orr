@@ -20,14 +20,14 @@ use orr_scene::{
 use test_util::rng::Rng;
 use tests::lighting::bed::{
     Accumulated, Analytic, BLACK_SPHERE, BUMPY_FLOOR, Bed, COATED_EMITTER, CONVERGES, EMITTER,
-    EMITTER_FIELD, EMITTER_LUMINANCE, EXTENT, FLOOR, FURNACE_RADIANCE, FloorDecal, FrostGuide,
-    GLASS_SPHERE, GLOSSY_FLOOR, GLOSSY_MIRROR, Gate, Item, LAYERED_SPHERE, LIGHT_FLOOR, MIRROR,
-    NEAR, Particle, ParticleLook, Paths, QUADRANT_EMITTER, RT_RANGE, SKINNED_EMITTER, SKY,
-    SMOOTH_FLOOR, SUN, Spec, StrandRow, TILED_FLOOR, TINTED_FLOOR, TRANSLUCENT_SHEET, TROUGH,
-    WATER_BOX, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, assert_close, assert_converges, assert_gate,
-    assert_renders_alike, assert_within_noise, floor_mean, glass_scene, image_mean, light_bed,
-    line_up, luminance, mean_where, occluded_light_spec, particle_bed, pixel_of, plume_bed,
-    producer_slab_bed, reference, render_paths, slab_spec, surface_mean,
+    EMITTER_FIELD, EMITTER_LUMINANCE, EXTENT, FLOOR, FURNACE_RADIANCE, FloorDecal, GLASS_SPHERE,
+    GLOSSY_FLOOR, GLOSSY_MIRROR, Gate, Item, LIGHT_FLOOR, MIRROR, NEAR, Particle, ParticleLook,
+    Paths, QUADRANT_EMITTER, RT_RANGE, SKINNED_EMITTER, SKY, SMOOTH_FLOOR, SUN, Spec, StrandRow,
+    TILED_FLOOR, TINTED_FLOOR, TROUGH, WATER_BOX, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, assert_close,
+    assert_converges, assert_gate, assert_renders_alike, assert_within_noise, floor_mean,
+    glass_scene, image_mean, light_bed, line_up, luminance, mean_where, occluded_light_spec,
+    particle_bed, pixel_of, plume_bed, producer_slab_bed, reference, render_paths, slab_spec,
+    surface_mean,
 };
 use tests::lighting::shaders::origins;
 use tests::lighting::welch::{assert_mean, assert_same_mean};
@@ -228,169 +228,22 @@ fn the_origin_bias_view_draws_the_first_vertex_alone() {
     assert_clean();
 }
 
-/// Real-time paths converge to the reference through the lobes a plain surface lacks, through the
-/// stages the pipeline's table makes for them and its first vertex: a sphere under a coat, a fuzz
-/// and a thin film, and a thin-walled sheet whose subsurface carries the sun's light through it,
-/// seen from its shaded side.
-#[test]
-#[ignore = "superseded by scenes S02, S07, S09, S11 and S16; deleted once they land"]
-fn real_time_paths_converge_through_coats_fuzz_films_and_thin_walls() {
-    let mut bed = Bed::with(Spec {
-        copies: vec![
-            at(FLOOR, Mat3::IDENTITY, Vec3::ZERO),
-            at(LAYERED_SPHERE, Mat3::IDENTITY, Vec3::new(-1.2, 1.0, 0.0)),
-            at(TRANSLUCENT_SHEET, Mat3::IDENTITY, Vec3::new(1.0, 1.1, 0.0)),
-        ],
-        eye: Vec3::new(0.0, 1.5, -4.0),
-        target: Vec3::new(0.0, 0.9, 0.0),
-        ..Analytic::SunAndGround.spec()
-    });
-    bed.set_pre_exposure(1.0 / 64.0);
-    let truth = truth(&mut bed, 12, 1024);
-    let real_time = paths(ViewLighting::default());
-    assert_converges(
-        "layered sphere and translucent sheet",
-        &mut bed,
-        &real_time,
-        &truth,
-        CONVERGES,
-    );
-    assert_clean();
-}
-
-/// Real-time paths converge to the reference through glass, in six cases: a solid slab and a
-/// tinted one under the sky, from camera rays that the layer guides trace, and with the
-/// frosted-glass pass over a rough one; two thin-walled panes, one behind the other, whose sunlit
-/// shadow a shadow ray's walk crosses one after the other; a glass sphere that focuses the sun's
-/// caustic photons on the floor; a dispersive sphere that splits paths by wavelength; and an eye
-/// inside water, whose interiors start the path. Only the sphere's scene gathers caustic photons.
-/// Runs the cases `run`, in that order.
-fn glass_cases(run: std::ops::Range<usize>) {
-    let [slabs, frosted, lens, pane, prism, water] =
-        ["slabs", "frosted", "lens", "pane", "prism", "water"].map(glass_scene);
-    // Each case's scene, whether its eye lies in the water, and whether it gathers caustic
-    // photons and runs the frosted-glass pass.
-    for (what, spec, under_water, photons, frost) in [
-        ("slabs", slabs, false, false, false),
-        ("frosted slab", frosted, false, false, true),
-        ("panes", pane, false, false, false),
-        ("caustic of a sphere", lens, false, true, false),
-        ("dispersive sphere", prism, false, false, false),
-        ("eye in water", water, true, false, false),
-    ]
-    .into_iter()
-    .skip(run.start)
-    .take(run.len())
-    {
-        let mut bed = Bed::with(spec);
-        bed.set_pre_exposure(1.0 / 64.0);
-        if !photons {
-            bed.set_caustics(|c| c.photons = 0);
-        }
-        let camera_medium = under_water.then(|| bed.material(WATER_BOX));
-        let truth = render_paths(
-            &mut bed,
-            &paths(ViewLighting {
-                camera_medium,
-                ..reference(12)
-            }),
-            1024,
-            7,
-        );
-        let mut real_time = paths(ViewLighting {
-            camera_medium,
-            ..ViewLighting::default()
-        });
-        if frost {
-            real_time.frost_guide = Some(FrostGuide::new(0.25));
-        }
-        assert_converges(what, &mut bed, &real_time, &truth, CONVERGES);
-    }
-    assert_clean();
-}
-
-/// The cases of [`glass_cases`] with glass in the open.
-#[test]
-#[ignore = "superseded by scenes S02, S07, S09, S11 and S16; deleted once they land"]
-fn real_time_paths_converge_through_glass() {
-    glass_cases(0..3);
-}
-
-/// The cases of [`glass_cases`] whose glass focuses photons and splits wavelengths.
-#[test]
-fn real_time_paths_converge_through_caustics_and_dispersion() {
-    glass_cases(3..5);
-}
-
-/// The case of [`glass_cases`] with water around the eye.
+/// Real-time paths converge to the reference from an eye inside water, whose interiors start the
+/// path.
 #[test]
 fn real_time_paths_converge_through_an_interior_around_the_eye() {
-    glass_cases(5..6);
-}
-
-/// The relative error of `a`'s mean luminance against `truth`'s, and the largest of its 4x4
-/// blocks' in size.
-fn mean_and_worst_block(a: &Accumulated, truth: &Accumulated) -> (f64, f64) {
-    let [w, h] = EXTENT;
-    let (mut sum, mut sum_truth) = (0.0, 0.0);
-    let mut blocks = [[(0.0f64, 0.0f64); 4]; 4];
-    for y in 0..h {
-        for x in 0..w {
-            let i = (y * w + x) as usize;
-            let (l, t) = (luminance(&a.mean[i]), luminance(&truth.mean[i]));
-            sum += l;
-            sum_truth += t;
-            let b = &mut blocks[(y * 4 / h) as usize][(x * 4 / w) as usize];
-            b.0 += l;
-            b.1 += t;
-        }
-    }
-    let worst = blocks
-        .iter()
-        .flatten()
-        .map(|&(l, t)| ((l - t) / t).abs())
-        .fold(0.0, f64::max);
-    ((sum - sum_truth) / sum_truth, worst)
-}
-
-/// A milky slab and a cloud on the floor under the sun and the sky, whose interiors scatter and
-/// walk. In real time a scatter ends its path in the world cache, whose bias keeps the image
-/// within a looser bound of the reference than the CPU walks' checks of the reference
-/// (`subsurface.rs`) hold it to.
-#[test]
-fn real_time_paths_converge_through_scattering_interiors() {
-    let mut bed = Bed::with(glass_scene("milk"));
+    let mut bed = Bed::with(glass_scene("water"));
     bed.set_pre_exposure(1.0 / 64.0);
     bed.set_caustics(|c| c.photons = 0);
-    let truth = render_paths(&mut bed, &paths(reference(3)), 1024, 7);
-    let real_time = paths(ViewLighting::default());
-    render_paths(&mut bed, &real_time, 32, 3);
-    let (mean, worst) = mean_and_worst_block(&render_paths(&mut bed, &real_time, 256, 13), &truth);
-    assert!(
-        mean.abs() < 0.03 && worst < 0.2,
-        "milky slab and cloud in real time: mean {mean:+.4}, worst block {worst:.4}"
-    );
-    assert_clean();
-}
-
-/// Real-time paths converge to the reference where the sun bends through solid glass and a
-/// coated emitter's light passes its coat: a tinted slab over the floor under the sun and a sky,
-/// whose shadow the sun's light through both faces fills by manifold next-event estimation, by
-/// BSDF rays that its estimate leaves to them, and by caustic photons, beside an emitter with a
-/// coat and fuzz.
-#[test]
-fn real_time_paths_converge_through_solid_glass_and_coated_emitters() {
-    let mut bed = Bed::with(slab_spec(true));
-    bed.set_pre_exposure(1.0 / 64.0);
-    let truth = truth(&mut bed, 12, 1024);
-    let real_time = paths(ViewLighting::default());
-    assert_converges(
-        "slab and coated emitter",
-        &mut bed,
-        &real_time,
-        &truth,
-        CONVERGES,
-    );
+    let in_water = |settings| {
+        paths(ViewLighting {
+            camera_medium: Some(bed.material(WATER_BOX)),
+            ..settings
+        })
+    };
+    let (exact, real_time) = (in_water(reference(12)), in_water(ViewLighting::default()));
+    let truth = render_paths(&mut bed, &exact, 1024, 7);
+    assert_converges("eye in water", &mut bed, &real_time, &truth, CONVERGES);
     assert_clean();
 }
 

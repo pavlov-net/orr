@@ -322,10 +322,7 @@ LIGHTING_MODULES = {
     "dielectric": [],
     "linked": [],
     "media": [],
-    "path": [
-        # All but the one in lighting_path_real_time.
-        "real_time_paths",
-    ],
+    "path": [],
     "subsurface": [
         # Its bumpy sphere lets out a third too much light there in real time, though not on GPUs.
         "walks_meet_their_surface_with_its_inputs_there",
@@ -374,8 +371,10 @@ LIGHTING_APART = {
         "waterline": ["a_waterline_at_the_near_plane_is_clean"],
     },
     "path": {
-        # After the others its pipelines no longer fit in a runner's memory.
+        # After the others the pipelines of each no longer fit in a runner's memory.
+        "around_the_eye": ["real_time_paths_converge_through_an_interior_around_the_eye"],
         "glass": ["a_sphere_light_behind_glass_lights_a_glossy_floor_alike_by_full_and_bsdf_rays"],
+        "real_time": ["real_time_paths_converge_through_particles_light_proxies_and_media"],
         # These compile path pipelines that no other test uses.
         "background": ["the_background_layer_sees_past_the_foreground_as_a_lens_does_without_it"],
         "producer_entry": ["solid_glass_on_a_producer_entry_lights_the_floor_as_on_a_copy"],
@@ -572,14 +571,6 @@ software_gpu_test(
         )
         for module, apart in LIGHTING_APART.items()
         for name, tests in apart.items()
-    ] + [
-        (
-            # Only one of these tests: the program keeps the pipelines of each, and a second one's no
-            # longer fit in a runner's memory.
-            "lighting_path_real_time",
-            ":gpu_test",
-            ["lighting::path::real_time_paths_converge_through_an_interior_around_the_eye"],
-        ),
     ] + [
         (
             "render_" + area,

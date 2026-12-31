@@ -2,15 +2,17 @@
 //! skinned copy of a scene into its own vertex arrays, the instantiation of its cut's cluster
 //! templates and one cluster BLAS per traced copy, on the frame's list after scene compute.
 //!
-//! A copy takes one cut a frame by its distance from the scene's foci, the same for raster
-//! and ray tracing. Its vertex arrays hold every vertex of its mesh, by mesh cluster, so a
-//! cut change needs nothing moved; previous positions come from the palette group's previous
-//! transforms and, on an edit's copies, last frame's rest positions, so motion follows both.
-//! The frame's instantiated CLAS and BLAS land in blocks sized for the clusters the copies ask
-//! for, from `SceneDesc::skinned_clusters` up: past the room, the copies of least detail
-//! distance from the foci (`focus_distances`) take it and the farthest are refused until the room
-//! has grown to what the frames that skinned them asked, as their counters read back. Frames run in
-//! order on the render queue, so a frame's builds never overlap the traces of the frame before.
+//! A copy takes one cut a frame by its distance from the scene's foci, the same for raster and ray
+//! tracing, at [`RendererDesc::culled_error_scale`](crate::RendererDesc::culled_error_scale) times
+//! the error where no view's last render saw it. Its vertex arrays hold every vertex of its mesh,
+//! by mesh cluster, so a cut change needs nothing moved; previous positions come from the palette
+//! group's previous transforms and, on an edit's copies, last frame's rest positions, so motion
+//! follows both. The frame's instantiated CLAS and BLAS land in blocks sized for the clusters the
+//! copies ask for, from `SceneDesc::skinned_clusters` up: past the room, the copies of least
+//! detail distance from the foci (`focus_distances`) take it and the farthest are refused until
+//! the room has grown to what they would ask with every copy in view, as the counters of the
+//! frames that skinned them read back. Frames run in order on the render queue, so a frame's
+//! builds never overlap the traces of the frame before.
 
 use orr_gpu::{
     Allocation, BlasLimits, ClusterLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs,
@@ -25,7 +27,8 @@ use crate::raster::thread_grid;
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
 use crate::shaders::skin::{self, SkinFrameGpu, SkinRoot};
 use crate::shares::scene_malloc;
-use crate::{Result, SceneRoot, SkinMeshGpu};
+use crate::traverse::CutInputs;
+use crate::{Result, SkinMeshGpu};
 
 /// `skin.slang` `SKIN_*`.
 const SKIN_WORK: u64 = 0;
@@ -234,7 +237,7 @@ pub struct SkinStats {
     pub clusters: u32,
     /// Copies traced: cluster BLAS built.
     pub traced: u32,
-    /// Clusters the copies asked for: the room grows to it.
+    /// Clusters the copies would ask for if views saw them all: the room grows to it.
     pub asked: u32,
     /// Copies the room had no space left for, the farthest by detail distance from the foci;
     /// they are neither
@@ -270,7 +273,7 @@ pub(crate) struct SkinFrame {
     /// The clusters and copies a frame skins at most, the most sections a skinned mesh has, and
     /// the frames in flight.
     clusters: u32,
-    /// The most clusters a frame's copies asked for, as the frames that skinned read back.
+    /// The largest [`SkinStats::asked`] of the frames read back.
     asked: u32,
     copies: u32,
     sections: u32,
@@ -430,7 +433,7 @@ impl SkinFrame {
         })
     }
 
-    /// Records frame `frame`'s skinning of `entries` skinned copies of the scene at `scene`,
+    /// Records the skinning of `entries` skinned copies of the scene and frame of `inputs`,
     /// and the copy of its counters into its readback slot.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
@@ -440,18 +443,19 @@ impl SkinFrame {
         list: &mut CommandList<'_>,
         p: &Pipelines,
         k: &SkinKernels,
-        scene: GpuPtr<SceneRoot>,
-        error_pixels: f32,
+        inputs: &CutInputs,
         entries: u32,
-        frame: u64,
     ) -> Result<()> {
         let root = window.put_root(
             device,
             &SkinRoot {
-                scene,
+                scene: inputs.scene,
                 frame: self.record.gpu(),
-                error_pixels,
+                views: inputs.views,
+                error_pixels: inputs.raster_pixels,
+                culled_scale: inputs.culled_scale,
                 entries,
+                view_count: inputs.view_count,
                 _pad: 0,
             },
         )?;
@@ -516,12 +520,12 @@ impl SkinFrame {
         list.copy(
             self.readback
                 .gpu()
-                .offset(SKIN_COUNTERS * self.written.slot(frame) as u64)
+                .offset(SKIN_COUNTERS * self.written.slot(inputs.frame) as u64)
                 .cast(),
             self.counters.cast(),
             4 * SKIN_COUNTERS,
         );
-        self.written.set(frame);
+        self.written.set(inputs.frame);
         list.end_pass();
         list.barrier(
             Stages::COMPUTE | Stages::TRANSFER,
