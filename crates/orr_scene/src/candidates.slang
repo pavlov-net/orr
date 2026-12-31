@@ -388,6 +388,8 @@ uint cover_shadow<S : ISurfaces>(SceneRoot* s, ViewConstants* v, HitContext cont
     RecordWall wall = { d };
     float3 t = thin_present(mode, class_id, layer, true, present, wall, counted, flags);
     p.word |= flags;
+    if (any(t != 1.0) || (flags & SHADOW_CROSSES) != 0)
+        mark_met(s, instance_index);
     return p.take(t);
 }
 

@@ -235,6 +235,8 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
             solid_t = c.t;
         if ((flags & SHADOW_CROSSES) == 0)
             return t;
+        // The trace takes a candidate that lets the ray through whole for a miss.
+        mark_met(scene, c.instance_index);
         return dielectric(c);
     }
 

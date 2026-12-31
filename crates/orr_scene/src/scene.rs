@@ -9,7 +9,7 @@ use orr_gpu::{
     Allocation, Device, DispatchArgs, GpuAddress, GpuPtr, KernelSet, LinkPoint, MemoryKind,
     MemoryPriority, check_data,
 };
-use orr_math::{DVec3, IVec3};
+use orr_math::{DVec3, IVec3, Vec3, Vec4};
 use orr_pack::instance::Prototype;
 use orr_pack::mesh::{Section, SurfaceClass};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -32,6 +32,7 @@ use crate::producer::{
 use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{Ptlas, SlotHome};
 use crate::shaders::emissive::EmissiveBlock;
+use crate::shaders::groom_seen::GroomSeenGpu;
 use crate::shaders::instance_page::PagePrototypeGpu;
 use crate::shaders::runs::{
     FIXED_RUNS, RAY_TYPES, ROW_ATTRIBUTES_SHIFT, ROW_CLASS_SHIFT, ROW_FIXED, ROW_MODEL, ROW_PAGE,
@@ -614,7 +615,7 @@ pub(crate) struct Group {
     pub(crate) fresh: bool,
     /// The box of its transforms' translations, m from its anchor, while the CPU knows it: a
     /// page's, and those of a group whose transforms were all written in the frame it was made.
-    pub(crate) extent: Option<(orr_math::Vec3, orr_math::Vec3)>,
+    pub(crate) extent: Option<(Vec3, Vec3)>,
     pub(crate) written: bool,
     /// Entries written without motion this frame, as runs of (first, count): the frame's
     /// update copies their final transforms to the previous buffer.
@@ -859,7 +860,7 @@ impl Group {
     /// The group of `page`'s records.
     fn of_page(id: PageId, page: &InstancePage, frame: u64) -> Self {
         let header = page.info.header;
-        let origin = orr_math::Vec3::from_array(header.origin);
+        let origin = Vec3::from_array(header.origin);
         Self {
             writer: GroupWriter::Page,
             kind: None,
@@ -869,7 +870,7 @@ impl Group {
             count: u32::from(header.record_count),
             anchor: WorldPos {
                 cell: IVec3::from_array(header.cell),
-                offset: orr_math::Vec3::ZERO,
+                offset: Vec3::ZERO,
             },
             buffers: Vec::new(),
             order: BufferOrder::FIRST,
@@ -878,7 +879,7 @@ impl Group {
             motion_retry: 0,
             created_frame: frame,
             fresh: true,
-            extent: Some((origin, origin + orr_math::Vec3::from_array(header.extent))),
+            extent: Some((origin, origin + Vec3::from_array(header.extent))),
             written: false,
             still: Vec::new(),
             frame: None,
@@ -1358,6 +1359,11 @@ pub(crate) struct SceneCpu {
     pub(crate) producer_cluster_room: u32,
     /// Producer figures copied back each frame; made at the first update.
     pub(crate) producer_readback: Option<producer::Readback>,
+    /// Which grooms something sees, from the first frame with a posed one on.
+    pub(crate) grooms_seen: Option<groom::Seen>,
+    /// Where views said that they render the scene from next ([`crate::Frame::expect_view`]), one a
+    /// history.
+    pub(crate) expected: Vec<Expected>,
     /// Index = TransformGroupId; entry 0 is the null group.
     pub(crate) groups: Vec<Option<Group>>,
     pub(crate) records: Vec<Record>,
@@ -1493,6 +1499,19 @@ impl SceneCpu {
         });
     }
 
+    /// Whether an expected view may see anything, also since it hasn't rendered the scene lately.
+    pub(crate) fn expects_all(&self) -> bool {
+        self.expected
+            .iter()
+            .any(|e| e.all || !self.seen_by.iter().any(|s| s.history == e.history))
+    }
+
+    /// Whether no view saw some skinned copy or posed groom, in the last update the GPU answered.
+    pub(crate) fn unseen(&self) -> bool {
+        self.skin_frame.as_ref().is_some_and(|s| s.unseen > 0)
+            || self.producers.iter().flatten().any(|p| p.rest.unseen > 0)
+    }
+
     /// Keeps `seen_by` as `frame` finds it, before its first render of the scene.
     pub(crate) fn begin_seen(&mut self, frame: u64) {
         if self.seen_before.0 != frame {
@@ -1525,6 +1544,7 @@ impl SceneCpu {
         self.domes_changed = false;
         for p in self.producers.iter_mut().flatten() {
             p.updated = true;
+            p.rest.submitted();
         }
         self.ptlas.submitted(frame);
         if let Some(cuts) = &mut self.cuts {
@@ -1559,6 +1579,40 @@ impl SceneCpu {
         // The wind is the writers'.
         let wind = std::mem::replace(&mut self.air, update.air).wind;
         self.air.wind = wind;
+    }
+}
+
+/// A view that renders a scene from the update of frame `clock` or the one after on.
+#[derive(Clone, Copy)]
+pub(crate) struct Expected {
+    pub(crate) clock: u64,
+    pub(crate) history: ViewHistoryId,
+    /// [`camera_constants`](crate::view::camera_constants) of the view.
+    pub(crate) camera: ViewConstants,
+    /// Its camera in the update before this one's, where it was expected then.
+    pub(crate) before: Option<ViewConstants>,
+    /// It may see anything: it cuts to another place, or gathers a reference.
+    pub(crate) all: bool,
+}
+
+impl Expected {
+    /// Whether the view's frustum takes in `sphere`, which it didn't hold whole before.
+    pub(crate) fn turns_to(&self, sphere: &GroomSeenGpu) -> bool {
+        let holds = |v: &ViewConstants, side: f32| {
+            let [x, y, z, cell_log2] = v.eye_cell;
+            let cells = IVec3::from(sphere.cell) - IVec3::new(x, y, z);
+            let eye = Vec4::from(v.eye_offset).truncate();
+            let at = cells.as_vec3() * (cell_log2 as f32).exp2() + Vec3::from(sphere.center) - eye;
+            let rotation = v.view_from_world_rotation.map(Vec4::from);
+            let at = Vec3::from(rotation.map(|r| r.truncate().dot(at))).extend(1.0);
+            let [x, y, z, w] = v.clip_from_view_jittered.map(Vec4::from);
+            [w + x, w - x, w + y, w - y, w - z]
+                .iter()
+                .all(|q| q.dot(at) >= -side * sphere.radius * q.truncate().length())
+        };
+        sphere.radius > 0.0
+            && holds(&self.camera, 1.0)
+            && !self.before.is_some_and(|v| holds(&v, -1.0))
     }
 }
 
@@ -3162,6 +3216,8 @@ impl Scene {
                 producer_clusters: 0,
                 producer_cluster_room: 0,
                 producer_readback: None,
+                grooms_seen: None,
+                expected: Vec::new(),
                 groups: vec![None],
                 records,
                 foci: Vec::new(),
@@ -4012,8 +4068,8 @@ impl<'f> SceneWriter<'f> {
         }
         let out = table.as_mut_slice().expect("upload is mapped");
         out[..copy_bytes as usize].copy_from_slice(bytemuck::cast_slice(&copies));
-        let origin = orr_math::Vec3::from_array(header.origin);
-        let bounds = (origin, origin + orr_math::Vec3::from_array(header.extent));
+        let origin = Vec3::from_array(header.origin);
+        let bounds = (origin, origin + Vec3::from_array(header.extent));
         cpu.ptlas.place_runs(first, &runs, cell, bounds, zone);
         for (&held, e) in placed.iter().zip(&entries) {
             let alike = *cpu.placed.get(held);

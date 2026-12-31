@@ -3510,25 +3510,25 @@ impl CageScene {
             )
             .unwrap();
         }
+        let desc = ViewDesc {
+            scene: self.scene,
+            history: self.history,
+            position: eye.as_dvec3(),
+            rotation: look(eye, target),
+            projection: Projection::Centered { fov_y, near: 0.05 },
+            lens: Lens::default(),
+            render_extent: UVec2::from(EXTENT),
+            output_extent: UVec2::from(EXTENT),
+            jitter: Vec2::ZERO,
+            camera_cut: self.frame <= 2,
+            mip_bias: 0.0,
+            texture_filter: TextureFilter::Hardware,
+            sample_index: self.frame,
+            seed: 0,
+        };
+        f.expect_view(&desc, false).unwrap();
         f.update_scenes(&mut |_| {}).unwrap();
-        let view = f
-            .raster_view(&ViewDesc {
-                scene: self.scene,
-                history: self.history,
-                position: eye.as_dvec3(),
-                rotation: look(eye, target),
-                projection: Projection::Centered { fov_y, near: 0.05 },
-                lens: Lens::default(),
-                render_extent: UVec2::from(EXTENT),
-                output_extent: UVec2::from(EXTENT),
-                jitter: Vec2::ZERO,
-                camera_cut: self.frame <= 2,
-                mip_bias: 0.0,
-                texture_filter: TextureFilter::Hardware,
-                sample_index: self.frame,
-                seed: 0,
-            })
-            .unwrap();
+        let view = f.raster_view(&desc).unwrap();
         for x in (0..EXTENT[0]).step_by(8) {
             f.probe(&view, [x, EXTENT[1] / 2]).unwrap();
         }
@@ -4457,6 +4457,150 @@ fn groom_fills_strand_entries(asset: &str, per_vertex: bool) {
     assert_clean();
 }
 
+/// A posed groom behind the camera takes its pose once in several frames and holds still in between.
+/// Rays that hit it bring it back to a pose a frame, and a camera that turns to it does at once. A
+/// pose it takes after a rest moves it from where it was. Its strands go with its palette even while
+/// it holds still, and come back with it.
+#[test]
+fn a_groom_no_view_sees_moves_less_often() {
+    const HAIR: ProducerId = ProducerId(0);
+    let mut s = CageScene::new(2.0);
+    let name = orr_pack::names::ModelName::source("Head");
+    let model = s.model(&name.entry("hair"));
+    let blobs = cage_pack_blobs(&name.groom("hair"));
+    let info = GroomInfo::parse(&blobs[0]).unwrap();
+    let held = GroomStrands::parse(&info, &blobs[1]).unwrap();
+    let hair = info.sections.iter().position(|s| s.strands.count == 3);
+    let hair = hair.expect("the hair's section");
+    let own = info.sections[hair].vertices.range();
+    let eye = Vec3::new(0.4, 1.2, 6.0);
+    let (toward, away) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.8, 1.4, 9.0));
+
+    let mut palette = TransformGroupId(0);
+    let pose = |frame: u32| arm_palette(0.2 + 0.01 * frame as f32);
+    let hidden = std::cell::Cell::new(false);
+    let mut step = |s: &mut CageScene, frame: u32, target| {
+        let view = s.frame(
+            |w| {
+                if frame == 0 {
+                    let mut make = |count, kind| {
+                        w.create_transform_group(&TransformGroupDesc {
+                            count,
+                            writer: GroupWriter::Cpu,
+                            kind,
+                            anchor: DVec3::ZERO,
+                        })
+                        .unwrap()
+                    };
+                    let group = make(1, GroupKind::Placements);
+                    palette = make(2, GroupKind::Poses);
+                    w.transforms(group, 0, 1).unwrap()[0] = Affine3::IDENTITY.into();
+                    let desc = GroomDesc {
+                        model,
+                        section: hair as u32,
+                        transform: (group, 0),
+                        pose: GroomPose::Palette(palette, 0),
+                        ..GroomDesc::default()
+                    };
+                    w.set_groom(HAIR, Some(&desc)).unwrap();
+                }
+                let rows = w.transforms(palette, 0, 2).unwrap();
+                rows.copy_from_slice(&pose(frame).map(AffineRows::from));
+                if hidden.get() {
+                    rows.fill(AffineRows::zeroed());
+                }
+            },
+            eye,
+            target,
+            eye,
+        );
+        let e = entry(&s.scenes, s.scene, HAIR);
+        let got = filled(&view, e);
+        (view, e, got)
+    };
+    // Whether the strands are in the pose of `frame`.
+    let posed = |got: &Filled, frame: u32| {
+        let want = &held.posed(&pose(frame))[own.clone()];
+        assert_eq!(got.positions.len(), want.len());
+        let far = |(g, w): (&Vec3, &[f32; 3])| g.distance(Vec3::from(*w));
+        got.positions.iter().zip(want).map(far).fold(0.0, f32::max) < 1e-6
+    };
+    for frame in 0..60 {
+        let (.., got) = step(&mut s, frame, toward);
+        assert!(posed(&got, frame), "late in frame {frame}, in view");
+    }
+    let mut moves = Vec::new();
+    let mut last = Vec::new();
+    for frame in 60..140 {
+        let (.., got) = step(&mut s, frame, away);
+        if frame >= 100 {
+            assert_eq!(got.previous, last, "came from elsewhere in frame {frame}");
+        }
+        last.clone_from(&got.positions);
+        if posed(&got, frame) {
+            moves.push(frame);
+        }
+    }
+    let rests = moves.iter().filter(|&&frame| frame >= 100).count();
+    assert_eq!(rests, 40 / 8, "moved in {moves:?}");
+    // A ray straight up through the middle of a segment.
+    let probe = pipeline(&strand_rays::MODULE, "main");
+    let mut hit = Vec::new();
+    for frame in 140..150 {
+        let (view, entry, got) = step(&mut s, frame, away);
+        hit.push(posed(&got, frame));
+        let under = 0.5 * (got.positions[0] + got.positions[1]);
+        let root = strand_rays::Root {
+            scene: view.scene,
+            view: view.view,
+            gbuffer: view.gbuffer,
+            seen: GpuPtr::NULL,
+            mode: 1,
+            entry,
+            width: 1,
+            height: 1,
+            grid_x: under.x,
+            grid_z: under.z,
+            grid_step: 0.0,
+            spread: 0.0,
+            light_x: 0.0,
+            light_y: 1.0,
+            light_z: 0.0,
+            _pad: 0,
+        };
+        let seen = strand_seen(device(), &probe, root, 1)[0];
+        assert_eq!(seen.lit, 0.0, "the ray missed in frame {frame}");
+    }
+    assert!(hit[5..].iter().all(|&now| now), "rests under rays: {hit:?}");
+    // The rays keep it awake for 32 frames more.
+    for frame in 150..200 {
+        step(&mut s, frame, away);
+    }
+    let woken = (200..210).map(|frame| posed(&step(&mut s, frame, toward).2, frame));
+    let woken: Vec<bool> = woken.collect();
+    assert!(woken.iter().all(|&now| now), "still rests: {woken:?}");
+    let mut stood = Vec::new();
+    let mut frame = 210;
+    while frame < 250 || !moves.contains(&(frame - 1)) {
+        let (.., got) = step(&mut s, frame, away);
+        if posed(&got, frame) {
+            moves.push(frame);
+        }
+        stood = got.positions;
+        frame += 1;
+    }
+    hidden.set(true);
+    let (.., got) = step(&mut s, frame, away);
+    assert!(got.positions.is_empty(), "strands without a palette");
+    hidden.set(false);
+    let (.., got) = step(&mut s, frame + 1, away);
+    assert!(
+        got.positions == stood || posed(&got, frame + 1),
+        "strands whose palette is back"
+    );
+    assert_clean();
+}
+
 const STRANDS: ProducerId = ProducerId(0);
 const STRAND_COUNT: u32 = 128;
 const STRAND_SEGMENTS: u32 = 6;
@@ -4607,21 +4751,12 @@ impl<'d> Strands<'d> {
 
     /// What `strand_rays` saw in `mode` over `cells` cells.
     fn rays(&self, view: &RasterView, mode: u32, cells: [u32; 2]) -> Vec<strand_rays::Seen> {
-        let n = u64::from(cells[0] * cells[1]);
-        let seen = self
-            .d
-            .gpu_malloc::<strand_rays::Seen>(MemoryKind::Readback, n, "seen")
-            .unwrap();
-        let mut root = self
-            .d
-            .gpu_malloc::<strand_rays::Root>(MemoryKind::Upload, 1, "root")
-            .unwrap();
         let light = Vec3::new(0.4, 0.8, 0.45).normalize();
-        root.as_mut_slice().unwrap()[0] = strand_rays::Root {
+        let root = strand_rays::Root {
             scene: view.scene,
             view: view.view,
             gbuffer: view.gbuffer,
-            seen: seen.gpu(),
+            seen: GpuPtr::NULL,
             mode,
             entry: entry(&self.scenes, self.scene, STRANDS),
             width: cells[0],
@@ -4635,14 +4770,34 @@ impl<'d> Strands<'d> {
             light_z: light.z,
             _pad: 0,
         };
-        let render = self.d.queue(QueueKind::Render).unwrap();
-        let mut list = render.command_list().unwrap();
-        list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::ACCEL_STRUCT);
-        list.dispatch(&self.probe, root.gpu(), [n.div_ceil(64) as u32, 1, 1]);
-        list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-        wait_on(self.d, render.submit(vec![list], &[]).unwrap());
-        seen.as_slice().unwrap().to_vec()
+        strand_seen(self.d, &self.probe, root, cells[0] * cells[1])
     }
+}
+
+/// What `strand_rays`, the kernel of `probe`, saw by `root` over `cells` cells.
+fn strand_seen(
+    d: &Device,
+    probe: &ComputePipeline,
+    root: strand_rays::Root,
+    cells: u32,
+) -> Vec<strand_rays::Seen> {
+    let seen = d
+        .gpu_malloc::<strand_rays::Seen>(MemoryKind::Readback, cells.into(), "seen")
+        .unwrap();
+    let mut memory = d
+        .gpu_malloc::<strand_rays::Root>(MemoryKind::Upload, 1, "root")
+        .unwrap();
+    memory.as_mut_slice().unwrap()[0] = strand_rays::Root {
+        seen: seen.gpu(),
+        ..root
+    };
+    let render = d.queue(QueueKind::Render).unwrap();
+    let mut list = render.command_list().unwrap();
+    list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::ACCEL_STRUCT);
+    list.dispatch(probe, memory.gpu(), [cells.div_ceil(64), 1, 1]);
+    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+    wait_on(d, render.submit(vec![list], &[]).unwrap());
+    seen.as_slice().unwrap().to_vec()
 }
 
 fn begin<'a>(scenes: &'a mut Scenes, frame: &mut u32, list: &'a [SceneId]) -> Frame<'a> {

@@ -315,6 +315,12 @@ public struct SceneTraced : ITraced
         ClusterRef* r = scene.clusters + cluster_id;
         return cluster_class_at(r.page, r.local);
     }
+
+    /// `mark_met` of the hit.
+    void met(uint instance_index)
+    {
+        mark_met(scene, instance_index);
+    }
 }
 
 /// The scene's PTLAS with its candidates classed, for the traces of `orr_shaders.trace`.

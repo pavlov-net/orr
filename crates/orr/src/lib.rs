@@ -532,6 +532,13 @@ const REFERENCE_MIP_BIAS: f32 = -16.0;
 const AVERAGED_MIP_BIAS: f32 = -2.0;
 
 impl ViewState {
+    /// Whether a lit render at `scene_resets` is a cut: the view's first, whatever raster-only
+    /// frames came before it while the path kernels compiled, its first on another scene, or one
+    /// after a lighting reset.
+    fn lit_anew(&self, scene_resets: (SceneId, u64)) -> bool {
+        self.scene_resets != Some(scene_resets)
+    }
+
     /// Takes back the render of `frame`, which found the view as `before` and failed or was never
     /// submitted.
     /// What the next one accumulates starts over, at the exposure the view had.
@@ -1778,6 +1785,13 @@ impl<'a> Frame<'a> {
             view.projection,
             render[1],
         )?;
+        let state = &self.output.views[&view.history];
+        let scene = self.lighting.scenes.get(&view.scene);
+        let cut = scene.is_some_and(|l| state.lit_anew((view.scene, l.resets())));
+        let desc = state.raster_desc(view, extent, render, lighting);
+        // A reference gathers what every ray meets, so nothing may be missing from any frame of it.
+        self.scenes
+            .expect_view(&desc, cut || lighting.reference.is_some())?;
         Ok((extent, render))
     }
 
@@ -1823,7 +1837,9 @@ impl<'a> Frame<'a> {
             view.position,
             view.projection,
             view.render_extent.y,
-        )
+        )?;
+        self.scenes.expect_view(view, false)?;
+        Ok(())
     }
 
     /// Steps 4-5 for one view: its raster half; the scene's lighting pass before the scene's
@@ -1976,11 +1992,8 @@ impl<'a> Frame<'a> {
             .scenes
             .get_mut(&view.scene)
             .ok_or(orr_scene::Error::UnknownScene(view.scene))?;
-        // The view's first lit render, whatever raster-only frames came before it while the path
-        // kernels compiled, its first on another scene and a lighting reset since its last are
-        // all cuts.
         let scene_resets = (view.scene, scene.resets());
-        desc.camera_cut |= state.scene_resets != Some(scene_resets);
+        desc.camera_cut |= state.lit_anew(scene_resets);
         self.recorded.views.push(ViewBefore {
             history: view.history,
             samples: state.samples,

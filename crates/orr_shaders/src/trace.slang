@@ -54,6 +54,9 @@ public interface ITraced
     Tlas tlas();
     /// The CLASS_* of cluster `cluster_id` on instance `instance_index`, whose custom index is 0.
     uint cluster_class(uint instance_index, uint cluster_id);
+    /// Called with the instance of each trace's committed hit, and of each candidate that takes some of
+    /// the light in `trace_transmittance`.
+    void met(uint instance_index);
 }
 
 /// A TLAS whose cluster geometry under custom index 0 is all CLASS_OPAQUE: a structure that holds
@@ -72,6 +75,11 @@ public struct OpaqueClusters : ITraced
     uint cluster_class(uint instance_index, uint cluster_id)
     {
         return CLASS_OPAQUE;
+    }
+
+    /// Nothing.
+    void met(uint instance_index)
+    {
     }
 }
 
@@ -256,7 +264,22 @@ public bool trace_any<T : ITraced, A : IAnyHit>(T traced, RayDesc ray, uint mask
                 q.CommitNonOpaqueTriangleHit();
         }
     }
-    return q.CommittedStatus() != COMMITTED_NOTHING;
+    if (q.CommittedStatus() == COMMITTED_NOTHING)
+        return false;
+    traced.met(ptlas_instance(q.CommittedInstanceIndex(), traced));
+    return true;
+}
+
+// The PTLAS's own name for the instance that a ray query calls `index`.
+uint ptlas_instance<T : ITraced>(uint index, T traced)
+{
+    __target_switch
+    {
+    case metal:
+        return traced.tlas().ptlas_instance(index);
+    default:
+        return CLUSTER_STRUCTURES ? index : traced.tlas().ptlas_instance(index);
+    }
 }
 
 /// The product of the transmittance of every non-opaque candidate along the ray, never
@@ -293,6 +316,8 @@ public float3 trace_transmittance<T : ITraced, H : ICandidate>(T traced, RayDesc
             candidate_positions(q, c.object_positions);
         bool counted;
         float3 t = handler.transmittance(c, counted);
+        if (any(t != 1.0))
+            traced.met(c.instance_index);
         if (counted)
         {
             if (count == max_candidates)
@@ -732,8 +757,6 @@ Hit committed<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
             h.primitive_index = metal_triangle_index(d);
         }
         h.custom_index &= 0xffffff;
-        if (h.hit)
-            h.instance_index = traced.tlas().ptlas_instance(h.instance_index);
     default:
         if (CLUSTER_STRUCTURES)
         {
@@ -748,11 +771,13 @@ Hit committed<T : ITraced>(inout RayQuery<RAY_FLAG_NONE> q, T traced)
                 h.cluster_id = at.cluster_id;
                 h.primitive_index = at.triangle;
             }
-            if (h.hit)
-                h.instance_index = traced.tlas().ptlas_instance(h.instance_index);
         }
     }
+    if (h.hit)
+        h.instance_index = ptlas_instance(h.instance_index, traced);
     h.class_id = class_of(traced, h.custom_index, h.instance_index, h.cluster_id);
+    if (h.hit)
+        traced.met(h.instance_index);
     return h;
 }
 

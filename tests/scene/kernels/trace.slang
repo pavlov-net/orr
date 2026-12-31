@@ -63,7 +63,8 @@ struct Root
     Cone* cones;
     uint mode;             // 1: `pixels` resolves its hits and `cones` reports its mirror ray's
                            // texture feedback, its alpha tests', its presence layers' and its
-                           // hit's; 2: `pixels` gives each hit's position last frame
+                           // hit's; 2: `pixels` gives each hit's position last frame; 5: `pixels`
+                           // traces away from what the view shows
     uint pad0;
     uint64_t pad1;
 }
@@ -141,6 +142,8 @@ void pixels(uint3 id: SV_DispatchThreadID)
     RayCone cone = camera_cone(v);
     HitContext near = hit_context(HIT_PRIMARY, 0, cone, 0.0);
     // Modes 3 and 4 trace as shadow rays and as camera rays; the others as a path's scatter rays.
+    if (root.mode == 5)
+        d = -d;
     uint mask = root.mode == 3 ? MASK_SHADOW : root.mode == 4 ? MASK_CAMERA : MASK_OPAQUE;
     Found f = trace<Surface>(s, v, v.eye_render.xyz, d, 1e30, near, mask);
     Traced o = Traced();

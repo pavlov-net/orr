@@ -6,17 +6,23 @@
 
 use std::sync::Arc;
 
-use orr_gpu::{CommandList, Device, GpuPtr, Hazards, Stages};
+use orr_gpu::{
+    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Stages,
+};
 use orr_pack::groom::{GroomHeader, GroomInfo, GroomSection, StrandVertex};
 
 use crate::material::MaterialId;
-use crate::memory::UploadWindow;
+use crate::memory::{SlotFrames, UploadWindow};
 use crate::pipelines::{PipelineId, Pipelines};
 use crate::producer::Palette;
 use crate::raster::thread_grid;
 use crate::scene::{InstanceFlags, ModelId, TransformGroupId};
-use crate::shaders::groom_strands::{self, GroomRoot};
-use crate::{Error, Result};
+use crate::shaders::groom_seen::{self, GroomSeenGpu, GroomSeenRoot};
+use crate::shaders::groom_strands::{
+    self, GROOM_MOVE, GROOM_RISE, GROOM_SETTLE, GROOM_STAY, GroomRoot,
+};
+use crate::shaders::tables::{REST_AFTER, REST_PERIOD};
+use crate::{Error, Result, SceneRoot, SeenView};
 
 /// One copy of a section of a model's groom, drawn as the strand producer `id` of
 /// [`crate::SceneWriter::set_groom`].
@@ -28,7 +34,9 @@ pub struct GroomDesc {
     pub section: u32,
     /// Group and index of the copy's transform.
     pub transform: (TransformGroupId, u32),
-    /// What moves the strands.
+    /// What moves the strands. They follow it in every update of the scene while a view shows them or
+    /// a ray hits them. Once nothing has for a while, they stay as they are, moving with
+    /// [`Self::transform`], and take their pose only now and then.
     pub pose: GroomPose,
     /// `None` takes the model's.
     pub material: Option<MaterialId>,
@@ -63,10 +71,10 @@ pub enum GroomPose {
     Palette(TransformGroupId, u32),
     /// The consumer, as with a simulation of its own. Both hold a finite position per vertex of the
     /// whole groom, in the order of [`orr_pack::groom::Strands::vertices`], in the space of the
-    /// copy's transform. Every update of the scene reads them after its scene compute, from the first
-    /// one on, so they stay allocated as long as the entry is set. The strands keep their radii. On
-    /// Vulkan, rays need a new acceleration structure for them every time, which costs more than for
-    /// a palette.
+    /// copy's transform. Any update of the scene may read them after its scene compute, from the
+    /// first one on, so they stay allocated and up to date as long as the entry is set. The strands
+    /// keep their radii. On Vulkan, rays need a new acceleration structure for them every time,
+    /// which costs more than for a palette.
     Points {
         /// This frame's.
         now: GpuPtr<[f32; 3]>,
@@ -153,7 +161,7 @@ impl ModelGroom {
             palette_first: palette.first,
             joint_count: palette.joints,
             fresh: 0,
-            _pad0: 0,
+            motion: GROOM_MOVE,
             _pad1: 0,
         }
     }
@@ -180,10 +188,170 @@ pub(crate) fn check<'a>(
     Ok(groom)
 }
 
-/// The `groom_strands` pipelines.
+/// How a posed groom's strands follow its pose. Something sees most grooms, and those move with
+/// every update. The strands of one that no view shows and no ray hits rest: they stay in the
+/// scene as they last were, moving with the groom's transform, and take their pose once in
+/// [`REST_PERIOD`] updates. A view that turns to one ends its rest at once, and a ray that hits it
+/// a few frames later, when the GPU's answer is back.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Rest {
+    /// Updates in a row, of those the GPU has answered for, that nothing saw it.
+    pub(crate) unseen: u32,
+    /// Updates it has rested for, counted on from its entry, so that not all move in one update.
+    rested: u32,
+    /// What the last update did.
+    last: Motion,
+    /// What this update does.
+    pub(crate) now: Motion,
+    /// What the GPU found last.
+    pub(crate) sphere: Option<GroomSeenGpu>,
+}
+
+/// What an update does with a groom's strands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Motion {
+    /// They take their pose, as in the update before.
+    #[default]
+    Move,
+    /// They take their pose after they stayed.
+    Rise,
+    /// They stay after a move, whose motion ends.
+    Settle,
+    /// They stay.
+    Stay,
+}
+
+impl Motion {
+    /// Whether they take their pose.
+    pub(crate) fn moves(self) -> bool {
+        matches!(self, Self::Move | Self::Rise)
+    }
+
+    /// As the kernel takes it.
+    pub(crate) fn gpu(self) -> u32 {
+        match self {
+            Self::Move => GROOM_MOVE,
+            Self::Rise => GROOM_RISE,
+            Self::Settle => GROOM_SETTLE,
+            Self::Stay => GROOM_STAY,
+        }
+    }
+}
+
+impl Rest {
+    /// Decides an update for entry `entry`. With `all` it moves, and goes on to until the GPU has
+    /// answered for the frames from this one on.
+    pub(crate) fn decide(&mut self, entry: u32, all: bool) {
+        if all {
+            self.unseen = 0;
+        }
+        self.rested = if self.unseen < REST_AFTER {
+            entry
+        } else {
+            self.rested.wrapping_add(1)
+        };
+        let rests = self.unseen >= REST_AFTER && !self.rested.is_multiple_of(REST_PERIOD);
+        self.now = match (rests, self.last.moves()) {
+            (false, true) => Motion::Move,
+            (false, false) => Motion::Rise,
+            (true, true) => Motion::Settle,
+            (true, false) => Motion::Stay,
+        };
+    }
+
+    /// Takes the update decided last as done.
+    pub(crate) fn submitted(&mut self) {
+        self.last = self.now;
+    }
+
+    /// Takes the GPU's answer of an update.
+    pub(crate) fn answer(&mut self, seen: &GroomSeenGpu) {
+        self.sphere = Some(*seen);
+        self.unseen = if seen.seen != 0 {
+            0
+        } else {
+            self.unseen.saturating_add(1)
+        };
+    }
+}
+
+/// Which entries of a scene's producer table something sees, as `groom_seen.slang` finds it, with a
+/// copy per frame in flight for the CPU.
+pub(crate) struct Seen {
+    entries: u32,
+    now: Allocation<GroomSeenGpu>,
+    slots: Allocation<GroomSeenGpu>,
+    /// The frame whose answer each slot holds.
+    copied: SlotFrames,
+}
+
+impl Seen {
+    /// For a table of `entries`.
+    pub(crate) fn new(device: &Device, entries: u32, fif: u32) -> Result<Self> {
+        let count = u64::from(entries);
+        let slots = count * u64::from(fif);
+        Ok(Self {
+            entries,
+            now: device.gpu_malloc(MemoryKind::DeviceLocal, count, "grooms seen")?,
+            slots: device.gpu_malloc(MemoryKind::Readback, slots, "grooms seen readback")?,
+            copied: SlotFrames::new(fif),
+        })
+    }
+
+    pub(crate) fn entries(&self) -> u32 {
+        self.entries
+    }
+
+    fn slot(&self, slot: usize) -> usize {
+        slot * self.entries as usize
+    }
+
+    /// Records the look at the scene at `scene`, whose views' last renders are `views`.
+    pub(crate) fn look(
+        &self,
+        device: &Device,
+        window: &UploadWindow,
+        list: &mut CommandList<'_>,
+        kernel: &ComputePipeline,
+        scene: GpuPtr<SceneRoot>,
+        (views, view_count): (GpuPtr<SeenView>, u32),
+    ) -> Result<()> {
+        let root = window.put_root(
+            device,
+            &GroomSeenRoot {
+                scene,
+                views,
+                seen: self.now.gpu(),
+                view_count,
+                _pad: 0,
+            },
+        )?;
+        list.dispatch(kernel, root, thread_grid(self.entries));
+        Ok(())
+    }
+
+    /// Records frame `frame`'s copy of the answer into its slot, whose frame before has completed.
+    pub(crate) fn copy(&mut self, list: &mut CommandList<'_>, frame: u64) {
+        let to = self.slot(self.copied.slot(frame));
+        let bytes = u64::from(self.entries) * size_of::<GroomSeenGpu>() as u64;
+        let to = self.slots.gpu().offset(to as u64);
+        list.copy(to.cast(), self.now.gpu().cast(), bytes);
+        self.copied.set(frame);
+    }
+
+    /// By entry, the answer of `frame`, which has completed; None when it asked nothing here.
+    pub(crate) fn answer(&self, frame: u64) -> Option<&[GroomSeenGpu]> {
+        let first = self.slot(self.copied.get(frame)?);
+        let all = self.slots.as_slice().expect("readback is mapped");
+        Some(&all[first..][..self.entries as usize])
+    }
+}
+
+/// The `groom_strands` and `groom_seen` pipelines.
 pub(crate) struct GroomKernels {
     strands: PipelineId,
     points: PipelineId,
+    pub(crate) look: PipelineId,
 }
 
 impl GroomKernels {
@@ -197,6 +365,13 @@ impl GroomKernels {
         Ok(Self {
             strands: c("strands")?,
             points: c("points")?,
+            look: p.create(
+                device,
+                kernels,
+                &groom_seen::MODULE,
+                "look",
+                Default::default(),
+            )?,
         })
     }
 }
@@ -212,8 +387,16 @@ pub(crate) fn record(
 ) -> Result<()> {
     list.begin_pass("grooms", false);
     for r in roots {
+        // One that stays only looks whether its palette still shows it.
+        if r.motion == GROOM_STAY && r.joint_count == 0 {
+            continue;
+        }
         let root = window.put_root(device, r)?;
-        let groups = thread_grid(r.strand_count);
+        let groups = thread_grid(if r.motion == GROOM_STAY {
+            1
+        } else {
+            r.strand_count
+        });
         if r.fresh != 0 {
             list.dispatch(p.get(k.strands), root, groups);
         }
