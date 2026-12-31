@@ -4,9 +4,10 @@
 # build.sh SPONZA_GLTF [TEAM [PHONE]]
 #
 # SPONZA_GLTF is Sponza.gltf of the Khronos glTF Sample Assets, TEAM the id of an Apple developer
-# team that an account in Xcode belongs to, and PHONE the name or id `xcrun devicectl list devices`
-# lists. Without TEAM it stops before the app is packaged and signed, without PHONE before it is
-# installed. It takes Xcode, `rustup target add aarch64-apple-ios`, and what orr itself builds with.
+# team that an account in Xcode belongs to, and PHONE the identifier that Xcode's Devices window
+# shows of a connected phone. Signing registers the phone and the app's id with the team. Without
+# TEAM it stops before the app is packaged and signed, without PHONE before it is installed. It
+# takes Xcode, `rustup target add aarch64-apple-ios`, and what orr itself builds with.
 set -euo pipefail
 
 gltf=$(realpath "$1")
@@ -26,9 +27,13 @@ cargo run --locked --release -p xtask -- kernels --variant omm,debug=off \
 cargo run --locked --release -p orr_cli -- cook "$gltf" --out "$out/files/Sponza.orr"
 
 [ -n "$team" ] || exit 0
+# A team that has no phone registered yet can only sign for one it is given.
+destination=generic/platform=iOS
+[ -z "$phone" ] || destination="platform=iOS,id=$phone"
 xcodebuild -project "$ios/OrrSponza.xcodeproj" -scheme OrrSponza -configuration Release \
-    -destination generic/platform=iOS -derivedDataPath "$out/xcode" -allowProvisioningUpdates \
-    -quiet DEVELOPMENT_TEAM="$team" ORR_APP_FILES="$out/files" build
+    -destination "$destination" -derivedDataPath "$out/xcode" -allowProvisioningUpdates \
+    -allowProvisioningDeviceRegistration -quiet \
+    DEVELOPMENT_TEAM="$team" ORR_APP_FILES="$out/files" build
 
 [ -n "$phone" ] || exit 0
 xcrun devicectl device install app --device "$phone" \
