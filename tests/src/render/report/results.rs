@@ -67,7 +67,6 @@ struct Results<'a> {
     source: &'static str,
     frames: u32,
     warmup: u32,
-    specialize: bool,
     device_seconds: Option<f64>,
     startup_seconds: Option<f64>,
     /// Scenes and shots by their own status. The page's known filter also lists scenes that
@@ -238,7 +237,6 @@ impl<'a> Results<'a> {
             source: if report.local { "local" } else { "pinned" },
             frames: report.frames,
             warmup: report.warmup,
-            specialize: report.specialize,
             device_seconds: report.device_seconds,
             startup_seconds: report.startup_seconds,
             totals,

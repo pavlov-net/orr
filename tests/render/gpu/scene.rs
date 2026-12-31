@@ -44,8 +44,6 @@ pub(crate) struct Budget {
     /// Frames a real-time run renders before its mean starts, while its caches and histories
     /// fill.
     pub(crate) warmup: u32,
-    /// Whether views ask for path pipelines made for their scene, as an application's do.
-    pub(crate) specialize: bool,
     /// Whether scenes render in reference mode too, not in real time alone.
     pub(crate) reference: bool,
     /// Whether real time renders with ray reconstruction, at [`DENOISED_SCALE`] times the scene's
@@ -58,7 +56,6 @@ pub(crate) struct Budget {
 pub(crate) const QUICK: Budget = Budget {
     frames: 256,
     warmup: 64,
-    specialize: false,
     reference: false,
     denoised: false,
     deadline: Duration::from_secs(600),
@@ -67,7 +64,6 @@ pub(crate) const QUICK: Budget = Budget {
 pub(crate) const COMPLETE: Budget = Budget {
     frames: 1024,
     warmup: 64,
-    specialize: true,
     reference: true,
     denoised: false,
     deadline: Duration::from_secs(1800),
@@ -77,7 +73,6 @@ pub(crate) const COMPLETE: Budget = Budget {
 pub(crate) const DENOISED: Budget = Budget {
     frames: 64,
     warmup: 64,
-    specialize: true,
     reference: false,
     denoised: true,
     deadline: Duration::from_secs(600),
@@ -481,7 +476,6 @@ impl Stage {
         &mut self,
         view: &View<'_>,
         mode: Mode,
-        budget: Budget,
         lens: Option<ThinLens>,
         baseline: &ResidencyStats,
         write: &mut dyn FnMut(&mut SceneWriter<'_>) -> Result<(), String>,
@@ -490,7 +484,7 @@ impl Stage {
             .renderer
             .create_view_history()
             .map_err(fail("view history"))?;
-        let lighting = lighting(mode, mode.seeds()[0], budget, lens);
+        let lighting = lighting(mode, mode.seeds()[0], lens);
         let mut quiet = 0;
         let mut frames = 0;
         let result = loop {
@@ -531,8 +525,7 @@ impl Stage {
     ) -> Result<ModeRuns, String> {
         let thin = thin_lens(view.camera);
         let lens = thin.filter(|_| mode == Mode::Reference);
-        let (settle_frames, mask) =
-            self.settle(view, mode, budget, lens, baseline, &mut |_| Ok(()))?;
+        let (settle_frames, mask) = self.settle(view, mode, lens, baseline, &mut |_| Ok(()))?;
         let (skip, singles_wanted) = match mode {
             Mode::Reference => (0, 0),
             // The temporal shots judge a denoised picture frame by frame.
@@ -543,7 +536,7 @@ impl Stage {
         let mut runs = Vec::new();
         let mut singles = Vec::new();
         for seed in mode.seeds() {
-            let lighting = lighting(mode, seed, budget, lens);
+            let lighting = lighting(mode, seed, lens);
             let history = self
                 .renderer
                 .create_view_history()
@@ -942,15 +935,9 @@ fn projection(camera: &CameraSource) -> Projection {
     }
 }
 
-pub(crate) fn lighting(
-    mode: Mode,
-    seed: u32,
-    budget: Budget,
-    lens: Option<ThinLens>,
-) -> ViewLighting {
+pub(crate) fn lighting(mode: Mode, seed: u32, lens: Option<ThinLens>) -> ViewLighting {
     let base = ViewLighting {
         seed,
-        specialize: budget.specialize,
         ..ViewLighting::default()
     };
     match mode {

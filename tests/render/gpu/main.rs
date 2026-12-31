@@ -236,7 +236,6 @@ fn main() -> ExitCode {
         local: local(),
         frames: budget.frames,
         warmup: budget.warmup,
-        specialize: budget.specialize,
         device_seconds,
         startup_seconds,
         mask_union,
@@ -334,7 +333,6 @@ fn render(
         kind,
         frames: budget.frames,
         warmup: budget.warmup,
-        specialize: budget.specialize,
         gpu: format!("{} ({})", caps.device_name, caps.driver),
     };
     let cooks = match cooks::directory() {

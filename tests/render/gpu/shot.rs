@@ -238,7 +238,7 @@ impl Stage {
         let state = shot.state(0);
         let first = at.camera(&state);
         let view = shot_view(&at, &first, false);
-        self.settle(&view, Mode::RealTime, budget, None, &baseline, &mut |w| {
+        self.settle(&view, Mode::RealTime, None, &baseline, &mut |w| {
             at.apply(w, &state)
         })?;
 
@@ -306,7 +306,7 @@ impl Stage {
         seed: u32,
         (from, to): (u32, u32),
     ) -> Result<Trace, String> {
-        let lighting = lighting(Mode::RealTime, seed, at.budget, None);
+        let lighting = lighting(Mode::RealTime, seed, None);
         let warmup = if from == 0 { at.budget.warmup } else { 0 };
         let mut trace = Trace::new(from, at.extent[0]);
         let mut pending: Vec<(u32, u64)> = Vec::new();

@@ -31,7 +31,6 @@ pub struct RunInfo {
     pub kind: RunKind,
     pub frames: u32,
     pub warmup: u32,
-    pub specialize: bool,
     /// The GPU and its driver, which frame times depend on.
     pub gpu: String,
 }
@@ -108,15 +107,14 @@ impl Earlier {
             return Err("the earlier run predates single-frame figures".into());
         };
         let now_run = &self.now;
-        let budget = |r: &RunInfo| (r.kind, r.frames, r.warmup, r.specialize);
+        let budget = |r: &RunInfo| (r.kind, r.frames, r.warmup);
         if budget(then) != budget(now_run) {
             let describe = |r: &RunInfo| {
                 format!(
-                    "a {} run's budget of {} frames after {} warmup, specialize={}",
+                    "a {} run's budget of {} frames after {} warmup",
                     r.kind.name(),
                     r.frames,
-                    r.warmup,
-                    r.specialize
+                    r.warmup
                 )
             };
             return Err(format!(

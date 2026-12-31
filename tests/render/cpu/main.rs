@@ -1276,7 +1276,6 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
         local: true,
         frames: 64,
         warmup: 64,
-        specialize: false,
         device_seconds: Some(1.5),
         startup_seconds: Some(0.5),
         mask_union: Some(Outcome::Ok),

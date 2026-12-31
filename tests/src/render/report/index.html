@@ -262,7 +262,7 @@
   <dl class="facts">
     <dt>Revision</dt><dd><code>{{ rev }}</code></dd>
     <dt>Run</dt><dd>{{ kind }} ({{ source }} playlist)</dd>
-    <dt>Budget</dt><dd>{{ frames }} frames, {{ warmup }} warmup, specialize={{ specialize }}</dd>
+    <dt>Budget</dt><dd>{{ frames }} frames, {{ warmup }} warmup</dd>
     {% if startup %}<dt>Startup</dt><dd>device {{ startup.device }}, kernels {{ startup.kernels }}</dd>{% endif %}
     {% if mask_union %}<dt>Mask union</dt><dd><span class="badge {{ mask_union.cls }}">{{ mask_union.label }}</span>{% if mask_union.detail %} {{ mask_union.detail }}{% endif %}</dd>{% endif %}
     {% if compared_with %}

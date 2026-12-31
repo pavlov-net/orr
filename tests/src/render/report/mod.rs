@@ -111,7 +111,6 @@ pub struct RunReport {
     pub local: bool,
     pub frames: u32,
     pub warmup: u32,
-    pub specialize: bool,
     pub device_seconds: Option<f64>,
     pub startup_seconds: Option<f64>,
     pub mask_union: Option<Outcome>,
@@ -536,7 +535,6 @@ struct PageContext {
     source: &'static str,
     frames: u32,
     warmup: u32,
-    specialize: bool,
     startup: Option<StartupVm>,
     mask_union: Option<MaskUnionVm>,
     compared_with: Option<ComparedVm>,
@@ -892,7 +890,6 @@ impl PageContext {
             source: if report.local { "local" } else { "pinned" },
             frames: report.frames,
             warmup: report.warmup,
-            specialize: report.specialize,
             startup,
             mask_union,
             compared_with: report.compared_with.as_ref().map(|c| {
