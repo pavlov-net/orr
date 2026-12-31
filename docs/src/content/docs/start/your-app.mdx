@@ -122,8 +122,9 @@ Verify that everything compiles before writing any renderer code:
 cargo check
 ```
 
-The first build compiles orr's Rust crates and Slang shaders, which takes a little while. After
-that, Cargo caches them and your own edits recompile quickly.
+The first build compiles orr's Rust crates and checks its Slang shaders, which takes a little while.
+After that, Cargo caches them and your own edits recompile quickly. The shaders' GPU code compiles
+when your app runs, and [the renderer guide](/guides/renderer/) shows how to keep it between runs.
 
 If you set `DLSS_SDK`, verify that `orr_dlss` built **without** the
 `"DLSS_SDK is not set"` warning. If you see a `libclang` error, make sure LLVM is installed and

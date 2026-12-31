@@ -13,9 +13,10 @@ use orr_pack::instance::{
 };
 use orr_pack::material::Material;
 use orr_pack::{AffineRows, Archive, Class, Span, Target};
-use orr_scene::testing::{assert_clean, device};
+use test_util::rng::Rng;
+use tests::gpu::{assert_clean, device, dispatch};
+use tests::pack::read;
 use tests::pack::shaders::instances;
-use tests::pack::{dispatch, read};
 
 /// The GPU decode of every record.
 fn decode_on_gpu(
@@ -53,6 +54,7 @@ fn decode_on_gpu(
     };
     dispatch(
         &instances::MODULE,
+        "main",
         root.gpu(),
         records.len().div_ceil(64) as u32,
     );
@@ -130,34 +132,19 @@ fn piece() -> MeshInput {
     }
 }
 
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn range(&mut self, lo: f64, hi: f64) -> f64 {
-        lo + (hi - lo) * ((self.next() >> 11) as f64 / (1u64 << 53) as f64)
-    }
-}
-
 /// Placements over three cells (one negative), random rotations of either sign, some about
 /// the axes only, and uniform and non-uniform scales, every fifth sheared.
 fn scattered(rng: &mut Rng) -> Vec<Placement> {
     Vec::from_fn(5000, |i| {
         let rotation = if i.is_multiple_of(7) {
-            let turn = |r: &mut Rng| (90.0 * (r.next() % 4) as f32).to_radians();
+            let turn = |r: &mut Rng| (90.0 * r.below(4) as f32).to_radians();
             Quat::from_rotation_y(turn(rng)) * Quat::from_rotation_x(turn(rng))
         } else {
             let q = Quat::from_xyzw(
-                rng.range(-1.0, 1.0) as f32,
-                rng.range(-1.0, 1.0) as f32,
-                rng.range(-1.0, 1.0) as f32,
-                rng.range(-1.0, 1.0) as f32,
+                rng.range(-1.0, 1.0),
+                rng.range(-1.0, 1.0),
+                rng.range(-1.0, 1.0),
+                rng.range(-1.0, 1.0),
             )
             .normalize();
             if i.is_multiple_of(2) { -q } else { q }
@@ -165,20 +152,16 @@ fn scattered(rng: &mut Rng) -> Vec<Placement> {
         let scale = if i % 4 == 1 {
             Vec3::ONE
         } else if i.is_multiple_of(3) {
-            Vec3::splat(rng.range(0.25, 4.0) as f32)
+            Vec3::splat(rng.range(0.25, 4.0))
         } else {
             Vec3::new(
-                rng.range(0.5, 2.0) as f32,
-                rng.range(0.5, 2.0) as f32,
-                rng.range(0.5, 2.0) as f32,
+                rng.range(0.5, 2.0),
+                rng.range(0.5, 2.0),
+                rng.range(0.5, 2.0),
             )
         };
         let linear = if i.is_multiple_of(5) {
-            let shear = Mat3::from_cols(
-                Vec3::X,
-                Vec3::new(rng.range(0.1, 1.0) as f32, 1.0, 0.0),
-                Vec3::Z,
-            );
+            let shear = Mat3::from_cols(Vec3::X, Vec3::new(rng.range(0.1, 1.0), 1.0, 0.0), Vec3::Z);
             let m = Mat3::from_quat(rotation) * shear * Mat3::from_diagonal(scale);
             Linear::Matrix(m.to_cols_array_2d())
         } else {
@@ -189,9 +172,9 @@ fn scattered(rng: &mut Rng) -> Vec<Placement> {
         };
         Placement {
             position: DVec3::new(
-                rng.range(-300.0, 500.0),
-                rng.range(-20.0, 60.0),
-                rng.range(-100.0, 100.0),
+                f64::from(rng.range(-300.0, 500.0)),
+                f64::from(rng.range(-20.0, 60.0)),
+                f64::from(rng.range(-100.0, 100.0)),
             )
             .to_array(),
             linear,
@@ -224,7 +207,7 @@ fn joined() -> Vec<Placement> {
 
 #[test]
 fn cooked_pages_decode_alike() {
-    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut rng = Rng::new(1);
     let instances = |records, joined| {
         Source::Instances(Instances {
             records,

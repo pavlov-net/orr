@@ -31,8 +31,9 @@ macro_rules! fields {
     }};
 }
 
-const NO_SCENE: &str = "no scene sets it yet";
 const NO_CAGES: &str = "the render area cooks subdivision surfaces as triangles, not as cages";
+const NO_STAND_INS: &str = "the render area cooks no foliage, whose far forms alone have \
+    stand-ins, and a copy traces one only while the scene's part instances have no room";
 /// The scenes whose materials displace their meshes. The render area's cook bakes their
 /// displacement into the meshes, so these scenes check the fields the bake reads.
 const DISPLACED: &[&str] = &[
@@ -65,6 +66,7 @@ const SPHERE: &[&str] = &[
 /// The scenes with a rect light.
 const RECT: &[&str] = &[
     "calibration/rect",
+    "geometry/posed",
     "glass/windows",
     "lights/rect",
     "lights/shaped",
@@ -76,8 +78,10 @@ const RECT: &[&str] = &[
     "materials/normal_maps",
     "materials/specular",
     "materials/subsurface",
+    "materials/two_sided",
     "temporal/cut_and_reset",
     "temporal/light_step",
+    "temporal/pan_and_dolly",
     "transport/cornell",
 ];
 /// The scenes with a distant light.
@@ -99,6 +103,7 @@ const SUN: &[&str] = &[
     "glass/window_texture",
     "lights/distant",
     "materials/color_chart",
+    "materials/fur",
     "materials/hair",
     "materials/normal_maps",
     "materials/thin_walled",
@@ -119,6 +124,7 @@ const DOMES: &[&str] = &[
     "geometry/displacement_scale",
     "geometry/displacement_seams",
     "geometry/displacement_vector",
+    "geometry/posed",
     "geometry/strands",
     "glass/dispersion",
     "glass/interiors",
@@ -130,14 +136,17 @@ const DOMES: &[&str] = &[
     "materials/anisotropy",
     "materials/coat",
     "materials/film",
+    "materials/fur",
     "materials/fuzz",
     "materials/hair",
     "materials/normal_maps",
     "materials/specular",
     "materials/subsurface",
     "materials/thin_walled",
+    "materials/two_sided",
     "materials/vertex_colors",
     "temporal/displacement_range",
+    "temporal/pan_and_dolly",
 ];
 /// The scenes with a shaped light.
 const SHAPED: &[&str] = &["lights/shaped"];
@@ -163,9 +172,9 @@ pub fn table() -> Vec<(String, Cover)> {
             bounds: Every,
             mesh: Every,
             subd: Uncovered(NO_CAGES),
-            groom: By(&["geometry/strands", "materials/hair"]),
-            skeleton: Uncovered(NO_SCENE),
-            stand_in: Uncovered(NO_SCENE),
+            groom: By(&["geometry/strands", "materials/fur", "materials/hair"]),
+            skeleton: By(&["geometry/posed"]),
+            stand_in: Uncovered(NO_STAND_INS),
             materials: Every,
         }),
         fields!(LightSource::Directional {
@@ -229,6 +238,7 @@ pub fn table() -> Vec<(String, Cover)> {
                 "geometry/displacement_scale",
                 "geometry/displacement_seams",
                 "geometry/displacement_vector",
+                "geometry/posed",
                 "geometry/strands",
                 "glass/dispersion",
                 "glass/interiors",
@@ -239,18 +249,21 @@ pub fn table() -> Vec<(String, Cover)> {
                 "materials/coat",
                 "materials/color_chart",
                 "materials/film",
+                "materials/fur",
                 "materials/fuzz",
                 "materials/hair",
                 "materials/normal_maps",
                 "materials/specular",
                 "materials/subsurface",
                 "materials/thin_walled",
+                "materials/two_sided",
                 "materials/vertex_colors",
                 "temporal/cut_and_reset",
                 "temporal/displacement_range",
                 "temporal/light_step",
                 "temporal/moving_shadow",
                 "temporal/occluder_reveal",
+                "temporal/pan_and_dolly",
                 "transport/cornell",
             ]),
             // The light scenes' black spheres and wall, and the emitters, have no base.
@@ -281,6 +294,7 @@ pub fn table() -> Vec<(String, Cover)> {
                 "geometry/displacement_scale",
                 "geometry/displacement_seams",
                 "geometry/displacement_vector",
+                "geometry/posed",
                 "geometry/strands",
                 "glass/dispersion",
                 "glass/interiors",
@@ -300,18 +314,21 @@ pub fn table() -> Vec<(String, Cover)> {
                 "materials/color_chart",
                 "materials/emission",
                 "materials/film",
+                "materials/fur",
                 "materials/fuzz",
                 "materials/hair",
                 "materials/normal_maps",
                 "materials/specular",
                 "materials/subsurface",
                 "materials/thin_walled",
+                "materials/two_sided",
                 "materials/vertex_colors",
                 "temporal/cut_and_reset",
                 "temporal/displacement_range",
                 "temporal/light_step",
                 "temporal/moving_shadow",
                 "temporal/occluder_reveal",
+                "temporal/pan_and_dolly",
                 "transport/cornell",
             ]),
             emission_color: By(&["materials/emission"]),
@@ -350,6 +367,7 @@ pub fn table() -> Vec<(String, Cover)> {
                 "furnace/subsurface",
                 "geometry/displacement",
                 "geometry/displacement_vector",
+                "geometry/posed",
                 "geometry/strands",
                 "glass/dispersion",
                 "glass/interiors",
@@ -364,9 +382,11 @@ pub fn table() -> Vec<(String, Cover)> {
                 "materials/normal_maps",
                 "materials/specular",
                 "materials/thin_walled",
+                "materials/two_sided",
                 "materials/vertex_colors",
                 "temporal/displacement_range",
                 "temporal/occluder_reveal",
+                "temporal/pan_and_dolly",
             ]),
             specular_ior: By(&[
                 "glass/interiors",
@@ -384,6 +404,8 @@ pub fn table() -> Vec<(String, Cover)> {
                 "materials/fuzz",
                 "materials/normal_maps",
                 "materials/specular",
+                "materials/two_sided",
+                "temporal/pan_and_dolly",
             ]),
             diffuse_roughness: By(&["materials/fuzz", "materials/specular"]),
             transmission_weight: By(&[
@@ -435,6 +457,7 @@ pub fn table() -> Vec<(String, Cover)> {
                 "glass/window_texture",
                 "glass/windows",
                 "materials/thin_walled",
+                "materials/two_sided",
             ]),
             thin_walled: By(&[
                 "furnace/lobes",
@@ -448,10 +471,10 @@ pub fn table() -> Vec<(String, Cover)> {
             frame_uv: Every,
             object_normals: By(&["materials/normal_maps"]),
             coat_frame_uv: By(&["materials/normal_maps"]),
-            hair: By(&["materials/hair"]),
+            hair: By(&["materials/fur", "materials/hair"]),
             _pad: Uncovered("padding"),
-            back: Uncovered(NO_SCENE),
-            strands: By(&["materials/hair"]),
+            back: By(&["materials/two_sided"]),
+            strands: By(&["materials/fur", "materials/hair"]),
             object_frame: By(&["materials/normal_maps"]),
             textures: By(&[
                 "geometry/alpha",

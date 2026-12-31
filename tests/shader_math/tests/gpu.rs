@@ -11,7 +11,7 @@ use orr_gpu::{
 };
 use orr_shaders::bytemuck::Pod;
 use shader_math::gpu::halves::{MODULE, Root};
-use shader_math::stats::Rng;
+use test_util::rng::Rng;
 
 /// Every finite half's value; each midpoint between neighboring halves, where rounding ties to
 /// even, with the f32s on either side of it, up to 65520 where rounding reaches infinity; f32

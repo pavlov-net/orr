@@ -335,7 +335,8 @@ pub struct RendererDesc {
     /// Where no view saw a group's bounds in its last render of the scene (outside its
     /// frustum or behind the depth it drew), raster and ray tracing take this many times
     /// their thresholds, times [`DetailStats::hidden_scale`]; so do the ray-tracing thresholds
-    /// of copies no view drew last frame. At least 1.
+    /// of copies no view drew last frame. A skinned copy has one cut for both, which takes this
+    /// scale where no view saw the copy. At least 1.
     pub culled_error_scale: f32,
     /// How far the mesh page pool's detail scale ([`DetailStats::memory_scale`]) coarsens
     /// hidden geometry before visible geometry: hidden thresholds take up to this much of it
@@ -1619,8 +1620,8 @@ impl Scenes {
         self.core.mounts.streaming.lower_budget(class, bytes);
     }
 
-    /// What the streamed pools, the CLAS pool and the frames' upload windows hold, gathered
-    /// on demand; it can wait for a streamed CLAS build to submit.
+    /// What the streamed pools, the CLAS pool, the frames' upload windows and the scenes' tables
+    /// hold, gathered on demand; it can wait for a streamed CLAS build to submit.
     pub fn memory(&self) -> SceneMemory {
         let mut out = SceneMemory {
             windows: self.core.windows.iter().map(UploadWindow::fill).collect(),
@@ -1628,6 +1629,15 @@ impl Scenes {
         };
         self.core.mounts.streaming.memory(&mut out);
         out.pools.push(self.core.mounts.clusters().fill());
+        out.tables.extend(self.core.mounts.table_fills());
+        out.tables.push(self.core.materials.table.fill(None));
+        for (i, scene) in self.core.scenes.iter().enumerate() {
+            let Some(scene) = scene else { continue };
+            let id = Some(SceneId(i as u32));
+            out.tables.extend(scene.tables.fills(id));
+            out.tables
+                .extend(scene.cpu.lock().unwrap().ptlas.table_fills(id));
+        }
         out
     }
 
@@ -1640,94 +1650,6 @@ impl Scenes {
     /// [`SceneWriter::producer_entry`] gives it.
     pub fn producer_entry(&self, scene: SceneId, id: ProducerId) -> Result<Option<u32>> {
         Ok(self.core.scene(scene)?.producer_entry(id))
-    }
-
-    /// Holds back the binds that finish tile moves, as a loading thread busy binding does, or
-    /// lets them go.
-    #[cfg(feature = "test-hooks")]
-    pub fn hold_tile_binds(&mut self, hold: bool) {
-        self.core.mounts.streaming.hold_tile_binds(hold);
-    }
-
-    /// Fails the scratch allocations of tile moves as a device out of memory does, or lets
-    /// them be.
-    #[cfg(feature = "test-hooks")]
-    pub fn fail_tile_scratch(&mut self, fail: bool) {
-        self.core.mounts.streaming.fail_tile_scratch(fail);
-    }
-
-    /// Holds back the binds that move CLAS pool pages to other memory, as a loading side
-    /// holding the pool does, or lets them go.
-    #[cfg(feature = "test-hooks")]
-    pub fn hold_clas_binds(&mut self, hold: bool) {
-        self.core.mounts.streaming.hold_clas_binds(hold);
-    }
-
-    /// Has the memory of the CLAS pool's pages empty every block the others have room for,
-    /// as it does while its heap is over its mark, or lets the heap decide.
-    #[cfg(feature = "test-hooks")]
-    pub fn plan_clas_memory_tight(&mut self, tight: bool) {
-        self.core.mounts.streaming.plan_clas_memory_tight(tight);
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn texture_object(&self, m: MountId, id: AssetId) -> Option<Arc<orr_gpu::Texture>> {
-        self.core.mounts.texture_object(m, id)
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn model_materials(&self) -> GpuPtr<u32> {
-        self.core.mounts.model_materials.gpu()
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn models_of(&self, m: MountId) -> Vec<ModelId> {
-        self.core.mounts.models_of(m)
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn mesh_page_tables(&self) -> (GpuPtr<u64>, GpuPtr<u32>, u32) {
-        let pages = &self.core.mounts.mesh_pages;
-        (pages.table.gpu(), pages.bases.gpu(), pages.entries())
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn global_table_entries(&self) -> crate::testing::GlobalTableEntries {
-        let m = &self.core.mounts;
-        crate::testing::GlobalTableEntries {
-            models: m.models.capacity(),
-            meshes: m.meshes.capacity(),
-            materials: self.core.materials.table.capacity(),
-            model_materials: m.model_materials.capacity(),
-        }
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn table_entries(&self, scene: SceneId) -> Result<crate::testing::TableEntries> {
-        let t = &self.core.scene(scene)?.tables;
-        Ok(crate::testing::TableEntries {
-            slots: t.copies.capacity(),
-            groups: t.groups.capacity(),
-            material_sets: t.material_sets.capacity(),
-            page_material_sets: t.page_sets.capacity(),
-            skinned: t.skinned.capacity(),
-        })
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn tables(
-        &self,
-    ) -> (
-        GpuPtr<crate::ModelGpu>,
-        GpuPtr<crate::MeshGpu>,
-        GpuPtr<crate::MaterialGpu>,
-    ) {
-        let m = &self.core.mounts;
-        (
-            m.models.gpu(),
-            m.meshes.gpu(),
-            self.core.materials.table.gpu(),
-        )
     }
 
     /// The device the scenes are on.
@@ -3590,8 +3512,10 @@ impl<'a> Frame<'a> {
         }
         list.end_pass();
         list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
-        for &(id, root, ..) in &roots {
-            let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
+        for &(id, .., views) in &roots {
+            let scene = core.scene(id)?;
+            let cpu = &mut *scene.cpu.lock().unwrap();
+            let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.high_water, views, self.id);
             let Some(skin) = &mut cpu.skin_frame else {
                 continue;
             };
@@ -3601,10 +3525,8 @@ impl<'a> Frame<'a> {
                 &mut list,
                 self.pipelines,
                 &core.skin,
-                root,
-                core.raster_error_pixels * core.detail_scales().0,
+                &inputs,
                 cpu.skinned_high_water,
-                self.id,
             )?;
         }
         drop(animate);
@@ -4122,18 +4044,21 @@ impl<'a> Frame<'a> {
                 core.cell_log2,
             )
             .to_array();
-        let (slots, slot_capacity, smoke, features, light_tables, producers, sized) = {
+        let (slots, slot_capacity, smoke, features, light_tables, [producers, particles], sized) = {
             let cpu = &mut *scene.cpu.lock().unwrap();
             cpu.keeps_before |= asks_for_turns(requests);
             let features = core.scene_features(cpu, self.kernels.environment);
             let smoke = features.contains(SceneFeatures::SMOKE);
-            let producers: Vec<(u32, u32)> = (0..)
-                .zip(&cpu.producers)
-                .filter_map(|(entry, p)| Some((entry, p.as_ref()?)))
-                // Camera rays find the rest themselves.
-                .filter(|(_, p)| p.raster_clusters > 0 && (!traced || p.particle))
-                .map(|(entry, p)| (entry, p.raster_clusters))
-                .collect();
+            let mut producers = [Vec::new(), Vec::new()];
+            for (entry, p) in (0..).zip(&cpu.producers) {
+                // Camera rays find the clusters of the other entries themselves.
+                if let Some(p) = p
+                    && p.raster_clusters > 0
+                    && (p.particle || !traced)
+                {
+                    producers[usize::from(p.particle)].push((entry, p.raster_clusters));
+                }
+            }
             (
                 cpu.ptlas.high_water,
                 cpu.slot_capacity(),
@@ -4197,7 +4122,11 @@ impl<'a> Frame<'a> {
         }
         self.exclusive |= history.laid_out > core.ended_frame;
         self.copies.extend(history.arena.copies_read());
-        let produced = producers.iter().map(|&(_, n)| u64::from(n)).sum();
+        let produced = producers
+            .iter()
+            .chain(&particles)
+            .map(|&(_, n)| u64::from(n))
+            .sum();
         let pixels = u64::from(view.render_extent.x) * u64::from(view.render_extent.y);
         // A traced view's pixels each name a visible cluster of their own, which no list holds.
         let own = if traced { pixels as u32 } else { 0 };
@@ -4278,6 +4207,7 @@ impl<'a> Frame<'a> {
             awake,
             candidates,
             &producers,
+            &particles,
             features,
             constants,
             core.software_raster_pixels,
@@ -4869,39 +4799,8 @@ impl<'f> HitTableWriter<'f> {
         pipeline: &RayPipeline,
         groups: &HitGroups,
     ) -> Result<HitTable> {
-        self.write_table(
-            &mut self.scene.cpu.lock().unwrap().hits,
-            list,
-            pipeline,
-            groups,
-        )
-    }
-
-    /// Writes a complete table independent of the scene's cached tables for this list.
-    #[cfg(feature = "testing")]
-    pub fn fresh_table(
-        &self,
-        list: &mut CommandList<'_>,
-        pipeline: &RayPipeline,
-        groups: &HitGroups,
-    ) -> Result<HitTable> {
-        self.write_table(
-            &mut crate::hits::HitTables::default(),
-            list,
-            pipeline,
-            groups,
-        )
-    }
-
-    fn write_table(
-        &self,
-        tables: &mut crate::hits::HitTables,
-        list: &mut CommandList<'_>,
-        pipeline: &RayPipeline,
-        groups: &HitGroups,
-    ) -> Result<HitTable> {
         let s = self.scene;
-        tables.table(
+        s.cpu.lock().unwrap().hits.table(
             self.device,
             list,
             self.window,

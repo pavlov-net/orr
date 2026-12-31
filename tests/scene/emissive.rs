@@ -13,20 +13,19 @@ use orr_math::{Affine3, DMat3, DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{Cluster, MeshInfo, PageHeader};
 use orr_pack::{Archive, AssetId, Class, Span, Target};
-use orr_scene::testing::{
-    assert_clean, device, mount_pending, read_buffer, renderer_desc, table_entries, wait,
-};
 use orr_scene::{
     BoundTexture, Budgets, ClusterRef, ClusterTopology, CopyVariant, EditDesc, EmissiveGpu,
     FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstanceGpu, InstancePageRef,
     InstanceRange, InstancesDesc, LoadState, MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId,
-    MountId, PackSource, PoolSize, ProducerDesc, ProducerId, ProducerUpdate, RendererDesc,
-    RtCutGpu, SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu,
-    TransformGroupDesc, TransformGroupId, material_flags,
+    MountId, PoolSize, ProducerDesc, ProducerId, ProducerUpdate, RendererDesc, RtCutGpu,
+    SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu, TransformGroupDesc,
+    TransformGroupId, material_flags,
 };
 use orr_shaders::bytemuck::Zeroable;
+use tests::gpu::{assert_clean, device, pipeline, read_buffer, wait};
+use tests::renderer::{Workers, mounted, renderer_desc};
 use tests::scene::shaders::emit;
-use tests::scene::{Workers, focus, pipeline, slot_records, streamed_page_bytes};
+use tests::scene::{focus, slot_records, streamed_page_bytes, table_entries};
 
 fn frame(scenes: &[SceneId]) -> FrameDesc<'_> {
     FrameDesc {
@@ -213,12 +212,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
     let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
-    let m = scenes.mount(PackSource::Memory(bytes));
-    while mount_pending(&scenes, m) {
-        let f = scenes.begin_frame(&frame(&[])).unwrap();
-        f.end(&[]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    let m = mounted(&mut scenes, &bytes);
     let model = |name: &str| scenes.model(m, AssetId::from_name(name)).unwrap();
     let (lamp_model, plain) = (model("lamp"), model("plain"));
     let material = |name: &str| scenes.material(m, AssetId::from_name(name)).unwrap();
@@ -346,7 +340,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
     live.push((with_set.first, 4, 1, Some(DVec3::ZERO)));
     live.push((untraced.first, 5, 0, None));
     live.push((untraced.first, 5, 1, None));
-    check(&root, table_entries(&scenes, s).slots, &live);
+    check(&root, table_entries(&scenes, s, "instances"), &live);
 
     // Removing copies 1 and 2 clears their entries; the rest keep their power.
     let mut f = scenes.begin_frame(&frame(&list)).unwrap();
@@ -357,7 +351,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
     f.update_scenes(&mut |_| {}).unwrap();
     wait(f.end(&[]).unwrap());
     live.retain(|&(slot, ..)| slot != lamps.first + 1 && slot != lamps.first + 2);
-    check(&root, table_entries(&scenes, s).slots, &live);
+    check(&root, table_entries(&scenes, s, "instances"), &live);
 
     // Once that frame has completed, the freed entries take two new copies.
     for _ in 0..2 {
@@ -377,7 +371,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
         live.push((again.first + copy as u32, copy, 0, Some(red)));
         live.push((again.first + copy as u32, copy, 1, Some(blue)));
     }
-    check(&root, table_entries(&scenes, s).slots, &live);
+    check(&root, table_entries(&scenes, s, "instances"), &live);
 
     // Copies placed in three frames that run one behind another, none waiting for the one
     // before, grow the emissive list and the slot tables under the frames in flight: every
@@ -406,7 +400,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
         "an emissive list of {} entries after {held}",
         root.emissive_capacity
     );
-    check(&root, table_entries(&scenes, s).slots, &live);
+    check(&root, table_entries(&scenes, s, "instances"), &live);
 
     // Only the camera sees a copy past its rt_range, so it lights nothing.
     let mut f = scenes.begin_frame(&frame(&list)).unwrap();
@@ -416,7 +410,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
     for (.., emission) in &mut live {
         *emission = None;
     }
-    check(&root, table_entries(&scenes, s).slots, &live);
+    check(&root, table_entries(&scenes, s, "instances"), &live);
     assert_clean();
 }
 
@@ -428,12 +422,7 @@ fn material_sets_hold_every_entry_a_write_or_a_copy_names() {
     let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
-    let m = scenes.mount(PackSource::Memory(pack()));
-    while mount_pending(&scenes, m) {
-        let f = scenes.begin_frame(&frame(&[])).unwrap();
-        f.end(&[]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    let m = mounted(&mut scenes, &pack());
     // A model of two sections.
     let plain = scenes.model(m, AssetId::from_name("plain")).unwrap();
     let list = [s];
@@ -515,12 +504,7 @@ fn an_edit_of_a_dag_mesh_takes_the_sets_of_level_0() {
     let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
-    let m = scenes.mount(PackSource::Memory(bytes));
-    while mount_pending(&scenes, m) {
-        let f = scenes.begin_frame(&frame(&[])).unwrap();
-        f.end(&[]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    let m = mounted(&mut scenes, &bytes);
     let edit = scenes
         .create_edit(&EditDesc {
             model: scenes.model(m, AssetId::from_name("lamp")).unwrap(),
@@ -602,12 +586,7 @@ fn a_copy_takes_the_sets_of_the_cached_cut_it_traces() {
     let mut scenes = Scenes::new(d, &desc).unwrap();
     let _workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
-    let m = scenes.mount(PackSource::Memory(bytes));
-    while mount_pending(&scenes, m) {
-        let f = scenes.begin_frame(&frame(&[])).unwrap();
-        f.end(&[]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    let m = mounted(&mut scenes, &bytes);
     let model = scenes.model(m, AssetId::from_name("lamp")).unwrap();
 
     let list = [s];
@@ -1093,16 +1072,11 @@ const GATHERED_SET: u32 = 0xffff_fffe;
 const GATHERED_CLUSTERS: u32 = 16;
 
 /// Mounts `bytes` on new scenes with one scene, and the workers that load it.
-fn mounted(bytes: Arc<[u8]>) -> (Scenes, SceneId, MountId, Workers) {
+fn loaded(bytes: Arc<[u8]>) -> (Scenes, SceneId, MountId, Workers) {
     let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let workers = Workers::start(&scenes, 2);
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();
-    let m = scenes.mount(PackSource::Memory(bytes));
-    while mount_pending(&scenes, m) {
-        let f = scenes.begin_frame(&frame(&[])).unwrap();
-        f.end(&[]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    let m = mounted(&mut scenes, &bytes);
     (scenes, s, m, workers)
 }
 
@@ -1196,7 +1170,7 @@ fn a_copy_tracing_a_cut_it_built_samples_its_gathered_clusters() {
         "the block's cuts fit a gathered list"
     );
     let ranks = info.emissive.rank_count();
-    let (mut scenes, s, m, _workers) = mounted(bytes);
+    let (mut scenes, s, m, _workers) = loaded(bytes);
     let model = scenes.model(m, AssetId::from_name("lamp")).unwrap();
     // 100 m across, its near corner at the focus.
     let (copy, _) = place(
@@ -1297,7 +1271,7 @@ fn a_chain_with_a_more_emissive_step_grows_its_copies_entries() {
     if d.caps().cluster.max_tris == 0 || d.caps().cluster.max_partitions == 0 {
         return;
     }
-    let (mut scenes, s, m, _workers) = mounted(pack());
+    let (mut scenes, s, m, _workers) = loaded(pack());
     let lamp = scenes.model(m, AssetId::from_name("lamp")).unwrap();
     let plain = scenes.model(m, AssetId::from_name("plain")).unwrap();
     let (copy, g) = place(&mut scenes, s, plain, Affine3::IDENTITY);
@@ -1396,7 +1370,7 @@ fn a_page_takes_entries_for_each_prototype_s_copies() {
         .unwrap()
         .id;
     let (lamps, all) = (3, PAGE_PROTOTYPES.len() as u32);
-    let (mut scenes, s, m, _workers) = mounted(bytes);
+    let (mut scenes, s, m, _workers) = loaded(bytes);
     let lamp = scenes.model(m, AssetId::from_name("lamp")).unwrap();
     let plain = scenes.model(m, AssetId::from_name("plain")).unwrap();
     let page = scenes.instance_page(m, page_id).unwrap();
@@ -1505,7 +1479,7 @@ fn a_page_s_material_set_reaches_its_prototype_s_copies() {
         .find(|e| e.class == Class::InstancePage as u16)
         .unwrap()
         .id;
-    let (mut scenes, s, m, _workers) = mounted(bytes);
+    let (mut scenes, s, m, _workers) = loaded(bytes);
     let page = scenes.instance_page(m, page_id).unwrap();
     let list = [s];
     let mut f = scenes.begin_frame(&frame(&list)).unwrap();
@@ -1618,12 +1592,7 @@ fn a_streaming_emissive_mesh_lists_only_resident_clusters() {
     let pinned = info.header.pinned_pages as usize;
     assert!(pinned < info.pages.len(), "the lamp has streamed pages");
     let mount = |scenes: &mut Scenes| {
-        let m = scenes.mount(PackSource::Memory(Arc::clone(&bytes)));
-        while mount_pending(scenes, m) {
-            let f = scenes.begin_frame(&frame(&[])).unwrap();
-            f.end(&[]).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        let m = mounted(scenes, &bytes);
         scenes.model(m, AssetId::from_name("lamp")).unwrap()
     };
     // Three mounts' pinned pages and one mount's streamed pages, and the room the detail keeps

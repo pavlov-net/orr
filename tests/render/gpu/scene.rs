@@ -9,15 +9,17 @@ use orr::gpu::{Device, QueueKind, TimelinePoint};
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting};
 use orr::math::{Affine3, DVec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Exposure, HookPass, Reconstruction, ScreenshotRequest,
-    ViewOutput, ev100_from_luminance,
+    Accumulator, Exposure, Reconstruction, ScreenshotRequest, ViewOutput, ev100_from_luminance,
 };
 use orr::pack::layout::{CameraFrame, CameraSource};
-use orr::pack::{AssetId, Target, names};
+use orr::pack::mesh::{MeshHeader, MeshInfo};
+use orr::pack::model::ModelInfo;
+use orr::pack::{Archive, AssetId, Class, Entry, Target, names};
 use orr::scene::{
-    FrameTime, GroomDesc, GroupKind, GroupWriter, InstanceFlags, Lens, LoadState, ModelId, MountId,
-    PackSource, PartitionId, PartitionRef, ProducerId, Projection, ResidencyStats, SceneDesc,
-    SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId,
+    DepthOfField, Focus, FrameTime, GroomDesc, GroupKind, GroupWriter, InstanceFlags, Lens,
+    LoadState, ModelId, MountId, PackSource, PartitionId, PartitionRef, ProducerId, Projection,
+    ResidencyStats, SceneDesc, SceneId, SkinnedDesc, TextureFilter, TransformGroupDesc,
+    TransformGroupId, ViewHistoryId,
 };
 use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_cook::{
@@ -32,6 +34,7 @@ use tests::render::shot::RATE;
 use tests::render::single_frame;
 
 use crate::cooks;
+use crate::shot::QUALITY;
 
 /// How long a run renders.
 #[derive(Clone, Copy, Debug)]
@@ -41,10 +44,11 @@ pub(crate) struct Budget {
     /// Frames a real-time run renders before its mean starts, while its caches and histories
     /// fill.
     pub(crate) warmup: u32,
-    /// Whether views ask for path pipelines made for their scene, as an application's do.
-    pub(crate) specialize: bool,
     /// Whether scenes render in reference mode too, not in real time alone.
     pub(crate) reference: bool,
+    /// Whether real time renders with ray reconstruction, at [`DENOISED_SCALE`] times the scene's
+    /// size.
+    pub(crate) denoised: bool,
     /// How long one scene may take before the watchdog stops the run.
     pub(crate) deadline: Duration,
 }
@@ -52,18 +56,32 @@ pub(crate) struct Budget {
 pub(crate) const QUICK: Budget = Budget {
     frames: 256,
     warmup: 64,
-    specialize: false,
     reference: false,
+    denoised: false,
     deadline: Duration::from_secs(600),
 };
 
 pub(crate) const COMPLETE: Budget = Budget {
     frames: 1024,
     warmup: 64,
-    specialize: true,
     reference: true,
+    denoised: false,
     deadline: Duration::from_secs(1800),
 };
+
+/// Few frames, since a denoised frame has little noise left to average out.
+pub(crate) const DENOISED: Budget = Budget {
+    frames: 64,
+    warmup: 64,
+    reference: false,
+    denoised: true,
+    deadline: Duration::from_secs(600),
+};
+
+/// How many times its size a scene renders at when it is denoised, before its picture shrinks back
+/// to be compared: a denoiser blurs over pixels, which at the scenes' own size, about 256 across,
+/// are far larger in the picture than an application's are.
+const DENOISED_SCALE: u32 = 4;
 
 impl Budget {
     /// The budget `scene` renders with in reference mode: with the frames it asks for if they are
@@ -111,8 +129,9 @@ impl Mode {
     }
 }
 
-/// What a mode rendered: each run's mean and, in real time, the [`single_frame::FRAMES`] single
-/// frames read back after it; the path pipeline mask it asked for, and its times.
+/// What a mode rendered: each run's mean and, in real time that isn't denoised, the
+/// [`single_frame::FRAMES`] single frames read back after it; the path pipeline mask it asked for,
+/// and its times.
 pub(crate) struct ModeRuns {
     pub(crate) runs: [Image; 2],
     /// Or why they couldn't be read back, which leaves the means as they are.
@@ -124,6 +143,8 @@ pub(crate) struct ModeRuns {
     pub(crate) settle_frames: u32,
     /// Wall time per frame over both runs.
     pub(crate) ms_per_frame: f64,
+    /// Depth of field blurred the frames; reference mode traces the lens instead.
+    pub(crate) blurred: bool,
 }
 
 impl ModeRuns {
@@ -266,18 +287,6 @@ impl Stage {
         let camera = only_camera(&layout)?;
         let extent = scene.header.extent;
         check_aspect(&camera, extent)?;
-        let thin_lens = match camera.frame {
-            CameraFrame::Film {
-                focal_length,
-                f_stop,
-                focus_distance,
-                ..
-            } if f_stop > 0.0 => Some(ThinLens {
-                aperture_radius: focal_length / (2.0 * f_stop),
-                focus_distance,
-            }),
-            _ => None,
-        };
         self.place(&layout, placed, |_, _| Ok(()))?;
         let id = placed.scene.expect("placed");
 
@@ -294,14 +303,10 @@ impl Stage {
         };
         let reference = if budget.reference {
             let budget = budget.of_reference(scene);
-            Some(self.run_mode(&view, Mode::Reference, budget, thin_lens, baseline)?)
+            Some(self.run_mode(&view, Mode::Reference, budget, baseline)?)
         } else {
             None
         };
-        if thin_lens.is_some() {
-            let none = "depth of field has no real-time gate yet".to_owned();
-            return Ok((reference, Err(none)));
-        }
         let own = || Some(mean_luminance(&reference.as_ref()?.mean()));
         let Some(luminance) = luminance.or_else(own) else {
             return Ok((
@@ -310,7 +315,14 @@ impl Stage {
             ));
         };
         view.output = output(ev100_of(luminance));
-        let real_time = self.run_mode(&view, Mode::RealTime, budget, None, baseline)?;
+        if budget.denoised {
+            view.output.reconstruction = Reconstruction::Upscale(QUALITY);
+            view.extent = extent.map(|e| e * DENOISED_SCALE);
+        }
+        let mut real_time = self.run_mode(&view, Mode::RealTime, budget, baseline)?;
+        if budget.denoised {
+            real_time.runs = real_time.runs.map(|r| r.shrunk(DENOISED_SCALE));
+        }
         Ok((reference, Ok(real_time)))
     }
 
@@ -333,33 +345,52 @@ impl Stage {
             .renderer
             .layout(placed.mount, AssetId::from_name(&names::layout(ASSET)))
             .map_err(fail("the scene's layout"))?;
-        // Posed models and pages need poses the harness has none of; the oracle renders them.
-        if layout
-            .partitions
-            .iter()
-            .any(|p| !p.posed.is_empty() || !p.posed_pages.is_empty())
-        {
-            return Err(
-                "the stage has skinned or skeletal content, which the harness can't pose".into(),
-            );
+        // Posed pages need poses the harness has none of; the oracle renders them.
+        if layout.partitions.iter().any(|p| !p.posed_pages.is_empty()) {
+            return Err("the stage instances posed content, which the harness can't pose".into());
         }
         Ok(layout)
     }
 
+    /// The models `layout` leaves to its consumer to pose, each with where its skeleton stands and
+    /// its skinning palette in the skeleton's rest pose.
+    fn posed(
+        &self,
+        layout: &orr::scene::Layout,
+    ) -> Result<Vec<(ModelId, Affine3, Vec<Affine3>)>, String> {
+        let models = layout.partitions.iter().flat_map(|p| &p.posed);
+        models
+            .map(|&model| {
+                let skeleton = self
+                    .renderer
+                    .model_skeleton(model)
+                    .map_err(fail("a posed model"))?
+                    .ok_or("a posed model has no skeleton")?;
+                let skeleton = self
+                    .renderer
+                    .skeleton_info(layout.mount, skeleton)
+                    .map_err(fail("a posed model's skeleton"))?;
+                let mut pose = vec![Affine3::IDENTITY; skeleton.joint_count()];
+                skeleton.model_pose(&skeleton.rest, &mut pose);
+                let mut palette = pose.clone();
+                skeleton.palette(&pose, &mut palette);
+                let stands = Affine3::from_translation(skeleton.origin.as_vec3());
+                Ok((model, stands, palette))
+            })
+            .collect()
+    }
+
     /// The model the stage's partitions cook into and how many sections its groom has, if it has
-    /// one: no partition places a groom. A posed model has none here, as nothing poses it.
+    /// one: no partition places a groom.
     fn strands(&self, mount: MountId) -> Option<(ModelId, u32)> {
         let own = AssetId::from_name(&names::ModelName::WHOLE.entry(ASSET));
         let model = self.renderer.model(mount, own).ok()?;
-        if self.renderer.model_skeleton(model).ok()?.is_some() {
-            return None;
-        }
         let sections = self.renderer.groom_sections(model).ok()?;
         Some((model, sections.len() as u32))
     }
 
-    /// Creates a scene holding every partition of `layout` and the stage's strands, in a frame in
-    /// which `write` then writes it too.
+    /// Creates a scene holding every partition of `layout`, the models it leaves to be posed, in
+    /// their rest pose, and the stage's strands, in a frame in which `write` then writes it too.
     pub(crate) fn place(
         &mut self,
         layout: &orr::scene::Layout,
@@ -372,6 +403,7 @@ impl Stage {
             .map_err(fail("creating the scene"))?;
         placed.scene = Some(id);
         let strands = self.strands(placed.mount);
+        let posed = self.posed(layout)?;
         let time = self.tick();
         let listed = [id];
         let f = self
@@ -398,17 +430,28 @@ impl Stage {
                     .map_err(fail("placing a partition"))?;
                 placed.partitions.push(placed_id);
             }
+            for (model, stands, palette) in posed {
+                let transforms = group(&mut w, GroupKind::Placements, &[stands])
+                    .map_err(fail("a posed model's transform"))?;
+                let palette = group(&mut w, GroupKind::Poses, &palette)
+                    .map_err(fail("a posed model's pose"))?;
+                w.add_skinned(&SkinnedDesc {
+                    model,
+                    copies: 1,
+                    transforms,
+                    first: 0,
+                    palette,
+                    palette_first: 0,
+                    material_set: None,
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range: 1.0e6,
+                    user_tag: 0,
+                })
+                .map_err(fail("placing a posed model"))?;
+            }
             if let Some((model, sections)) = strands {
-                let group = w
-                    .create_transform_group(&TransformGroupDesc {
-                        count: 1,
-                        writer: GroupWriter::Cpu,
-                        kind: GroupKind::Placements,
-                        anchor: DVec3::ZERO,
-                    })
+                let group = group(&mut w, GroupKind::Placements, &[Affine3::IDENTITY])
                     .map_err(fail("the strands' transform"))?;
-                let rows = w.transforms(group, 0, 1);
-                rows.map_err(fail("the strands' transform"))?[0] = Affine3::IDENTITY.into();
                 for section in 0..sections {
                     let desc = GroomDesc {
                         model,
@@ -433,7 +476,6 @@ impl Stage {
         &mut self,
         view: &View<'_>,
         mode: Mode,
-        budget: Budget,
         lens: Option<ThinLens>,
         baseline: &ResidencyStats,
         write: &mut dyn FnMut(&mut SceneWriter<'_>) -> Result<(), String>,
@@ -442,7 +484,7 @@ impl Stage {
             .renderer
             .create_view_history()
             .map_err(fail("view history"))?;
-        let lighting = lighting(mode, mode.seeds()[0], budget, lens);
+        let lighting = lighting(mode, mode.seeds()[0], lens);
         let mut quiet = 0;
         let mut frames = 0;
         let result = loop {
@@ -479,20 +521,22 @@ impl Stage {
         view: &View<'_>,
         mode: Mode,
         budget: Budget,
-        lens: Option<ThinLens>,
         baseline: &ResidencyStats,
     ) -> Result<ModeRuns, String> {
-        let (settle_frames, mask) =
-            self.settle(view, mode, budget, lens, baseline, &mut |_| Ok(()))?;
+        let thin = thin_lens(view.camera);
+        let lens = thin.filter(|_| mode == Mode::Reference);
+        let (settle_frames, mask) = self.settle(view, mode, lens, baseline, &mut |_| Ok(()))?;
         let (skip, singles_wanted) = match mode {
             Mode::Reference => (0, 0),
+            // The temporal shots judge a denoised picture frame by frame.
+            Mode::RealTime if budget.denoised => (budget.warmup, 0),
             Mode::RealTime => (budget.warmup, single_frame::FRAMES),
         };
         let mut timed = Duration::ZERO;
         let mut runs = Vec::new();
         let mut singles = Vec::new();
         for seed in mode.seeds() {
-            let lighting = lighting(mode, seed, budget, lens);
+            let lighting = lighting(mode, seed, lens);
             let history = self
                 .renderer
                 .create_view_history()
@@ -525,6 +569,7 @@ impl Stage {
             frames: budget.frames,
             settle_frames,
             ms_per_frame,
+            blurred: mode == Mode::RealTime && thin.is_some(),
         })
     }
 
@@ -548,13 +593,13 @@ impl Stage {
         // Each with its memory for the frames it reads back, so that they allocate none.
         let (gpu, frames_in_flight) = (self.gpu, self.frames_in_flight);
         let new_accumulator = |captures: u32| {
-            let mut a = Accumulator::new(gpu, frames_in_flight, skip, AccumulatedImage::Frame)
-                .map_err(fail("accumulator"))?;
+            let mut a =
+                Accumulator::new(gpu, frames_in_flight, skip).map_err(fail("accumulator"))?;
             a.reserve(view.extent, captures)
                 .map_err(fail("accumulator memory"))?;
             Ok::<_, String>(a)
         };
-        let mut accumulator = new_accumulator(1)?;
+        let mut accumulator = Some(new_accumulator(1)?);
         // Made once the mean has its frames, so that its memory isn't held through them, and
         // restarted on each frame it reads back, so that its sum is that frame alone.
         let mut single: Result<Option<Accumulator>, String> = Ok(None);
@@ -572,9 +617,7 @@ impl Stage {
                 view,
                 history,
                 lighting,
-                // The mean's hook runs on, past its capture, so that every frame runs a hook
-                // and the view's targets stay the same.
-                Some((&mut accumulator, n + 1 == mean_end)),
+                accumulator.as_mut().map(|a| (a, n + 1 == mean_end)),
                 single
                     .as_mut()
                     .ok()
@@ -587,8 +630,16 @@ impl Stage {
             if !rendered.exact_paths {
                 return Err("a frame ran path pipelines that hold more than it asked for".into());
             }
-            if rendered.reconstruction {
-                return Err("ray reconstruction ran with reconstruction off".into());
+            let asked = view.output.reconstruction != Reconstruction::Off;
+            if rendered.reconstruction != asked {
+                return Err(format!(
+                    "ray reconstruction {}",
+                    if asked {
+                        "didn't run"
+                    } else {
+                        "ran with reconstruction off"
+                    }
+                ));
             }
             let r = self.renderer.residency();
             residency_failed(r, baseline)?;
@@ -611,8 +662,8 @@ impl Stage {
                     return Err("a load landed while the mean summed".into());
                 }
                 let shot = accumulator
-                    .take(last)
-                    .pop()
+                    .take()
+                    .and_then(|mut a| a.take(last).pop())
                     .ok_or("the mean's last frame captured nothing")?;
                 if shot.frames != frames {
                     return Err(format!(
@@ -712,39 +763,23 @@ impl Stage {
         } else {
             None
         };
-        let mut hook = match accumulate {
-            Some((a, capture)) => Some(
-                a.hook(id, view.extent, capture)
-                    .map_err(fail("accumulate hook"))?,
-            ),
-            None => None,
-        };
-        let mut single = match single {
-            Some(a) => {
-                a.restart(0);
-                Some(
-                    a.hook(id, view.extent, true)
-                        .map_err(fail("single frame hook"))?,
-                )
-            }
-            None => None,
-        };
-        let any = hook.is_some() || single.is_some();
-        let mut both = |pass: &mut HookPass<'_, '_>| {
-            if let Some(h) = hook.as_mut() {
-                h(pass);
-            }
-            if let Some(h) = single.as_mut() {
-                h(pass);
-            }
-        };
-        let mut hooks = ViewHooks {
-            scene_referred: any.then_some(&mut both as &mut dyn FnMut(&mut HookPass<'_, '_>)),
-            ..ViewHooks::default()
-        };
         let rendered = f
-            .render_view(&lit, lighting, &view.output, &mut hooks)
+            .render_view(&lit, lighting, &view.output, &mut ViewHooks::default())
             .map_err(fail("render view"))?;
+        // What the view ends with, so that depth of field is in it.
+        let mut add = |a: &mut Accumulator, capture| {
+            let list = f.output_list().map_err(fail("output list"))?;
+            let (radiance, constants) = (rendered.radiance, rendered.raster.view);
+            a.add(list, id, radiance, constants, view.extent, capture)
+                .map_err(fail("accumulating"))
+        };
+        if let Some((a, capture)) = accumulate {
+            add(a, capture)?;
+        }
+        if let Some(a) = single {
+            a.restart(0);
+            add(a, true)?;
+        }
         self.last = Some(f.end().map_err(fail("end frame"))?);
         Ok(FrameOut {
             id,
@@ -767,6 +802,25 @@ impl Stage {
         self.gpu.collect_garbage();
         Ok(())
     }
+}
+
+/// A group of `rows` that the CPU writes, once.
+fn group(
+    w: &mut SceneWriter<'_>,
+    kind: GroupKind,
+    rows: &[Affine3],
+) -> Result<TransformGroupId, orr::scene::Error> {
+    let count = rows.len() as u32;
+    let group = w.create_transform_group(&TransformGroupDesc {
+        count,
+        writer: GroupWriter::Cpu,
+        kind,
+        anchor: DVec3::ZERO,
+    })?;
+    for (out, &row) in w.transforms(group, 0, count)?.iter_mut().zip(rows) {
+        *out = row.into();
+    }
+    Ok(group)
 }
 
 /// What a scene has placed, to free whatever happens.
@@ -813,15 +867,10 @@ impl View<'_> {
             history,
             position: self.camera.position,
             rotation: self.camera.rotation,
-            projection: Projection::Centered {
-                fov_y: self.camera.frame.fov_y(),
-                near: self.camera.near,
-            },
-            // Glare runs after the hook that takes the mean; nothing else in the lens is on.
+            projection: projection(self.camera),
             lens: Lens {
-                glare: None,
                 shutter: self.shutter,
-                ..Lens::default()
+                ..lens(self.camera)
             },
             camera_cut: self.cut,
             not_rendering_scene: false,
@@ -836,15 +885,59 @@ impl View<'_> {
     }
 }
 
-pub(crate) fn lighting(
-    mode: Mode,
-    seed: u32,
-    budget: Budget,
-    lens: Option<ThinLens>,
-) -> ViewLighting {
+/// `camera`'s lens, without glare: its film back's height, and its depth of field where it has an
+/// aperture.
+fn lens(camera: &CameraSource) -> Lens {
+    let plain = Lens {
+        glare: None,
+        ..Lens::default()
+    };
+    match camera.frame {
+        CameraFrame::Film {
+            aperture: [_, height],
+            f_stop,
+            focus_distance,
+            ..
+        } => Lens {
+            sensor_height_mm: height * 1e3,
+            depth_of_field: (f_stop > 0.0).then_some(DepthOfField {
+                f_number: f_stop,
+                focus: Focus::Manual {
+                    distance_m: focus_distance,
+                },
+                blades: 0,
+                round_at_f_number: 0.0,
+                // Limits no blur, as the reference's lens limits none.
+                max_coc: 1.0,
+            }),
+            ..plain
+        },
+        CameraFrame::Fov { .. } => plain,
+    }
+}
+
+/// The lens reference mode traces `camera`'s depth of field through, if it has any.
+fn thin_lens(camera: &CameraSource) -> Option<ThinLens> {
+    let lens = lens(camera);
+    let Focus::Manual { distance_m } = lens.depth_of_field?.focus else {
+        return None;
+    };
+    Some(ThinLens {
+        aperture_radius: lens.aperture_radius(projection(camera))?,
+        focus_distance: distance_m,
+    })
+}
+
+fn projection(camera: &CameraSource) -> Projection {
+    Projection::Centered {
+        fov_y: camera.frame.fov_y(),
+        near: camera.near,
+    }
+}
+
+pub(crate) fn lighting(mode: Mode, seed: u32, lens: Option<ThinLens>) -> ViewLighting {
     let base = ViewLighting {
         seed,
-        specialize: budget.specialize,
         ..ViewLighting::default()
     };
     match mode {
@@ -992,7 +1085,49 @@ fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String
         .flat_map(|a| a.inputs.iter().cloned())
         .collect();
     let pack = cooked.memory.pop().ok_or("the cook wrote no pack")?;
+    check_poses(Arc::clone(&pack))?;
     Ok((pack, inputs))
+}
+
+/// Fails on posed content [`Stage::place`] would leave out or hold still, where the oracle draws
+/// it as it is posed: a skeleton that a clip animates, and a posed model that has strands or that
+/// moves whole parts instead of skinning its mesh.
+fn check_poses(pack: Arc<[u8]>) -> Result<(), String> {
+    let archive = Archive::from_memory(pack).map_err(fail("the cooked pack"))?;
+    let head = |e: &Entry| {
+        let blob = &archive.blobs(e)[0];
+        let mut out = vec![0; blob.raw_len as usize];
+        archive
+            .read(blob, &mut out)
+            .map_err(fail(archive.name(e)))?;
+        Ok::<_, String>(out)
+    };
+    for e in archive.entries() {
+        if e.class == Class::Clip as u16 {
+            return Err(format!(
+                "{} animates, which the harness can't",
+                archive.name(e)
+            ));
+        }
+        if e.class != Class::Model as u16 {
+            continue;
+        }
+        let model = ModelInfo::parse(&head(e)?)
+            .map_err(fail(archive.name(e)))?
+            .header;
+        if model.skeleton == AssetId::NONE {
+            continue;
+        }
+        let mesh = archive.find(model.mesh).ok_or("a model without its mesh")?;
+        let mesh = MeshInfo::parse(&head(mesh)?).map_err(fail(archive.name(mesh)))?;
+        if model.groom != AssetId::NONE || mesh.header.attributes & MeshHeader::SKIN == 0 {
+            return Err(format!(
+                "{} is posed, and has strands or no skin, which the harness can't place",
+                archive.name(e)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The sha256 of a file, in hex.

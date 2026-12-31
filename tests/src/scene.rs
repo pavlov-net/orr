@@ -1,22 +1,22 @@
-//! The scene area's kernels and helpers for tests of orr_scene on `orr_scene::testing`'s
-//! device.
+//! The scene area's kernels and helpers for tests of orr_scene.
 
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source};
-use orr_gpu::{
-    ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderModule, ShaderStage,
-    SpecData, Stages, Texture, TextureRegion,
-};
+use orr_gpu::{Device, GpuPtr, MemoryKind, Texture, TextureRegion};
 use orr_math::{DVec3, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::mesh::PageInfo;
 use orr_pack::{AssetId, Span, Target};
-use orr_scene::testing::{device, mount_pending, read_texture, wait};
 use orr_scene::{
-    FocusPoint, FrameDesc, FrameTime, InstanceGpu, LoadState, Loading, ModelId, PackSource,
-    Projection, SceneRoot, Scenes,
+    FocusPoint, FrameDesc, FrameTime, GBufferGpu, InstanceGpu, LoadState, ModelId, PackSource,
+    Projection, RasterGpu, RasterView, SceneDesc, SceneId, SceneRoot, Scenes, VisibleClusterGpu,
+};
+
+use crate::gpu::{device, dispatch, read_buffer, read_buffer_on, read_texture, wait, wait_on};
+use crate::renderer::{Workers, mounted, time};
+use shaders::orr_scene::gbuffer::{
+    VISIBILITY_DRAWN, VISIBLE_CLUSTER_SHIFT, VISIBLE_MATERIAL, VISIBLE_TRACED,
 };
 
 pub mod shaders {
@@ -38,54 +38,6 @@ pub fn focus(position: DVec3) -> FocusPoint {
     FocusPoint::new(position, 1000.0)
 }
 
-/// Threads lent to the loading side until dropped.
-pub struct Workers {
-    loading: Arc<Loading>,
-    threads: Vec<JoinHandle<()>>,
-}
-
-impl Workers {
-    pub fn start(scenes: &Scenes, n: usize) -> Self {
-        Self::with_loading(scenes.loading(), n)
-    }
-
-    pub fn with_loading(loading: Arc<Loading>, n: usize) -> Self {
-        let threads = Vec::from_fn(n, |_| {
-            let l = Arc::clone(&loading);
-            std::thread::spawn(move || l.run_worker())
-        });
-        Self { loading, threads }
-    }
-}
-
-impl Drop for Workers {
-    fn drop(&mut self) {
-        self.loading.stop_workers();
-        for t in self.threads.drain(..) {
-            t.join().unwrap();
-        }
-    }
-}
-
-/// The compute pipeline of `module`'s `entry`.
-pub fn pipeline(module: &'static ShaderModule, entry: &str) -> ComputePipeline {
-    let stage = ShaderStage::new(device(), module, entry, SpecData::default()).unwrap();
-    device()
-        .create_compute_pipeline(&stage, module.name)
-        .unwrap()
-}
-
-/// Runs `groups` workgroups of `module`'s `main` after all work submitted so far, and waits for them.
-pub fn dispatch_once<R>(module: &'static ShaderModule, root: GpuPtr<R>, groups: u32) {
-    let kernel = pipeline(module, "main");
-    let render = device().queue(QueueKind::Render).unwrap();
-    let mut list = render.command_list().unwrap();
-    list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
-    list.dispatch(&kernel, root, [groups, 1, 1]);
-    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    wait(render.submit(vec![list], &[]).unwrap());
-}
-
 /// The records kernels read of the copies in slots `first..first + count` of the scene of `root`.
 pub fn slot_records(root: &SceneRoot, first: u32, count: u32) -> Vec<InstanceGpu> {
     let d = device();
@@ -102,8 +54,9 @@ pub fn slot_records(root: &SceneRoot, first: u32, count: u32) -> Vec<InstanceGpu
         count,
         _pad: 0,
     };
-    dispatch_once(
+    dispatch(
         &shaders::slot_records::MODULE,
+        "main",
         args.gpu(),
         count.div_ceil(64),
     );
@@ -137,19 +90,7 @@ pub fn mount_quad(scenes: &mut Scenes) -> (Workers, ModelId) {
         .memory
         .remove(0);
     let workers = Workers::start(scenes, 1);
-    let m = scenes.mount(PackSource::Memory(bytes));
-    let frame = FrameDesc {
-        time: FrameTime::default(),
-        scenes: &[],
-        low_latency: None,
-    };
-    while mount_pending(scenes, m) {
-        scenes.begin_frame(&frame).unwrap().end(&[]).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    if let LoadState::Failed(e) = scenes.mount_state(m) {
-        panic!("the quad failed to mount: {e}");
-    }
+    let m = mounted(scenes, &bytes);
     (
         workers,
         scenes.model(m, AssetId::from_name("quad")).unwrap(),
@@ -175,14 +116,6 @@ pub fn crop(fov_y: f32, near: f32, whole: [u32; 2], first: [u32; 2], size: [u32;
         bottom: up(first[1] + size[1]),
         top: up(first[1]),
         near,
-    }
-}
-
-/// Frame `frame` of a clock at 60 frames a second.
-pub fn time(frame: u32) -> FrameTime {
-    FrameTime {
-        absolute: f64::from(frame) / 60.0,
-        delta: 1.0 / 60.0,
     }
 }
 
@@ -226,4 +159,135 @@ pub fn streamed_page_bytes(p: &PageInfo, dev: &Device) -> u64 {
         0
     };
     pinned_page_bytes(p) + clas
+}
+
+/// A visible cluster of a view as `orr_scene.visibility`'s `load_visible` reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VisibleCluster {
+    /// The slot copy, or the producer entry's PTLAS index.
+    pub instance: u32,
+    /// The mesh cluster index, or what the entry's record names.
+    pub cluster: u32,
+    /// The MaterialId.
+    pub material: u32,
+    /// VISIBLE_* flags.
+    pub flags: u32,
+}
+
+/// The visible clusters `view`'s culling or camera rays wrote, zero for a pixel whose ray wrote none.
+/// Its count holds those past the list's capacity too.
+pub fn visible_clusters(view: &RasterView) -> Vec<VisibleCluster> {
+    let count = read_buffer(view.counts, 1)[0];
+    let raster: RasterGpu = read_buffer(view.raster, 1)[0];
+    let n = count.min(raster.visible_capacity);
+    let mut clusters = read_buffer(view.targets.clusters, u64::from(n.max(1)));
+    clusters.truncate(n as usize);
+    let g = &view.targets;
+    let traced = if g.traced != 0 {
+        read_buffer(g.visibility, first_drawn(g) as u64)
+    } else {
+        Vec::new()
+    };
+    // A drawn pixel does not say whether its ray hit.
+    let written: Vec<bool> = (0..clusters.len())
+        .map(|i| {
+            (traced.get(i))
+                .is_none_or(|&w| w != 0 && w as u32 >> VISIBLE_CLUSTER_SHIFT < VISIBILITY_DRAWN)
+        })
+        .collect();
+
+    let root: SceneRoot = read_buffer(view.scene, 1)[0];
+    let pool = u64::from(root.producer_base - root.part_base);
+    let part_slots = if pool > 0 {
+        read_buffer(root.part_slots, pool)
+    } else {
+        Vec::new()
+    };
+    let producers = root.producer_base..root.proxy_base;
+    let cooked = |c: &VisibleClusterGpu| !producers.contains(&c.instance);
+    let ids = (clusters.iter().zip(&written))
+        .filter(|&(c, &written)| written && cooked(c))
+        .map(|(c, _)| c.cluster + 1)
+        .max();
+    let refs = ids.map_or(Vec::new(), |n| read_buffer(root.clusters, u64::from(n)));
+    (clusters.iter().zip(written))
+        .map(|(c, written)| {
+            if !written {
+                return VisibleCluster::default();
+            }
+            let flags = c.material & !VISIBLE_MATERIAL;
+            let of_pool = flags & VISIBLE_TRACED != 0
+                && (root.part_base..root.producer_base).contains(&c.instance);
+            VisibleCluster {
+                instance: if of_pool {
+                    part_slots[(c.instance - root.part_base) as usize]
+                } else {
+                    c.instance
+                },
+                cluster: if cooked(c) {
+                    refs[c.cluster as usize].mesh_cluster
+                } else {
+                    c.cluster
+                },
+                material: c.material & VISIBLE_MATERIAL,
+                flags,
+            }
+        })
+        .collect()
+}
+
+/// `orr_scene.gbuffer`'s `first_drawn`.
+fn first_drawn(g: &GBufferGpu) -> usize {
+    if g.traced != 0 {
+        g.extent[0] as usize * g.extent[1] as usize
+    } else {
+        0
+    }
+}
+
+/// The triangle, in its visible cluster, of visibility word `word`.
+pub fn visibility_triangle(word: u64) -> u32 {
+    word as u32 & ((1 << VISIBLE_CLUSTER_SHIFT) - 1)
+}
+
+/// The index in [`visible_clusters`] of what visibility word `word` of the pixel at `index` in rows of
+/// `g` shows, as `orr_scene.gbuffer`'s `visibility_cluster` finds it.
+pub fn visibility_cluster(g: &GBufferGpu, index: usize, word: u64) -> usize {
+    let shown = word as u32 >> VISIBLE_CLUSTER_SHIFT;
+    if shown < VISIBILITY_DRAWN {
+        return index;
+    }
+    first_drawn(g) + (shown - VISIBILITY_DRAWN) as usize
+}
+
+/// The root of a new scene with nothing in it, which names the tables every scene shares, after a
+/// frame of it alone.
+pub fn empty_root(scenes: &mut Scenes) -> SceneRoot {
+    let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let mut f = scenes
+        .begin_frame(&FrameDesc {
+            time: FrameTime::default(),
+            scenes: &[scene],
+            low_latency: None,
+        })
+        .unwrap();
+    let mut root = GpuPtr::NULL;
+    f.update_scenes(&mut |c| root = c.root).unwrap();
+    let end = f.end(&[]).unwrap();
+    wait_on(scenes.device(), end);
+    let root = read_buffer_on(scenes.device(), root, 1)[0];
+    scenes.destroy_scene(scene);
+    root
+}
+
+/// What the table `name` of `scene`, or the one every scene shares if none, holds room for now
+/// ([`orr_scene::SceneMemory::tables`]). A test that grows a table tells by it: a table that moves
+/// more than once can come back to an address it left.
+pub fn table_entries(scenes: &Scenes, scene: impl Into<Option<SceneId>>, name: &str) -> u32 {
+    let scene = scene.into();
+    let tables = scenes.memory().tables;
+    (tables.iter())
+        .find(|t| t.scene == scene && t.name == name)
+        .unwrap_or_else(|| panic!("no table {name}"))
+        .entries
 }

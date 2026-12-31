@@ -1,8 +1,9 @@
 //! The Slang Sobol sequence against Joe and Kuo's, and the stratification of its scrambled form
 //! and of the sampler's dimensions.
 
-use shader_math::stats::{Rng, chi_square_p};
+use shader_math::stats::chi_square_p;
 use shader_math::*;
+use test_util::rng::Rng;
 
 /// Sobol direction numbers from Joe and Kuo's primitive polynomials (new-joe-kuo-6.21201):
 /// (degree s, coefficients a, initial m).

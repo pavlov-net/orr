@@ -1,14 +1,15 @@
 // A view's culling over its scene's raster candidate cut, in two passes. A view that traces its
-// camera rays runs `clear`, `producers` over its particle and smoke entries alone with `raster_args`,
-// and `instances` once, after its rays. `clear` empties the
+// camera rays runs only `clear` before them and `instances` once after them. Either kind ends with
+// `producers` over its particle and smoke entries and `particle_args`. `clear` empties the
 // visibility buffer and the counters; `instances` culls each copy with candidates against
 // the frustum and, in the first pass, the previous frame's HZB; `cap` sizes the cluster pass
 // to the candidate cut or to the work the first pass left; `clusters` culls each item's
 // clusters (section mask, frustum, back-face cone, HZB) and sorts the survivors into the
 // hardware opaque, hardware alpha and software lists, and those of dielectric and presence
 // copies into the coverage list; `producers` culls the clusters producer entries emitted
-// this frame by their vertex boxes into the same lists, particle entries into the particle
-// list; `raster_args` sizes the raster to the lists' new entries.
+// this frame by their vertex boxes into the same lists, and those of particle and smoke entries
+// into lists of their own; `raster_args` sizes the raster to the lists' new entries, and
+// `particle_args` the draws and dispatch of those last two.
 // Between the passes the HZB is rebuilt from the first pass's visibility buffer.
 // Clusters of animated parts are culled where their pose places them; whole copies by their
 // model's rest bounds, and posed copies only by their clusters' HZB tests. Skinned copies
@@ -18,6 +19,7 @@ import orr_shaders.abi;
 import orr_shaders.packing;
 import orr_shaders.trace;
 import orr_pack.mesh;
+import orr_scene.foliage;
 import orr_scene.gbuffer;
 import orr_scene.producer;
 import orr_scene.scene_may;
@@ -365,10 +367,12 @@ static const float WIDE_STRAND = 0.5;
 
 // One dispatch per producer entry with clusters to cull, the root's value its id: a thread per
 // cluster it may emit, over a workgroup grid. Opaque and alpha-tested entries join the raster
-// lists; particle entries the particle list; dielectric and presence entries the coverage
-// list. A strand entry's clusters are its segments in groups of STRAND_GROUP, drawn as
-// ribbons, and a point entry's its points in groups of POINT_GROUP, drawn as discs. A drawn
-// entry's clusters are only traced.
+// lists; particle entries the particle list, unless they lie behind what the view drew; smoke
+// entries the smoke list; dielectric and presence entries the coverage list. Smoke is not tested
+// against the view's depth here: the froxels it adds to are read past the pixels it covers, so
+// the kernel that adds it tests it. A strand entry's clusters are its segments in groups of
+// STRAND_GROUP, drawn as ribbons, and a point entry's its points in groups of POINT_GROUP, drawn as
+// discs. A drawn entry's clusters are only traced.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void producers(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
@@ -430,6 +434,24 @@ void producers(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     float radius = 0.5 * length(hi - lo) * pl.scale;
     if (!cluster_frustum_visible(v, r, layer, center, radius, pl, lo, hi))
         return;
+    if (particle)
+    {
+        Placement at = pl;
+        float3 from = lo;
+        float3 to = hi;
+        if (points)
+        {
+            // Room for what the raster draws of a point past its sphere (`point_corner`).
+            float3 middle, half;
+            placed_box(pl, lo, hi, middle, half);
+            half += (length(middle) + length(half)) * (POINT_MIN_PIXELS + 0.5) / pixels_per_radian(v);
+            at = eye_placement();
+            from = middle - half;
+            to = middle + half;
+        }
+        if (box_occluded(v, r.gbuffer.hzb, at, from, to, false))
+            return;
+    }
     // Diced clusters that displacement stretches past the software raster's limit
     // split their triangles between the two paths by size.
     float size;
@@ -459,8 +481,7 @@ void producers(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     append(r, alpha ? COUNT_ALPHA : COUNT_OPAQUE, alpha ? r.alpha : r.opaque, visible);
 }
 
-// Sizes the hardware draws, the software dispatch and the particle draws to their lists
-// past what an earlier pass drew.
+// Sizes the hardware draws and the software dispatch to their lists past what an earlier pass drew.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void raster_args(uint3 id: SV_DispatchThreadID)
@@ -469,7 +490,15 @@ void raster_args(uint3 id: SV_DispatchThreadID)
     write_draws(r, DRAW_OPAQUE, r.counts[COUNT_OPAQUE] - r.counts[COUNT_OPAQUE_BASE]);
     write_draws(r, DRAW_ALPHA, r.counts[COUNT_ALPHA] - r.counts[COUNT_ALPHA_BASE]);
     write_grid(r.args + ARGS_SOFTWARE, r.counts[COUNT_SOFTWARE] - r.counts[COUNT_SOFTWARE_BASE]);
-    write_draws(r, DRAW_PARTICLES, r.counts[COUNT_PARTICLES]);
     write_draws(r, DRAW_COVERAGE, r.counts[COUNT_COVERAGE]);
+}
+
+// Sizes the particle draws and the smoke dispatch to their lists.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void particle_args(uint3 id: SV_DispatchThreadID)
+{
+    RasterGpu* r = root.raster;
+    write_draws(r, DRAW_PARTICLES, r.counts[COUNT_PARTICLES]);
     write_grid(r.args + ARGS_SMOKE, r.counts[COUNT_SMOKE]);
 }

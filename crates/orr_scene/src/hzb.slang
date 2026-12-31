@@ -1,5 +1,6 @@
 // The HZB: mip 0 holds the visibility buffer's reverse-Z depth (written by `seed` between
-// the raster passes and by the resolve's classify after them); each further mip holds the
+// the raster passes and by the resolve's classify after them), or that of the point a linked
+// surface shows behind its triangle (written by the resolve); each further mip holds the
 // farthest depth (the smallest value) of the texels it covers, three wide where the finer
 // mip has an odd size.
 #include "orr_root.h"

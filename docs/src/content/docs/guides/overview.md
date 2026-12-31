@@ -99,7 +99,7 @@ finishes.
 
 ## Roadmap
 
-The rest of the guides walk through building a complete base application, step by step:
+The next guides walk through building a complete base application, step by step:
 
 1. [Device, display, and renderer](/guides/renderer/): create the GPU device with pipeline
    caching, attach your window, and start loading workers.
@@ -116,6 +116,15 @@ The rest of the guides walk through building a complete base application, step b
    [`orr_gpui`](/rust/orr_gpui/) overlay.
 7. [Custom Slang shaders](/guides/custom-shaders/): link custom surfaces, displacement, geometry,
    and compute passes into orr.
+
+After those, pick the guides that fit what you are building:
+
+- [Trees, foliage, and wind](/guides/foliage/): forests that stay cheap far off and sway in the wind.
+- [Terrain and grass](/guides/terrain/): your own land under your own materials, with grass on it.
+- [Oceans and lakes](/guides/ocean/): water with waves, shores, and things that float.
+- [Animated characters](/guides/characters/): play, blend, and adjust the animations of skinned
+  models.
+- [Physics, cloth, and hair](/guides/physics/): rigid bodies, ragdolls, cloth, and hair with Jolt.
 
 If you want to read a complete working app alongside these guides, look at `examples/viewer.rs`
 and `examples/src/scene.rs` in the repository.

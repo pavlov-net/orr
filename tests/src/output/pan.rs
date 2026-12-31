@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::gpu::read_texture_on;
 use orr_gpu::{
     Allocation, ComputePipeline, Device, Format, Hazards, MemoryKind, OutputFormat, QueueKind,
     ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
@@ -13,7 +14,6 @@ use orr_output::{
     ExposurePass, FrameGenerationBackend, FrameGenerationCamera, FrameGenerationInputs,
     OutputKernels, OutputView, ResolvedDisplay, TonemapImages, TonemapPass, ViewOutput,
 };
-use orr_scene::testing::read_texture_on;
 use orr_scene::{ExposureState, LensDistortion, Projection, SceneId, SkyStats, ViewConstants};
 use test_util::images::{Image, Pixels, flip};
 

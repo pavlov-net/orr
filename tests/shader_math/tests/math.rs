@@ -2,8 +2,8 @@
 
 use orr_math::{Affine3, DMat3, DVec3, Mat3, Quat, Vec3};
 use orr_pack::AffineRows;
-use shader_math::stats::Rng;
 use shader_math::*;
+use test_util::rng::Rng;
 
 fn close(a: &[f32], b: &[f32], tol: f32) -> bool {
     a.iter()

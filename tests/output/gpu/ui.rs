@@ -24,7 +24,8 @@ use orr_output::{
     CapturePass, ComposePass, ComposeRoot, ComposeSource, DisplayRequest, OutputKernels,
     OutputView, ResolvedDisplay, UiLayer,
 };
-use orr_scene::testing::{assert_clean, device, read_texture, wait};
+use test_util::rng::Rng;
+use tests::gpu::{assert_clean, device, read_texture, wait};
 use tests::output::ui::windows;
 
 /// Every encoding at the paper white of a 240-nit SDR white on a 1000-nit monitor.
@@ -492,13 +493,8 @@ fn primitive(mesh: Mesh, clip: Rect) -> ClippedPrimitive {
 
 /// A deterministic byte stream.
 fn bytes(seed: u64) -> impl FnMut() -> u8 {
-    let mut state = seed;
-    move || {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (state >> 56) as u8
-    }
+    let mut rng = Rng::new(seed);
+    move || rng.next_u32() as u8
 }
 
 #[test]

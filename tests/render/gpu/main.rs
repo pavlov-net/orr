@@ -10,7 +10,9 @@
 //! assessed, and at its end the report's path.
 //!
 //! `bazelisk test //tests/render:quick_test [--test_arg=FILTER...]`: a filter picks scenes by id,
-//! path or tag; `//tests/render:complete_test` runs the complete playlist with its budget.
+//! path or tag; `//tests/render:complete_test` runs the complete playlist with its budget, and
+//! `:denoised_test` renders its still scenes with ray reconstruction and reports how far from their
+//! oracles they are.
 //! `ORR_PLAYLISTS` names a directory of local playlists to run instead of the pinned ones.
 //! `ORR_RENDER_COMPARE` names a copy of an earlier run's `render/`, whose single-frame figures the
 //! report sets this run's against. Give either to `bazel run`: `bazel test` doesn't see that the
@@ -21,13 +23,13 @@ mod scene;
 mod shot;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orr::Renderer;
-use orr::gpu::{Device, DeviceDesc, DeviceHooks, QueueRequest};
+use orr::gpu::{Device, DeviceHooks};
 use orr::scene::RendererDesc;
 use serde_json::json;
 #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
@@ -45,13 +47,13 @@ use tests::render::report::{
     StepResponse, StepSample, git_rev, problem_lines, run_report_dir, write_mode_images,
     write_orr_only_image, write_report,
 };
-use tests::render::run::{self, Outcome, Tally};
+use tests::render::run::{Outcome, RunKind, Tally};
 use tests::render::scene::{Oracle, Override, Scene};
 use tests::render::shot::{self as shots, Frozen, Shot};
 use tests::render::single_frame;
 use tests::render::{coverage, local, masks, scenes};
 
-use scene::{Budget, COMPLETE, ModeRuns, QUICK, Rendered, Stage};
+use scene::{Budget, COMPLETE, DENOISED, ModeRuns, QUICK, Rendered, Stage};
 use shot::{Rr, ShotRuns};
 
 /// The test name of the run as a whole: loading the playlist, starting the renderer and
@@ -66,13 +68,11 @@ const TEARDOWN: &str = "teardown";
 const STARTUP_DEADLINE: Duration = Duration::from_secs(3600);
 
 fn main() -> ExitCode {
-    if log::set_logger(&StderrLog).is_ok() {
-        log::set_max_level(log::LevelFilter::Info);
-    }
+    tests::gpu::log_to_stderr();
     let args = Args::from_env();
-    let complete = run::complete();
     let watch = Watchdog::start();
-    let (all, broken) = match scenes(complete) {
+    let loaded = RunKind::from_env().and_then(|kind| Ok((kind, scenes(kind != RunKind::Quick)?)));
+    let (kind, (all, broken)) = match loaded {
         Ok(s) => s,
         Err(e) => {
             watch.done(PLAYLIST, &Outcome::Failed(e));
@@ -82,6 +82,8 @@ fn main() -> ExitCode {
     let mut picked: Vec<&Scene> = all
         .iter()
         .filter(|s| args.takes(&s.name(), |f, exact| s.picked_by(f, exact)))
+        // The shots render with ray reconstruction in the other kinds.
+        .filter(|s| kind != RunKind::Denoised || s.header.shot.is_none())
         .collect();
     let broken: Vec<_> = broken.iter().filter(|b| args.takes_name(&b.path)).collect();
     let union = args.takes_name(masks::NAME);
@@ -99,7 +101,7 @@ fn main() -> ExitCode {
     }
     let out = test_util::dirs::outputs("render");
     let rev = git_rev();
-    let report_root = run_report_dir(&rev, complete, local(), &args);
+    let report_root = run_report_dir(&rev, kind, local(), &args);
     // Before the records go, so that they stay for a run that compares with a copy instead.
     if let Some(dir) = requested()
         && let (Ok(d), Ok(o)) = (dir.canonicalize(), out.canonicalize())
@@ -159,7 +161,7 @@ fn main() -> ExitCode {
         .collect();
     let mut mask_union = None;
     let union = union && {
-        if complete {
+        if kind != RunKind::Quick {
             let outcome = Outcome::Ignored("the quick playlist's run checks it".to_owned());
             watch.add(masks::NAME, &outcome);
             mask_union = Some(outcome);
@@ -168,9 +170,13 @@ fn main() -> ExitCode {
             watch.add(masks::NAME, &outcome);
             mask_union = Some(outcome);
         }
-        !complete && unpicked.is_empty()
+        kind == RunKind::Quick && unpicked.is_empty()
     };
-    let budget = if complete { COMPLETE } else { QUICK };
+    let budget = match kind {
+        RunKind::Quick => QUICK,
+        RunKind::Complete => COMPLETE,
+        RunKind::Denoised => DENOISED,
+    };
     // The union is of the still scenes' masks.
     let quick: Vec<&Scene> = all.iter().filter(|s| s.header.shot.is_none()).collect();
     let union = union.then_some(quick.as_slice());
@@ -186,7 +192,7 @@ fn main() -> ExitCode {
             &picked,
             union,
             budget,
-            (&rev, complete),
+            (&rev, kind),
             &out,
             &report_root,
             &mut scene_reports,
@@ -224,11 +230,10 @@ fn main() -> ExitCode {
     });
     let run_report = RunReport {
         rev,
-        playlist: if complete { "complete" } else { "quick" }.into(),
+        kind,
         local: local(),
         frames: budget.frames,
         warmup: budget.warmup,
-        specialize: budget.specialize,
         device_seconds,
         startup_seconds,
         mask_union,
@@ -267,7 +272,7 @@ fn count_union(watch: &Watchdog, quick: &[&Scene], masks: Option<&[(String, u128
     outcome
 }
 
-/// Starts the renderer, renders and judges `picked` at the revision and playlist `run` names,
+/// Starts the renderer, renders and judges `picked` at the revision and of the kind `run` names,
 /// counts the mask union of `union`'s quick scenes if picked, writes the run's timings and tears
 /// down. Everything is counted before the teardown, which a failed driver can hang.
 #[allow(clippy::too_many_arguments)]
@@ -276,7 +281,7 @@ fn render(
     picked: &[&Scene],
     union: Option<&[&Scene]>,
     budget: Budget,
-    (rev, complete): (&str, bool),
+    (rev, kind): (&str, RunKind),
     out: &Path,
     report_root: &Path,
     scene_reports: &mut Vec<SceneReport>,
@@ -323,10 +328,9 @@ fn render(
     };
     let run = RunInfo {
         rev: rev.to_owned(),
-        complete,
+        kind,
         frames: budget.frames,
         warmup: budget.warmup,
-        specialize: budget.specialize,
         gpu: format!("{} ({})", caps.device_name, caps.driver),
     };
     let cooks = match cooks::directory() {
@@ -347,7 +351,13 @@ fn render(
     };
     let workers = Workers::start(&renderer);
     let mut stage = Stage::new(gpu, renderer, desc.frames_in_flight, cooks);
-    if let Err(e) = paths_ready(&mut stage.renderer) {
+    let ready = paths_ready(&mut stage.renderer).and_then(|()| {
+        if budget.denoised {
+            shot::reconstruct(&mut stage.renderer)?;
+        }
+        Ok(())
+    });
+    if let Err(e) = ready {
         let stats = failed(e, scene_reports, shot_reports);
         watch.watch(TEARDOWN, budget.deadline);
         drop(stage);
@@ -642,6 +652,14 @@ fn judge_shot(
         })
         .collect();
     let step = shots::step(shot, 0, &runs.shipping[0]);
+    let ghosting: Vec<_> = shot
+        .events
+        .iter()
+        .filter_map(|e| {
+            let of = |runs| shots::Trace::ghosting(runs, e);
+            Some((e.name.clone(), [of(&runs.shipping)?, of(&runs.control)?]))
+        })
+        .collect();
     let percentile = |p: usize| {
         step.lags
             .get((step.lags.len() * p / 100).min(step.lags.len().saturating_sub(1)))
@@ -652,7 +670,7 @@ fn judge_shot(
         lag_median: percentile(50),
         lag_p90: percentile(90),
         overshoot: step.overshoot,
-        ghosting: None,
+        ghosting: ghosting.clone(),
         samples: (0..shot.frames as usize)
             .map(|f| StepSample {
                 frame: f as u32,
@@ -679,6 +697,7 @@ fn judge_shot(
         "cold_shipping": runs.cold.shipping.iter().map(trace).collect::<Vec<_>>(),
         "cold": runs.cold.starts.iter().map(|(i, t)| (shot.events[*i].name.clone(), t.iter().map(trace).collect::<Vec<_>>())).collect::<std::collections::BTreeMap<_, _>>(),
         "reference_means": runs.reference_means,
+        "ghosting": ghosting,
     });
     if let Err(e) = write_json(&records(out, &scene.path).join("shot.json"), &record) {
         report.outcome = failing(report.outcome, e);
@@ -704,7 +723,7 @@ fn bare_shot_report(scene: &Scene, shot: &Shot, outcome: Outcome) -> ShotReport 
             lag_median: None,
             lag_p90: None,
             overshoot: None,
-            ghosting: None,
+            ghosting: Vec::new(),
             samples: Vec::new(),
         },
         ratios: Vec::new(),
@@ -734,11 +753,8 @@ fn not_run(watch: &Watchdog, scenes: &[&Scene], why: &str, scene_reports: &mut V
     }
 }
 
-/// The test device: every queue kind, with the pipeline store `ORR_TEST_PIPELINE_STORE` names and
-/// the validation and diagnostics the environment asks for.
+/// A device like the other tests', with what the denoisers need.
 fn device() -> Result<&'static Device, String> {
-    let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(PathBuf::from);
-    let records = test_util::dirs::compile_records();
     #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
     let anr = orr::output::anr::AnrSdk::device_hooks();
     let asked: &[Option<&dyn DeviceHooks>] = &[
@@ -748,20 +764,7 @@ fn device() -> Result<&'static Device, String> {
         (denoiser::asked() == Denoiser::Anr).then_some(&anr),
     ];
     let hooks: Vec<_> = asked.iter().copied().flatten().collect();
-    let desc = DeviceDesc {
-        name: "orr-render-test",
-        pipeline_store: store.as_deref(),
-        compile_records: records.as_deref(),
-        hooks: &hooks,
-        queues: QueueRequest {
-            render_compute: true,
-            async_compute: true,
-            copy: true,
-            present: true,
-        },
-        ..DeviceDesc::from_env().map_err(|e| e.to_string())?
-    };
-    let device = Device::new(&desc).map_err(|e| format!("device: {e}"))?;
+    let device = tests::gpu::device_with_hooks(&hooks)?;
     Ok(Box::leak(Box::new(device)))
 }
 
@@ -814,7 +817,8 @@ impl Comparison<'_> {
         };
         let (measured, verdict, images) = match truth {
             Ok(truth) => {
-                let (mut measured, heatmap) = measure([a, b], &truth, self.regions);
+                let known = self.known.map_or_else(Vec::new, |d| d.rects(self.regions));
+                let (mut measured, heatmap) = measure([a, b], &truth, self.regions, &known);
                 let missing = self.known.map_or_else(Vec::new, |d| {
                     known::apply(&mut measured, d, self.reference_mode)
                 });
@@ -864,6 +868,16 @@ impl Comparison<'_> {
     }
 }
 
+/// A denoised picture's report, which doesn't fail for what it measured.
+fn reported(mut report: ModeReport) -> ModeReport {
+    if let (Some(_), Verdict::Fail(why)) = (&report.measured, &report.verdict) {
+        report.verdict = Verdict::NotAssessed(format!(
+            "past real time's limits, which a denoised picture isn't held to: {why}"
+        ));
+    }
+    report
+}
+
 /// `verdict` with a failure added.
 fn failed(verdict: Verdict, why: String) -> Verdict {
     Verdict::Fail(match verdict {
@@ -886,6 +900,7 @@ fn judge_scene(
     let h = &scene.header;
     let reference = rendered.reference.as_ref();
     let real_time = rendered.real_time.as_ref();
+    let denoised = run.kind == RunKind::Denoised;
     let mut errors = Vec::new();
     let dir = records(out, &scene.path);
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -914,7 +929,8 @@ fn judge_scene(
         .ok()
         .and_then(|d| known::lookup(d, &scene.path));
     let oracle_label = oracle.as_ref().map_or(RENDERED, |o| &o.label);
-    let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
+    let blurred = real_time.is_ok_and(|r| r.blurred);
+    let [reference_thresholds, real_time_thresholds] = h.gates.thresholds(blurred);
     let truth = || match (oracle, &differences) {
         (Err(v), _) => Err(v.clone()),
         (Ok(_), Err(e)) => Err(Verdict::Fail(e.clone())),
@@ -939,7 +955,11 @@ fn judge_scene(
         reference.map(|runs| against_oracle(runs).judge(scene, truth(), report_root, &mut errors));
     let in_real_time = |runs| Comparison {
         slug: "real_time",
-        candidate: "orr real-time",
+        candidate: if denoised {
+            "orr denoised"
+        } else {
+            "orr real-time"
+        },
         thresholds: real_time_thresholds,
         gates: h.gates.real_time.as_ref(),
         reference_mode: false,
@@ -947,6 +967,9 @@ fn judge_scene(
     };
     let real_time_report = real_time.ok().map(|runs| {
         let report = in_real_time(runs).judge(scene, truth(), report_root, &mut errors);
+        if denoised {
+            return reported(report);
+        }
         let single_frame = match (&runs.singles, oracle) {
             (Err(why), _) => Err(why.clone()),
             (_, Err(_)) => Err("its reference can't be used".to_owned()),
@@ -1305,22 +1328,4 @@ impl Drop for Workers {
             let _ = t.join();
         }
     }
-}
-
-/// Logs to stderr, where Bazel keeps it with the test's output.
-struct StderrLog;
-
-impl log::Log for StderrLog {
-    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-        m.level() <= log::max_level()
-    }
-
-    #[allow(clippy::print_stderr)]
-    fn log(&self, r: &log::Record<'_>) {
-        if self.enabled(r.metadata()) {
-            eprintln!("{} {}", r.level(), r.args());
-        }
-    }
-
-    fn flush(&self) {}
 }

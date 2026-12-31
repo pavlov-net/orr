@@ -15,6 +15,7 @@ _AREAS = [
     "output",
     "pack",
     "render",
+    "renderer",
     "scene",
     "shaders",
     "terrain",

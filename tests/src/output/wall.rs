@@ -14,7 +14,7 @@ use orr_math::{DVec3, Quat};
 use orr_output::{ReconstructionBackend, ReconstructionInputs};
 use orr_scene::{Lens, Projection, SceneId, TextureFilter, ViewDesc, ViewHistoryId};
 
-use crate::gpu::noise;
+use test_util::rng::Rng;
 
 pub const FRAMES: usize = 16;
 pub const NEAR: f32 = 0.1;
@@ -187,7 +187,8 @@ pub fn denoised(
     let layer = texture(device, Format::Rgba16Float, render, "overlay");
     let queue = device.queue(QueueKind::Render).unwrap();
     let wait = Duration::from_secs(if device.caps().cpu { 3600 } else { 30 });
-    let mut random = noise(7);
+    let mut rng = Rng::new(7);
+    let mut random = || rng.f32();
     for frame in 0..FRAMES {
         let jitter = feature.jitter(frame as u64);
         let mut list = queue.command_list().unwrap();

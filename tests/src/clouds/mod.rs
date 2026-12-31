@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
+use crate::gpu::{device, read_buffer, wait};
+use crate::renderer::renderer_desc;
 use orr::gpu::{
     ComputePipeline, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages,
 };
@@ -12,7 +14,6 @@ use orr::{FrameDesc, Renderer};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState, CloudState, Clouds, CloudsGpu, Ground};
 use orr_math::{DVec3, Vec3};
-use orr_scene::testing::{device, read_buffer, renderer_desc, wait};
 
 /// Generated kernel modules and types of the area's Slang.
 pub mod shaders {

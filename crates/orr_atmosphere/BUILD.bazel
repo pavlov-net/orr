@@ -1,5 +1,5 @@
 load("@crates//orr_atmosphere:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "data_env", "orr_crate", "orr_test")
+load("//bazel:orr.bzl", "data_env", "ignored_test", "orr_crate", "orr_test")
 
 orr_crate(
     name = "orr_atmosphere",
@@ -31,4 +31,20 @@ orr_test(
         "ORR_SCATTERING_DEMO": "@scattering_demo//file",
     }),
     slow = True,
+)
+
+# It takes too long for the slow tests.
+ignored_test(
+    name = "deep_twilight_test",
+    timeout = "eternal",
+    test = ":reference_test",
+    tests = ["groups_match_spectral_color_in_deep_twilight"],
+)
+
+# It prints figures alone.
+ignored_test(
+    name = "segment_colors_test",
+    timeout = "eternal",
+    test = ":reference_test",
+    tests = ["rgb_bands_on_segments"],
 )

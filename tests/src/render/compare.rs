@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::run::RunKind;
 use super::single_frame::SingleFrame;
 
 /// The variable naming the earlier run's directory.
@@ -27,11 +28,9 @@ pub fn records(out: &Path, path: &str) -> PathBuf {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunInfo {
     pub rev: String,
-    /// The complete playlist's budget, not the quick one's.
-    pub complete: bool,
+    pub kind: RunKind,
     pub frames: u32,
     pub warmup: u32,
-    pub specialize: bool,
     /// The GPU and its driver, which frame times depend on.
     pub gpu: String,
 }
@@ -108,15 +107,14 @@ impl Earlier {
             return Err("the earlier run predates single-frame figures".into());
         };
         let now_run = &self.now;
-        let budget = |r: &RunInfo| (r.complete, r.frames, r.warmup, r.specialize);
+        let budget = |r: &RunInfo| (r.kind, r.frames, r.warmup);
         if budget(then) != budget(now_run) {
             let describe = |r: &RunInfo| {
                 format!(
-                    "the {} playlist's budget of {} frames after {} warmup, specialize={}",
-                    if r.complete { "complete" } else { "quick" },
+                    "a {} run's budget of {} frames after {} warmup",
+                    r.kind.name(),
                     r.frames,
-                    r.warmup,
-                    r.specialize
+                    r.warmup
                 )
             };
             return Err(format!(

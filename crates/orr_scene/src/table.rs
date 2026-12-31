@@ -20,10 +20,10 @@ use orr_gpu::{
     SparseBinds, TimelinePoint,
 };
 
-use crate::memory::RangeAllocator;
+use crate::memory::{RangeAllocator, TableFill};
 use crate::shares::scene_malloc;
 use crate::upload::Record;
-use crate::{Error, Result};
+use crate::{Error, Result, SceneId};
 
 /// A copy the frame's upload makes before its scatter: destination, source and bytes.
 pub(crate) type TableCopy = (GpuPtr<u8>, GpuPtr<u8>, u64);
@@ -192,6 +192,13 @@ struct Paged<T: 'static> {
     bound: usize,
 }
 
+impl<T> Paged<T> {
+    /// Bytes of the pages with memory.
+    fn held(&self) -> u64 {
+        self.pages.iter().map(Allocation::size).sum()
+    }
+}
+
 impl<T: Pod> Paged<T> {
     /// A range for `entries` entries, a table's first [`RANGE`] bytes at least.
     fn new(device: &Device, entries: u32, name: &str) -> Result<Self> {
@@ -201,11 +208,6 @@ impl<T: Pod> Paged<T> {
             pages: Vec::new(),
             bound: 0,
         })
-    }
-
-    /// Bytes of the pages with memory.
-    fn held(&self) -> u64 {
-        self.pages.iter().map(Allocation::size).sum()
     }
 
     /// Memory for the pages that `entries` entries take beyond those that have it, or none.
@@ -255,6 +257,14 @@ impl<T> Memory<T> {
         match self {
             Self::Whole(a) => a.gpu(),
             Self::Paged(p) => p.range.gpu,
+        }
+    }
+
+    /// Bytes of its device memory.
+    fn held(&self) -> u64 {
+        match self {
+            Self::Whole(a) => a.size(),
+            Self::Paged(p) => p.held(),
         }
     }
 
@@ -345,6 +355,18 @@ impl<T: Pod> Column<T> {
     /// Entries the table holds room for.
     pub(crate) fn capacity(&self) -> u32 {
         self.state.lock().unwrap().capacity
+    }
+
+    /// What the table of `scene`, or of every scene, holds.
+    pub(crate) fn fill(&self, scene: Option<SceneId>) -> TableFill {
+        let s = self.state.lock().unwrap();
+        let passed: u64 = s.passed.iter().map(|(m, _)| m.held()).sum();
+        TableFill {
+            name: self.name,
+            scene,
+            entries: s.capacity,
+            bytes: s.current.held() + passed,
+        }
     }
 
     /// The most entries the table can hold: the scatter counts the words of a record, such as
@@ -534,6 +556,11 @@ impl<T: Pod> Table<T> {
     /// Entries the table holds room for.
     pub(crate) fn capacity(&self) -> u32 {
         self.column.capacity()
+    }
+
+    /// As [`Column::fill`].
+    pub(crate) fn fill(&self, scene: Option<SceneId>) -> TableFill {
+        self.column.fill(scene)
     }
 
     /// The first of `count` consecutive free ids. Without a free run that long the table grows

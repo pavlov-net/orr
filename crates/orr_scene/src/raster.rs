@@ -278,6 +278,7 @@ pub(crate) struct RasterPipelines {
     clusters: PipelineId,
     producers: PipelineId,
     raster_args: PipelineId,
+    particle_args: PipelineId,
     /// The kernels that draw clusters, made for scenes without elements and cards, then for all.
     drawn: [ClusterPipelines; 2],
     classify: PipelineId,
@@ -392,6 +393,7 @@ impl RasterPipelines {
             clusters: compute(&cull::MODULE, "clusters")?,
             producers: compute(&cull::MODULE, "producers")?,
             raster_args: compute(&cull::MODULE, "raster_args")?,
+            particle_args: compute(&cull::MODULE, "particle_args")?,
             drawn,
             classify: compute(&resolve::MODULE, "classify")?,
             resolve,
@@ -1091,10 +1093,11 @@ fn bin_root(roots: GpuPtr<RasterRoot>, bin: u32) -> GpuPtr<RasterRoot> {
 /// previous frame's HZB, which the view's previous render left. `resolve` runs the material
 /// resolve, and `preprocess` is memory of its [`ResolveRun::preprocess_layout`], when it gives
 /// one. `candidates` is the scene's raster candidate cut and the items it holds at most, none for a
-/// traced view. `producers` are the entries whose clusters the view culls, each with the most it
-/// holds. `features` is what the scene may hold. With `rays` the view traces its camera rays, else
-/// it rasters; `opaque` draws after them, or in each pass after the lists' draws. Returns the raster
-/// record of each mesh draw over a list, the first of which every other pass takes.
+/// traced view. `producers` are the entries whose clusters the raster culls, none for a traced view,
+/// and `particles` the particle and smoke entries, each with the most clusters it holds. `features`
+/// is what the scene may hold. With `rays` the view traces its camera rays, else it rasters;
+/// `opaque` draws after them, or in each pass after the lists' draws. Returns the raster record of
+/// each mesh draw over a list, the first of which every other pass takes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record(
     device: &Device,
@@ -1110,6 +1113,7 @@ pub(crate) fn record(
     awake: GpuPtr<DispatchArgs>,
     candidates: (GpuPtr<ClusterWork>, u32),
     producers: &[(u32, u32)],
+    particles: &[(u32, u32)],
     features: SceneFeatures,
     view: GpuPtr<ViewConstants>,
     software_pixels: f32,
@@ -1199,8 +1203,8 @@ pub(crate) fn record(
         .max(3 * s.bins + 1)
         .max(COUNTS as u32)
         .max(tx * ty + 1);
-    let cull_producers = |list: &mut CommandList<'_>| {
-        for &(entry, clusters) in producers {
+    let cull_producers = |list: &mut CommandList<'_>, entries: &[(u32, u32)]| {
+        for &(entry, clusters) in entries {
             // Threads past the entry's clusters find none.
             let groups = thread_grid(clusters);
             list.dispatch(pipelines.get(p.producers), root(entry)?, groups);
@@ -1226,7 +1230,6 @@ pub(crate) fn record(
         list.begin_pass("camera rays", false);
         list.dispatch(pipelines.get(p.clear), r0, thread_grid(cleared));
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        cull_producers(list)?;
         list.dispatch(rays.rays, r0, [tx, ty, 1]);
         list.end_pass();
         // The hook draws as in a raster's two passes, the second against an HZB that holds what the
@@ -1261,7 +1264,6 @@ pub(crate) fn record(
             Stages::COMPUTE,
             Hazards::empty(),
         );
-        list.dispatch(pipelines.get(p.raster_args), r0, [1, 1, 1]);
         if features.contains(SceneFeatures::LAYERS) {
             list.begin_pass("layer tiles", false);
             list.dispatch(rays.layers, r0, [tx, ty, 1]);
@@ -1272,7 +1274,7 @@ pub(crate) fn record(
         list.dispatch(pipelines.get(p.clear), r0, thread_grid(cleared));
         list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         list.dispatch_indirect(pipelines.get(p.instances), r0, awake);
-        cull_producers(list)?;
+        cull_producers(list, producers)?;
         culled(list, r0);
         list.end_pass();
 
@@ -1371,6 +1373,9 @@ pub(crate) fn record(
         let seen = root(cull::SEEN_PASS)?;
         list.dispatch_indirect(pipelines.get(p.instances), seen, awake);
     }
+    cull_producers(list, particles)?;
+    list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+    list.dispatch(pipelines.get(p.particle_args), r0, [1, 1, 1]);
     list.end_pass();
 
     list.begin_pass("depth", false);

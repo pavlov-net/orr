@@ -3,7 +3,7 @@
 
 use orr_gpu::{Device, DeviceDesc};
 use orr_output::Oidn;
-use tests::gpu::{assert_clean, device, require};
+use tests::gpu::{assert_clean, assert_clean_on, device, require};
 use tests::output::wall::{compare, denoised};
 
 const RENDER: [u32; 2] = [64, 48];
@@ -39,5 +39,5 @@ fn matrices_and_dot_products_give_the_same_picture() {
     .unwrap();
     assert!(denoised_by_oidn(device()) == denoised_by_oidn(&plain));
     assert_clean();
-    assert_eq!(plain.validation_messages(), 0);
+    assert_clean_on(&plain);
 }

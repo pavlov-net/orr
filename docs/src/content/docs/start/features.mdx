@@ -22,8 +22,14 @@ behind each area.
 - GPU skinning through cluster templates,
   [Catmull-Clark subdivision](https://graphics.pixar.com/opensubdiv/) and displacement as
   tessellated clusters, and strands as linear swept spheres
+- Hair and fur from the curves of a USD file, with a hair BSDF that follows how light passes through
+  a strand
+- Gaussian splats from glTF, USD or your own code, which light the meshes around them and show in
+  reflections
 - Skeletal animation playback in [`orr_animation`](/rust/orr_animation/): clips with nested
   crossfades, two-bone IK, and pools of skinned instances posed on the GPU or CPU
+- Trees and forests with every leaf up close and flat cards far away, and one wind that sways trees,
+  grass and anything of your own
 - Terrain by [`orr_terrain`](/rust/orr_terrain/): your land's heights and materials as one surface,
   diced as finely as the screen asks, with cliffs that break into ledges, stones of real relief and
   textures that never show a repeat
@@ -32,17 +38,22 @@ behind each area.
 - An FFT ocean beside it: a wind sea with swell, in cascades, as displacement, filtered normals, sun
   glitter and whitecaps on a path-traced dielectric, calmed by the depth of your land
 - Projected decals that every ray sees alike, runtime GPU mesh
-  edits, and procedural geometry from your own GPU code
+  edits, procedural geometry from your own GPU code, and copies whose model and place your GPU code
+  chooses
 - Large-world precision with automatic render-origin rebasing
 
-See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/orr_scene/).
+See [Scenes, transforms, and lights](/guides/scenes/),
+[Trees, foliage, and wind](/guides/foliage/), [Terrain and grass](/guides/terrain/),
+[Oceans and lakes](/guides/ocean/), [Animated characters](/guides/characters/), and
+[`orr_scene`](/rust/orr_scene/).
 
 <Renders
   shots={[
     { name: "terrain", label: "Terrain and grass", alt: "A grassy slope below a dark rocky hill, with green land stepping away to a pale ridge." },
     { name: "ocean", label: "Ocean", alt: "A blue sea with small whitecaps under a clear sky, a red buoy in front and a sandy islet with a rocky top behind it." },
+    { name: "forest", label: "Forest", alt: "A forested valley with two tall pines in front, dense trees on both sides, and a hazy mountain ridge behind." },
   ]}
-  caption="orr_terrain in the terrain and ocean examples. The ground's textures are photographs by Poly Haven (CC0)."
+  caption="orr_terrain in the terrain and ocean examples, and the plants of NVIDIA's forest ray tracing sample (MIT) in nvidia-forest. The terrain example's textures are photographs by Poly Haven (CC0)."
 />
 
 ## Physics
@@ -59,6 +70,8 @@ See [Scenes, transforms, and lights](/guides/scenes/) and [`orr_scene`](/rust/or
 - Hair simulated on the GPU by Jolt's compute shaders, which lies on the head and flies when it
   moves
 - Collision shapes, joints, and contacts drawn over the render for debugging
+
+See [Physics, cloth, and hair](/guides/physics/).
 
 <Renders
   shots={[
@@ -137,6 +150,8 @@ See [Sky, atmosphere, and environments](/guides/sky-and-environment/) and
   resolution, and frame generation, experimental and off by default ([`orr_anr`](/rust/orr_anr/))
 - Auto exposure, auto white balance, local exposure, depth of field, motion blur, and glare, plus
   custom hooks before exposure and after tone mapping
+- Several views in a frame, each with a camera of its own, and off-center projections for headsets
+- Screenshots and films, in SDR or HDR, from your app or with [the `orr` command](/start/cli/)
 - Transparent UI layer composited over presented (including generated) frames, with
   [`orr_egui`](/rust/orr_egui/) and [`orr_gpui`](/rust/orr_gpui/) integrations
 
@@ -149,6 +164,8 @@ See [DLSS, MetalFX, display output, and UI](/guides/output-and-ui/) and
   into GPU-ready `.orr` archives ([`orr_pack`](/rust/orr_pack/)): mesh pages, LOD DAGs, opacity
   micromaps, subdivision surfaces, BCn and NTC textures, sparse volume bricks, lights, domes, and
   animations
+- [The `orr` command](/start/cli/) opens a glTF or USD scene in a window, renders it to images and
+  films, compares images, and times its frames, with no code to write
 - Offline CLI or embedded library: run `orr_cook` as a build step or cook in process at run time
 - Incremental and cached: content-hashed cook keys skip unchanged assets and reuse cached outputs
 

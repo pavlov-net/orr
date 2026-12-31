@@ -395,6 +395,13 @@ float farthest_surface(FroxelRoot r, uint2 column)
         for (int x = first.x; x <= last.x; x++)
             depth = min(depth, hzb.Load(int3(x, y, 3)));
     }
+    return surface_distance(v, depth, lo, hi);
+}
+
+// How far from the eye a surface at reverse-Z `depth` lies at most, seen through a pixel of the image
+// between points `lo` and `hi`, in render pixels: +inf for sky.
+float surface_distance(ViewConstants* v, float depth, float2 lo, float2 hi)
+{
     if (!(depth > 0.0))
         return positive_infinity();
     // Reverse Z with an infinite far plane: depth = near / view distance along the axis.
@@ -779,6 +786,39 @@ public void froxel_inject<M : IMedium>(FroxelRoot r, uint3 f)
         for (uint i = 0; i < SMOKE_WORDS; i++)
             r.smoke[first + i] = 0;
     }
+}
+
+// Whether a pixel may see smoke in slice `k` of column `cell`: where a surface hides it, only one of
+// the view's background layer.
+public bool smoke_seen(FroxelRoot r, uint2 cell, uint k)
+{
+    return r.volume.layered != 0 || eye_sees(r.volume.eye[cell.y * r.volume.grid.x + cell.x], k, r.volume.grid.z, r.scene.near_range);
+}
+
+// Whether no pixel sees any of the smoke that lies between column coordinates `low` and `high` and
+// no nearer than `near` along the view's axis: neither in the froxels it adds to, which every pixel
+// within one column of theirs reads up to the slice its surface lies in, nor on the pixels' own rays
+// past `near_range`.
+public bool smoke_hidden(FroxelRoot r, float2 low, float2 high, float near)
+{
+    if (r.volume.layered != 0)
+        return false;
+    ViewConstants* v = r.view;
+    float2 spacing = column_spacing(r);
+    float2 lo = low * spacing;
+    float2 hi = high * spacing;
+    // A froxel reaches half a column past its ray.
+    float2 from = max(lo - 1.5 * spacing, 0.0);
+    float2 to = min(hi + 1.5 * spacing, float2(v.extent));
+    float seen = surface_distance(v, farthest_depth(v, r.gbuffer.hzb, from, to), from, to);
+    // The least oblique ray that may meet the smoke.
+    float2 a = unjittered_ray(v, lo).xy;
+    float2 b = unjittered_ray(v, hi).xy;
+    float2 q = clamp(float2(0.0), min(a, b), max(a, b));
+    float t = near * sqrt(1.0 + dot(q, q));
+    float near_range = r.scene.near_range;
+    uint slices = r.volume.grid.z;
+    return (t < near_range ? froxel_distance(floor(froxel_slice(t, slices, near_range)), slices, near_range) : t) >= seen;
 }
 
 bool froxel_shadowed(FroxelLights* lights, uint id)

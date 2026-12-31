@@ -15,7 +15,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
 
 use orr_cook::{
     ArchiveSpec, AssetSpec, CageColor, CageInput, CageUv, CageValues, Corner, Crease, FaceVarying,
@@ -32,27 +31,28 @@ use orr_pack::AffineRows;
 use orr_pack::AssetId;
 use orr_pack::groom::{GroomInfo, Strands as GroomStrands};
 use orr_pack::subd::{Page as SubdPage, SubdInfo};
-use orr_scene::testing::{
-    ORIGIN_STRAND, VISIBLE_BY_SIZE, assert_clean, assert_clean_on, device, read_buffer,
-    read_texture, renderer_desc, visible_clusters, wait, wait_on,
-};
 use orr_scene::{
-    ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroomDesc,
-    GroomPose, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu,
-    MaterialId, ModelId, MountId, Opacity, OpaquePass, OriginPolicy, PackSource, ProducerBatch,
-    ProducerClusterGpu, ProducerDesc, ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate,
-    Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes,
-    SubdDesc, TessellationStats, TextureFilter, TransformGroupDesc, TransformGroupId,
-    TransparencyPass, ViewDesc, ViewHistoryId, material_flags, tessellation,
+    ClusterTopology, FocusPoint, Frame, FrameDesc, GeneratedClusterGpu, GroomDesc, GroomPose,
+    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, MaterialGpu, MaterialId, ModelId,
+    MountId, Opacity, OpaquePass, OriginPolicy, ProducerBatch, ProducerClusterGpu, ProducerDesc,
+    ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate, Projection, RasterView,
+    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes, SubdDesc,
+    TessellationStats, TextureFilter, TransformGroupDesc, TransformGroupId, TransparencyPass,
+    ViewDesc, ViewHistoryId, material_flags, tessellation,
 };
 use orr_shaders::bytemuck::Zeroable;
 use test_util::images::{Image, Pixels, flip};
+use tests::gpu::{
+    assert_clean, assert_clean_on, device, pipeline, read_buffer, read_texture, wait, wait_on,
+};
+use tests::renderer::{Workers, mounted, renderer_desc, time};
+use tests::scene::shaders::orr_scene::gbuffer::{ORIGIN_STRAND, VISIBLE_BY_SIZE};
 use tests::scene::shaders::types::BladeField;
 use tests::scene::shaders::{
     blades, cage_colors, drawn_blades, particle_draw, patches, producer_rays, strand_rays, strands,
     tess_rays,
 };
-use tests::scene::{Workers, linked, pipeline};
+use tests::scene::{linked, visible_clusters};
 
 const EXTENT: [u32; 2] = [160, 96];
 const FIELD: ProducerId = ProducerId(1);
@@ -81,13 +81,6 @@ const PROJECTION: Projection = Projection::Centered {
     fov_y: FOV_Y,
     near: 0.05,
 };
-
-fn time(frame: u32) -> FrameTime {
-    FrameTime {
-        absolute: f64::from(frame) / 60.0,
-        delta: 1.0 / 60.0,
-    }
-}
 
 /// Vertex `k` of blade `i` at `t`, as `blades.slang` places it.
 fn blade_vertex(i: u32, k: usize, t: f32, z0: f32) -> Vec3 {
@@ -3470,26 +3463,7 @@ impl CageScene {
     fn with(desc: &RendererDesc) -> Self {
         let mut scenes = Scenes::new(device(), desc).unwrap();
         let workers = Workers::start(&scenes, 2);
-        let mount = scenes.mount(PackSource::Memory(Arc::clone(cage_pack())));
-        let start = Instant::now();
-        while matches!(scenes.mount_state(mount), LoadState::Pending) {
-            let f = scenes
-                .begin_frame(&FrameDesc {
-                    time: time(0),
-                    scenes: &[],
-                    low_latency: None,
-                })
-                .unwrap();
-            f.end(&[]).unwrap();
-            assert!(
-                start.elapsed() < tests::gpu::load_patience(),
-                "mount pending"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        if let LoadState::Failed(e) = scenes.mount_state(mount) {
-            panic!("mount failed: {e}");
-        }
+        let mount = mounted(&mut scenes, cage_pack());
         let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
         let history = scenes.create_view_history().unwrap();
         Self {

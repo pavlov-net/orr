@@ -3,8 +3,8 @@
 
 use orr_atmosphere::{Clouds, Ground, Wind};
 use orr_math::{DMat3, DVec2, DVec3, Vec3};
-use orr_scene::testing::assert_clean;
 use tests::clouds::{Rig, airless, dir, earth};
+use tests::gpu::assert_clean;
 
 const RADIUS: f64 = 6_360_000.0;
 /// Rays along one side of a view's square.

@@ -18,9 +18,10 @@ use orr_animation::{
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, NodeSelect, Source};
 use orr_gpu::GpuPtr;
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec3};
-use orr_scene::testing::{assert_clean, device, read_buffer, renderer_desc, wait};
+use tests::gpu::{assert_clean, device, read_buffer, wait};
 use tests::pack::read;
-use tests::scene::{mount_pack, time};
+use tests::renderer::{Workers, renderer_desc, time};
+use tests::scene::mount_pack;
 
 const RIG: &str = "rig";
 /// The rig's models: the body, skinned to all four joints, and the arm, skinned to the top two
@@ -50,11 +51,7 @@ const PLACEMENT_TOLERANCE: f64 = 1e-3;
 fn the_pose_kernel_matches_the_cpu_pose_and_holds_it_across_an_anchor_move() {
     let pack = cook();
     let mut r = Renderer::new(device(), renderer_desc()).unwrap();
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &pack, &mut frame);
     let archive = Archive::from_memory(Arc::clone(&pack)).unwrap();
@@ -264,8 +261,7 @@ fn the_pose_kernel_matches_the_cpu_pose_and_holds_it_across_an_anchor_move() {
     drop(w);
     f.update_scenes(&mut |_| {}).unwrap();
     wait(f.end().unwrap());
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
     drop(r);
     assert_clean();
 }

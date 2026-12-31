@@ -521,9 +521,15 @@ impl Mounts {
 }
 
 /// `path` with `/` separators and `.` and `x/..` segments collapsed, as Slang's
-/// `PathKind::Simplified` spells paths: `.` when nothing is left of a relative path.
+/// `PathKind::Simplified` spells paths: `.` when nothing is left of a relative path. On Windows, a
+/// module that Slang serializes can hold its virtual path with the current directory's drive in
+/// front, which this drops: `c:\a\b.slang` is `/a/b.slang`.
 pub(crate) fn simplify(path: &str) -> String {
     let path = path.replace('\\', "/");
+    let path = match path.as_bytes() {
+        [drive, b':', b'/', ..] if drive.is_ascii_alphabetic() => &path[2..],
+        _ => &path,
+    };
     let absolute = path.starts_with('/');
     let mut parts: Vec<&str> = Vec::new();
     for seg in path.split('/') {
@@ -589,6 +595,23 @@ mod tests {
         assert_eq!(roots[1].prefix, None);
         assert_eq!(roots[2].prefix, None);
         assert_eq!(format_list(&roots), entries);
+    }
+
+    /// Slang on Windows writes such a path into a module it serializes, and a session that loads
+    /// the module then asks for the file by it.
+    #[test]
+    fn a_virtual_path_with_a_drive_is_the_same_file() {
+        let dir = std::env::temp_dir().join(format!("orr-roots-drive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = real(&dir);
+        std::fs::write(dir.join("math.slang"), "").unwrap();
+        let mounts = Mounts::new(&[Root::prefixed("dep", &dir)], &[]).unwrap();
+        let found = mounts.find("/dep/math.slang", Target::Cpu);
+        assert!(found.is_some());
+        for path in [r"c:\dep\math.slang", "C:/dep/math.slang"] {
+            assert_eq!(mounts.find(path, Target::Cpu), found, "{path}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1616,9 +1616,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     rng.dimension += 2;
     // A second job takes the directional light whole and through the linked medium alone. A chain
     // vertex's is in part the photons', inside an interior its medium's, and in a launch whose jobs
-    // walk (`path_manifolds`) it needs the words of a walk.
+    // walk (`path_manifolds`) it needs the words of a walk. Light through a strand of hair leaves
+    // from its far side, and the second job's packed offset (`pack_signed9e5`) rounds an origin that
+    // far from the first's to inside the strand, whose own surface then blocks the ray.
     bool weighs_chain = owns && chains;
-    bool apart = directional_apart() && FIRST == 1 && !LAYER && !inside && !weighs_chain && from_view(r) && !path_reference(r) && !path_manifolds(r);
+    bool apart = directional_apart() && FIRST == 1 && !LAYER && !inside && !weighs_chain && !shades_hair(g) && from_view(r) && !path_reference(r) && !path_manifolds(r);
     LightPick k = resample_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, run, mode.one_technique, local, rng, given, apart);
     // The last lane of the scatter's draw says whether a chain vertex's path goes on by its diffuse
     // lobes or as a chain.

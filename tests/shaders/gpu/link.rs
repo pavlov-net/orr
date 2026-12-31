@@ -5,31 +5,14 @@ use std::assert_matches;
 
 use orr::Renderer;
 use orr::scene::RendererDesc;
-use orr_gpu::{
-    Allocation, ComputePipeline, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderModule, ShaderStage,
-    SpecData, Stage, Stages,
-};
-use orr_scene::testing::{assert_clean, device, renderer_desc, wait};
+use orr_gpu::{GpuPtr, ShaderModule, ShaderStage, SpecData, Stage};
 use orr_shaders::bytemuck::Pod;
 use orr_shaders::{KernelSet, Mismatch};
+use tests::gpu::{assert_clean, device, dispatch, readback, upload};
+use tests::renderer::renderer_desc;
 use tests::shaders::link::renderer::types::{DisplacementInput, HitContext, SurfaceInput};
 use tests::shaders::link::renderer::{resolve, sky, tessellate};
 use tests::shaders::link::{AirData, linked, orr_edited, orr_linked, unlinked};
-
-fn pipeline(module: &'static ShaderModule) -> ComputePipeline {
-    let stage = ShaderStage::new(device(), module, "main", SpecData::default()).unwrap();
-    device()
-        .create_compute_pipeline(&stage, module.name)
-        .unwrap()
-}
-
-fn upload<T: Pod>(values: &[T]) -> Allocation<T> {
-    let mut b = device()
-        .gpu_malloc::<T>(MemoryKind::Upload, values.len() as u64, "inputs")
-        .unwrap();
-    b.as_mut_slice().unwrap().copy_from_slice(values);
-    b
-}
 
 /// Runs one workgroup of `set`'s module in place of `own` with `root`, then returns `count`
 /// outputs.
@@ -39,17 +22,9 @@ fn run<R: Pod, O: Pod>(
     count: u64,
     root: impl FnOnce(GpuPtr<O>) -> R,
 ) -> Vec<O> {
-    let d = device();
-    let out = d
-        .gpu_malloc::<O>(MemoryKind::Readback, count, "out")
-        .unwrap();
-    let root = upload(&[root(out.gpu())]);
-    let p = pipeline(set.module(own).unwrap());
-    let render = d.queue(QueueKind::Render).unwrap();
-    let mut cmd = render.command_list().unwrap();
-    cmd.dispatch(&p, root.gpu(), [1, 1, 1]);
-    cmd.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    wait(render.submit(vec![cmd], &[]).unwrap());
+    let out = readback::<O>(count, "out");
+    let root = upload(&[root(out.gpu())], "root");
+    dispatch(set.module(own).unwrap(), "main", root.gpu(), 1);
     out.as_slice().unwrap().to_vec()
 }
 
@@ -82,7 +57,7 @@ fn surface_inputs() -> Vec<SurfaceInput> {
 fn resolve_on_gpu(set: &KernelSet) -> Vec<(SurfaceInput, resolve::SurfaceOut)> {
     let inputs = surface_inputs();
     let count = inputs.len() as u32;
-    let gpu_inputs = upload(&inputs);
+    let gpu_inputs = upload(&inputs, "inputs");
     let out = run(set, &resolve::MODULE, count.into(), |out| resolve::Root {
         inputs: gpu_inputs.gpu(),
         out,
@@ -159,7 +134,7 @@ fn displace_on_gpu(set: &KernelSet) -> Vec<[f32; 4]> {
             material: 0,
         })
         .collect();
-    let gpu_inputs = upload(&inputs);
+    let gpu_inputs = upload(&inputs, "inputs");
     // The kernel has no bounds check: one workgroup writes 64 outputs.
     let mut out = run(set, &tessellate::MODULE, 64, |out| tessellate::Root {
         inputs: gpu_inputs.gpu(),
@@ -195,7 +170,7 @@ const AIR: AirData = AirData {
 
 /// The sky kernel's three outputs, with the medium reading `AIR` through its address.
 fn sky_on_gpu(set: &KernelSet) -> Vec<[f32; 4]> {
-    let air = upload(&[AIR]);
+    let air = upload(&[AIR], "air");
     run(set, &sky::MODULE, 3, |out| sky::Root {
         out,
         environment: 0,

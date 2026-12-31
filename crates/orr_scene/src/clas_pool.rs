@@ -304,12 +304,6 @@ pub(crate) struct ClasPool {
     state: Mutex<PoolState>,
     side: Mutex<LoadingSide>,
     readers: Mutex<Readers>,
-    /// A test holds back the binds of pages whose memory moves.
-    #[cfg(feature = "test-hooks")]
-    binds_held: std::sync::atomic::AtomicBool,
-    /// A test has the pages' memory planned as if its heap were over its mark.
-    #[cfg(feature = "test-hooks")]
-    tight: std::sync::atomic::AtomicBool,
 }
 
 /// The builds on the loading queue that read CLAS of the pool, and the binds that move pages'
@@ -427,10 +421,6 @@ impl ClasPool {
                 scratch: None,
             }),
             readers: Mutex::new(Readers::default()),
-            #[cfg(feature = "test-hooks")]
-            binds_held: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(feature = "test-hooks")]
-            tight: std::sync::atomic::AtomicBool::new(false),
             page_units,
             page_count: pages,
             range,
@@ -470,8 +460,6 @@ impl ClasPool {
     /// `tight`. Returns the bytes of the bound pages and of the units holding CLAS, and the
     /// batches since the pool's start that needed more pages than its range had unbound.
     pub(crate) fn end_step(&self, tight: bool) -> (u64, u64, u32) {
-        #[cfg(feature = "test-hooks")]
-        let tight = tight || self.tight.load(std::sync::atomic::Ordering::Relaxed);
         let mut s = self.state.lock().unwrap();
         s.end_step();
         s.replan |= self.moves_memory && s.tight != tight;
@@ -517,10 +505,6 @@ impl ClasPool {
         output: Option<TimelinePoint>,
     ) -> Result<(u64, Vec<TimelinePoint>)> {
         let mut points = Vec::new();
-        #[cfg(feature = "test-hooks")]
-        if self.binds_held.load(std::sync::atomic::Ordering::Relaxed) {
-            return Ok((0, points));
-        }
         let replayed = |s: &PoolState| s.moving.as_ref().is_some_and(|m| m.held.is_some());
         if !replayed(&self.state.lock().unwrap()) {
             return Ok((0, points));
@@ -565,18 +549,6 @@ impl ClasPool {
         s.retiring.extend(moves.iter().map(|m| (point, m.from)));
         s.unreported_binds.push(point);
         Ok((moves.len() as u64, points))
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub(crate) fn hold_binds(&self, hold: bool) {
-        self.binds_held
-            .store(hold, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub(crate) fn plan_tight(&self, tight: bool) {
-        self.tight
-            .store(tight, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The pages as of the last replayed batch, and the pools of the page memory and the

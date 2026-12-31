@@ -31,7 +31,7 @@ mod slang_gpu;
 pub mod spec;
 pub mod walk;
 
-pub use slang_gpu::{Luts, SlangGpu, log_to_stderr};
+pub use slang_gpu::{Luts, SlangGpu, device};
 
 /// `gpu/` compiled to SPIR-V: `openpbr_cases` runs the same calls with heap LUTs.
 pub mod gpu {

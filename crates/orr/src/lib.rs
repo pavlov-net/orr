@@ -1339,8 +1339,8 @@ impl Renderer {
         self.scenes.lower_budget(class, bytes);
     }
 
-    /// What the streamed pools, the CLAS pool and the frames' upload windows hold, gathered
-    /// on demand.
+    /// What the streamed pools, the CLAS pool, the frames' upload windows and the scenes' tables
+    /// hold, gathered on demand.
     pub fn scene_memory(&self) -> SceneMemory {
         self.scenes.memory()
     }

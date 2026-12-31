@@ -13,10 +13,10 @@ use crate::{DlssError, Mode, Quality, Support, Uuid};
 use lye::vk;
 use std::ffi::CString;
 
-#[cfg(not(ngx))]
-use crate::mock as imp;
 #[cfg(ngx)]
 use crate::ngx as imp;
+#[cfg(not(ngx))]
+use crate::no_sdk as imp;
 
 /// The Vulkan objects NGX runs on.
 #[derive(Clone, Copy)]

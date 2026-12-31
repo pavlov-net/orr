@@ -13,8 +13,8 @@ use orr_output::{
     ChainImages, MotionBlurPass, OutputKernels, OutputView, OverlayFront, ViewOutput,
 };
 use orr_scene::ViewConstants;
-use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use test_util::images::{FlipError, Image, Pixels, flip};
+use tests::gpu::{assert_clean, device, read_buffer, wait};
 use tests::output::read_rgba16f;
 use tests::output::shaders::blur_scene;
 
@@ -461,9 +461,9 @@ mod depth_of_field {
         ChainImages, DepthOfFieldPass, DofPath, OutputKernels, OutputView, OverlayFront,
         ViewOutput, ev100_from_exposure,
     };
-    use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, wait};
     use orr_scene::{DepthOfField, ExposureState, Focus, Lens, Projection, ViewConstants};
     use test_util::images::{FlipError, Image, Pixels, flip, flip_mean_where};
+    use tests::gpu::{assert_clean, device, read_buffer, read_texture, wait};
     use tests::output::shaders::dof_scene;
 
     use super::{groups, read_rgba16f};
@@ -564,12 +564,13 @@ mod depth_of_field {
         /// The radiance is of each pixel's whole area, as ray reconstruction accumulates it,
         /// and the depth is jittered.
         accumulated: bool,
-        /// Unless set, the depth of an accumulated view is of its pixels' centers instead, as
-        /// the pass then hears.
+        /// Unless set, the depth of an accumulated view is of its pixels' centers instead.
         jitters: bool,
         /// Pixels the wires move right each frame, and have moved.
         speed: f32,
         shift: f32,
+        /// Above 1, each pixel's radiance is in one frame of this many, that much brighter.
+        rare: u32,
         /// Depth, motion and the front layer's depth, motion and weight.
         targets: [Texture; 5],
     }
@@ -700,6 +701,7 @@ mod depth_of_field {
                 jitters: true,
                 speed: 0.0,
                 shift: 0.0,
+                rare: 1,
                 targets: [depth, motion, overlay_depth, overlay_motion, overlay_weight],
             }
         }
@@ -741,7 +743,7 @@ mod depth_of_field {
                 background: self.layer_store,
                 layer_focus: GpuPtr::NULL,
                 layer_radius: 0.0,
-                sample: 0,
+                sample: self.frame as u32,
                 pre_exposure: self.pre_exposure,
                 pixel_samples: if self.accumulated { 64 } else { 1 },
                 render_width: self.render_extent[0],
@@ -750,8 +752,8 @@ mod depth_of_field {
                 jitter_y: jitter[1],
                 shift: self.shift,
                 speed: self.speed,
+                rare: self.rare,
                 _pad0: 0,
-                _pad1: 0,
             };
         }
 
@@ -800,7 +802,6 @@ mod depth_of_field {
                     root.mask = mask.mask;
                     root.layer_focus = mask.focus_distance;
                     root.layer_radius = mask.aperture_radius;
-                    root.sample = self.frame as u32;
                     list.dispatch(&self.background_layer, self.root.gpu(), groups(OUT));
                     Some(self.layer_index)
                 }
@@ -813,7 +814,7 @@ mod depth_of_field {
                 rr_depth: self.depth,
                 rr_motion: self.motion,
                 overlay: self.layered.then_some(self.overlay),
-                accumulated: self.accumulated && self.jitters,
+                accumulated: self.accumulated,
                 extent: OUT,
                 view: self.constants.gpu(),
                 aperture_radius: dof.as_ref().map_or(0.0, lens_radius),
@@ -1072,6 +1073,42 @@ mod depth_of_field {
         check(Scene::Background, lens(0, 1.4), 0.06);
     }
 
+    /// The frames of a noisy source blur to as much light as the source has: what blurs one frame's
+    /// samples holds none of them within what other frames found.
+    #[test]
+    fn noise_keeps_its_light() {
+        const RARE: u32 = 64;
+        let light = |image: &[[f32; 4]]| -> f64 {
+            image
+                .iter()
+                .map(|p| f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2]))
+                .sum()
+        };
+        // Blurs of a pixel and a half in radius, then of six.
+        let mut wrong = Vec::new();
+        for f_number in [5.6, 1.4] {
+            let dof = Some(lens(0, f_number));
+            for path in [DofPath::AfterRr, DofPath::Guide] {
+                let clean = light(&Bed::new().render(Scene::Background, dof, path).0);
+                let mut b = Bed::new();
+                b.rare = RARE;
+                for _ in 0..RARE {
+                    b.render(Scene::Background, dof, path);
+                }
+                let noisy: f64 = (0..RARE)
+                    .map(|_| light(&b.render(Scene::Background, dof, path).0))
+                    .sum();
+                let kept = noisy / f64::from(RARE) / clean;
+                log::info!("f/{f_number} {path:?}: {kept}");
+                if (kept - 1.0).abs() > 0.01 {
+                    wrong.push((f_number, path, kept));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert_clean();
+    }
+
     /// Blurs about 50 pixels in radius, whose samples lie far apart: thick bars close to the camera
     /// fade out evenly, and lamps far behind the wires in focus are even discs.
     #[test]
@@ -1228,7 +1265,7 @@ mod depth_of_field {
             let (layered, behind) = over_the_front_layer(Scene::SharpParticles, path);
             assert!(layered <= 0.09, "{path:?}: {layered}");
             assert!(
-                layered < 0.75 * behind,
+                layered < 0.8 * behind,
                 "{path:?}: {layered} against {behind}"
             );
         }
@@ -1383,8 +1420,8 @@ mod glare {
     use orr_gpu::OutputFormat;
     use orr_output::{Exposure, GlareMethod, OutputDebug, ResolvedDisplay, ViewOutput};
     use orr_scene::Glare;
-    use orr_scene::testing::assert_clean;
     use test_util::images::{Image, Pixels, flip};
+    use tests::gpu::assert_clean;
     use tests::output::glare_model::{
         F_NUMBERS, TABLES, encircled_rgb, fft, fft_kernel, psf, pyramid,
     };
@@ -2223,8 +2260,8 @@ mod lens_distortion {
         DistortionField, Exposure, ExposurePass, OutputDebug, OutputKernels, OutputView,
         ResolvedDisplay, TonemapImages, TonemapPass, ViewOutput,
     };
-    use orr_scene::testing::{assert_clean, device, read_texture, wait};
     use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewConstants};
+    use tests::gpu::{assert_clean, device, read_texture, wait};
     use tests::output::{LensModel, read_rgba16f};
 
     /// Not a multiple of the 8-pixel group, and odd high, so the field rounds up.

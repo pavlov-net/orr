@@ -17,7 +17,6 @@ use orr_lighting::{LightingDebugView, MediaSettings, ReferenceSettings, ViewLigh
 use orr_math::{DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_scene::Light;
 use orr_scene::RendererDesc;
-use orr_scene::testing::renderer_desc;
 use tests::atmosphere::linked::KERNELS;
 use tests::atmosphere::{dir, earth, foggy};
 use tests::gpu::at_first_use;
@@ -25,6 +24,7 @@ use tests::lighting::bed::{
     BLACK_SPHERE, Bed, Item, MIRROR, Paths, Spec, WHITE_SPHERE, pixel_of, pixel_ray, render_paths,
 };
 use tests::lighting::{assert_clean, device};
+use tests::renderer::renderer_desc;
 
 const EYE: Vec3 = Vec3::new(0.0, 2.0, 0.0);
 /// A little above the horizon, so the direct view of every surface stays above the ground.

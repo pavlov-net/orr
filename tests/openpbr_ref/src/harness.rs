@@ -9,7 +9,8 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-use shader_math::stats::{Rng, SphereGrid, chi_square_p};
+use shader_math::stats::{SphereGrid, chi_square_p};
+use test_util::rng::Rng;
 
 use crate::{Bsdf, Inputs, Lobe, V3};
 

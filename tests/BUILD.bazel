@@ -1,4 +1,4 @@
-load("//bazel:orr.bzl", "OIDN_WEIGHTS", "oidn_env", "orr_manifest")
+load("//bazel:orr.bzl", "OIDN_WEIGHTS", "ignored_test", "oidn_env", "orr_manifest")
 load(":area.bzl", "area", "area_binary", "area_test")
 load(":software_gpu.bzl", "software_gpu_test")
 
@@ -23,6 +23,10 @@ orr_manifest(
 
 area(
     name = "atmosphere",
+    areas = [
+        "gpu",
+        "renderer",
+    ],
     slang_deps = ["orr_atmosphere"],
     deps = [
         "//crates/orr",
@@ -36,6 +40,10 @@ area(
 
 area(
     name = "clouds",
+    areas = [
+        "gpu",
+        "renderer",
+    ],
     slang_deps = ["orr_atmosphere"],
     deps = [
         "//crates/orr",
@@ -72,7 +80,10 @@ area(
 
 area(
     name = "lighting",
-    areas = ["gpu"],
+    areas = [
+        "gpu",
+        "renderer",
+    ],
     slang_deps = ["orr_lighting"],
     deps = [
         "//crates/orr_color",
@@ -93,6 +104,10 @@ area(
 
 area(
     name = "ocean",
+    areas = [
+        "gpu",
+        "renderer",
+    ],
     slang_deps = [
         "orr",
         "orr_terrain",
@@ -133,11 +148,11 @@ area(
 
 area(
     name = "pack",
+    areas = ["gpu"],
     slang_deps = ["orr_pack"],
     deps = [
         "//crates/orr_gpu",
         "//crates/orr_pack",
-        "//crates/orr_scene",
         "//crates/orr_shaders",
         "@crates//bytemuck",
     ],
@@ -171,7 +186,20 @@ area(
 )
 
 area(
+    name = "renderer",
+    areas = ["gpu"],
+    deps = [
+        "//crates/orr_pack",
+        "//crates/orr_scene",
+    ],
+)
+
+area(
     name = "scene",
+    areas = [
+        "gpu",
+        "renderer",
+    ],
     slang_deps = ["orr_scene"],
     deps = [
         "//crates/orr",
@@ -241,6 +269,7 @@ area_test(
         "ocean",
         "output",
         "pack",
+        "renderer",
         "scene",
         "shaders",
         "terrain",
@@ -277,7 +306,6 @@ area_test(
         "//tests/openpbr_ref",
         "//tests/shader_math",
         "//tests/test_util",
-        "@crates//blake3",
         "@crates//bytemuck",
         "@crates//egui",
         "@crates//gpui",
@@ -289,46 +317,97 @@ area_test(
     ],
 )
 
+# It prints what the sky views' multiple scattering is off by.
+ignored_test(
+    name = "multiple_scattering_error_test",
+    timeout = "eternal",
+    gpu = True,
+    test = ":gpu_test",
+    tests = [
+        "atmosphere::luts::sky_view_multiple_scattering_error",
+        "atmosphere::luts::sky_view_multiple_scattering_error_in_dense_fog",
+        "atmosphere::luts::sky_view_multiple_scattering_error_in_fog",
+        "atmosphere::sky::near_range_composition_full_sky",
+    ],
+)
+
 # The modules of the lighting tests that take so long on the software driver that each has a target of
-# its own there, with what the target skips.
+# its own there, with what no target runs.
 LIGHTING_MODULES = {
     "caustics": [
         # Takes longer than the others leave of the job's limit.
-        "--skip=local_lights_over_glass_light_the_floor_by_its_apparent_depth",
-        # In lighting_caustics_long.
-        "--skip=a_strip_across_where_a_ball_meets_a_floors_way_to_a_lamp",
-        "--skip=photons_and_bsdf_rays_carry_the_same_light_through_a_glass_sphere",
+        "local_lights_over_glass_light_the_floor_by_its_apparent_depth",
     ],
     "dielectric": [],
-    "linked": [
-        # Each of these alone makes path pipelines that take all of a runner's memory.
-        "--skip=it_picks",
-        "--skip=they_pick",
-        "--skip=picks_by",
-    ],
-    "media": [
-        # Each of these views of water takes an hour or more there.
-        "--skip=a_body_in_the_water_leaves_no_halo",
-        "--skip=a_waterline_at_the_near_plane_is_clean",
-        "--skip=an_underwater_view_matches_the_reference",
-        "--skip=shafts_below_a_surface_match_the_reference",
-        "--skip=the_interior_goes_on_past_the_froxels",
-    ],
-    "path": [
-        "--skip=lighting::path::a_sphere_light_behind_glass",
-        "--skip=lighting::path::real_time_paths",
-        # In lighting_path_own_pipelines.
-        "--skip=lighting::path::solid_glass_on_a_producer_entry",
-        "--skip=lighting::path::specialized_pipelines",
-        "--skip=lighting::path::the_background_layer",
-    ],
+    "linked": [],
+    "media": [],
+    "path": [],
     "subsurface": [
         # Its bumpy sphere lets out a third too much light there in real time, though not on GPUs.
-        "--skip=walks_meet_their_surface_with_its_inputs_there",
-        # In lighting_subsurface_long.
-        "--skip=walks_take_the_light_a_manifold_walk_bends",
+        "walks_meet_their_surface_with_its_inputs_there",
     ],
     "world_cache": [],
+}
+
+# The tests of the lighting modules that have targets apart from their module's, by those targets'
+# names.
+LIGHTING_APART = {
+    "caustics": {
+        # These take as long as all the others of their module, and together they could pass the job's
+        # limit.
+        "long": [
+            "a_strip_across_where_a_ball_meets_a_floors_way_to_a_lamp_takes_the_lamps_chain_whole",
+            "photons_and_bsdf_rays_carry_the_same_light_through_a_glass_sphere",
+        ],
+    },
+    # Each makes path pipelines for its own scene, which take most of a runner's memory and stay until
+    # the program ends.
+    "gates": {
+        "opaque": ["specialized_pipelines_launch_the_paths_the_general_one_does"],
+        "glass": ["specialized_pipelines_launch_the_paths_the_general_one_does_through_glass"],
+        "layers": ["specialized_pipelines_launch_the_paths_the_general_one_does_through_layers"],
+        "producer_glass": ["specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_glass"],
+        "sparse_paths": ["specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths"],
+    },
+    # As the gates'.
+    "linked": {
+        "chance": ["a_surface_that_picks_by_chance_shows_each_material_its_share_of_the_time"],
+        "glass": ["solid_glass_bends_light_alike_whatever_glass_it_picks"],
+        "leaf": ["a_leaf_stays_thin_whatever_material_it_picks"],
+        "light": ["a_linked_surface_gives_the_light_of_the_material_it_picks"],
+        "pane": ["a_pane_shows_the_glass_it_picks"],
+        "particles": ["particles_look_and_light_as_the_material_they_pick"],
+        "points": ["points_look_and_light_as_the_material_they_pick"],
+        "shown": ["a_linked_surface_shows_the_material_it_picks"],
+        "smoke": ["smoke_looks_and_lights_as_the_material_it_picks"],
+    },
+    # Each of these views of water takes an hour or more.
+    "media": {
+        "deep": ["the_interior_goes_on_past_the_froxels"],
+        "halo": ["a_body_in_the_water_leaves_no_halo"],
+        "shafts": ["shafts_below_a_surface_match_the_reference"],
+        "underwater": ["an_underwater_view_matches_the_reference"],
+        "waterline": ["a_waterline_at_the_near_plane_is_clean"],
+    },
+    "path": {
+        # After the others the pipelines of each no longer fit in a runner's memory.
+        "around_the_eye": ["real_time_paths_converge_through_an_interior_around_the_eye"],
+        "glass": ["a_sphere_light_behind_glass_lights_a_glossy_floor_alike_by_full_and_bsdf_rays"],
+        "real_time": ["real_time_paths_converge_through_particles_light_proxies_and_media"],
+        # These compile path pipelines that no other test uses.
+        "background": ["the_background_layer_sees_past_the_foreground_as_a_lens_does_without_it"],
+        "producer_entry": ["solid_glass_on_a_producer_entry_lights_the_floor_as_on_a_copy"],
+        "specialized": [
+            "specialized_pipelines_light_a_scene_by_its_dome",
+            "specialized_pipelines_read_a_tile_set_at_a_hit",
+            "specialized_pipelines_read_vertex_colors_and_decals_at_a_hit",
+            "specialized_pipelines_shade_strands_at_a_hit",
+        ],
+    },
+    "subsurface": {
+        # As the caustics' long ones.
+        "long": ["walks_take_the_light_a_manifold_walk_bends"],
+    },
 }
 
 # The backend's own tests without a GPU, on Mesa's software driver under Vulkan's validation. The
@@ -366,7 +445,7 @@ LIGHTING_MODULES = {
 
 software_gpu_test(
     name = "float_add_software_test",
-    args = ["gpu::g1::atomic_add_f32_matches_cpu"],
+    args = ["gpu::compute::atomic_add_f32_matches_cpu"],
     # The driver has the atomic, which some cards lack.
     env = {"ORR_SHADER_FLOAT_ADD": "0"},
     test = ":gpu_test",
@@ -423,6 +502,12 @@ software_gpu_test(
             ] + [
                 "--skip=lighting::" + module
                 for module in LIGHTING_MODULES
+            ] + [
+                "--skip=lighting::%s::%s" % (module, test)
+                for module, apart in LIGHTING_APART.items()
+                if module not in LIGHTING_MODULES
+                for tests in apart.values()
+                for test in tests
             ],
         ),
         (
@@ -486,52 +571,25 @@ software_gpu_test(
                 "lighting::" + module + "::",
                 # Two path pipelines compiling at once can take all of a runner's memory.
                 "--test-threads=1",
-            ] + skipped,
+            ] + [
+                "--skip=lighting::%s::%s" % (module, test)
+                for tests in [skipped] + LIGHTING_APART.get(module, {}).values()
+                for test in tests
+            ],
         )
         for module, skipped in LIGHTING_MODULES.items()
     ] + [
         (
-            # These take as long as all the others of their module, and together they could pass the
-            # job's limit.
-            "lighting_caustics_long",
+            "lighting_%s_%s" % (module, name),
             ":gpu_test",
-            [
-                "lighting::caustics::a_strip_across_where_a_ball_meets_a_floors_way_to_a_lamp",
-                "lighting::caustics::photons_and_bsdf_rays_carry_the_same_light_through_a_glass_sphere",
+            ["lighting::%s::%s" % (module, test) for test in tests] + [
+                # One's name can be the start of another's.
+                "--exact",
                 "--test-threads=1",
             ],
-        ),
-        (
-            # As lighting_caustics_long.
-            "lighting_subsurface_long",
-            ":gpu_test",
-            ["lighting::subsurface::walks_take_the_light_a_manifold_walk_bends"],
-        ),
-        (
-            # Only one of these tests: the program keeps the pipelines of each, and a second one's no
-            # longer fit in a runner's memory.
-            "lighting_path_real_time",
-            ":gpu_test",
-            ["lighting::path::real_time_paths_converge_through_an_interior_around_the_eye"],
-        ),
-        (
-            # Each compiles path pipelines that no other test uses, which add up to more than a runner's
-            # memory after the module's others.
-            "lighting_path_own_pipelines",
-            ":gpu_test",
-            [
-                "lighting::path::solid_glass_on_a_producer_entry",
-                "lighting::path::specialized_pipelines",
-                "lighting::path::the_background_layer",
-                "--test-threads=1",
-            ],
-        ),
-        (
-            # After the others its pipelines no longer fit in a runner's memory.
-            "lighting_path_glass",
-            ":gpu_test",
-            ["lighting::path::a_sphere_light_behind_glass"],
-        ),
+        )
+        for module, apart in LIGHTING_APART.items()
+        for name, tests in apart.items()
     ] + [
         (
             "render_" + area,
@@ -624,6 +682,7 @@ software_gpu_test(
             "benches/synthetic_forest.rs",
             [
                 "gpu",
+                "renderer",
                 "scene",
             ],
         ),

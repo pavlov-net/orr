@@ -239,7 +239,7 @@ fn a_render_that_runs_out_of_memory_leaves_its_work_to_the_next_frame() {
     // fail and the last to move it.
     let render = |like: Option<u32>| {
         let mut w = World::loaded_by(1, &renderer_desc(), pack());
-        load_meshes(&mut w.scenes, w.mount, empty_frame);
+        w.load_meshes();
         let mut placed = place(&mut w, &copies);
         // Lists that found no memory to grow drop work until they try again, once the streaming
         // budgets have had the frames to make room.
@@ -347,10 +347,10 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
     };
     let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
+    let archive = Archive::from_memory(Arc::clone(pack())).unwrap();
     let mut mount = |takes| {
         let (failed, short) = with_takes(layer, takes, true, true, || {
             let mount = scenes.mount(PackSource::Memory(Arc::clone(pack())));
-            let start = Instant::now();
             // A frame without the memory to submit it leaves its work to the next.
             let frame = |scenes: &mut Scenes| {
                 if let Err(e) = try_empty_frame(scenes) {
@@ -358,16 +358,8 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
                     assert!(why.contains("out of device memory"), "{why}");
                 }
             };
-            while mount_pending(&scenes, mount) {
-                frame(&mut scenes);
-                std::thread::sleep(Duration::from_millis(1));
-                assert!(
-                    start.elapsed() < Duration::from_secs(20),
-                    "takes {takes}: pending"
-                );
-            }
-            if matches!(scenes.mount_state(mount), LoadState::Ready) {
-                load_meshes(&mut scenes, mount, frame);
+            if matches!(settle(&mut scenes, mount, frame), LoadState::Ready) {
+                load_meshes(&mut scenes, mount, &archive, frame);
             }
             let failed = matches!(scenes.mount_state(mount), LoadState::Failed(_));
             scenes.unmount(mount);
@@ -396,6 +388,102 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
         }
         takes += 1 + takes / 64;
     }
+    assert_clean();
+}
+
+/// Whichever allocation of the frame that lands an edit fails, the edit becomes ready or fails. What
+/// the frame had written for it goes to memory of its own, though the edit is the first to take ids
+/// in its page of the cluster table, and it leaves nothing taken once it is destroyed.
+#[test]
+fn an_edit_that_runs_out_of_memory_as_it_lands_leaves_nothing() {
+    let _serial = serial();
+    let Some(layer) = shortage() else {
+        return;
+    };
+    // Each write has a block of its own, whose allocation can fail.
+    let mut w = World::with(&RendererDesc {
+        budgets: Budgets {
+            upload_block: 1,
+            ..Budgets::default()
+        },
+        ..renderer_desc()
+    });
+    let desc = EditDesc {
+        model: w.model("ball"),
+        touched: None,
+        bounds: None,
+        shapes: &[],
+        expanded: &[],
+    };
+    let patience = tests::gpu::load_patience();
+    let land = |w: &mut World, takes| {
+        let e = w.scenes.create_edit(&desc).unwrap();
+        // The frame that has it load.
+        empty_frame(&mut w.scenes);
+        let start = Instant::now();
+        let mut short = false;
+        while matches!(w.scenes.edit_state(e), LoadState::Pending) {
+            assert!(start.elapsed() < patience, "takes {takes}: pending");
+            // Most likely long enough for it to have loaded, so that the next frame lands it.
+            std::thread::sleep(Duration::from_millis(20));
+            // An allocation that fails would find memory in what its load's work left.
+            device().reclaim_workspaces();
+            // Once one has failed, the frames after it have memory.
+            let takes = if short { u32::MAX } else { takes };
+            let (frame, ran_out) = with_takes(layer, takes, false, false, || {
+                try_empty_frame(&mut w.scenes)
+            });
+            short |= ran_out;
+            if let Err(e) = frame {
+                let why = e.to_string();
+                assert!(ran_out && why.contains("out of device memory"), "{why}");
+            }
+        }
+        let failed = match w.scenes.edit_state(e) {
+            LoadState::Failed(why) => {
+                let why = why.to_string();
+                assert!(short && why.contains("out of device memory"), "{why}");
+                true
+            }
+            _ => false,
+        };
+        (e, failed, short)
+    };
+    let table = |w: &World| {
+        let pools = w.scenes.memory().pools;
+        let table = pools.iter().find(|p| p.name == "resident clusters");
+        table.expect("the cluster table").used
+    };
+    let used = table(&w);
+    let destroy = |w: &mut World, e| {
+        w.scenes.destroy_edit(e);
+        let start = Instant::now();
+        while table(w) > used {
+            assert!(start.elapsed() < patience, "its page stays");
+            empty_frame(&mut w.scenes);
+        }
+    };
+    // Edits that stay, until the ids of the next are in a page that only it takes ids in.
+    loop {
+        let (e, failed, _) = land(&mut w, u32::MAX);
+        assert!(!failed);
+        if table(&w) > used {
+            destroy(&mut w, e);
+            break;
+        }
+    }
+    let before = taken();
+    let mut failures = 0;
+    for takes in 0.. {
+        let (e, failed, short) = land(&mut w, takes);
+        destroy(&mut w, e);
+        failures += u32::from(failed);
+        assert_nothing_left(&before);
+        if !short {
+            break;
+        }
+    }
+    assert!(failures > 0, "no edit failed");
     assert_clean();
 }
 

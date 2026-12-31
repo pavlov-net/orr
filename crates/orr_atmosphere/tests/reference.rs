@@ -156,7 +156,7 @@ fn sky_directions() -> [DVec3; 5] {
 const EYE: DVec3 = DVec3::new(0.0, 2.0, 0.0);
 
 #[test]
-#[ignore = "takes about 12 minutes on 32 threads"]
+#[ignore = "takes minutes: `bazelisk test //crates/orr_atmosphere:deep_twilight_test`"]
 fn groups_match_spectral_color_in_deep_twilight() {
     groups_match_spectral_color_at(&[-9.0, -12.0]);
 }
@@ -244,7 +244,7 @@ fn zenith_blue_red_ratio() {
 /// horizontal segments: prints the worst in-scatter and transmitted-sunlight color error
 /// per light elevation and length over the aerosol presets.
 #[test]
-#[ignore = "measurement: run with --ignored --nocapture"]
+#[ignore = "measurement: `bazelisk test //crates/orr_atmosphere:segment_colors_test`"]
 fn rgb_bands_on_segments() {
     let presets = [
         Aerosol::default(),

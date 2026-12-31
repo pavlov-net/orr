@@ -1,20 +1,23 @@
-"""Sizes of SPIR-V modules as the shader build emits them.
+"""Sizes of SPIR-V modules as orr compiles them.
 
     python -I spv_size.py MODULE.spv [...]       instructions, ray queries, largest functions
     python -I spv_size.py --lines MODULE.spv     instructions by source file and most-copied lines
-    python -I spv_size.py [--lines] --kernel NAME the newest build of path/NAME.spv
+    python -I spv_size.py --kernel NAME [...]    path/NAME.slang, compiled from this checkout
+    python -I spv_size.py --lines --kernel NAME
 
---lines needs a build with line tables (dev, the profiling profile, or
-ORR_SHADER_DEBUG_INFO=lines). A line that shows many copies is a body inlined at many call
-sites. Sizes to compare come from a build without them (release, or ORR_SHADER_DEBUG_INFO=off).
+--kernel compiles with line tables for --lines and without them otherwise, as sizes to compare need.
+A MODULE.spv for --lines needs them (ORR_SHADER_DEBUG_INFO=lines). A line that shows many copies is
+a body inlined at many call sites.
 """
 import collections
-import json
 import os
-import pathlib
 import struct
-import subprocess
 import sys
+
+# `-I` leaves the script's own directory out.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+import path_kernels
 
 OP_STRING, OP_NAME, OP_LINE, OP_FUNCTION, OP_FUNCTION_END, OP_NO_LINE = 7, 5, 8, 54, 56, 317
 OP_RAY_QUERY_INITIALIZE, OP_RAY_QUERY_PROCEED, OP_LOOP_MERGE = 4473, 4477, 246
@@ -56,8 +59,8 @@ def summary(path):
     for function, count in sorted(functions, key=lambda f: -f[1])[:8]:
         print("  %8d  %s" % (count, names.get(function, "%%%d" % function)[:90]))
     if ops[OP_LINE]:
-        print("  built with line tables, unlike what ships: measure sizes from a build with "
-              "ORR_SHADER_DEBUG_INFO=off or in release")
+        print("  compiled with line tables, unlike what ships: measure sizes with "
+              "ORR_SHADER_DEBUG_INFO=off")
 
 
 def lines(path):
@@ -87,8 +90,7 @@ def lines(path):
         return strings.get(file, "?").replace("\\", "/").split("/crates/")[-1][-56:]
 
     if not by_line:
-        sys.exit("no line info: build in dev, with the profiling profile or with "
-                 "ORR_SHADER_DEBUG_INFO=lines")
+        sys.exit("no line info: compile with ORR_SHADER_DEBUG_INFO=lines")
     print("%s: %d instructions in functions" % (os.path.basename(path), total))
     print("by source file:")
     for file, count in by_file.most_common(20):
@@ -98,31 +100,18 @@ def lines(path):
         print("  %8d  %4d copies  %s:%d" % (count, copies[key], name(key[0]), key[1]))
 
 
-def newest_kernel(kernel):
-    # The script lives in <checkout>/.claude/skills/<skill>/scripts, so this finds the build of
-    # the checkout the skill came from, worktrees included.
-    checkout = pathlib.Path(__file__).resolve().parents[4]
-    metadata = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--no-deps"],
-        cwd=checkout, capture_output=True, text=True, check=True)
-    build = pathlib.Path(json.loads(metadata.stdout)["build_directory"])
-    found = list(build.glob("*/build/orr_lighting/*/out/path/%s.spv" % kernel))
-    if not found:
-        sys.exit("no path/%s.spv under %s: build the lighting crate first" % (kernel, build))
-    module = max(found, key=lambda path: path.stat().st_mtime)
-    print(module)
-    return str(module)
-
-
 if __name__ == "__main__":
     args = sys.argv[1:]
     by_lines = args[:1] == ["--lines"]
     if by_lines:
         args = args[1:]
-    if args[:1] == ["--kernel"] and len(args) == 2:
-        args = [newest_kernel(args[1])]
+    kernels = args[:1] == ["--kernel"]
+    if kernels:
+        args = args[1:]
     if not args or args[0].startswith("--") or (by_lines and len(args) != 1):
         sys.exit(__doc__)
+    if kernels:
+        args = path_kernels.compiled(args, "lines" if by_lines else "off")
     if by_lines:
         lines(args[0])
     else:

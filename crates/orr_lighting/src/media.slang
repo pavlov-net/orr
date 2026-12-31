@@ -423,6 +423,8 @@ public struct FroxelVolume
     TextureIndex blocked;
     float shadow_range;                  ///< m from the eye, where the far shadows end
     uint3 grid;                          ///< froxel columns across the image, rows down it, and slices from the eye to the scene's `near_range`
+    uint layered;                        ///< 1 where a background layer reads them past the surfaces the view shows
+    uint _pad0;                          ///< zero
 
     /// Whether the linked medium's extinction and transmittance are kept per rgb channel.
     bool chromatic()

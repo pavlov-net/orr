@@ -8,7 +8,7 @@ use orr_output::{
     ResolvedDisplay, ViewOutput, WHITE_BALANCE_CCT, WHITE_BALANCE_DUV, exposure_from_ev100,
 };
 use orr_scene::SkyStats;
-use orr_scene::testing::assert_clean;
+use tests::gpu::assert_clean;
 use tests::output::{Harness, rec2020_from_xy, white_target, xy_from_xyz};
 
 const SIDE: u32 = 64;

@@ -12,8 +12,8 @@ use orr_atmosphere::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE, SPECTRAL};
 use orr_atmosphere::{Aerosol, Atmosphere};
 use orr_color::{RgbPrimaries, delta_uv_1976};
 use orr_math::{DVec3, Vec3};
-use orr_scene::testing::assert_clean;
 use tests::atmosphere::{Rig, dir, sky_radiance};
+use tests::gpu::assert_clean;
 
 mod prague_dataset;
 
@@ -201,7 +201,7 @@ fn sky_against_prague() {
 /// The f64 reference's whole path (12 groups, multiple scattering) against Prague, which
 /// separates the medium's difference from the LUTs' multiple-scattering model.
 #[test]
-#[ignore = "measurement, about 2 min: run with --ignored --nocapture"]
+#[ignore = "measurement, about 2 min: `bazelisk test //tests/atmosphere:prague_reference_test`"]
 fn reference_against_prague() {
     let precision = Precision {
         relative_error: 0.02,

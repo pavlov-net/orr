@@ -15,8 +15,9 @@ use orr_gpu::{
     TimelinePoint, Tlas,
 };
 use orr_math::Vec2;
+use test_util::rng::Rng;
 use tests::gpu::clusters::*;
-use tests::gpu::{assert_clean, device, noise, readback, render, upload};
+use tests::gpu::{assert_clean, device, readback, render, upload};
 
 /// The reference of a front instance over every cluster but the last and a back instance
 /// over the last.
@@ -428,7 +429,8 @@ fn clas_omm() {
 #[test]
 fn clas_omm_subdivided() {
     for (format, states) in [(OmmFormat::TwoState, 2), (OmmFormat::FourState, 4)] {
-        let mut random = noise(7);
+        let mut rng = Rng::new(7);
+        let mut random = || rng.f32();
         let entries = [1, 3, 2, 4, 0].map(|level| {
             let state = |_| (random() * states as f32) as u8;
             (level, Vec::from_fn(1 << (2 * level), state))
@@ -819,7 +821,8 @@ fn ptlas_instances_come_and_go() {
             assert_eq!(got, want.map(|i| [i, i]), "frame {f}, place {p}");
         }
     };
-    let mut random = noise(11);
+    let mut rng = Rng::new(11);
+    let mut random = || rng.f32();
     let mut places = vec![None; PLACES as usize];
     let mut idle: VecDeque<u32> = (0..INSTANCES).collect();
     for f in 0..FRAMES {
@@ -950,7 +953,8 @@ struct Segment {
 
 /// 24 segments alternating in front of the cluster instance (z 0.12) and behind it (z 0.6).
 fn segments() -> Vec<Segment> {
-    let mut rnd = noise(0x2545_f491);
+    let mut rng = Rng::new(0x2545_f491);
+    let mut rnd = || rng.f32();
     Vec::from_fn(24, |i| Segment {
         a: [0.05 + 0.9 * rnd(), 0.05 + 0.9 * rnd()],
         b: [0.05 + 0.9 * rnd(), 0.05 + 0.9 * rnd()],

@@ -8,10 +8,10 @@ use orr_lighting::path_may::{MAY_MEDIUM, MAY_VIEW};
 use orr_lighting::{GuideKind, LightingDebugView, ViewLighting};
 use orr_math::{Mat3, Vec3};
 use orr_scene::path_may3::MAY3_MEDIUM_LAYER;
-use orr_scene::testing::assert_clean;
 use orr_scene::{Light, RendererDesc};
 use tests::clouds::linked::KERNELS;
 use tests::clouds::{dir, earth};
+use tests::gpu::assert_clean;
 use tests::gpu::at_first_use;
 use tests::lighting::bed::{
     Bed, Gate, Item, Paths, Spec, WHITE_FLOOR, assert_gate, line_up, render_paths,

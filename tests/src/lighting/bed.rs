@@ -6,8 +6,8 @@ use std::any::Any;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
 
+use crate::renderer::{Workers, empty_frame, mounted_with, renderer_desc};
 pub use openpbr_ref::walk::fresnel;
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, GridInput, GridVoxels, LodMode, Manifest, MeshCopies,
@@ -31,16 +31,15 @@ use orr_pack::material::{Hair, Material, slot};
 use orr_pack::names::MaterialName;
 use orr_pack::splats::{Splat, Splats};
 use orr_pack::{AssetId, Span, Target};
-use orr_scene::testing::{mount_pending, renderer_desc};
 use orr_scene::{
-    BoundTexture, ClusterTopology, Decal, DecalChannels, FocusPoint, Frame, FrameDesc, FrameTime,
-    GlowRange, GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags, InstanceRange,
-    InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MaterialWriter, MediumProxy,
-    MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc, ProducerId, ProducerUpdate,
-    Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter,
-    Scenes, SkinStateGpu, SkinnedDesc, SlotPtlasGpu, SlotStateGpu, SplatField, SplatsDesc,
-    TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc,
-    ViewHistoryId, VolumeRef, material_flags,
+    BoundTexture, Budgets, ClusterTopology, Decal, DecalChannels, FocusPoint, Frame, FrameDesc,
+    FrameTime, GlowRange, GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags,
+    InstanceRange, InstancesDesc, Lens, MaterialGpu, MaterialId, MaterialWriter, MediumProxy,
+    MediumProxyId, ModelId, MountId, Opacity, ProducerDesc, ProducerId, ProducerUpdate, Projection,
+    RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes,
+    SkinStateGpu, SkinnedDesc, SlotPtlasGpu, SlotStateGpu, SplatField, SplatsDesc, TextureFilter,
+    TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef,
+    material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId, SceneFeatures};
 use orr_shaders::bytemuck::Zeroable;
@@ -50,8 +49,8 @@ use super::shaders::{
     accumulate, exposure, flat_color, guide_read, particle_quads, slab_producer, strands,
 };
 use super::{
-    ScenePermit, TestTexture, Workers, at_first_use, device, linear_clamp, patience, pipeline,
-    read, render, texture, upload,
+    ScenePermit, TestTexture, at_first_use, device, linear_clamp, pipeline, read_buffer, render,
+    texture, upload, wait,
 };
 
 /// Render extent of every bed view.
@@ -2612,6 +2611,7 @@ pub struct Bed {
     last_id: u64,
     /// The scene root of the last frame run.
     last_root: GpuPtr<SceneRoot>,
+    last_counts: GpuPtr<u32>,
     last_overlay: Option<TextureIndex>,
     /// The scene id of the light in each of the test's slots; `Spec::lights` fill them from 0.
     lights: Vec<Option<LightId>>,
@@ -2689,26 +2689,14 @@ impl Bed {
         // Beds compare images bit for bit, so every frame runs the resolve made for its scene
         // rather than the one made for everything until that has compiled.
         scenes.wait_resolves();
-        let workers = Workers::start(&scenes);
+        let workers = Workers::start(&scenes, 2);
+        // Counts the frames a mount takes too, which `line_up` evens out.
         let mut frame = 0;
-        let mut mounted = |scenes: &mut Scenes, pack: &Arc<[u8]>| {
-            let mount = scenes.mount(PackSource::Memory(Arc::clone(pack)));
-            while mount_pending(scenes, mount) {
+        let mut mounted = |scenes: &mut Scenes, pack| {
+            mounted_with(scenes, pack, |scenes| {
                 frame += 1;
-                let f = scenes
-                    .begin_frame(&FrameDesc {
-                        time: time(frame),
-                        scenes: &[],
-                        low_latency: None,
-                    })
-                    .unwrap();
-                f.end(&[]).unwrap();
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            if let LoadState::Failed(e) = scenes.mount_state(mount) {
-                panic!("mount failed: {e}");
-            }
-            mount
+                empty_frame(scenes);
+            })
         };
         let mount = mounted(&mut scenes, pack());
         let feature_mount = features.map(|_| mounted(&mut scenes, feature_pack()));
@@ -2841,7 +2829,7 @@ impl Bed {
         }
         drop(w);
         let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
 
         let scene_kernels = Arc::new(SceneKernels::new(&at_first_use(d), kernels).unwrap());
         let lighting =
@@ -2857,7 +2845,7 @@ impl Bed {
             )
             .unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
         Self {
             spec,
             lighting,
@@ -2883,6 +2871,7 @@ impl Bed {
             frame,
             last_id: 0,
             last_root: GpuPtr::NULL,
+            last_counts: GpuPtr::NULL,
             traced_primary: true,
             mip_bias: 0.0,
             last_overlay: None,
@@ -2959,7 +2948,7 @@ impl Bed {
             .unwrap();
         }
         let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
     }
 
     /// The bed's model `name`.
@@ -2983,7 +2972,7 @@ impl Bed {
             .unwrap();
         let changed = change(&f);
         let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
         changed
     }
 
@@ -2995,24 +2984,29 @@ impl Bed {
 
     /// The root of the scene at the last frame run.
     pub fn scene_root(&self) -> SceneRoot {
-        read(self.last_root, 1)[0]
+        read_buffer(self.last_root, 1)[0]
+    }
+
+    /// The particle clusters the last frame's view kept (`RasterView::counts`).
+    pub fn listed_particles(&self) -> u32 {
+        read_buffer(self.last_counts.offset(8), 1)[0]
     }
 
     /// The state the last frame left instance slot `slot` in.
     pub fn slot_state(&self, slot: u32) -> SlotStateGpu {
-        read(self.scene_root().slot_state.offset(u64::from(slot)), 1)[0]
+        read_buffer(self.scene_root().slot_state.offset(u64::from(slot)), 1)[0]
     }
 
     /// What the last frame's PTLAS holds of instance slot `slot`.
     pub fn slot_ptlas(&self, slot: u32) -> SlotPtlasGpu {
-        read(self.scene_root().slot_ptlas.offset(u64::from(slot)), 1)[0]
+        read_buffer(self.scene_root().slot_ptlas.offset(u64::from(slot)), 1)[0]
     }
 
     /// The state the last frame left skinned entry `entry` in, the bed's skinned copies taking
     /// entries in the order [`Self::add_skinned`] added them.
     pub fn skin_state(&self, entry: u32) -> SkinStateGpu {
-        let root = read(self.last_root, 1)[0];
-        read(root.skin_state.offset(u64::from(entry)), 1)[0]
+        let root = read_buffer(self.last_root, 1)[0];
+        read_buffer(root.skin_state.offset(u64::from(entry)), 1)[0]
     }
 
     /// Gives the bed's particle entry `particles` of `look` from the next frame on, traced
@@ -3225,14 +3219,14 @@ impl Bed {
         .unwrap();
         drop(w);
         let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
         group
     }
 
     /// The entries of the scene's producer table and of its emissive list at the last frame
     /// run.
     pub fn table_entries(&self) -> (u32, u32) {
-        let root = read(self.last_root, 1)[0];
+        let root = read_buffer(self.last_root, 1)[0];
         (root.producer_capacity, root.emissive_capacity)
     }
 
@@ -3297,7 +3291,7 @@ impl Bed {
             .unwrap();
         }
         let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
         self.particles = Some(Particles {
             list: particle_list(particles),
             count,
@@ -3360,7 +3354,7 @@ impl Bed {
             .unwrap();
         }
         let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
         let emit = pipeline(&strands::MODULE, "main");
         self.scene_compute = Some(Box::new(move |c| {
             let root = c
@@ -3418,7 +3412,7 @@ impl Bed {
             .unwrap();
         }
         let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
         let emit = pipeline(&slab_producer::MODULE, "main");
         self.scene_compute = Some(Box::new(move |c| {
             let root = c
@@ -3544,7 +3538,7 @@ impl Bed {
             f.materials().update(id, &MaterialGpu::zeroed()).unwrap();
         }
         let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
     }
 
     /// The orr_scene frame id of the last frame run.
@@ -3750,6 +3744,7 @@ impl Bed {
         let id = f.id();
         self.last_id = id;
         self.last_root = view.scene;
+        self.last_counts = view.counts;
         let (list, scene_hits) = f.list_and_hits(self.scene).unwrap();
         let hits = self
             .hit_pipeline
@@ -3834,7 +3829,7 @@ impl Bed {
             list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
         }
         let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
         let stats = self.lighting.stats(id).unwrap();
         assert_eq!(
             stats.photon_overflows, 0,
@@ -4036,8 +4031,7 @@ pub fn item_at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
     Item { model, linear, at }
 }
 
-/// The glass scene named `what`: `slabs`, `frosted`, `frosted edge`, `lens`, `pane`, `prism`,
-/// `water` or `milk`.
+/// The glass scene named `what`: `frosted edge`, `lens`, `pane`, `prism`, `water` or `milk`.
 pub fn glass_scene(what: &str) -> Spec {
     let lit = |copies: Vec<Item>, lights: Vec<Light>, eye: Vec3, target: Vec3| Spec {
         copies: [vec![item_at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)], copies].concat(),
@@ -4049,25 +4043,6 @@ pub fn glass_scene(what: &str) -> Spec {
         focus: None,
     };
     match what {
-        "slabs" => lit(
-            vec![
-                item_at(GLASS_SLAB, Mat3::IDENTITY, Vec3::new(-0.5, 0.5, 0.0)),
-                item_at(TINTED_SLAB, Mat3::IDENTITY, Vec3::new(0.9, 0.4, -0.6)),
-            ],
-            Vec::new(),
-            Vec3::new(0.0, 2.0, 3.5),
-            Vec3::new(0.0, 0.4, 0.0),
-        ),
-        "frosted" => lit(
-            vec![item_at(
-                ROUGH_SLAB,
-                Mat3::IDENTITY,
-                Vec3::new(0.0, 0.5, 0.0),
-            )],
-            Vec::new(),
-            Vec3::new(0.0, 2.0, 3.5),
-            Vec3::new(0.0, 0.4, 0.0),
-        ),
         // The slab's edge up close, so it blurs what shows by many pixels. The floor lies inside the
         // slab, whose glass dims the light on it.
         "frosted edge" => Spec {
@@ -4645,7 +4620,15 @@ impl Paths {
             let _compiling = COMPILING.lock().unwrap_or_else(PoisonError::into_inner);
             let tables = BsdfTables::new(device()).unwrap();
             let kernels: &'static KernelSet = Box::leak(Box::new(*kernels));
-            let loading = Arc::new(orr_scene::testing::loading());
+            // It runs the compiles alone, on the threads below, and reads nothing.
+            let desc = RendererDesc {
+                budgets: Budgets {
+                    in_flight_bytes: 512 << 10,
+                    ..Budgets::default()
+                },
+                ..RendererDesc::default()
+            };
+            let loading = Scenes::new(device(), &desc).unwrap().loading();
             let jobs = LightingKernels::spawn(device(), kernels, &tables, &loading);
             std::thread::scope(|threads| {
                 for _ in 1..compile_threads() {
@@ -4866,7 +4849,7 @@ impl SpareView {
             )
             .unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
         Self {
             view: LightingView::new(d, &arena, true).unwrap(),
             arena,

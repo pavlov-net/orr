@@ -10,7 +10,7 @@
 use std::f64::consts::{PI, TAU};
 
 use orr_math::DVec3;
-use shader_math::stats::Rng;
+use test_util::rng::Rng;
 
 use crate::microsurface::{Dielectric, Smith, plain_dielectric};
 use crate::{Bsdf, Inputs, Reference, in_parallel};

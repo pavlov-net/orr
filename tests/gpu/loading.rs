@@ -12,9 +12,10 @@ use orr_gpu::{
     TextureDesc, TextureIndex, TextureKind, TextureLayers, TextureMemory, TextureRegion,
     TextureUsage, TileBind, TimelinePoint, ViewDesc, ViewKind,
 };
+use test_util::rng::Rng;
 use tests::gpu::clusters::*;
 use tests::gpu::shaders::{copy_lists, step, texel_read};
-use tests::gpu::{assert_clean, device, pipeline, readback, render, upload};
+use tests::gpu::{assert_clean, assert_clean_on, device, pipeline, readback, render, upload};
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -59,28 +60,17 @@ fn sampled_texels(
     (out, point)
 }
 
-struct Rng(u64);
+fn random_bytes(rng: &mut Rng, n: usize) -> Vec<u8> {
+    let mut v: Vec<u8> = (0..n.div_ceil(8))
+        .flat_map(|_| rng.next_u64().to_le_bytes())
+        .collect();
+    v.truncate(n);
+    v
+}
 
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn bytes(&mut self, n: usize) -> Vec<u8> {
-        let mut v: Vec<u8> = (0..n.div_ceil(8))
-            .flat_map(|_| self.next().to_le_bytes())
-            .collect();
-        v.truncate(n);
-        v
-    }
-
-    fn shuffle<T>(&mut self, v: &mut [T]) {
-        for i in (1..v.len()).rev() {
-            v.swap(i, (self.next() % (i as u64 + 1)) as usize);
-        }
+fn shuffle<T>(rng: &mut Rng, v: &mut [T]) {
+    for i in (1..v.len()).rev() {
+        v.swap(i, rng.below(i + 1));
     }
 }
 
@@ -98,7 +88,7 @@ fn texels(desc: &TextureDesc, rng: &mut Rng) -> Vec<Vec<Vec<u8>>> {
             (0..desc.mips)
                 .map(|m| {
                     let [w, h] = mip_extent(desc, m);
-                    rng.bytes(desc.format.region_bytes([w, h, 1]) as usize)
+                    random_bytes(rng, desc.format.region_bytes([w, h, 1]) as usize)
                 })
                 .collect()
         })
@@ -252,7 +242,7 @@ fn tiles_round_trip(desc: &TextureDesc, seed: u64) {
         .unwrap();
     let layout = *t.sparse_layout().unwrap();
     assert_eq!(layout.tile_bytes, 65536, "{desc:?}");
-    let mut rng = Rng(seed);
+    let mut rng = Rng::new(seed);
     let data = texels(desc, &mut rng);
     let n = tiles_of(&t).len();
     let blocks: Vec<Allocation<u8>> = Vec::from_fn(2, |_| {
@@ -265,7 +255,7 @@ fn tiles_round_trip(desc: &TextureDesc, seed: u64) {
     });
     let in_order: Vec<u64> = (0..n as u64).collect();
     let mut shuffled = in_order.clone();
-    rng.shuffle(&mut shuffled);
+    shuffle(&mut rng, &mut shuffled);
     for (pass, (block, slots)) in [(&blocks[0], &in_order), (&blocks[1], &shuffled)]
         .into_iter()
         .enumerate()
@@ -363,7 +353,7 @@ fn compressed_tails_sample_as_copied() {
         let slots: Vec<u64> = (0..tiles_of(&t).len() as u64).collect();
         bind_all(&t, &block, &slots);
         // Two equal endpoints and zero indices: every texel of a block is its first byte.
-        let mut data = texels(&desc, &mut Rng(9));
+        let mut data = texels(&desc, &mut Rng::new(9));
         for b in (data.iter_mut().flatten()).flat_map(|m| m.as_chunks_mut::<8>().0) {
             b[1] = b[0];
             b[2..].fill(0);
@@ -435,7 +425,7 @@ fn tile_sampled_after_loading_wait() {
         .unwrap();
     d.bind_sparse(&batch).unwrap();
     let region = layout.tile_region(&desc, 0, 0, tile);
-    let texels = Rng(5).bytes(region.bytes(desc.format) as usize);
+    let texels = random_bytes(&mut Rng::new(5), region.bytes(desc.format) as usize);
     let staging = upload(&texels, "tile texels");
     let mut list = queue(QueueKind::Loading).command_list().unwrap();
     list.discard(&t);
@@ -746,7 +736,7 @@ fn host_copied_and_staged_texels_match() {
     {
         let mut desc = TextureDesc::d2(format, 1024, 512, TextureUsage::SAMPLED);
         desc.mips = 11;
-        let data = texels(&desc, &mut Rng(seed as u64 + 3));
+        let data = texels(&desc, &mut Rng::new(seed as u64 + 3));
         let mips = &data[0];
         let host_desc = TextureDesc {
             usage: TextureUsage::SAMPLED | TextureUsage::HOST_COPY,
@@ -837,7 +827,7 @@ fn forced_staging_path() {
     );
     let mut desc = TextureDesc::d2(Format::Bc7Unorm, 512, 256, TextureUsage::SAMPLED);
     desc.mips = 10;
-    let mips = texels(&desc, &mut Rng(21)).remove(0);
+    let mips = texels(&desc, &mut Rng::new(21)).remove(0);
     let t = d
         .create_texture(&desc, TextureMemory::Dedicated, "staged")
         .unwrap();
@@ -854,11 +844,7 @@ fn forced_staging_path() {
         run_on(render, list, &[copied]);
         assert!(out.as_slice().unwrap() == &texels[..], "mip {m} differs");
     }
-    assert_eq!(
-        d.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
+    assert_clean_on(&d);
 }
 
 /// A chain of dispatches alternating between the render-side compute queue and the render
@@ -945,13 +931,16 @@ fn indirect_copies_match_recorded_copies() {
         return;
     }
     let loading = queue(QueueKind::Loading);
-    let mut rng = Rng(41);
+    let mut rng = Rng::new(41);
 
     let page_bytes = u64::from(PAGE_BYTES);
     let pages_bytes = u64::from(PAGES) * page_bytes;
     let pool_bytes = pages_bytes + page_bytes;
-    let src = upload(&rng.bytes(pages_bytes as usize), "page sources");
-    let guard = rng.bytes(PAGE_BYTES as usize);
+    let src = upload(
+        &random_bytes(&mut rng, pages_bytes as usize),
+        "page sources",
+    );
+    let guard = random_bytes(&mut rng, PAGE_BYTES as usize);
     let dst: Vec<Allocation<u8>> = Vec::from_fn(2, |_| {
         let mut a = d
             .gpu_malloc::<u8>(MemoryKind::Upload, pool_bytes, "page pool")
@@ -960,7 +949,7 @@ fn indirect_copies_match_recorded_copies() {
         a
     });
     let mut page_source: Vec<u32> = (0..PAGES).collect();
-    rng.shuffle(&mut page_source);
+    shuffle(&mut rng, &mut page_source);
     let page_source = upload(&page_source, "page source");
 
     let mut desc = TextureDesc::d2(Format::Bc7Unorm, 4096, 4096, TextureUsage::SAMPLED);
@@ -984,15 +973,15 @@ fn indirect_copies_match_recorded_copies() {
         .zip(&blocks)
         .map(|(t, b)| bind_all(t, b, &slots))
         .collect();
-    rng.shuffle(&mut tiles);
+    shuffle(&mut rng, &mut tiles);
     let tile_count = tiles.len() as u32;
     let tile_bytes = layout.tile_bytes;
     let staging = upload(
-        &rng.bytes((u64::from(tile_count) * tile_bytes) as usize),
+        &random_bytes(&mut rng, (u64::from(tile_count) * tile_bytes) as usize),
         "tile staging",
     );
     let mut slot_of: Vec<u32> = (0..tile_count).collect();
-    rng.shuffle(&mut slot_of);
+    shuffle(&mut rng, &mut slot_of);
     let tile_words: Vec<u32> = tiles
         .iter()
         .zip(&slot_of)

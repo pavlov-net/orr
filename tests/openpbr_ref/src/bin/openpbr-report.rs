@@ -44,7 +44,7 @@ fn on_gpu() -> Results {
         true,
         Counts::default(),
     );
-    let messages = openpbr_ref::SlangGpu::device().validation_messages();
+    let messages = openpbr_ref::device().validation_messages();
     assert_eq!(messages, 0, "validation messages (see the log)");
     results
 }

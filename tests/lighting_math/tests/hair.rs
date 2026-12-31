@@ -8,7 +8,8 @@ use openpbr_ref::harness::integrate_cells;
 use openpbr_ref::walk::fresnel;
 use orr_math::{DVec3, Vec3};
 use orr_pack::material::Hair;
-use shader_math::stats::{Rng, SphereGrid, chi_square_p};
+use shader_math::stats::{SphereGrid, chi_square_p};
+use test_util::rng::Rng;
 
 const N: [f32; 3] = [1.0, 0.0, 0.0];
 const T: [f32; 3] = [0.0, 0.0, 1.0];

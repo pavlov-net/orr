@@ -6,6 +6,7 @@ use orr_gpu::{
     MeshPipelineDesc, Rendering, Sequence, ShaderStage, SpecData, Stages, StoreOp, Texture,
     TextureDesc, TextureMemory, TextureRegion, TextureUsage,
 };
+use test_util::rng::Rng;
 use tests::gpu::shaders::{blend, gbuffer, tiles};
 use tests::gpu::{assert_clean, device, readback, render, run, upload};
 
@@ -27,13 +28,8 @@ fn half(bits: u16) -> f32 {
 /// Triangles with distinct depths, every seventh hidden.
 fn triangles() -> Vec<gbuffer::Triangle> {
     let n = 150u32;
-    let mut state = 0x2545_f491_4f6c_dd1du64;
-    let mut next = || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state >> 40) as f32 / (1u64 << 24) as f32
-    };
+    let mut rng = Rng::new(1);
+    let mut next = || rng.f32();
     let mut order: Vec<u32> = (0..n).collect();
     for i in (1..n as usize).rev() {
         order.swap(i, (next() * (i + 1) as f32) as usize % (i + 1));
