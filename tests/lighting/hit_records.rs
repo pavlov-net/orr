@@ -269,6 +269,8 @@ struct Seen {
     /// Shadow rays past the candidates an inline shadow trace takes.
     deep: usize,
     solid: usize,
+    /// Shadow rays that solid glass ended on one side and another blocker on the other.
+    either: usize,
     crossed: usize,
     products: usize,
 }
@@ -319,7 +321,14 @@ fn compare(rays: &[RayIn], [inline, piped]: &[Traced; 2]) -> Seen {
         }
         let (a, b) = (&inline.shadows[i], &piped.shadows[i]);
         let what = format!("shadow ray {i} {r:?}: inline {a:?}, pipeline {b:?}");
-        assert_eq!(a.flags & SHADOW_SOLID, b.flags & SHADOW_SOLID, "{what}");
+        if a.flags & SHADOW_SOLID != b.flags & SHADOW_SOLID {
+            // A ray that meets solid glass and another blocker ends at the one the traversal
+            // comes to first, which is in no order along the ray.
+            assert!(r.mode == SHADOW_PATH, "{what}");
+            assert_eq!([a.product, b.product], [[0.0; 3]; 2], "{what}");
+            seen.either += 1;
+            continue;
+        }
         assert_eq!(a.committed_class, b.committed_class, "{what}");
         if a.committed_class != u32::MAX || a.flags & SHADOW_SOLID != 0 {
             assert_eq!(a.committed_t.to_bits(), b.committed_t.to_bits(), "{what}");
@@ -347,6 +356,7 @@ fn compare(rays: &[RayIn], [inline, piped]: &[Traced; 2]) -> Seen {
             seen.products += 1;
         }
     }
+    assert!(seen.either <= seen.solid / 10, "{seen:?}");
     seen
 }
 
