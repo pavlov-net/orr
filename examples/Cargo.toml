@@ -19,6 +19,8 @@ dlss = ["orr/dlss"]
 metalfx = ["orr/metalfx"]
 # orr's `oidn`: Open Image Denoise where there is no DLSS.
 oidn = ["orr/oidn"]
+# orr's `anr`: ANR where `ORR_DENOISER` asks for it.
+anr = ["orr/anr"]
 # orr's `pcl-stats`: hdr-calibration reports PC latency to the NVIDIA overlay and FrameView.
 pcl-stats = ["orr/pcl-stats"]
 # orr's `nsight-perf`: bench adds per-pass Nsight Perf SDK counters to its report.

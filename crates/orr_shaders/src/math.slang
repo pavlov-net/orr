@@ -326,3 +326,21 @@ public uint2 hilbert_index(uint3 cell)
         three_apart(high.x) << 2 | three_apart(high.y) << 1 | three_apart(high.z),
         three_apart(x.x) << 2 | three_apart(x.y) << 1 | three_apart(x.z));
 }
+
+/// The first `extent` texels of `image`, filtered bilinearly at `at`, in texels from their corner.
+public float4 load_bilinear(Texture2D<float4> image, uint2 extent, float2 at)
+{
+    at -= 0.5;
+    float2 corner = floor(at);
+    float2 w = at - corner;
+    float4 sum = 0.0;
+    [ForceUnroll]
+    for (uint i = 0; i < 4; ++i)
+    {
+        float2 o = float2(i & 1, i >> 1);
+        float2 share = lerp(1.0 - w, w, o);
+        int2 texel = clamp(int2(corner + o), 0, int2(extent) - 1);
+        sum += image.Load(int3(texel, 0)) * (share.x * share.y);
+    }
+    return sum;
+}

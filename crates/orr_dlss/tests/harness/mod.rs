@@ -29,7 +29,7 @@ pub fn orr_device(name: &str) -> Device {
     let hooks = DlssSdk::device_hooks(PROJECT_ID);
     Device::new(&DeviceDesc {
         name,
-        hooks: Some(&hooks),
+        hooks: &[&hooks],
         queues: QueueRequest {
             render_compute: true,
             ..QueueRequest::default()

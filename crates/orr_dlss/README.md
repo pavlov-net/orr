@@ -30,7 +30,7 @@ Features:
 
 ## Use
 
-Create the orr_gpu device with `DeviceDesc::hooks` set to `DlssSdk::device_hooks(project_id)`,
+Create the orr_gpu device with `DlssSdk::device_hooks(project_id)` in `DeviceDesc::hooks`,
 then `DlssSdk::new` on it. `RayReconstruction::record`, `SuperResolution::record` and
 `FrameGeneration::record` record into an orr command list. Ray reconstruction upscales path
 traced views; super resolution upscales views that are not path traced, such as raster debug

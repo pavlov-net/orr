@@ -30,6 +30,7 @@ terrain = []
 dlss = ["orr_output/dlss", "orr/dlss"]
 metalfx = ["orr_output/metalfx", "orr/metalfx"]
 oidn = ["orr_output/oidn", "orr/oidn"]
+anr = ["orr_output/anr", "orr/anr"]
 # Runs the gpu_counters target, which reads orr_gpu's per-pass hardware counters.
 nsight-perf = ["orr_gpu/nsight-perf"]
 
@@ -162,6 +163,11 @@ path = "output/tests/main.rs"
 name = "output_display"
 path = "output/display.rs"
 harness = false
+
+[[test]]
+name = "output_anr"
+path = "output/anr.rs"
+required-features = ["anr"]
 
 [[test]]
 name = "output_frame_generation"

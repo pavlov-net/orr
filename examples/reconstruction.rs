@@ -320,6 +320,8 @@ fn run(options: &Options) {
     gpu.collect_garbage();
 }
 
+/// The near plane's distance in super resolution's view.
+const SR_NEAR: f32 = 0.05;
 const SR_HEADLESS_EXTENT: [u32; 2] = [960, 540];
 const SR_HEADLESS_FRAMES: u64 = 64;
 /// Sun illuminance and sky radiance of the debug shading, relative to paper white.
@@ -518,7 +520,7 @@ pub(crate) fn run_sr(options: &Options) -> Option<SrRun> {
                 rotation: view::look_at_quat(eye, TARGET, Vec3::Y).inverse(),
                 projection: Projection {
                     fov_y: FOV_Y,
-                    near: 0.05,
+                    near: SR_NEAR,
                 },
                 lens: Lens::default(),
                 render_extent: UVec2::from(render),
@@ -585,6 +587,7 @@ pub(crate) fn run_sr(options: &Options) -> Option<SrRun> {
                         motion: &view.motion,
                         exposure: None,
                         pre_exposure: 1.0,
+                        near: SR_NEAR,
                         output: out.texture(),
                         reset,
                         jitter,

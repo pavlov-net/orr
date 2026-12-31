@@ -21,7 +21,9 @@ use orr_scene::{ExposureState, Glare, SkyStats, ViewConstants};
 
 pub mod glare_model;
 pub mod math;
+pub mod pan;
 pub mod ui;
+pub mod wall;
 
 pub mod shaders {
     include!(concat!(env!("OUT_DIR"), "/output/orr_shaders.rs"));
