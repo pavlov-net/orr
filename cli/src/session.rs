@@ -8,8 +8,8 @@ use orr::gpu::{
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Display, ExposureTelemetry, HookPass, Reconstruction,
-    ScreenshotRequest, UiPass, ViewOutput,
+    Accumulator, Display, ExposureTelemetry, HookPass, Reconstruction, ScreenshotRequest, UiPass,
+    ViewOutput,
 };
 use orr::pack::instance::InstancePageInfo;
 use orr::pack::{AssetId, Class};
@@ -274,7 +274,7 @@ impl Session {
             sky,
             atmosphere,
             suns,
-            mean: Accumulator::new(gpu, frames_in_flight, 0, AccumulatedImage::Mean)?,
+            mean: Accumulator::new(gpu, frames_in_flight, 0)?,
             renderer,
             _workers: workers,
             gpu,

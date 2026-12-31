@@ -56,6 +56,6 @@ that is too small shows as speckle at grazing angles.
 - **Seeds**: independent runs differ only by noise. Compare noise away from edges, since one jitter
   offset per frame shifts every pixel and correlates edge errors.
 - `render_view` doesn't accumulate. A test that wants a converged image uses
-  `orr_output::Accumulator` in a scene-referred hook, as the render suite does.
+  `orr_output::Accumulator`: after the view, as the render suite does, or in a scene-referred hook.
 - An image-level bug gets an image-level regression test, such as the region where it showed, not
   a copy of the fixed formula.
