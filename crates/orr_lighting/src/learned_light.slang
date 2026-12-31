@@ -123,7 +123,7 @@ public struct LearnedState
     uint taken;
     float accept;        ///< the share of the samples that is kept
     float scale;         ///< the network's units over nits
-    float jump;          ///< what the frame multiplied the answers by at once
+    uint jumped;         ///< whether the frame moved the answers to other light at once
     uint batch;          ///< samples of a step
     uint step;           ///< steps taken that had any
     float sky;           ///< the scene's `global_light`
@@ -224,7 +224,7 @@ LearnedTile* learned_tile(LearnedLightGpu* c, int2 tile)
 // luminances in nits, for a surface that reflects the share `albedo` of its light to the eye.
 public void learned_weigh(LearnedLightGpu* c, uint2 pixel, float light, float answer, float albedo)
 {
-    // Bright and dark surfaces of a tile count alike. The answer itself can't weigh them: it is drawn at
+    // Surfaces of light and dark colors count alike. The answer itself can't weigh them: it is drawn at
     // random from the voxels around, and the mean of ratios to it lies above the ratio of the means.
     float even = 1.0 / max(albedo, 1e-4);
     float apart = (light - answer) * (light - answer);

@@ -171,7 +171,9 @@ fn learned_light_follows_the_view_and_the_lights() {
     bed.set_light(0, Some(lamp(1000.0)));
     render(&mut bed, 40);
     bed.set_light(0, Some(lamp(50.0)));
-    render(&mut bed, 48);
+    render(&mut bed, 4);
+    assert_close("a room just dimmed", render(&mut bed, 8), truth, 0.3);
+    render(&mut bed, 36);
     assert_close("a dimmed room", render(&mut bed, 32), truth, 0.15);
     assert_clean();
 }

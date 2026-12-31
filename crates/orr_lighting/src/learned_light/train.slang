@@ -81,7 +81,6 @@ void reset(uint3 id: SV_DispatchThreadID)
         LearnedState s = {};
         s.accept = 1.0;
         s.scale = 1.0;
-        s.jump = 1.0;
         *c.state = s;
     }
 }
@@ -129,7 +128,7 @@ void begin()
     s.batch = min(min(s.taken, learned_capacity(c)) / c.steps, LEARNED_BATCH);
     // Aims past the samples the frame trains on, since the count wanders.
     s.accept = s.offered > 0 ? min(1.1 * float(LEARNED_BATCH * c.steps) / float(s.offered), 1.0) : 1.0;
-    s.jump = 1.0;
+    s.jumped = 0;
     // Where the whole paths of all the view surely find other light than the answers, as when a room's
     // lamps switch, the answers take the change over at once.
     float4 whole = s.whole;
@@ -139,7 +138,7 @@ void begin()
         float jump = clamp(whole.x / whole.y, 0.05, 20.0);
         if (jump > JUMP_LEAST || jump < 1.0 / JUMP_LEAST)
         {
-            s.jump = jump;
+            s.jumped = 1;
             s.scale /= jump;
             whole = float4(0.0);
             s.log_sum = 0.0;
@@ -193,9 +192,10 @@ void fold(uint3 id: SV_DispatchThreadID)
     if (id.x >= c.columns * c.rows)
         return;
     LearnedTile* t = c.tiles + id.x;
-    float4 jump = float4(1.0, c.state.jump, 1.0, 1.0);
-    t.late = (LATE_KEEP * t.late + t.now) * jump;
-    t.slow = ((busy() ? SLOW_KEEP_BUSY : SLOW_KEEP) * t.slow + t.now) * jump;
+    // What the sums hold is of the light before a jump, and so are the frame's own answers.
+    bool jumped = c.state.jumped != 0;
+    t.late = jumped ? float4(0.0) : LATE_KEEP * t.late + t.now;
+    t.slow = jumped ? float4(0.0) : (busy() ? SLOW_KEEP_BUSY : SLOW_KEEP) * t.slow + t.now;
     t.now = float4(0.0);
 }
 
