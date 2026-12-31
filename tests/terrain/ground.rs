@@ -232,7 +232,7 @@ impl Site {
                     history: self.history,
                     position: at,
                     rotation: rotation(eye, target),
-                    projection: Projection { fov_y, near: 0.05 },
+                    projection: Projection::Centered { fov_y, near: 0.05 },
                     lens: Lens::default(),
                     render_extent: UVec2::from(EXTENT),
                     output_extent: UVec2::from(EXTENT),

@@ -235,7 +235,7 @@ fn view(frame: usize, render: [u32; 2], output: [u32; 2], jitter: [f32; 2]) -> V
         history: ViewHistoryId(0),
         position: DVec3::new(f64::from(camera.x), 0.0, f64::from(camera.distance)),
         rotation: Quat::IDENTITY,
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: 2.0 * (0.5 * VIEW / aspect(output)).atan(),
             near: NEAR,
         },

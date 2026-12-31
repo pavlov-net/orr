@@ -151,6 +151,7 @@ impl Pan {
             rate: [0.0; 4],
             axle: [0.0; 4],
             drift: [0.0; 4],
+            center: [0.0; 4],
         };
         let mut c: ViewConstants = bytemuck::Zeroable::zeroed();
         c.exposure = self.exposure.gpu();
@@ -272,7 +273,7 @@ fn run(
         scene: SceneId(0),
         position: DVec3::ZERO,
         rotation: Quat::IDENTITY,
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: 60f32.to_radians(),
             near: 0.1,
         },

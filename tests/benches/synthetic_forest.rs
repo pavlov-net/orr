@@ -931,7 +931,7 @@ fn view_desc(
         history,
         position: shot.eye.as_dvec3(),
         rotation: look(shot.eye, shot.target),
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: FOV_Y,
             near: 0.1,
         },

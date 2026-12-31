@@ -180,7 +180,7 @@ fn generated(device: &Device, anr: &Anr, kind: QueueKind, count: usize) -> Vec<f
         scene: SceneId(0),
         position: DVec3::ZERO,
         rotation: Quat::IDENTITY,
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: 60f32.to_radians(),
             near: 0.1,
         },

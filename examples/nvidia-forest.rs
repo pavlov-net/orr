@@ -387,7 +387,7 @@ fn run(options: &Options) -> Option<Screenshot> {
                 continue;
             }
         };
-        let projection = Projection {
+        let projection = Projection::Centered {
             fov_y: camera.fov_y,
             near: config.near,
         };

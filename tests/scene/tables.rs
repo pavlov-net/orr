@@ -883,7 +883,7 @@ fn view_constants_project_and_reconstruct_render_positions() {
             history,
             position: camera,
             rotation,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 1.0,
                 near: 0.1,
             },
@@ -995,7 +995,7 @@ fn exposure_slots_advance_per_render_of_a_view() {
                     history,
                     position: DVec3::ZERO,
                     rotation: Quat::IDENTITY,
-                    projection: Projection {
+                    projection: Projection::Centered {
                         fov_y: 1.0,
                         near: 0.1,
                     },
@@ -1072,7 +1072,7 @@ fn copies_are_placed_relative_to_the_eye_from_cells() {
             history,
             position: camera,
             rotation: Quat::IDENTITY,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 1.0,
                 near: 0.1,
             },

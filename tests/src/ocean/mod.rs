@@ -106,7 +106,7 @@ impl Rig {
                 position: eye,
                 // Down, with -z up the image.
                 rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
-                projection: Projection {
+                projection: Projection::Centered {
                     fov_y: FOV_Y,
                     near: 0.05,
                 },

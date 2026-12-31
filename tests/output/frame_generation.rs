@@ -260,7 +260,7 @@ fn frame_generation_presents_generated_images_before_each_frame() {
             history: ViewHistoryId(0),
             position: DVec3::ZERO,
             rotation: Quat::IDENTITY,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 1.0,
                 near: 0.1,
             },

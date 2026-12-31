@@ -3450,7 +3450,7 @@ fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
             history,
             position: DVec3::Z * 2.0,
             rotation: Quat::IDENTITY,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.05,
             },
@@ -4409,7 +4409,7 @@ fn view_from(
         history,
         position,
         rotation,
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: 0.9,
             near: 0.05,
         },

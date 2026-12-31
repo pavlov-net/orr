@@ -338,7 +338,7 @@ impl Session {
             history: self.history,
             position: shot.eye.position,
             rotation: shot.eye.rotation(),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: shot.eye.fov_y,
                 near: shot.near,
             },

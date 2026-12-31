@@ -150,7 +150,7 @@ impl Streaming {
             history: self.placed.history,
             position: eye,
             rotation: look(Vec3::ZERO, (target - eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },

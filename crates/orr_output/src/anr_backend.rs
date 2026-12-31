@@ -200,7 +200,7 @@ impl ReconstructionFeature for Denoiser {
                 output: inputs.output,
                 view_from_world: view_from_world.as_mat4().to_cols_array_2d(),
                 clip_from_view: clip_from_view.to_cols_array_2d(),
-                near: view.projection.near,
+                near: view.projection.near(),
                 jitter,
                 reset: inputs.reset,
             },
@@ -372,7 +372,7 @@ impl FrameGenerationFeature for Generator {
             right: axis(Vec3::X),
             up: axis(Vec3::Y),
             forward: axis(Vec3::NEG_Z),
-            near: camera.projection.near,
+            near: camera.projection.near(),
             far: FAR_M,
         };
         if let Some(field) = inputs.distortion {

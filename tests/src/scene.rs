@@ -16,7 +16,7 @@ use orr_pack::{AssetId, Span, Target};
 use orr_scene::testing::{device, mount_pending, read_texture, wait};
 use orr_scene::{
     FocusPoint, FrameDesc, FrameTime, InstanceGpu, LoadState, Loading, ModelId, PackSource,
-    SceneRoot, Scenes,
+    Projection, SceneRoot, Scenes,
 };
 
 pub mod shaders {
@@ -160,6 +160,22 @@ pub fn mount_quad(scenes: &mut Scenes) -> (Workers, ModelId) {
 pub fn texels<T: bytemuck::Pod>(t: &Texture) -> Vec<T> {
     let bytes = read_texture(t, &TextureRegion::whole_mip(t.desc(), 0));
     bytemuck::pod_collect_to_vec(&bytes)
+}
+
+/// The projection of the pixels of `size` from `first`, right and down, of an image of `whole`
+/// pixels seen through `fov_y`.
+pub fn crop(fov_y: f32, near: f32, whole: [u32; 2], first: [u32; 2], size: [u32; 2]) -> Projection {
+    let [w, h] = whole.map(|n| n as f32);
+    let slope = 2.0 * (0.5 * fov_y).tan() / h;
+    let across = |x: u32| (x as f32 - 0.5 * w) * slope;
+    let up = |y: u32| (0.5 * h - y as f32) * slope;
+    Projection::OffCenter {
+        left: across(first[0]),
+        right: across(first[0] + size[0]),
+        bottom: up(first[1] + size[1]),
+        top: up(first[1]),
+        near,
+    }
 }
 
 /// Frame `frame` of a clock at 60 frames a second.

@@ -351,6 +351,7 @@ impl FrameGenerationFeature for Interpolator {
             ));
         };
         let camera = &inputs.camera;
+        let (fov_y, aspect) = camera.fov_y_and_aspect();
         let previous = inputs.previous_backbuffer;
         self.0.record(
             list,
@@ -364,10 +365,10 @@ impl FrameGenerationFeature for Interpolator {
                 reset: inputs.reset || previous.is_none(),
                 jitter: inputs.jitter,
                 delta_time: inputs.delta_time,
-                near: camera.projection.near,
+                near: camera.projection.near(),
                 far: FAR_M,
-                fov_y: camera.projection.fov_y,
-                aspect: camera.output[0] as f32 / camera.output[1].max(1) as f32,
+                fov_y,
+                aspect,
                 world_to_view: float4x4(view_from_world(
                     camera.position,
                     camera.rotation,

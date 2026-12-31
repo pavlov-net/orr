@@ -2025,7 +2025,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     (None, Some((_, extent))) => (ViewTarget::Display, extent),
                     (None, None) => break 'frame f.end().expect("end frame"),
                 };
-                let projection = Projection {
+                let projection = Projection::Centered {
                     fov_y: FOV_Y,
                     near: 0.1,
                 };

@@ -223,7 +223,7 @@ impl Bench {
             history: self.history,
             position: eye.as_dvec3(),
             rotation: view::look_at_quat(eye, self.stage.target, Vec3::Y).inverse(),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: self.stage.fov_y,
                 near: 0.05,
             },

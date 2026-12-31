@@ -400,7 +400,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             history,
             position,
             rotation: view::look_at_quat(Vec3::ZERO, toward, Vec3::Y).inverse(),
-            projection: Projection { fov_y, near: 0.05 },
+            projection: Projection::Centered { fov_y, near: 0.05 },
             lens,
             camera_cut: false,
             not_rendering_scene: false,
