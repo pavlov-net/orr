@@ -7,6 +7,11 @@ every scene in real time and in reference mode, and compares each with the oracl
 each other, which tells an error both modes share from one of real time's own. `:cpu_test` checks
 what needs no GPU.
 
+`:denoised_test` renders every still scene with ray reconstruction, DLSS (with `--dlss`) or MetalFX,
+at 4 times its size, shrinks the picture back and compares it with the same oracle. It runs only
+when you name it. Ray reconstruction is much further from the oracles than real time alone, so a
+scene past real time's limits reads "not assessed", with its worst errors, and doesn't fail.
+
 Cooked scenes stay in orr's cache directory from run to run, apart for each build of the cook, so an
 edit to the cook cooks them again.
 

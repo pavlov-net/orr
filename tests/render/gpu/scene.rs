@@ -34,6 +34,7 @@ use tests::render::shot::RATE;
 use tests::render::single_frame;
 
 use crate::cooks;
+use crate::shot::QUALITY;
 
 /// How long a run renders.
 #[derive(Clone, Copy, Debug)]
@@ -43,10 +44,11 @@ pub(crate) struct Budget {
     /// Frames a real-time run renders before its mean starts, while its caches and histories
     /// fill.
     pub(crate) warmup: u32,
-    /// Whether views ask for path pipelines made for their scene, as an application's do.
-    pub(crate) specialize: bool,
     /// Whether scenes render in reference mode too, not in real time alone.
     pub(crate) reference: bool,
+    /// Whether real time renders with ray reconstruction, at [`DENOISED_SCALE`] times the scene's
+    /// size.
+    pub(crate) denoised: bool,
     /// How long one scene may take before the watchdog stops the run.
     pub(crate) deadline: Duration,
 }
@@ -54,18 +56,32 @@ pub(crate) struct Budget {
 pub(crate) const QUICK: Budget = Budget {
     frames: 256,
     warmup: 64,
-    specialize: false,
     reference: false,
+    denoised: false,
     deadline: Duration::from_secs(600),
 };
 
 pub(crate) const COMPLETE: Budget = Budget {
     frames: 1024,
     warmup: 64,
-    specialize: true,
     reference: true,
+    denoised: false,
     deadline: Duration::from_secs(1800),
 };
+
+/// Few frames, since a denoised frame has little noise left to average out.
+pub(crate) const DENOISED: Budget = Budget {
+    frames: 64,
+    warmup: 64,
+    reference: false,
+    denoised: true,
+    deadline: Duration::from_secs(600),
+};
+
+/// How many times its size a scene renders at when it is denoised, before its picture shrinks back
+/// to be compared: a denoiser blurs over pixels, which at the scenes' own size, about 256 across,
+/// are far larger in the picture than an application's are.
+const DENOISED_SCALE: u32 = 4;
 
 impl Budget {
     /// The budget `scene` renders with in reference mode: with the frames it asks for if they are
@@ -113,8 +129,9 @@ impl Mode {
     }
 }
 
-/// What a mode rendered: each run's mean and, in real time, the [`single_frame::FRAMES`] single
-/// frames read back after it; the path pipeline mask it asked for, and its times.
+/// What a mode rendered: each run's mean and, in real time that isn't denoised, the
+/// [`single_frame::FRAMES`] single frames read back after it; the path pipeline mask it asked for,
+/// and its times.
 pub(crate) struct ModeRuns {
     pub(crate) runs: [Image; 2],
     /// Or why they couldn't be read back, which leaves the means as they are.
@@ -298,7 +315,14 @@ impl Stage {
             ));
         };
         view.output = output(ev100_of(luminance));
-        let real_time = self.run_mode(&view, Mode::RealTime, budget, baseline)?;
+        if budget.denoised {
+            view.output.reconstruction = Reconstruction::Upscale(QUALITY);
+            view.extent = extent.map(|e| e * DENOISED_SCALE);
+        }
+        let mut real_time = self.run_mode(&view, Mode::RealTime, budget, baseline)?;
+        if budget.denoised {
+            real_time.runs = real_time.runs.map(|r| r.shrunk(DENOISED_SCALE));
+        }
         Ok((reference, Ok(real_time)))
     }
 
@@ -452,7 +476,6 @@ impl Stage {
         &mut self,
         view: &View<'_>,
         mode: Mode,
-        budget: Budget,
         lens: Option<ThinLens>,
         baseline: &ResidencyStats,
         write: &mut dyn FnMut(&mut SceneWriter<'_>) -> Result<(), String>,
@@ -461,7 +484,7 @@ impl Stage {
             .renderer
             .create_view_history()
             .map_err(fail("view history"))?;
-        let lighting = lighting(mode, mode.seeds()[0], budget, lens);
+        let lighting = lighting(mode, mode.seeds()[0], lens);
         let mut quiet = 0;
         let mut frames = 0;
         let result = loop {
@@ -502,17 +525,18 @@ impl Stage {
     ) -> Result<ModeRuns, String> {
         let thin = thin_lens(view.camera);
         let lens = thin.filter(|_| mode == Mode::Reference);
-        let (settle_frames, mask) =
-            self.settle(view, mode, budget, lens, baseline, &mut |_| Ok(()))?;
+        let (settle_frames, mask) = self.settle(view, mode, lens, baseline, &mut |_| Ok(()))?;
         let (skip, singles_wanted) = match mode {
             Mode::Reference => (0, 0),
+            // The temporal shots judge a denoised picture frame by frame.
+            Mode::RealTime if budget.denoised => (budget.warmup, 0),
             Mode::RealTime => (budget.warmup, single_frame::FRAMES),
         };
         let mut timed = Duration::ZERO;
         let mut runs = Vec::new();
         let mut singles = Vec::new();
         for seed in mode.seeds() {
-            let lighting = lighting(mode, seed, budget, lens);
+            let lighting = lighting(mode, seed, lens);
             let history = self
                 .renderer
                 .create_view_history()
@@ -606,8 +630,16 @@ impl Stage {
             if !rendered.exact_paths {
                 return Err("a frame ran path pipelines that hold more than it asked for".into());
             }
-            if rendered.reconstruction {
-                return Err("ray reconstruction ran with reconstruction off".into());
+            let asked = view.output.reconstruction != Reconstruction::Off;
+            if rendered.reconstruction != asked {
+                return Err(format!(
+                    "ray reconstruction {}",
+                    if asked {
+                        "didn't run"
+                    } else {
+                        "ran with reconstruction off"
+                    }
+                ));
             }
             let r = self.renderer.residency();
             residency_failed(r, baseline)?;
@@ -903,15 +935,9 @@ fn projection(camera: &CameraSource) -> Projection {
     }
 }
 
-pub(crate) fn lighting(
-    mode: Mode,
-    seed: u32,
-    budget: Budget,
-    lens: Option<ThinLens>,
-) -> ViewLighting {
+pub(crate) fn lighting(mode: Mode, seed: u32, lens: Option<ThinLens>) -> ViewLighting {
     let base = ViewLighting {
         seed,
-        specialize: budget.specialize,
         ..ViewLighting::default()
     };
     match mode {

@@ -49,6 +49,28 @@ impl Image {
         Self { size, rgb }
     }
 
+    /// The image at 1 / `k` of its size, each pixel the mean of `k` by `k` of its pixels.
+    pub fn shrunk(&self, k: u32) -> Self {
+        assert!(
+            self.size.iter().all(|s| s.is_multiple_of(k)),
+            "{:?} doesn't shrink {k} times",
+            self.size
+        );
+        let size = self.size.map(|s| s / k);
+        let mean = |x: u32, y: u32| {
+            let mut sum = [0.0f64; 3];
+            for (dx, dy) in (0..k * k).map(|i| (i % k, i / k)) {
+                let p = self.at(x * k + dx, y * k + dy);
+                sum = std::array::from_fn(|c| sum[c] + f64::from(p[c]));
+            }
+            sum.map(|v| (v / f64::from(k * k)) as f32)
+        };
+        let rgb = (0..size[0] * size[1])
+            .map(|i| mean(i % size[0], i / size[0]))
+            .collect();
+        Self { size, rgb }
+    }
+
     /// Whether every channel of every pixel is finite.
     pub fn finite(&self) -> bool {
         self.rgb.as_flattened().iter().all(|v| v.is_finite())

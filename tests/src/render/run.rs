@@ -1,17 +1,46 @@
-//! The render area's choice of playlist and the libtest-style lines its mains print.
+//! The kinds of run the render area has and the libtest-style lines its mains print.
 
 use std::process::ExitCode;
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-/// The environment variable that, set to `1`, runs the complete playlist with its budget
-/// instead of the quick one's. `//tests/render:complete_test` sets it.
-pub const COMPLETE_VAR: &str = "ORR_RENDER_COMPLETE";
+/// The environment variable that names the run's [`RunKind`], quick if it is unset.
+pub const KIND_VAR: &str = "ORR_RENDER_RUN";
 
-/// Whether [`COMPLETE_VAR`] asks for the complete playlist.
-pub fn complete() -> bool {
-    std::env::var_os(COMPLETE_VAR).is_some_and(|v| v == "1")
+/// What a run renders and how it is judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunKind {
+    /// The quick playlist, in real time.
+    Quick,
+    /// The complete playlist, in real time and in reference mode, with more frames.
+    Complete,
+    /// The complete playlist's still scenes in real time with ray reconstruction, whose error is
+    /// reported and fails nothing.
+    Denoised,
+}
+
+impl RunKind {
+    /// The kind [`KIND_VAR`] names.
+    pub fn from_env() -> Result<Self, String> {
+        match std::env::var(KIND_VAR).as_deref() {
+            Err(std::env::VarError::NotPresent) => Ok(Self::Quick),
+            Ok(name) => [Self::Quick, Self::Complete, Self::Denoised]
+                .into_iter()
+                .find(|k| k.name() == name)
+                .ok_or_else(|| format!("{KIND_VAR} is quick, complete or denoised, not {name:?}")),
+            Err(e) => Err(format!("{KIND_VAR}: {e}")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Quick => "quick",
+            Self::Complete => "complete",
+            Self::Denoised => "denoised",
+        }
+    }
 }
 
 /// A test's outcome, which the report's `results.json` writes as a verdict's status and reason.

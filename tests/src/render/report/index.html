@@ -10,7 +10,7 @@
 <aside class="sidebar">
   <div class="sb-head">
     <div class="sb-title">orr render report <span class="rev">{{ rev }}</span></div>
-    <div class="sb-run muted">{{ playlist }} ({{ source }}) · {{ frames }} frames{% if mask_union and mask_union.cls != "pass" %} · <span class="badge {{ mask_union.cls }}">mask union {{ mask_union.label }}</span>{% endif %}</div>
+    <div class="sb-run muted">{{ kind }} ({{ source }}) · {{ frames }} frames{% if mask_union and mask_union.cls != "pass" %} · <span class="badge {{ mask_union.cls }}">mask union {{ mask_union.label }}</span>{% endif %}</div>
     <div class="filters" role="group" aria-label="Filter tests">
       <button type="button" class="filter active" data-filter="all">All <span class="n">{{ total_cards }}</span></button>
       <button type="button" class="filter fail" data-filter="fail">Failed <span class="n">{{ total_failed }}</span></button>
@@ -261,8 +261,8 @@
   <header class="test-head"><div class="test-title"><h1>Run details</h1></div></header>
   <dl class="facts">
     <dt>Revision</dt><dd><code>{{ rev }}</code></dd>
-    <dt>Playlist</dt><dd>{{ playlist }} ({{ source }})</dd>
-    <dt>Budget</dt><dd>{{ frames }} frames, {{ warmup }} warmup, specialize={{ specialize }}</dd>
+    <dt>Run</dt><dd>{{ kind }} ({{ source }} playlist)</dd>
+    <dt>Budget</dt><dd>{{ frames }} frames, {{ warmup }} warmup</dd>
     {% if startup %}<dt>Startup</dt><dd>device {{ startup.device }}, kernels {{ startup.kernels }}</dd>{% endif %}
     {% if mask_union %}<dt>Mask union</dt><dd><span class="badge {{ mask_union.cls }}">{{ mask_union.label }}</span>{% if mask_union.detail %} {{ mask_union.detail }}{% endif %}</dd>{% endif %}
     {% if compared_with %}
