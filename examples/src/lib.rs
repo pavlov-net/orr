@@ -56,6 +56,7 @@ pub mod perf;
 pub mod quality;
 pub mod scene;
 pub mod sea;
+pub mod sound;
 pub mod speedtree;
 pub mod sun_shade;
 pub mod town;

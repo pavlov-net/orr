@@ -437,6 +437,10 @@ impl Settings {
                 "--script-frames" => s.script_frames = Some(number(value()) as u64),
                 "--exact-frame" => s.exact_frame = Some(number(value()) as u64),
                 "--exact-frames" => s.exact_frames = number(value()) as u64,
+                "--sound" => {}
+                "--sound-sources" | "--sound-absorption" => {
+                    value();
+                }
                 "--stage-passes" => s.stage_passes = true,
                 "--sparse-paths" => s.sparse_paths = true,
                 "--raster" => s.raster = true,
@@ -1898,6 +1902,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
         .map_or(0..0, |f| f..f + settings.exact_frames);
     // The exactly timed frames' ids, until their figures are in.
     let mut exact_ids: Vec<u64> = Vec::new();
+    let mut sound = crate::sound::SoundTrial::new(&mut renderer, &options.rest);
     let mut exact = Vec::new();
     let mut last: Option<(u64, TimelinePoint)> = None;
     let mut peak_resident_texture_bytes = 0;
@@ -2009,7 +2014,10 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
             }
 
             let timed = si == 0 && exact_frames.contains(&i);
-            renderer.set_exact_timing(timed);
+            renderer.set_exact_timing(timed || sound.is_some());
+            if let Some(sound) = &mut sound {
+                sound.observe(&renderer);
+            }
             let mut f = renderer
                 .begin_frame(FrameDesc {
                     time,
@@ -2119,6 +2127,9 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                 let rendered = f
                     .render_view(&lit, &lighting, &output, &mut hooks)
                     .expect("render view");
+                if let Some(sound) = sound.as_mut().filter(|_| i >= 60) {
+                    sound.record(&mut f, &rendered.raster, final_frame);
+                }
                 reconstruction = rendered.reconstruction.map(|r| format!("{r:?}"));
                 render_extent = rendered.render_extent;
                 let list = f.list().expect("frame list");
@@ -2178,6 +2189,10 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
             .expect("wait");
     }
     renderer.set_exact_timing(false);
+    if let Some(sound) = &mut sound {
+        sound.report(&renderer);
+    }
+    drop(sound);
     // Empty frames take in the figures of the frames still in flight.
     for _ in 0..slots {
         take_sample(

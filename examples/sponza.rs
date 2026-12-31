@@ -495,9 +495,14 @@ fn run(options: &Options) -> Option<Screenshot> {
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
     let mut camera_cut = false;
+    let mut sound = orr_examples::sound::SoundTrial::new(&mut renderer, &options.rest);
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
             break;
+        }
+        if let Some(sound) = &mut sound {
+            renderer.set_exact_timing(true);
+            sound.observe(&renderer);
         }
         let t = options.clock(i, started);
         let dt = t - previous;
@@ -662,6 +667,9 @@ fn run(options: &Options) -> Option<Screenshot> {
             !options.headless || rendered.exact_paths,
             "a frame ran path pipelines that hold more than its view asked for"
         );
+        if let Some(sound) = sound.as_mut().filter(|_| i >= 60) {
+            sound.record(&mut f, &rendered.raster, final_frame);
+        }
         camera_cut = false;
         last = Some((id, f.end().expect("end frame")));
     }
@@ -675,6 +683,10 @@ fn run(options: &Options) -> Option<Screenshot> {
             .wait(point, Duration::from_secs(10))
             .expect("wait");
     }
+    if let Some(sound) = &mut sound {
+        sound.report(&renderer);
+    }
+    drop(sound);
     let captured = last
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop());
