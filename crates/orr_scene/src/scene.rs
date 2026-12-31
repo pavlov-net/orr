@@ -46,7 +46,7 @@ use crate::shares::scene_malloc;
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
 use crate::splats::{SplatField, SplatsDesc};
 use crate::subd::{self, SubdDesc};
-use crate::table::{Column, Table, TableCopy, grow, grow_large, grown, grown_to_hold};
+use crate::table::{Column, Landing, Table, TableRoom, grow, grow_large, grown, grown_to_hold};
 use crate::tessellate::Patterns;
 use crate::time::FrameTime;
 use crate::traverse::Cuts;
@@ -1059,7 +1059,7 @@ pub(crate) struct EntryGrowth {
 /// table does not, and the entries of that table.
 struct GroupRoom {
     id: u32,
-    table: Option<Allocation<GroupGpu>>,
+    table: Option<TableRoom<GroupGpu>>,
     capacity: u32,
 }
 
@@ -1077,11 +1077,11 @@ struct ProducerRoom {
 /// has none.
 struct ProducerTables {
     entries: u32,
-    producers: Option<Allocation<ProducerGpu>>,
-    batches: Option<Allocation<ProducerBatch>>,
-    patches: Option<Allocation<ProducerBatch>>,
-    tess_state: Option<Allocation<TessStateGpu>>,
-    producer_state: Option<Allocation<ProducerStateGpu>>,
+    producers: Option<TableRoom<ProducerGpu>>,
+    batches: Option<TableRoom<ProducerBatch>>,
+    patches: Option<TableRoom<ProducerBatch>>,
+    tess_state: Option<TableRoom<TessStateGpu>>,
+    producer_state: Option<TableRoom<ProducerStateGpu>>,
 }
 
 /// What a slot's copy shows.
@@ -2303,36 +2303,32 @@ impl Scene {
     }
 
     /// Moves the scene's tables that grew since its last update: see [`Column::land`].
-    pub(crate) fn land(
-        &self,
-        cpu: &SceneCpu,
-        copies: &mut Vec<TableCopy>,
-        records: &mut Vec<Record>,
-    ) {
-        self.tables.copies.land(copies, records);
-        self.tables.placed.land(copies, records);
-        self.tables.slot_state.land(copies, records);
-        self.tables.slot_ptlas.land(copies, records);
-        self.tables.blocks.land(copies, records);
-        cpu.ptlas.land(copies, records);
-        self.tables.groups.land(copies, records);
-        self.tables.material_sets.land(copies, records);
-        self.tables.page_sets.land(copies, records);
-        self.tables.choices.land(copies, records);
-        self.tables.runs.land(copies, records);
-        self.tables.model_runs.land(copies, records);
-        self.tables.decals.land(copies, records);
-        self.tables.skinned.land(copies, records);
-        self.tables.skin_state.land(copies, records);
-        self.tables.proxies.land(copies, records);
-        self.tables.lights.land(copies, records);
-        self.tables.emissive.land(copies, records);
-        self.tables.emissive_lists.land(copies, records);
-        self.tables.producers.land(copies, records);
-        self.tables.batches.land(copies, records);
-        self.tables.patches.land(copies, records);
-        self.tables.tess_state.land(copies, records);
-        self.tables.producer_state.land(copies, records);
+    pub(crate) fn land(&self, cpu: &SceneCpu, to: &mut Landing<'_>) -> Result<()> {
+        self.tables.copies.land(to)?;
+        self.tables.placed.land(to)?;
+        self.tables.slot_state.land(to)?;
+        self.tables.slot_ptlas.land(to)?;
+        self.tables.blocks.land(to)?;
+        cpu.ptlas.land(to)?;
+        self.tables.groups.land(to)?;
+        self.tables.material_sets.land(to)?;
+        self.tables.page_sets.land(to)?;
+        self.tables.choices.land(to)?;
+        self.tables.runs.land(to)?;
+        self.tables.model_runs.land(to)?;
+        self.tables.decals.land(to)?;
+        self.tables.skinned.land(to)?;
+        self.tables.skin_state.land(to)?;
+        self.tables.proxies.land(to)?;
+        self.tables.lights.land(to)?;
+        self.tables.emissive.land(to)?;
+        self.tables.emissive_lists.land(to)?;
+        self.tables.producers.land(to)?;
+        self.tables.batches.land(to)?;
+        self.tables.patches.land(to)?;
+        self.tables.tess_state.land(to)?;
+        self.tables.producer_state.land(to)?;
+        Ok(())
     }
 
     /// Ends the work of its update in `frame`, whose list was submitted.

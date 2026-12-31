@@ -7956,7 +7956,7 @@ fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold
     // more.
     assert_eq!(
         (held.part_base, held.part_capacity),
-        (4, 4 * (RIG_PARTS - 1) * 5 / 4)
+        (4 * 5 / 4, 4 * (RIG_PARTS - 1) * 5 / 4)
     );
 
     later.push(
@@ -12797,7 +12797,7 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
     )[0];
     // Live copies, skinned entries and groups.
     let state = || {
-        let live = read_buffer(root.copies, u64::from(root.part_base));
+        let live = read_buffer(root.copies, copies as u64);
         let skins = read_buffer(root.skinned, u64::from(root.skinned_capacity));
         // The null group, the palette and each page's two.
         let groups = read_buffer(root.groups, 2 + 2 * TIMES as u64);

@@ -13,7 +13,9 @@ use orr_math::{Affine3, DMat3, DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{Cluster, MeshInfo, PageHeader};
 use orr_pack::{Archive, AssetId, Class, Span, Target};
-use orr_scene::testing::{assert_clean, device, mount_pending, read_buffer, renderer_desc, wait};
+use orr_scene::testing::{
+    assert_clean, device, mount_pending, read_buffer, renderer_desc, table_entries, wait,
+};
 use orr_scene::{
     BoundTexture, Budgets, ClusterRef, ClusterTopology, CopyVariant, EditDesc, EmissiveGpu,
     FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstanceGpu, InstancePageRef,
@@ -303,9 +305,9 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
 
     let det23 = |m: Mat3| f64::from(m.determinant().abs()).powf(2.0 / 3.0);
     // (slot, copy, rank, emission), None when the entry emits nothing.
-    let check = |root: &SceneRoot, live: &[(u32, usize, u32, Option<DVec3>)]| {
+    let check = |root: &SceneRoot, slots: u32, live: &[(u32, usize, u32, Option<DVec3>)]| {
         let all = entries(root);
-        let instances = slot_records(root, 0, root.part_base);
+        let instances = slot_records(root, 0, slots);
         let mut seen = 0;
         for (at, e) in all.iter().enumerate() {
             if e.kind == 0 {
@@ -344,7 +346,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
     live.push((with_set.first, 4, 1, Some(DVec3::ZERO)));
     live.push((untraced.first, 5, 0, None));
     live.push((untraced.first, 5, 1, None));
-    check(&root, &live);
+    check(&root, table_entries(&scenes, s).slots, &live);
 
     // Removing copies 1 and 2 clears their entries; the rest keep their power.
     let mut f = scenes.begin_frame(&frame(&list)).unwrap();
@@ -355,7 +357,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
     f.update_scenes(&mut |_| {}).unwrap();
     wait(f.end(&[]).unwrap());
     live.retain(|&(slot, ..)| slot != lamps.first + 1 && slot != lamps.first + 2);
-    check(&root, &live);
+    check(&root, table_entries(&scenes, s).slots, &live);
 
     // Once that frame has completed, the freed entries take two new copies.
     for _ in 0..2 {
@@ -375,7 +377,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
         live.push((again.first + copy as u32, copy, 0, Some(red)));
         live.push((again.first + copy as u32, copy, 1, Some(blue)));
     }
-    check(&root, &live);
+    check(&root, table_entries(&scenes, s).slots, &live);
 
     // Copies placed in three frames that run one behind another, none waiting for the one
     // before, grow the emissive list and the slot tables under the frames in flight: every
@@ -404,7 +406,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
         "an emissive list of {} entries after {held}",
         root.emissive_capacity
     );
-    check(&root, &live);
+    check(&root, table_entries(&scenes, s).slots, &live);
 
     // Only the camera sees a copy past its rt_range, so it lights nothing.
     let mut f = scenes.begin_frame(&frame(&list)).unwrap();
@@ -414,7 +416,7 @@ fn instance_entries_follow_scale_material_sets_hidden_sections_and_removal() {
     for (.., emission) in &mut live {
         *emission = None;
     }
-    check(&root, &live);
+    check(&root, table_entries(&scenes, s).slots, &live);
     assert_clean();
 }
 

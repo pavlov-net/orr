@@ -46,7 +46,7 @@ use crate::shaders::ptlas::{
 };
 use crate::shaders::tables::{RUN_STATE_STACK, SLOT_BLOCK};
 use crate::shares::scene_malloc;
-use crate::table::{Column, TableCopy, grown, with_quarter};
+use crate::table::{Column, Landing, TableRoom, grown, with_quarter};
 use crate::upload::Record;
 use crate::{Error, HeldPoseGpu, Result, RunStateGpu, SceneFeatures};
 
@@ -628,7 +628,8 @@ impl Throttle {
     }
 }
 
-/// The fewest slots a PTLAS that grows has room for beside those handed out.
+/// The slots a PTLAS that grows has room for at least beside those handed out, where the scene's slot
+/// tables hold as many.
 const SLOTS_AHEAD: u32 = 1024;
 
 /// The skinned copies, proxies and producer entries, of each kind, that a PTLAS has room for before
@@ -1148,11 +1149,12 @@ impl Ptlas {
     }
 
     /// Moves the run state tables when they have grown: see [`Column::land`].
-    pub(crate) fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
-        self.slot_table.land(copies, records);
-        self.run_states.land(copies, records);
-        self.run_state_free.land(copies, records);
-        self.run_state_released.land(copies, records);
+    pub(crate) fn land(&self, to: &mut Landing<'_>) -> Result<()> {
+        self.slot_table.land(to)?;
+        self.run_states.land(to)?;
+        self.run_state_free.land(to)?;
+        self.run_state_released.land(to)?;
+        Ok(())
     }
 
     fn tables_submitted(&self) {
@@ -1187,7 +1189,7 @@ impl Ptlas {
     pub(crate) fn grow_slots(
         &mut self,
         device: &Device,
-        room: Option<Allocation<u32>>,
+        room: Option<TableRoom<u32>>,
         slots: u32,
         records: &mut [Record],
     ) {
@@ -1845,11 +1847,11 @@ impl Ptlas {
     /// The layout the copies placed so far take: room for every slot handed out, the pool the
     /// frames' runs ask for within its cap and what the device leaves, the zone partitions for the
     /// zone copies and the pool, and the spill partition. The first slots take a 64th more than they
-    /// must, for the last copies of a scene that loads, slots that grow a quarter more, or
-    /// [`SLOTS_AHEAD`], both up to what the scene's slot tables hold, and zone partitions that grow
-    /// twice what they held, so the builds that grow them stay few; zone partitions shrink to what
-    /// they must hold once that is under a quarter of them. Fails when the device's PTLAS cannot
-    /// hold the slots handed out and the entries in use.
+    /// must, for the last copies of a scene that loads, slots that grow a quarter more, or what the
+    /// scene's slot tables hold up to [`SLOTS_AHEAD`], and zone partitions that grow twice what they
+    /// held, so the builds that grow them stay few; zone partitions shrink to what they must hold
+    /// once that is under a quarter of them. Fails when the device's PTLAS cannot hold the slots
+    /// handed out and the entries in use.
     fn wanted(&mut self, budget: Budget) -> Result<Layout> {
         let mut layout = self.layout;
         let mut shares = self.shares();
@@ -1859,19 +1861,19 @@ impl Ptlas {
             }
             self.keep(shares);
         }
-        let most = budget.slots(shares);
-        if self.high_water > most {
+        let slots = budget.slots(shares);
+        if self.high_water > slots {
             return Err(Error::Capacity {
                 what: "PTLAS instances",
                 capacity: budget.instances,
             });
         }
-        let slots = most.min(self.slot_partition.len() as u32);
         layout.slots = layout.slots.min(slots);
         if self.high_water > layout.slots {
+            let held = self.slot_partition.len() as u32 - self.high_water;
             let more = match layout.slots {
                 0 => self.high_water / 64,
-                _ => (self.high_water / 4).max(SLOTS_AHEAD),
+                _ => (self.high_water / 4).max(held.min(SLOTS_AHEAD)),
             };
             layout.slots = self.high_water.saturating_add(more).min(slots);
         }
