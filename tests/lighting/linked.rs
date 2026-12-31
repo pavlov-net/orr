@@ -469,37 +469,52 @@ fn a_linked_surface_gives_the_light_of_the_material_it_picks() {
     assert_picked(&Pick::of(glowing()));
 }
 
-/// So they do that of glowing particles, points and smoke, which rays meet on their way, and the
-/// camera sees them as that material too: points and smoke by their scattering as well.
+/// So they do that of glowing particles, which rays meet on their way, and the camera sees them as
+/// that material too.
 #[test]
-fn particles_points_and_smoke_look_and_light_as_the_material_they_pick() {
-    let veil = Material {
+fn particles_look_and_light_as_the_material_they_pick() {
+    assert_picked(&Pick::of(veil()));
+}
+
+/// As particles do, points show the light and the scattering of the material they pick.
+#[test]
+fn points_look_and_light_as_the_material_they_pick() {
+    for m in [veil(), scattering_veil()] {
+        assert_picked(&Pick {
+            kind: Kind::Points,
+            when: When::AtPoints,
+            ..Pick::of(m)
+        });
+    }
+}
+
+/// As points do, so does smoke.
+#[test]
+fn smoke_looks_and_lights_as_the_material_it_picks() {
+    for m in [veil(), scattering_veil()] {
+        assert_picked(&Pick {
+            kind: Kind::Smoke,
+            ..Pick::of(m)
+        });
+    }
+}
+
+/// A glowing sheet that shows part of what is behind it.
+fn veil() -> Material {
+    Material {
         alpha_mode: Material::BLEND,
         geometry_opacity: 0.6,
         ..glowing()
-    };
-    for (kind, when) in [
-        (Kind::Quads, When::Always),
-        (Kind::Points, When::AtPoints),
-        (Kind::Smoke, When::Always),
-    ] {
-        assert_picked(&Pick {
-            kind,
-            when,
-            ..Pick::of(veil)
-        });
     }
-    for (kind, when) in [(Kind::Points, When::AtPoints), (Kind::Smoke, When::Always)] {
-        assert_picked(&Pick {
-            kind,
-            when,
-            ..Pick::of(Material {
-                base_color: [0.8, 0.2, 0.1],
-                subsurface_scatter_anisotropy: 0.6,
-                emission_luminance: 0.0,
-                ..veil
-            })
-        });
+}
+
+/// [`veil`], which scatters forward instead of glowing.
+fn scattering_veil() -> Material {
+    Material {
+        base_color: [0.8, 0.2, 0.1],
+        subsurface_scatter_anisotropy: 0.6,
+        emission_luminance: 0.0,
+        ..veil()
     }
 }
 
