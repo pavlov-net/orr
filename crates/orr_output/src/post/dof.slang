@@ -1646,9 +1646,10 @@ static const float PIXEL_SPACING = 1.12838;
 float3 slight(int2 p, float3 center, float cc)
 {
     float radius = abs(cc);
-    // A disc that ends within the 3x3 takes each pixel once.
+    // A disc that ends within the 3x3 takes each pixel once. Past it, the samples of the second ring
+    // end at the radius, as those of `rings_for` do.
     bool within = radius + 0.5 * PIXEL_SPACING < 2.0;
-    float spacing = within ? PIXEL_SPACING : 0.5 * radius;
+    float spacing = within ? PIXEL_SPACING : radius / 2.5;
     Gathered g;
     g.weights = spread_weight(radius, spacing);
     g.sum = center * g.weights;
