@@ -39,13 +39,13 @@ mod linked {
     include!(concat!(env!("OUT_DIR"), "/linked/orr_kernels.rs"));
 }
 
-/// The resolutions to upscale from, by name.
-const MODES: [(&str, Reconstruction); 5] = [
+/// The resolutions to upscale from, by name. The memory iOS lets an app have holds no view at a
+/// phone's full resolution.
+const MODES: [(&str, Reconstruction); 4] = [
     ("ultra performance", fixed(UpscaleMode::UltraPerformance)),
     ("performance", fixed(UpscaleMode::Performance)),
     ("balanced", fixed(UpscaleMode::Balanced)),
     ("quality", fixed(UpscaleMode::Quality)),
-    ("native", Reconstruction::Dlaa),
 ];
 
 const fn fixed(mode: UpscaleMode) -> Reconstruction {
@@ -174,7 +174,7 @@ impl App {
             &self.text,
         );
         let since = (now - self.started).as_secs_f64();
-        let Some(drawn) = drawn else {
+        let Some((drawn, display)) = drawn else {
             self.text = format!("{since:.0} s, {}", sponza.waits_for());
             return;
         };
@@ -206,12 +206,14 @@ impl App {
         let [used, left] =
             device::memory().map(|m| m.map_or_else(|| "?".into(), |m| m.to_string()));
         self.text = format!(
-            "{name}: {w} x {h} to {} x {}, {}\n{}\n{used} MiB used, {left} MiB left, heat {}",
+            "{name}: {w} x {h} to {} x {}, {}\n{:?}, peak {:.1} x paper white\n{}\n{used} MiB used, {left} MiB left, heat {}",
             size.width,
             size.height,
             drawn
                 .reconstruction
                 .map_or_else(|| "no MetalFX".into(), |r| format!("{r:?}")),
+            display.encoding,
+            display.peak_nits / display.paper_white_nits,
             self.figures.summary(),
             device::heat(),
         );

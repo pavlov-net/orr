@@ -11,7 +11,7 @@ use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, EulerRot, Quat, Vec3};
 use orr::output::{
     AutoExposure, Display, DisplayRequest, Exposure, Gt7Params, LocalExposure, MetalFx,
-    MeterWeights, Reconstruction, UiPass, ViewOutput,
+    MeterWeights, Reconstruction, ResolvedDisplay, UiPass, ViewOutput,
 };
 use orr::pack::AssetId;
 use orr::scene::{
@@ -261,7 +261,7 @@ impl Sponza {
         reconstruction: Reconstruction,
         seconds: f64,
         text: &str,
-    ) -> Option<RenderedView> {
+    ) -> Option<(RenderedView, ResolvedDisplay)> {
         self.time += seconds;
         let time = self.time(seconds);
         if self.scene.is_none() {
@@ -293,7 +293,7 @@ impl Sponza {
             })
             .expect("begin frame");
         let id = f.id();
-        let Some((_, extent)) = f.display() else {
+        let Some((resolved, extent)) = f.display() else {
             self.last = Some(f.end().expect("end frame"));
             return None;
         };
@@ -338,7 +338,7 @@ impl Sponza {
             .render_view(&view, &lighting, &output, &mut hooks)
             .expect("render view");
         self.last = Some(f.end().expect("end frame"));
-        (!rendered.compiling).then_some(rendered)
+        (!rendered.compiling).then_some((rendered, resolved))
     }
 }
 

@@ -19,6 +19,8 @@
 //!   GPU scheduling is active) and `set_message_hook` to intercept watched window messages.
 //! - macOS (AppKit [`NSScreen`](https://developer.apple.com/documentation/appkit/nsscreen)):
 //!   tracks EDR [`DisplayHeadroom`] and refresh rate.
+//! - iOS (UIKit [`UIScreen`](https://developer.apple.com/documentation/uikit/uiscreen)): the same,
+//!   for a window that is in a scene.
 //! - Other platforms: [`DisplayWatch::new`] returns [`Error::UnsupportedWindow`]; construct a
 //!   manual feed with [`DisplayFeed::hdr_off`] or [`DisplayFeed::new`] instead.
 
@@ -33,9 +35,9 @@ cfg_select! {
         use win32 as imp;
         pub use win32::{hardware_scheduling, set_message_hook};
     }
-    target_os = "macos" => {
-        mod appkit;
-        use appkit as imp;
+    any(target_os = "macos", target_os = "ios") => {
+        mod apple;
+        use apple as imp;
     }
     _ => {
         mod none;
@@ -76,7 +78,7 @@ pub struct DisplayInfo {
     pub headroom: Option<DisplayHeadroom>,
     /// The display's refresh rate.
     pub refresh_hz: Option<f32>,
-    /// Red, green, blue and white, CIE 1931 xy. macOS gives none.
+    /// Red, green, blue and white, CIE 1931 xy. macOS and iOS give none.
     pub primaries_xy: Option<[[f32; 2]; 4]>,
 }
 
@@ -132,7 +134,7 @@ impl DisplayFeed {
     }
 
     /// Asks for a new reading for the frame about to be drawn, from any thread and without
-    /// waiting. macOS's headroom moves between frames with no event for each step; off the main
+    /// waiting. Headroom on macOS and iOS moves between frames with no event for each step; off the main
     /// thread the reading lands a frame or so later. Nothing happens on other platforms, on a
     /// feed no watch keeps, or once its watch is gone.
     pub fn refresh(&self) {
@@ -141,7 +143,7 @@ impl DisplayFeed {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn set_refresh(&self, read: Refresh) {
         let _ = self.0.refresh.set(read);
     }
@@ -198,7 +200,7 @@ const STEADY_TOLERANCE: f32 = 0.01;
 /// `new` keeping the last SDR white, peak and current headroom while each stays within
 /// `STEADY_TOLERANCE` of `new`'s.
 #[cfg_attr(
-    not(any(windows, target_os = "macos", test)),
+    not(any(windows, target_os = "macos", target_os = "ios", test)),
     expect(dead_code, reason = "used by the platform watches")
 )]
 fn steady(last: DisplayInfo, mut new: DisplayInfo) -> DisplayInfo {
