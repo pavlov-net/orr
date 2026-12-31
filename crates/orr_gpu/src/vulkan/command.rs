@@ -329,6 +329,11 @@ impl<'q> CommandList<'q> {
         let mut dst = vk_stages(after, caps);
         let mut src_access = vk::AccessFlags2::MEMORY_WRITE;
         let mut dst_access = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
+        // `decompress` is an indirect command. NVIDIA's driver starts it before earlier writes to its
+        // output have finished unless the barrier names the stage that reads indirect arguments too.
+        if after.contains(Stages::DECOMPRESS) && caps.memory_decompression {
+            dst |= vk::PipelineStageFlags2::DRAW_INDIRECT;
+        }
         if hazards.contains(Hazards::DRAW_ARGUMENTS) {
             dst |= vk::PipelineStageFlags2::DRAW_INDIRECT;
             if caps.indirect_copy {
