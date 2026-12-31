@@ -11521,22 +11521,23 @@ fn clas_pool_pages_that_wait_for_other_threads_binds_trace_exact() {
     assert_clean();
 }
 
-/// Runs `work` while two other threads take turns at long binds on the render queue, of a range
-/// that nothing uses.
+/// Runs `work` while two other threads take turns at binding a page that nothing uses. The binds
+/// go on the loading queue where there is one, so the frames' work doesn't queue behind them, and
+/// are small, so the device keeps up with them.
 #[cfg(not(target_vendor = "apple"))]
 fn while_binding(work: impl FnOnce()) {
     let dev = device();
     let range = dev
-        .gpu_malloc_sparse::<u8>(64 << 20, "pages bound meanwhile")
+        .gpu_malloc_sparse::<u8>(1, "page bound meanwhile")
         .unwrap();
-    let runs = Vec::from_fn(range.pages() as usize, |i| orr_gpu::PageBind {
-        first_page: i as u64,
+    let page = orr_gpu::PageBind {
+        first_page: 0,
         count: 1,
         memory: None,
-    });
+    };
     let mut binds = orr_gpu::SparseBinds::new();
-    binds.pages(&range, &runs).unwrap();
-    let bind = || dev.bind_sparse_on(QueueKind::Render, &binds).unwrap();
+    binds.pages(&range, &[page]).unwrap();
+    let bind = || dev.bind_sparse(&binds).unwrap();
     let working = Arc::new(());
     let ended = Arc::downgrade(&working);
     let started = Barrier::new(3);
@@ -11549,8 +11550,6 @@ fn while_binding(work: impl FnOnce()) {
                 started.wait();
                 while ended.strong_count() > 0 {
                     bind();
-                    // The frames' own submits need the queue between two binds.
-                    std::thread::sleep(Duration::from_micros(100));
                 }
             });
         }
