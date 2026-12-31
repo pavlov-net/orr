@@ -2091,7 +2091,7 @@ public float3 froxel_segment_inscatter<S : ISurfaces, M : IMedium>(FroxelVolume*
     }
     float under_sky = saturate(t / OPEN_SEGMENT);
     under_sky *= under_sky;
-    float dt = end / float(max(steps, 1u));
+    uint n = max(steps, 1u);
     float3 inscatter = float3(0.0);
     float3 through = float3(1.0);
     // The step outside the lit froxels and the directional light there that the shadow ray stands
@@ -2100,11 +2100,11 @@ public float3 froxel_segment_inscatter<S : ISurfaces, M : IMedium>(FroxelVolume*
     float weights = 0.0;
     float3 from = float3(0.0);
     uint light = NO_LIGHT;
-    for (uint k = 0; k < max(steps, 1u); k++)
+    for (uint k = 0; k < n; k++)
     {
-        float s = (float(k) + u.x) * dt;
-        float3 x = origin + dir * s;
-        float3 passed = cover.passed(s);
+        float2 s = M.step(data, origin, dir, end, k, n, u.x);
+        float3 x = origin + dir * s.x;
+        float3 passed = cover.passed(s.x);
         uint3 f;
         bool lit = froxel_at(grid, v, near_range, x, f);
         if (lit)
@@ -2130,7 +2130,7 @@ public float3 froxel_segment_inscatter<S : ISurfaces, M : IMedium>(FroxelVolume*
             }
             else
             {
-                float3 weight = through * passed * attenuated_length(m.sigma_t, dt);
+                float3 weight = through * passed * attenuated_length(m.sigma_t, s.y);
                 for (uint j = 0; j < set.directional_count; j++)
                 {
                     uint id = set.directional_ids[j];
@@ -2150,7 +2150,7 @@ public float3 froxel_segment_inscatter<S : ISurfaces, M : IMedium>(FroxelVolume*
                 }
             }
         }
-        march_step(m.sigma_t, source * passed, dt, inscatter, through);
+        march_step(m.sigma_t, source * passed, s.y, inscatter, through);
     }
     if (light != NO_LIGHT)
         inscatter += picked * weights * thin_visibility<S>(set, v, from, scene.lights[light].direction, positive_infinity());

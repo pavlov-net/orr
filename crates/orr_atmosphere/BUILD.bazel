@@ -10,6 +10,7 @@ orr_crate(
     links = "orr_atmosphere",
     slang = True,
     slang_deps = ["orr"],
+    test_opts = {"slow": True},
 )
 
 orr_test(

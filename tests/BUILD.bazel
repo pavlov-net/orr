@@ -6,6 +6,7 @@ orr_manifest(
     packages = [
         "//tests/animation",
         "//tests/atmosphere",
+        "//tests/clouds",
         "//tests/crash",
         "//tests/gpu",
         "//tests/jolt",
@@ -27,6 +28,18 @@ area(
         "//crates/orr",
         "//crates/orr_atmosphere",
         "//crates/orr_lighting",
+        "//crates/orr_math",
+        "//crates/orr_scene",
+        "//crates/orr_shaders",
+    ],
+)
+
+area(
+    name = "clouds",
+    slang_deps = ["orr_atmosphere"],
+    deps = [
+        "//crates/orr",
+        "//crates/orr_atmosphere",
         "//crates/orr_math",
         "//crates/orr_scene",
         "//crates/orr_shaders",
@@ -209,6 +222,7 @@ area_test(
         "main.rs",
         "//tests/animation:gpu",
         "//tests/atmosphere:gpu",
+        "//tests/clouds:gpu",
         "//tests/gpu",
         "//tests/jolt:gpu",
         "//tests/lighting:gpu",
@@ -222,6 +236,7 @@ area_test(
     areas = [
         "gpu",
         "atmosphere",
+        "clouds",
         "lighting",
         "ocean",
         "output",

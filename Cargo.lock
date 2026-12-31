@@ -3378,6 +3378,9 @@ dependencies = [
 name = "orr_atmosphere"
 version = "0.0.3"
 dependencies = [
+ "blake3",
+ "half",
+ "log",
  "orr",
  "orr_color",
  "orr_shaders",

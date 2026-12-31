@@ -8,7 +8,7 @@
 use orr::gpu::TextureIndex;
 use orr::scene::{DirectionalLight, DiscProfile, LightId};
 use orr_atmosphere::presets::solar_disc;
-use orr_atmosphere::reference::{Channels, Geometry, Light, Precision, Reference};
+use orr_atmosphere::reference::{Channels, Light, Precision, Reference};
 use orr_atmosphere::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE};
 use orr_atmosphere::{Atmosphere, FoldGpu, MAX_FOLDED_LIGHTS, SKY_VIEW_SIZE};
 use orr_color::luminance;
@@ -25,10 +25,6 @@ fn rgb(c: [f32; 4]) -> [f64; 3] {
     [c[0].into(), c[1].into(), c[2].into()]
 }
 
-fn eye_light() -> [f32; 4] {
-    tests::atmosphere::eye_light(EYE)
-}
-
 /// `AtmosphereSky.radiance` from [`EYE`] along each of `dirs`.
 fn radiance(rig: &Rig, dirs: &[DVec3]) -> Vec<[f64; 3]> {
     sky_radiance(rig, EYE, dirs)
@@ -40,7 +36,7 @@ fn texel_directions(rig: &Rig) -> Vec<DVec3> {
     texel_directions_from(rig, EYE)
 }
 
-/// The direction of every sky-view texel of a LUT at the altitude of `eye`.
+/// The direction of every sky-view texel of a LUT marched from `eye`.
 fn texel_directions_from(rig: &Rig, eye: DVec3) -> Vec<DVec3> {
     let n = SKY_VIEW_SIZE[0] * SKY_VIEW_SIZE[1];
     let texels = probe(
@@ -49,7 +45,7 @@ fn texel_directions_from(rig: &Rig, eye: DVec3) -> Vec<DVec3> {
         n.into(),
         Probe {
             threads: n,
-            light: tests::atmosphere::eye_light(eye),
+            light: rig.render(eye),
             ..Probe::default()
         },
     );
@@ -134,7 +130,7 @@ fn night_background() {
     // The froxels' share: transmittance over the first `near_range`.
     let reference = Reference::new(&atmosphere);
     let groups = reference.run(Channels::Groups);
-    let t = groups.rec2020(&groups.transmittance(EYE, DVec3::Y, NEAR_RANGE, Geometry::Sphere));
+    let t = groups.rec2020(&groups.transmittance(EYE, DVec3::Y, NEAR_RANGE));
     let ground = luminance(std::array::from_fn(|c| zenith[c] * t[c] / SOLAR_COLOR[c]));
     eprintln!("night zenith at the ground {ground:.4e} cd/m^2");
     assert!(
@@ -151,7 +147,7 @@ fn night_background() {
             threads: 2,
             count: 2,
             input: &mu,
-            light: eye_light(),
+            light: rig.render(EYE),
             ..Probe::default()
         },
     );
@@ -178,7 +174,7 @@ fn disc_integral_after_the_medium() {
                 threads: 64,
                 count: 256,
                 layer: SUN.0,
-                light: eye_light(),
+                light: rig.render(EYE),
                 set,
                 ..Probe::default()
             },
@@ -237,8 +233,7 @@ fn composition_error(multiple: bool, precision: &Precision, eyes: &[DVec3]) -> f
                 for ((name, d), lut) in views.iter().zip(&lut) {
                     let nits = |v: &[f64]| groups.rec2020(v).map(|c| c * SOLAR_ILLUMINANCE);
                     let full = nits(&groups.sky(eye, *d, &light, 0.0, precision).values);
-                    let near =
-                        groups.segment(eye, *d, NEAR_RANGE, &light, Geometry::Sphere, precision);
+                    let near = groups.segment(eye, *d, NEAR_RANGE, &light, precision);
                     let near_inscatter = nits(&near.inscatter.values);
                     let t = groups.rec2020(&near.transmittance);
                     let composed: [f64; 3] =
@@ -308,12 +303,108 @@ fn extra_views_meet_the_sky_gate() {
     rig.eyes = HIGH_EYES.to_vec();
     rig.frame(None, EYE);
     let block = read_buffer(rig.block(), 1)[0];
-    let mut altitudes = block.sky_view_altitude[1..block.sky_view_count as usize].to_vec();
+    let mut altitudes: Vec<f32> = block.sky_view_eye[1..block.sky_view_count as usize]
+        .iter()
+        .map(|e| e[3])
+        .collect();
     altitudes.sort_by(f32::total_cmp);
-    assert_eq!(altitudes, HIGH_EYES.map(|e| e.y as f32), "one LUT per eye");
+    assert_eq!(altitudes.len(), HIGH_EYES.len(), "one LUT per eye");
+    for (a, e) in altitudes.iter().zip(HIGH_EYES) {
+        assert!((f64::from(*a) - e.y).abs() < 0.01, "{a} m for {e}");
+    }
 
     let worst = composition_error(false, &single, &HIGH_EYES);
     assert!(worst < 0.05, "composed sky off by {:.2}%", worst * 100.0);
+    assert_clean();
+}
+
+/// The night sky's luminance at the ground's zenith, cd/m^2.
+const NIGHT: f64 = 2e-4;
+
+/// Views from high in the air, the top of the atmosphere and space, over the planet top and a
+/// quarter of the planet from it: the zenith, the limb at several lowest altitudes and the ground,
+/// under a high light, one at the horizon under the eye and one past it that lights only the limb.
+/// Single scattering on both sides, within the 5% sky gate or the light of the night sky, which
+/// covers what is left at the edge of the planet's shadow.
+#[test]
+fn views_from_outside_match_the_reference() {
+    let single = Precision {
+        relative_error: 1.0,
+        max_samples: 0,
+    };
+    let mut worst = 0.0f64;
+    for (top, up, zenith) in [
+        (DVec3::ZERO, Vec3::Y, DVec3::Y),
+        (
+            DVec3::new(700.0, -20.0, 90.0),
+            Vec3::new(0.2, 1.0, -0.1).normalize(),
+            DVec3::new(0.9, -0.1, 0.4).normalize(),
+        ),
+    ] {
+        let atmosphere = Atmosphere {
+            night_background: false,
+            ..Atmosphere::earth(top, up)
+        };
+        let radius = f64::from(atmosphere.planet_radius);
+        let center = top - up.as_dvec3().normalize() * radius;
+        let mut rig = Rig::new(&atmosphere);
+        rig.sky.set_multiple_scattering(false);
+        let reference = Reference::new(&atmosphere);
+        let groups = reference.run(Channels::Groups);
+        let east = zenith.cross(DVec3::new(0.2, 0.3, 0.8)).normalize();
+        let north = east.cross(zenith);
+        // The direction at a zenith angle's sine and cosine, azimuth in degrees.
+        let toward = |s: f64, c: f64, azimuth: f64| {
+            let (sin, cos) = azimuth.to_radians().sin_cos();
+            zenith * c + (east * cos + north * sin) * s
+        };
+        for altitude in [2.0, 20_000.0, 100_000.0, 400_000.0] {
+            let r = radius + altitude;
+            let eye = center + zenith * r;
+            let mut views = vec![("zenith".to_owned(), zenith)];
+            for lowest in [3_000.0, 12_000.0, 20_000.0, 50_000.0, -5_000.0, -60_000.0] {
+                let s = (radius + lowest) / r;
+                if s < 1.0 {
+                    let c = -(1.0 - s * s).sqrt();
+                    for azimuth in [20.0, 170.0] {
+                        views.push((format!("{lowest} m az {azimuth}"), toward(s, c, azimuth)));
+                    }
+                }
+            }
+            views.push(("nadir".to_owned(), -zenith));
+            let dirs: Vec<DVec3> = views.iter().map(|v| v.1).collect();
+            for elevation in [50.0f64, 0.0, -14.0] {
+                let (s, c) = elevation.to_radians().sin_cos();
+                let sun = toward(c, s, 0.0);
+                rig.frame(Some(sun), eye);
+                let gpu = sky_radiance(&rig, eye, &dirs);
+                for ((name, d), got) in views.iter().zip(&gpu) {
+                    let r = groups.sky(eye, *d, &Light::solar(sun), NEAR_RANGE, &single);
+                    let expected = groups.rec2020(&r.values).map(|v| v * SOLAR_ILLUMINANCE);
+                    let y = luminance(expected);
+                    let error = if y > 0.0 {
+                        (0..3)
+                            .map(|c| {
+                                let least = (0.05 * y).max(NIGHT / 0.05);
+                                (got[c] - expected[c]).abs() / expected[c].abs().max(least)
+                            })
+                            .fold(0.0, f64::max)
+                    } else if *got == [0.0; 3] {
+                        0.0
+                    } else {
+                        1.0
+                    };
+                    eprintln!(
+                        "{altitude:>7} m, light {elevation:>3} deg, {name:>16}: {y:.3e} cd/m^2, \
+                         worst channel off by {:.2}%",
+                        error * 100.0
+                    );
+                    worst = worst.max(error);
+                }
+            }
+        }
+    }
+    assert!(worst < 0.05, "sky off by {:.2}%", worst * 100.0);
     assert_clean();
 }
 
@@ -509,7 +600,7 @@ fn lighting_bakes_the_linked_sky() {
             Probe {
                 threads: 64,
                 count: ENVIRONMENT_SIZE,
-                light: eye_light(),
+                light: rig.render(EYE),
                 ..Probe::default()
             },
         )[0][3];

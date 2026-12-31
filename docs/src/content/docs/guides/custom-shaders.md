@@ -81,6 +81,12 @@ which Slang type reads the record ([`EnvironmentData`](/rust/orr_scene/environme
 [`LandData`](/rust/orr_terrain/ground/landdata/)), and orr panics if the kernels link another type
 there, or none.
 
+`IEnvironment.radiance` receives a uniform `jitter` in `[0, 1)` to offset a ray march.
+`IMedium.step` supplies sample distances and lengths. For even steps, delegate to `NoMedium.step`.
+`IMedium.layer` supplies radiance, transmittance, distance and displacement for detail finer
+than the froxel grid. Set `MediumData::LAYERED` for records that use it. A medium without a
+layer returns `no_layer()` and leaves the flag clear.
+
 For a complete working example of linking shading ([`ISurface`](/slang/orr_scene/surface/isurface/)) alongside
 [`orr_atmosphere`](/rust/orr_atmosphere/), look at how `examples/build.rs` links the grass of
 [`orr_terrain`](/rust/orr_terrain/) in the repository.

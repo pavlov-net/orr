@@ -7,7 +7,7 @@ use orr::gpu::TextureIndex;
 use orr::scene::{DirectionalLight, DiscProfile, LightId};
 use orr_atmosphere::Atmosphere;
 use orr_atmosphere::presets::{LUNAR_ALBEDO, lunar_disc, lunar_reflectance, solar_disc};
-use orr_atmosphere::reference::{Channels, Geometry, Light, Precision, Reference};
+use orr_atmosphere::reference::{Channels, Light, Precision, Reference};
 use orr_atmosphere::spectrum::SPECTRAL;
 use orr_color::{RgbPrimaries, delta_uv_1976, luminance};
 use orr_math::{DQuat, DVec3, Vec3};
@@ -77,7 +77,7 @@ fn lunar_albedo_matches_the_phase_curve() {
 /// spectrum.
 fn lunar_transmittance(reference: &Reference, origin: DVec3, dir: DVec3) -> f64 {
     let spectral = reference.run(Channels::Spectral);
-    let t = spectral.transmittance(origin, dir, f64::INFINITY, Geometry::Sphere);
+    let t = spectral.transmittance(origin, dir, f64::INFINITY);
     let (mut through, mut total) = (0.0, 0.0);
     for ((t, w), lambda) in t.iter().zip(SPECTRAL.rec2020).zip(SPECTRAL.wavelength) {
         let y = luminance(w) * lunar_reflectance(lambda);
@@ -111,7 +111,7 @@ fn high_moon_at_the_ground() {
             threads: 64,
             count: 256,
             layer: MOON.0,
-            light: tests::atmosphere::eye_light(EYE),
+            light: rig.render(EYE),
             set,
             ..Probe::default()
         },

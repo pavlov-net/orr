@@ -42,7 +42,7 @@ use orr_scene::{
     TextureFilter, TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc,
     ViewHistoryId, VolumeRef, material_flags,
 };
-use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
+use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId, SceneFeatures};
 use orr_shaders::bytemuck::Zeroable;
 use test_util::images::{FlipError, Image, Pixels, flip};
 
@@ -2345,13 +2345,21 @@ impl BedFrame<'_> {
     /// Lays out [`Self::target`] for paths that are the reference where `reference`, before
     /// anything in `list` reads or writes its targets.
     pub fn lay_out(&mut self, list: &mut CommandList<'_>, reference: bool) {
-        lay_out(self.arena, self.target, list, reference);
+        lay_out(self.arena, self.target, list, reference, self.view.features);
     }
 }
 
 /// The requests of a bed view's targets, for paths that are the reference where `reference`.
-fn view_requests(reference: bool) -> Vec<orr_scene::ArenaRequest> {
-    LightingView::requests(EXTENT, false, reference, ExtraGuides::default())
+fn view_requests(reference: bool, features: SceneFeatures) -> Vec<orr_scene::ArenaRequest> {
+    LightingView::requests(
+        EXTENT,
+        false,
+        reference,
+        ExtraGuides {
+            medium_layer: features.contains(SceneFeatures::MEDIUM_LAYER),
+            ..ExtraGuides::default()
+        },
+    )
 }
 
 /// Lays `arena` out anew where its radiance is not at the format `reference` takes, and binds
@@ -2361,9 +2369,10 @@ fn lay_out(
     view: &mut LightingView,
     list: &mut CommandList<'_>,
     reference: bool,
+    features: SceneFeatures,
 ) {
     arena
-        .layout(&view_requests(reference), false, list)
+        .layout(&view_requests(reference, features), false, list)
         .unwrap();
     view.bind(arena).unwrap();
 }
@@ -2841,7 +2850,11 @@ impl Bed {
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();
         arena
-            .layout(&view_requests(false), false, &mut list)
+            .layout(
+                &view_requests(false, SceneFeatures::default()),
+                false,
+                &mut list,
+            )
             .unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
@@ -4712,7 +4725,7 @@ impl Paths {
         let reference = settings.reference.is_some();
         let target = match spare {
             Some(s) => {
-                lay_out(&mut s.arena, &mut s.view, list, reference);
+                lay_out(&mut s.arena, &mut s.view, list, reference, f.view.features);
                 &mut s.view
             }
             None => {
@@ -4846,7 +4859,11 @@ impl SpareView {
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();
         arena
-            .layout(&view_requests(false), false, &mut list)
+            .layout(
+                &view_requests(false, SceneFeatures::default()),
+                false,
+                &mut list,
+            )
             .unwrap();
         let point = render().submit(vec![list], &[]).unwrap();
         render().wait_while_completing(point, patience()).unwrap();
