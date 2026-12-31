@@ -48,7 +48,8 @@ impl TransparencyPass<'_, '_> {
         self.window.put_root(self.device, root)
     }
 
-    /// Draws one mesh workgroup of `pipeline` per visible particle cluster, inside rendering,
+    /// Draws one mesh workgroup of `pipeline` per visible particle cluster, one inside the view and
+    /// not wholly behind its [`depth`](TransparencyPass::depth), inside rendering,
     /// in as many draws as the device bounds them to. Each draw's root is what `root` makes of
     /// the raster record that draw takes, to give `particle_draw` in place of
     /// [`Self::raster`].

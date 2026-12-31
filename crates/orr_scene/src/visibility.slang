@@ -451,12 +451,9 @@ public struct SeenView
 /// their arithmetic is exact (`exact_place`), so every site that tests a sphere finds the same.
 public bool sphere_unseen(SeenView* seen, bool layer, float3 center, float radius)
 {
-    Placement here = Placement();
-    here.linear = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
-    here.scale = 1.0;
     precise float3 lo = center - radius;
     precise float3 hi = center + radius;
-    return box_unseen(seen, layer, center, radius, here, lo, hi);
+    return box_unseen(seen, layer, center, radius, eye_placement(), lo, hi);
 }
 
 /// `sphere_unseen` of the box `lo..hi` placed by `p`, in the sphere at eye-relative `center` of
@@ -469,6 +466,15 @@ public bool box_unseen(SeenView* seen, bool layer, float3 center, float radius, 
     if (!sphere_visible(v, center, radius))
         return true;
     return seen.hzb.depths.index != IMAGE_NONE && box_occluded(v, seen.hzb, p, lo, hi, false);
+}
+
+/// The placement of what is already in eye-relative render space.
+public Placement eye_placement()
+{
+    Placement here = Placement();
+    here.linear = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+    here.scale = 1.0;
+    return here;
 }
 
 /// Pixel coordinates of clip-space `clip`, as the viewport places them.
@@ -540,11 +546,19 @@ public bool box_occluded(ViewConstants* v, Hzb hzb, Placement p, float3 lo, floa
     // A pixel more on each side covers the jitter between the frames.
     precise float2 before = rect_min - 1.0;
     precise float2 after = rect_max + 1.0;
+    return nearest < farthest_depth(v, hzb, before, after);
+}
+
+/// The farthest depth of `hzb`, an HZB of view `v`'s extent, over the pixels of the rect
+/// `rect_min..rect_max`, and maybe over some around those: 0 where the image shows sky there, or
+/// where the rect lies off it.
+public float farthest_depth(ViewConstants* v, Hzb hzb, float2 rect_min, float2 rect_max)
+{
     precise float2 last = float2(v.extent) - 1.0;
-    rect_min = max(before, 0.0);
-    rect_max = min(after, last);
+    rect_min = max(rect_min, 0.0);
+    rect_max = min(rect_max, last);
     if (any(rect_min > rect_max))
-        return false;
+        return 0.0;
     // A mip whose texels are half the rect's longer side: at most 3 x 3 texels cover it.
     precise float2 size = rect_max - rect_min;
     precise float level = ceil(log2(max(max(size.x, size.y), 1.0))) - 1.0;
@@ -557,7 +571,7 @@ public bool box_occluded(ViewConstants* v, Hzb hzb, Placement p, float3 lo, floa
     for (uint y = a.y; y <= b.y; y++)
         for (uint x = a.x; x <= b.x; x++)
             farthest = min(farthest, depths.Load(int3(x, y, mip)));
-    return nearest < farthest;
+    return farthest;
 }
 
 /// The triangles of cluster `c` of slot copy `copy`, of material `m`, the alpha bin draws: from the
@@ -802,8 +816,8 @@ Corners drawn_corners(DrawnTriangle t)
     return c;
 }
 
-// The smallest radius the raster draws a point's disc at, in render pixels: about a pixel across.
-static const float POINT_MIN_PIXELS = 0.5;
+/// The smallest radius the raster draws a point's disc at, in render pixels: about a pixel across.
+public static const float POINT_MIN_PIXELS = 0.5;
 
 // The point of a point entry's raster cluster `cluster` that disc triangle `triangle` draws.
 uint disc_point(uint cluster, uint triangle)

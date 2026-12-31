@@ -2602,6 +2602,7 @@ pub struct Bed {
     last_id: u64,
     /// The scene root of the last frame run.
     last_root: GpuPtr<SceneRoot>,
+    last_counts: GpuPtr<u32>,
     last_overlay: Option<TextureIndex>,
     /// The scene id of the light in each of the test's slots; `Spec::lights` fill them from 0.
     lights: Vec<Option<LightId>>,
@@ -2857,6 +2858,7 @@ impl Bed {
             frame,
             last_id: 0,
             last_root: GpuPtr::NULL,
+            last_counts: GpuPtr::NULL,
             traced_primary: true,
             mip_bias: 0.0,
             last_overlay: None,
@@ -2970,6 +2972,11 @@ impl Bed {
     /// The root of the scene at the last frame run.
     pub fn scene_root(&self) -> SceneRoot {
         read_buffer(self.last_root, 1)[0]
+    }
+
+    /// The particle clusters the last frame's view kept (`RasterView::counts`).
+    pub fn listed_particles(&self) -> u32 {
+        read_buffer(self.last_counts.offset(8), 1)[0]
     }
 
     /// The state the last frame left instance slot `slot` in.
@@ -3724,6 +3731,7 @@ impl Bed {
         let id = f.id();
         self.last_id = id;
         self.last_root = view.scene;
+        self.last_counts = view.counts;
         let (list, scene_hits) = f.list_and_hits(self.scene).unwrap();
         let hits = self
             .hit_pipeline
