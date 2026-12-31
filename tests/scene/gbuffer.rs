@@ -13188,10 +13188,11 @@ fn the_skinning_room_goes_nearest_first_and_grows_to_what_the_copies_ask() {
     assert_clean();
 }
 
-/// Of two worms as far from the eye, the one behind it takes a coarser cut, and the finer one once
-/// the view has turned to it.
+/// Of two worms as far from the eye, the one behind it takes a coarser cut once a view has not seen
+/// it, and the finer one once the view has turned to it. The skinning room is asked to hold both at
+/// the finer cut throughout, so that a view that turns finds them all.
 #[test]
-fn a_skinned_copy_no_view_drew_takes_the_culled_threshold() {
+fn a_skinned_copy_no_view_saw_takes_the_culled_threshold() {
     let _serial = serial();
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
@@ -13227,19 +13228,24 @@ fn a_skinned_copy_no_view_drew_takes_the_culled_threshold() {
     let copies = [ahead, -ahead].map(|p| (Mat3::IDENTITY, p.as_vec3()));
     let worms = place_worms(&mut w, "worm", &copies, false);
     let mut frame = 0;
-    let mut cuts = |toward: DVec3| {
-        // The first of these frames goes by what the views before it drew.
-        let [_, g] = [(); 2].map(|()| {
-            frame += 1;
-            let shot = Shot::at(eye, eye + toward, frame);
-            shoot_worms(&mut w, &worms, &shot, 0.7, 0.0)
-        });
-        [0, 1].map(|e| skinned_entry(&g.view, e).1.cut)
+    let mut shoot = |w: &mut World, toward: DVec3| {
+        frame += 1;
+        let g = shoot_worms(w, &worms, &Shot::at(eye, eye + toward, frame), 0.7, 0.0);
+        [0, 1].map(|e| skinned_entry(&g.view, e).1)
     };
-    let [seen, behind] = cuts(ahead);
-    assert!(seen < behind, "cut {seen} ahead, {behind} behind");
-    let [behind, seen] = cuts(-ahead);
-    assert!(seen < behind, "turned: cut {seen} ahead, {behind} behind");
+    let [seen, new] = shoot(&mut w, ahead);
+    assert_eq!(seen.cut, new.cut, "before any view");
+    let [seen, behind] = shoot(&mut w, ahead);
+    assert_eq!(seen.cut, new.cut, "ahead");
+    assert!(seen.cut < behind.cut, "cut {} behind", behind.cut);
+    // The frame that turns goes by what the view before it saw.
+    shoot(&mut w, -ahead);
+    let [behind, turned] = shoot(&mut w, -ahead);
+    assert_eq!(turned.cut, seen.cut, "turned to");
+    assert!(seen.cut < behind.cut, "cut {} turned from", behind.cut);
+    let skin = last_stats(&mut w, 5).skin;
+    assert_eq!(skin.clusters, seen.clusters + behind.clusters);
+    assert_eq!(skin.asked, 2 * seen.clusters);
     assert_clean();
 }
 

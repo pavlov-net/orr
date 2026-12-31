@@ -1,6 +1,6 @@
 // A scene's skinned copies for one frame, after scene compute. `begin` clears the frame's
 // counters; `select` takes each copy's cut by its distance from the foci (15% hysteresis), coarser
-// where no view drew the copy last frame, and asks for the clusters of the cut its section mask
+// where no view's last render saw the copy, and asks for the clusters of the cut its section mask
 // shows, in the copy's distance bucket;
 // `cutoff` finds the nearest bucket whose asks no longer fit the frame's room, and `admit`
 // lists the clusters of every copy nearer than that as work items, and of the cutoff bucket's
@@ -29,7 +29,7 @@ static const uint SKIN_JOBS = 1;      // BLAS records written
 static const uint SKIN_REFUSED = 2;   // copies refused: their cut found no room
 static const uint SKIN_TAKEN = 3;     // the end of the last work items handed out
 static const uint SKIN_ARGS = 4;      // x, y, z of `skin`
-static const uint SKIN_ASKED = 7;     // clusters the copies asked for
+static const uint SKIN_ASKED = 7;     // clusters the copies would ask for if views saw them all
 static const uint SKIN_CUTOFF = 8;    // the nearest distance bucket whose asks do not all fit
 static const uint SKIN_BELOW = 9;     // clusters the buckets nearer than it asked for
 static const uint SKIN_EDGE = 10;     // the end of the cutoff bucket's work items handed out
@@ -57,10 +57,12 @@ struct SkinRoot
 {
     SceneRoot* scene;
     SkinFrameGpu* frame;
+    SeenView* views;         // `view_count`: each view's last render of the scene
     float error_pixels;
+    float culled_scale;      // error scale of copies no view saw
     uint entries;            // skinned copies to walk
-    float culled_scale;      // error scale of copies no view drew last frame
-    uint _pad;
+    uint view_count;
+    uint64_t _pad;
 }
 ORR_ROOT(SkinRoot);
 
@@ -101,6 +103,39 @@ bool shows_cluster(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, uint c)
     return data != nullptr && !section_hidden(inst, load_cluster(data, c - mesh.page_clusters[page]).section);
 }
 
+// How many clusters of cut `cut` a copy of record `inst` skins.
+uint shown_clusters(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, SkinMeshGpu* m, uint cut)
+{
+    uint n = 0;
+    for (uint i = m.cut_first[cut]; i < m.cut_first[cut + 1]; i++)
+        n += shows_cluster(s, inst, mesh, m.cut_clusters[i]) ? 1 : 0;
+    return n;
+}
+
+// Whether no view's last render saw the copy of record `inst`, whose state `st` is still last
+// frame's: the sphere around the clusters it skinned then lies outside every frustum or behind the
+// depth drawn. A copy that skinned none, or had no placement then, counts as seen. The sphere, not
+// whether the copy was drawn, decides: a cut that decides whether its copy is drawn would change
+// back and forth.
+bool copy_unseen(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, SkinStateGpu* st)
+{
+    if (root.view_count == 0 || st.clusters == 0)
+        return false;
+    float3 lo = float3(unordered(st.lo.x), unordered(st.lo.y), unordered(st.lo.z));
+    float3 hi = float3(unordered(st.hi.x), unordered(st.hi.y), unordered(st.hi.z));
+    bool layer = mesh_has_layers(mesh) && layer_traced(inst.flags);
+    for (uint i = 0; i < root.view_count; i++)
+    {
+        SeenView* seen = root.views + i;
+        Placement p;
+        if (!placement(s.groups + inst.group, seen.current == 0, inst.group_index, seen.view, p))
+            return false;
+        if (!sphere_unseen(seen, layer, place(p, 0.5 * (lo + hi)), 0.5 * length(hi - lo) * p.scale))
+            return false;
+    }
+    return true;
+}
+
 // One thread per skinned copy: its cut and what it asks for.
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -114,6 +149,12 @@ void select(uint3 id: SV_DispatchThreadID)
     SkinnedGpu k = s.skinned[e];
     SkinStateGpu* st = s.skin_state + e;
     uint previous_cut = st.cut;
+    bool unseen = false;
+    if (k.positions != nullptr)
+    {
+        InstanceGpu inst = slot_record(s, k.slot);
+        unseen = copy_unseen(s, inst, s.meshes + s.models[inst.model].mesh, st);
+    }
     st.lo = uint3(0xffffffff);
     st.hi = uint3(0);
     st.clusters = 0;
@@ -143,7 +184,7 @@ void select(uint3 id: SV_DispatchThreadID)
     uint cut = 0;
     if (focus)
     {
-        float limit = root.error_pixels * (drawn_lately(s, k.slot) ? 1.0 : root.culled_scale);
+        float limit = root.error_pixels * (unseen ? root.culled_scale : 1.0);
         uint fresh = coarsest(sm, p.scale, distance, limit);
         cut = fresh;
         if (previous_cut < sm.cut_count)
@@ -156,14 +197,14 @@ void select(uint3 id: SV_DispatchThreadID)
         }
     }
 
-    uint n = 0;
-    for (uint i = sm.cut_first[cut]; i < sm.cut_first[cut + 1]; i++)
-        n += shows_cluster(s, inst, mesh, sm.cut_clusters[i]) ? 1 : 0;
+    uint n = shown_clusters(s, inst, mesh, sm, cut);
     if (n == 0)
         return;
+    // The room holds what the copies ask for once a view turns to them, so none is refused then.
+    uint in_view = unseen ? min(cut, coarsest(sm, p.scale, distance, root.error_pixels)) : cut;
     uint bucket = min(uint(SKIN_BUCKETS_PER_OCTAVE * log2(1.0 + distance)), SKIN_BUCKETS - 1);
     InterlockedAdd(f.buckets[bucket], n);
-    InterlockedAdd(f.counters[SKIN_ASKED], n);
+    InterlockedAdd(f.counters[SKIN_ASKED], in_view == cut ? n : max(n, shown_clusters(s, inst, mesh, sm, in_view)));
     float range = instance_rt_range(inst) * ((s.slot_state[k.slot].rt_flags & RT_IN_RANGE) != 0 ? SKIN_HYSTERESIS : 1.0);
     bool traced = f.traced != 0 && copy_traced(mesh, inst.flags, !focus || distances.x <= range);
     // What `admit` takes: the cut, its clusters, their bucket and whether the copy is traced.
