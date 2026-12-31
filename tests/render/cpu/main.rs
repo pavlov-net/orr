@@ -23,7 +23,7 @@ use tests::render::report::{
     ShotReport, StepResponse, StepSample, problem_lines, render_html, render_results,
     write_mode_images,
 };
-use tests::render::run::{Outcome, Tally};
+use tests::render::run::{Outcome, RunKind, Tally};
 use tests::render::shot::{ColdRuns, Frozen, Shot, Trace, Windows, judge as judge_shot};
 use tests::render::single_frame::{self, Figure, SingleFrame, Tile};
 use tests::render::{coverage, masks, scenes};
@@ -1272,7 +1272,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
     // Intentionally supply scenes and shots out of order to verify sorting.
     let report = RunReport {
         rev: "abc1234".into(),
-        playlist: "quick".into(),
+        kind: RunKind::Quick,
         local: true,
         frames: 64,
         warmup: 64,

@@ -10,7 +10,9 @@
 //! assessed, and at its end the report's path.
 //!
 //! `bazelisk test //tests/render:quick_test [--test_arg=FILTER...]`: a filter picks scenes by id,
-//! path or tag; `//tests/render:complete_test` runs the complete playlist with its budget.
+//! path or tag; `//tests/render:complete_test` runs the complete playlist with its budget, and
+//! `:denoised_test` renders its still scenes with ray reconstruction and reports how far from their
+//! oracles they are.
 //! `ORR_PLAYLISTS` names a directory of local playlists to run instead of the pinned ones.
 //! `ORR_RENDER_COMPARE` names a copy of an earlier run's `render/`, whose single-frame figures the
 //! report sets this run's against. Give either to `bazel run`: `bazel test` doesn't see that the
@@ -45,13 +47,13 @@ use tests::render::report::{
     StepResponse, StepSample, git_rev, problem_lines, run_report_dir, write_mode_images,
     write_orr_only_image, write_report,
 };
-use tests::render::run::{self, Outcome, Tally};
+use tests::render::run::{Outcome, RunKind, Tally};
 use tests::render::scene::{Oracle, Override, Scene};
 use tests::render::shot::{self as shots, Frozen, Shot};
 use tests::render::single_frame;
 use tests::render::{coverage, local, masks, scenes};
 
-use scene::{Budget, COMPLETE, ModeRuns, QUICK, Rendered, Stage};
+use scene::{Budget, COMPLETE, DENOISED, ModeRuns, QUICK, Rendered, Stage};
 use shot::{Rr, ShotRuns};
 
 /// The test name of the run as a whole: loading the playlist, starting the renderer and
@@ -70,9 +72,9 @@ fn main() -> ExitCode {
         log::set_max_level(log::LevelFilter::Info);
     }
     let args = Args::from_env();
-    let complete = run::complete();
     let watch = Watchdog::start();
-    let (all, broken) = match scenes(complete) {
+    let loaded = RunKind::from_env().and_then(|kind| Ok((kind, scenes(kind != RunKind::Quick)?)));
+    let (kind, (all, broken)) = match loaded {
         Ok(s) => s,
         Err(e) => {
             watch.done(PLAYLIST, &Outcome::Failed(e));
@@ -82,6 +84,8 @@ fn main() -> ExitCode {
     let mut picked: Vec<&Scene> = all
         .iter()
         .filter(|s| args.takes(&s.name(), |f, exact| s.picked_by(f, exact)))
+        // The shots render with ray reconstruction in the other kinds.
+        .filter(|s| kind != RunKind::Denoised || s.header.shot.is_none())
         .collect();
     let broken: Vec<_> = broken.iter().filter(|b| args.takes_name(&b.path)).collect();
     let union = args.takes_name(masks::NAME);
@@ -99,7 +103,7 @@ fn main() -> ExitCode {
     }
     let out = test_util::dirs::outputs("render");
     let rev = git_rev();
-    let report_root = run_report_dir(&rev, complete, local(), &args);
+    let report_root = run_report_dir(&rev, kind, local(), &args);
     // Before the records go, so that they stay for a run that compares with a copy instead.
     if let Some(dir) = requested()
         && let (Ok(d), Ok(o)) = (dir.canonicalize(), out.canonicalize())
@@ -159,7 +163,7 @@ fn main() -> ExitCode {
         .collect();
     let mut mask_union = None;
     let union = union && {
-        if complete {
+        if kind != RunKind::Quick {
             let outcome = Outcome::Ignored("the quick playlist's run checks it".to_owned());
             watch.add(masks::NAME, &outcome);
             mask_union = Some(outcome);
@@ -168,9 +172,13 @@ fn main() -> ExitCode {
             watch.add(masks::NAME, &outcome);
             mask_union = Some(outcome);
         }
-        !complete && unpicked.is_empty()
+        kind == RunKind::Quick && unpicked.is_empty()
     };
-    let budget = if complete { COMPLETE } else { QUICK };
+    let budget = match kind {
+        RunKind::Quick => QUICK,
+        RunKind::Complete => COMPLETE,
+        RunKind::Denoised => DENOISED,
+    };
     // The union is of the still scenes' masks.
     let quick: Vec<&Scene> = all.iter().filter(|s| s.header.shot.is_none()).collect();
     let union = union.then_some(quick.as_slice());
@@ -186,7 +194,7 @@ fn main() -> ExitCode {
             &picked,
             union,
             budget,
-            (&rev, complete),
+            (&rev, kind),
             &out,
             &report_root,
             &mut scene_reports,
@@ -224,7 +232,7 @@ fn main() -> ExitCode {
     });
     let run_report = RunReport {
         rev,
-        playlist: if complete { "complete" } else { "quick" }.into(),
+        kind,
         local: local(),
         frames: budget.frames,
         warmup: budget.warmup,
@@ -267,7 +275,7 @@ fn count_union(watch: &Watchdog, quick: &[&Scene], masks: Option<&[(String, u128
     outcome
 }
 
-/// Starts the renderer, renders and judges `picked` at the revision and playlist `run` names,
+/// Starts the renderer, renders and judges `picked` at the revision and of the kind `run` names,
 /// counts the mask union of `union`'s quick scenes if picked, writes the run's timings and tears
 /// down. Everything is counted before the teardown, which a failed driver can hang.
 #[allow(clippy::too_many_arguments)]
@@ -276,7 +284,7 @@ fn render(
     picked: &[&Scene],
     union: Option<&[&Scene]>,
     budget: Budget,
-    (rev, complete): (&str, bool),
+    (rev, kind): (&str, RunKind),
     out: &Path,
     report_root: &Path,
     scene_reports: &mut Vec<SceneReport>,
@@ -323,7 +331,7 @@ fn render(
     };
     let run = RunInfo {
         rev: rev.to_owned(),
-        complete,
+        kind,
         frames: budget.frames,
         warmup: budget.warmup,
         specialize: budget.specialize,
@@ -347,7 +355,13 @@ fn render(
     };
     let workers = Workers::start(&renderer);
     let mut stage = Stage::new(gpu, renderer, desc.frames_in_flight, cooks);
-    if let Err(e) = paths_ready(&mut stage.renderer) {
+    let ready = paths_ready(&mut stage.renderer).and_then(|()| {
+        if budget.denoised {
+            shot::reconstruct(&mut stage.renderer)?;
+        }
+        Ok(())
+    });
+    if let Err(e) = ready {
         let stats = failed(e, scene_reports, shot_reports);
         watch.watch(TEARDOWN, budget.deadline);
         drop(stage);
@@ -874,6 +888,16 @@ impl Comparison<'_> {
     }
 }
 
+/// A denoised picture's report, which doesn't fail for what it measured.
+fn reported(mut report: ModeReport) -> ModeReport {
+    if let (Some(_), Verdict::Fail(why)) = (&report.measured, &report.verdict) {
+        report.verdict = Verdict::NotAssessed(format!(
+            "past real time's limits, which a denoised picture isn't held to: {why}"
+        ));
+    }
+    report
+}
+
 /// `verdict` with a failure added.
 fn failed(verdict: Verdict, why: String) -> Verdict {
     Verdict::Fail(match verdict {
@@ -896,6 +920,7 @@ fn judge_scene(
     let h = &scene.header;
     let reference = rendered.reference.as_ref();
     let real_time = rendered.real_time.as_ref();
+    let denoised = run.kind == RunKind::Denoised;
     let mut errors = Vec::new();
     let dir = records(out, &scene.path);
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -950,7 +975,11 @@ fn judge_scene(
         reference.map(|runs| against_oracle(runs).judge(scene, truth(), report_root, &mut errors));
     let in_real_time = |runs| Comparison {
         slug: "real_time",
-        candidate: "orr real-time",
+        candidate: if denoised {
+            "orr denoised"
+        } else {
+            "orr real-time"
+        },
         thresholds: real_time_thresholds,
         gates: h.gates.real_time.as_ref(),
         reference_mode: false,
@@ -958,6 +987,9 @@ fn judge_scene(
     };
     let real_time_report = real_time.ok().map(|runs| {
         let report = in_real_time(runs).judge(scene, truth(), report_root, &mut errors);
+        if denoised {
+            return reported(report);
+        }
         let single_frame = match (&runs.singles, oracle) {
             (Err(why), _) => Err(why.clone()),
             (_, Err(_)) => Err("its reference can't be used".to_owned()),

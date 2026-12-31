@@ -21,7 +21,7 @@ use super::{
 use crate::render::compare::Then;
 use crate::render::gates::{FlipGate, Gate, GateState, Measured, Thresholds, Verdict};
 use crate::render::masks::bit_names;
-use crate::render::run::Outcome;
+use crate::render::run::{Outcome, RunKind};
 use crate::render::single_frame::SingleFrame;
 
 /// The most problems [`problem_lines`] lists for a mode.
@@ -62,7 +62,7 @@ pub fn render_results(report: &RunReport) -> String {
 #[derive(Serialize)]
 struct Results<'a> {
     rev: &'a str,
-    playlist: &'a str,
+    kind: RunKind,
     /// `pinned` releases, or `local` playlists that may be work in progress.
     source: &'static str,
     frames: u32,
@@ -234,7 +234,7 @@ impl<'a> Results<'a> {
         }
         Self {
             rev: &report.rev,
-            playlist: &report.playlist,
+            kind: report.kind,
             source: if report.local { "local" } else { "pinned" },
             frames: report.frames,
             warmup: report.warmup,
