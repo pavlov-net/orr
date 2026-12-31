@@ -11522,11 +11522,10 @@ fn clas_pool_pages_that_wait_for_other_threads_binds_trace_exact() {
 }
 
 /// Runs `work` while two other threads take turns at binding a page that nothing uses. The binds
-/// go on the loading queue where there is one, so the frames' work doesn't queue behind them, and
-/// are small, so the device keeps up with them.
+/// go on the loading queue where there is one, so the frames' work doesn't queue behind them.
 #[cfg(not(target_vendor = "apple"))]
 fn while_binding(work: impl FnOnce()) {
-    let dev = device();
+    let (dev, render) = (device(), tests::gpu::render());
     let range = dev
         .gpu_malloc_sparse::<u8>(1, "page bound meanwhile")
         .unwrap();
@@ -11535,6 +11534,9 @@ fn while_binding(work: impl FnOnce()) {
         count: 1,
         memory: None,
     };
+    // So many that the threads still bind back to back while the frames run, and few enough that
+    // work behind them on the same queue doesn't wait long.
+    const PENDING: usize = 256;
     let bind = || dev.bind_sparse_pages(&range, &[page]).unwrap();
     let working = Arc::new(());
     let ended = Arc::downgrade(&working);
@@ -11544,10 +11546,14 @@ fn while_binding(work: impl FnOnce()) {
         let _working = working;
         for _ in 0..2 {
             s.spawn(|| {
-                bind();
+                let mut pending = std::collections::VecDeque::from([bind()]);
                 started.wait();
                 while ended.strong_count() > 0 {
-                    bind();
+                    pending.push_back(bind());
+                    if pending.len() == PENDING {
+                        let oldest = pending.pop_front().unwrap();
+                        render.wait(oldest, tests::gpu::patience()).unwrap();
+                    }
                 }
             });
         }
