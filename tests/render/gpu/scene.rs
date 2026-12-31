@@ -12,11 +12,14 @@ use orr::output::{
     Accumulator, Exposure, Reconstruction, ScreenshotRequest, ViewOutput, ev100_from_luminance,
 };
 use orr::pack::layout::{CameraFrame, CameraSource};
-use orr::pack::{AssetId, Target, names};
+use orr::pack::mesh::{MeshHeader, MeshInfo};
+use orr::pack::model::ModelInfo;
+use orr::pack::{Archive, AssetId, Class, Entry, Target, names};
 use orr::scene::{
     DepthOfField, Focus, FrameTime, GroomDesc, GroupKind, GroupWriter, InstanceFlags, Lens,
     LoadState, ModelId, MountId, PackSource, PartitionId, PartitionRef, ProducerId, Projection,
-    ResidencyStats, SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId,
+    ResidencyStats, SceneDesc, SceneId, SkinnedDesc, TextureFilter, TransformGroupDesc,
+    TransformGroupId, ViewHistoryId,
 };
 use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_cook::{
@@ -318,33 +321,52 @@ impl Stage {
             .renderer
             .layout(placed.mount, AssetId::from_name(&names::layout(ASSET)))
             .map_err(fail("the scene's layout"))?;
-        // Posed models and pages need poses the harness has none of; the oracle renders them.
-        if layout
-            .partitions
-            .iter()
-            .any(|p| !p.posed.is_empty() || !p.posed_pages.is_empty())
-        {
-            return Err(
-                "the stage has skinned or skeletal content, which the harness can't pose".into(),
-            );
+        // Posed pages need poses the harness has none of; the oracle renders them.
+        if layout.partitions.iter().any(|p| !p.posed_pages.is_empty()) {
+            return Err("the stage instances posed content, which the harness can't pose".into());
         }
         Ok(layout)
     }
 
+    /// The models `layout` leaves to its consumer to pose, each with where its skeleton stands and
+    /// its skinning palette in the skeleton's rest pose.
+    fn posed(
+        &self,
+        layout: &orr::scene::Layout,
+    ) -> Result<Vec<(ModelId, Affine3, Vec<Affine3>)>, String> {
+        let models = layout.partitions.iter().flat_map(|p| &p.posed);
+        models
+            .map(|&model| {
+                let skeleton = self
+                    .renderer
+                    .model_skeleton(model)
+                    .map_err(fail("a posed model"))?
+                    .ok_or("a posed model has no skeleton")?;
+                let skeleton = self
+                    .renderer
+                    .skeleton_info(layout.mount, skeleton)
+                    .map_err(fail("a posed model's skeleton"))?;
+                let mut pose = vec![Affine3::IDENTITY; skeleton.joint_count()];
+                skeleton.model_pose(&skeleton.rest, &mut pose);
+                let mut palette = pose.clone();
+                skeleton.palette(&pose, &mut palette);
+                let stands = Affine3::from_translation(skeleton.origin.as_vec3());
+                Ok((model, stands, palette))
+            })
+            .collect()
+    }
+
     /// The model the stage's partitions cook into and how many sections its groom has, if it has
-    /// one: no partition places a groom. A posed model has none here, as nothing poses it.
+    /// one: no partition places a groom.
     fn strands(&self, mount: MountId) -> Option<(ModelId, u32)> {
         let own = AssetId::from_name(&names::ModelName::WHOLE.entry(ASSET));
         let model = self.renderer.model(mount, own).ok()?;
-        if self.renderer.model_skeleton(model).ok()?.is_some() {
-            return None;
-        }
         let sections = self.renderer.groom_sections(model).ok()?;
         Some((model, sections.len() as u32))
     }
 
-    /// Creates a scene holding every partition of `layout` and the stage's strands, in a frame in
-    /// which `write` then writes it too.
+    /// Creates a scene holding every partition of `layout`, the models it leaves to be posed, in
+    /// their rest pose, and the stage's strands, in a frame in which `write` then writes it too.
     pub(crate) fn place(
         &mut self,
         layout: &orr::scene::Layout,
@@ -357,6 +379,7 @@ impl Stage {
             .map_err(fail("creating the scene"))?;
         placed.scene = Some(id);
         let strands = self.strands(placed.mount);
+        let posed = self.posed(layout)?;
         let time = self.tick();
         let listed = [id];
         let f = self
@@ -383,17 +406,28 @@ impl Stage {
                     .map_err(fail("placing a partition"))?;
                 placed.partitions.push(placed_id);
             }
+            for (model, stands, palette) in posed {
+                let transforms = group(&mut w, GroupKind::Placements, &[stands])
+                    .map_err(fail("a posed model's transform"))?;
+                let palette = group(&mut w, GroupKind::Poses, &palette)
+                    .map_err(fail("a posed model's pose"))?;
+                w.add_skinned(&SkinnedDesc {
+                    model,
+                    copies: 1,
+                    transforms,
+                    first: 0,
+                    palette,
+                    palette_first: 0,
+                    material_set: None,
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range: 1.0e6,
+                    user_tag: 0,
+                })
+                .map_err(fail("placing a posed model"))?;
+            }
             if let Some((model, sections)) = strands {
-                let group = w
-                    .create_transform_group(&TransformGroupDesc {
-                        count: 1,
-                        writer: GroupWriter::Cpu,
-                        kind: GroupKind::Placements,
-                        anchor: DVec3::ZERO,
-                    })
+                let group = group(&mut w, GroupKind::Placements, &[Affine3::IDENTITY])
                     .map_err(fail("the strands' transform"))?;
-                let rows = w.transforms(group, 0, 1);
-                rows.map_err(fail("the strands' transform"))?[0] = Affine3::IDENTITY.into();
                 for section in 0..sections {
                     let desc = GroomDesc {
                         model,
@@ -738,6 +772,25 @@ impl Stage {
     }
 }
 
+/// A group of `rows` that the CPU writes, once.
+fn group(
+    w: &mut SceneWriter<'_>,
+    kind: GroupKind,
+    rows: &[Affine3],
+) -> Result<TransformGroupId, orr::scene::Error> {
+    let count = rows.len() as u32;
+    let group = w.create_transform_group(&TransformGroupDesc {
+        count,
+        writer: GroupWriter::Cpu,
+        kind,
+        anchor: DVec3::ZERO,
+    })?;
+    for (out, &row) in w.transforms(group, 0, count)?.iter_mut().zip(rows) {
+        *out = row.into();
+    }
+    Ok(group)
+}
+
 /// What a scene has placed, to free whatever happens.
 pub(crate) struct Placed {
     pub(crate) mount: MountId,
@@ -1006,7 +1059,49 @@ fn cook(scene: &Scene, cache: &Path) -> Result<(Arc<[u8]>, Vec<PathBuf>), String
         .flat_map(|a| a.inputs.iter().cloned())
         .collect();
     let pack = cooked.memory.pop().ok_or("the cook wrote no pack")?;
+    check_poses(Arc::clone(&pack))?;
     Ok((pack, inputs))
+}
+
+/// Fails on posed content [`Stage::place`] would leave out or hold still, where the oracle draws
+/// it as it is posed: a skeleton that a clip animates, and a posed model that has strands or that
+/// moves whole parts instead of skinning its mesh.
+fn check_poses(pack: Arc<[u8]>) -> Result<(), String> {
+    let archive = Archive::from_memory(pack).map_err(fail("the cooked pack"))?;
+    let head = |e: &Entry| {
+        let blob = &archive.blobs(e)[0];
+        let mut out = vec![0; blob.raw_len as usize];
+        archive
+            .read(blob, &mut out)
+            .map_err(fail(archive.name(e)))?;
+        Ok::<_, String>(out)
+    };
+    for e in archive.entries() {
+        if e.class == Class::Clip as u16 {
+            return Err(format!(
+                "{} animates, which the harness can't",
+                archive.name(e)
+            ));
+        }
+        if e.class != Class::Model as u16 {
+            continue;
+        }
+        let model = ModelInfo::parse(&head(e)?)
+            .map_err(fail(archive.name(e)))?
+            .header;
+        if model.skeleton == AssetId::NONE {
+            continue;
+        }
+        let mesh = archive.find(model.mesh).ok_or("a model without its mesh")?;
+        let mesh = MeshInfo::parse(&head(mesh)?).map_err(fail(archive.name(mesh)))?;
+        if model.groom != AssetId::NONE || mesh.header.attributes & MeshHeader::SKIN == 0 {
+            return Err(format!(
+                "{} is posed, and has strands or no skin, which the harness can't place",
+                archive.name(e)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The sha256 of a file, in hex.

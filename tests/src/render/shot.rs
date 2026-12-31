@@ -3,14 +3,15 @@
 //!
 //! ```usda
 //! dictionary shot = {
-//!     int frames = 192
+//!     int frames = 232
 //!     string camera = "/World/CamA"
-//!     int[] references = [0, 32, 73, 74, 75, 76, 112, 152]
+//!     int[] references = [0, 32, 73, 74, 75, 76, 112, 153, 154, 155, 156, 192]
 //!     dictionary events = {
 //!         dictionary up = { int frame = 32  string light = "/World/Panel"  double scale = 10 }
 //!         dictionary slide = { int frame = 72  int until = 76 }
 //!         dictionary cut = { int frame = 112  string camera = "/World/CamB" }
-//!         dictionary swap = { int frame = 152  bool reset = 1  string light = "/World/Key"  double scale = 4 }
+//!         dictionary dolly = { int frame = 152  int until = 156  string camera = "/World/CamC" }
+//!         dictionary swap = { int frame = 192  bool reset = 1  string light = "/World/Key"  double scale = 4 }
 //!     }
 //!     dictionary gates = { double error_recovery = 2  string reason = "..." }
 //! }
@@ -20,8 +21,10 @@
 //! before its `frame` renders: `light` and `scale` set that light to `scale` times its authored
 //! emission, `camera` cuts to that camera, `reset` resets the scene's lighting history, as an
 //! application does when its world changes at once, and `until` says the stage's motion runs from
-//! `frame` to `until`, still at both. `camera` at the top names the camera the shot starts on,
-//! where the stage has several.
+//! `frame` to `until`, still at both. A `camera` with an `until` isn't cut to: the view travels
+//! from where it is at `frame` to that camera's pose at `until`, its position along a line and its
+//! rotation along the shorter arc, each at a constant speed. `camera` at the top names the camera
+//! the shot starts on, where the stage has several.
 //!
 //! The oracle is a render of the stage frozen at each frame `references` lists, with that frame's
 //! lights and camera: one frame of each still state the shot passes through, and every
@@ -41,8 +44,9 @@
 //! frame alone. Around each event, over [`WINDOW`] frames: the error while it recovers and once
 //! it has settled, and the flicker before and once settled, each as a ratio of sums over the
 //! window, the shipping stack's over the control's. An event that cuts or resets also gates the
-//! recovery's error against a cold start: a fresh view at the state after the event. Each arm
-//! runs twice on independent seeds, and a cold start's ratio [`COLD_RUNS`] times, each side; a
+//! recovery's error against a cold start: a fresh view at the state after the event. Within a
+//! motion, [`Trace::ghosting`] says how far the picture trails behind it, which isn't gated. Each
+//! arm runs twice on independent seeds, and a cold start's ratio [`COLD_RUNS`] times, each side; a
 //! ratio's noise is its standard error over the runs.
 
 use std::collections::BTreeMap;
@@ -93,7 +97,7 @@ pub struct Event {
     pub frame: u32,
     /// A light's prim path and its emission's scale from what the stage authors.
     pub light: Option<(String, f32)>,
-    /// The camera prim it cuts to.
+    /// The camera prim it cuts to, or with an `until`, travels to.
     pub camera: Option<String>,
     /// Whether it resets the scene's lighting history.
     pub reset: bool,
@@ -107,9 +111,14 @@ impl Event {
         self.until.unwrap_or(self.frame)
     }
 
+    /// Whether the event cuts to another camera.
+    pub fn cut(&self) -> bool {
+        self.camera.is_some() && self.until.is_none()
+    }
+
     /// Whether the event drops history at once, which a cold start then bounds.
     pub fn cold(&self) -> bool {
-        self.camera.is_some() || self.reset
+        self.cut() || self.reset
     }
 
     /// What it does, for the report.
@@ -119,7 +128,8 @@ impl Event {
             parts.push(format!("{light} ×{scale}"));
         }
         if let Some(camera) = &self.camera {
-            parts.push(format!("cut to {camera}"));
+            let how = if self.cut() { "cut" } else { "travel" };
+            parts.push(format!("{how} to {camera}"));
         }
         if self.reset {
             parts.push("lighting reset".into());
@@ -287,6 +297,8 @@ pub struct State {
     pub lights: BTreeMap<String, f32>,
     /// `None`: the shot's first camera.
     pub camera: Option<String>,
+    /// Where the view travels from `camera`, named as it is, and the share of the way it has come.
+    pub travel: Option<(Option<String>, f64)>,
     /// Time code.
     pub time: u32,
 }
@@ -305,6 +317,7 @@ impl Shot {
         let mut state = State {
             lights: BTreeMap::new(),
             camera: None,
+            travel: None,
             time: f,
         };
         for e in self.events.iter().take_while(|e| e.frame <= f) {
@@ -312,8 +325,14 @@ impl Shot {
                 state.lights.insert(light.clone(), *scale);
             }
             if let Some(camera) = &e.camera {
-                // A cut back to the camera the shot starts on returns to its state.
-                state.camera = (self.camera.as_ref() != Some(camera)).then(|| camera.clone());
+                // The camera the shot starts on is `None` when the shot returns to it too.
+                let to = (self.camera.as_ref() != Some(camera)).then(|| camera.clone());
+                if f >= e.end() {
+                    state.camera = to;
+                } else if f > e.frame {
+                    let share = f64::from(f - e.frame) / f64::from(e.end() - e.frame);
+                    state.travel = Some((to, share));
+                }
             }
         }
         state
@@ -333,9 +352,12 @@ impl Shot {
     /// Whether frame `f` lies within a motion, between its first frame and its last, where
     /// the stage is still at its poses before and after.
     fn moving(&self, f: u32) -> bool {
-        self.events
-            .iter()
-            .any(|e| e.until.is_some_and(|until| f > e.frame && f < until))
+        self.events.iter().any(|e| e.frame < f && f < e.end())
+    }
+
+    /// Whether a motion moves the scene or the view between frame `f` and the one before.
+    pub fn moved(&self, f: u32) -> bool {
+        self.events.iter().any(|e| e.frame < f && f <= e.end())
     }
 
     /// Per frame, the index in `references` of the frame it is judged against: for a still
@@ -422,6 +444,21 @@ impl Frozen {
             .sum();
         sum / frame.len() as f64
     }
+
+    /// Over the pixels, weighted as [`Self::error`] is: the sum of `frame`'s error times the change
+    /// from this reference to `before`, and of that change squared. Each product takes its factors
+    /// from different halves, whose noise is independent.
+    fn trail(&self, frame: &[f32], before: &Self) -> [f64; 2] {
+        let mut sums = [0.0; 2];
+        for (i, &x) in frame.iter().enumerate() {
+            let (a, b, w) = (self.a[i], self.b[i], self.weight[i]);
+            let back = [before.a[i] - a, before.b[i] - b].map(f64::from);
+            let error = [x - a, x - b].map(f64::from);
+            sums[0] += 0.5 * w * (error[0] * back[1] + error[1] * back[0]);
+            sums[1] += w * back[0] * back[1];
+        }
+        sums
+    }
 }
 
 /// Each pixel's Rec.2020 luminance.
@@ -441,6 +478,8 @@ pub struct Trace {
     /// From the frame before; `None` for the first.
     pub flicker: Vec<Option<f64>>,
     pub mean: Vec<f64>,
+    /// The two sums [`Self::ghosting`] divides, for a frame a motion has moved since the one before.
+    trail: Vec<Option<[f64; 2]>>,
     /// Each frame's tile means, in rows.
     pub tiles: Vec<Vec<f64>>,
     previous: Option<Vec<f32>>,
@@ -455,8 +494,14 @@ impl Trace {
         }
     }
 
-    /// Adds the next frame's luminance, and its reference.
-    pub fn add(&mut self, frame: Vec<f32>, reference: &Frozen) -> Result<(), String> {
+    /// Adds the next frame's luminance, and its reference, with the reference of the frame before
+    /// where a motion has moved the scene or the view since.
+    pub fn add(
+        &mut self,
+        frame: Vec<f32>,
+        reference: &Frozen,
+        before: Option<&Frozen>,
+    ) -> Result<(), String> {
         let f = self.first as usize + self.mean.len();
         if let Some(i) = frame.iter().position(|v| !v.is_finite()) {
             return Err(format!("frame {f} has a pixel of {} at {i}", frame[i]));
@@ -480,10 +525,30 @@ impl Trace {
             change / frame.len() as f64
         }));
         self.error.push(reference.error(&frame));
+        self.trail
+            .push(before.map(|before| reference.trail(&frame, before)));
         self.mean.push(mean);
         self.tiles.push(tile_means(self.width, &frame));
         self.previous = Some(frame);
         Ok(())
+    }
+
+    /// How far the picture trails behind the motion of `event`, in frames, over `runs`: 0 for a
+    /// picture of its own frame and 1 for one of the frame before. It is the least squares fit of
+    /// the frames' errors by the change back to the reference of the frame before, which is largest
+    /// at the silhouettes that move. Noise doesn't count. A blur of the silhouettes does, in the
+    /// control as well, so what the shipping stack leaves behind is what it reads over the control.
+    /// `None` where nothing moves, or the runs don't hold the motion.
+    pub fn ghosting(runs: &[Self], event: &Event) -> Option<f64> {
+        let mut sums = [0.0; 2];
+        for run in runs {
+            let moved = run.span(&run.trail, (event.frame + 1, event.end() + 1));
+            for [error, change] in moved.ok()?.iter().flatten() {
+                sums[0] += error;
+                sums[1] += change;
+            }
+        }
+        (sums[1] > 0.0).then(|| sums[0] / sums[1])
     }
 
     /// The values of `window`'s frames, which the trace must hold.
