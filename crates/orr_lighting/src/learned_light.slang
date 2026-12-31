@@ -100,8 +100,8 @@ public struct LearnedSample
     uint reserved;       ///< zero
 }
 
-/// Sums over the whole paths of a tile, each over the light the network answered for its pixel: the
-/// luminances the path found and the network answered, the square of their difference, and 1. `now`
+/// Sums over the whole paths of a tile, each over its surface's albedo: the luminances the path found
+/// and the network answered, the square of their difference, and 1. `now`
 /// adds up the frame's, `late` those of the last few and `slow` those of many.
 public struct LearnedTile
 {
@@ -221,11 +221,12 @@ LearnedTile* learned_tile(LearnedLightGpu* c, int2 tile)
 }
 
 // Tells the tile of `pixel` that its whole path took `light` where the network answers `answer`, both
-// luminances in nits.
-public void learned_weigh(LearnedLightGpu* c, uint2 pixel, float light, float answer)
+// luminances in nits, for a surface that reflects the share `albedo` of its light to the eye.
+public void learned_weigh(LearnedLightGpu* c, uint2 pixel, float light, float answer, float albedo)
 {
-    // Bright and dark surfaces of a tile count alike.
-    float even = 1.0 / max(answer, 1e-3 / c.state.scale);
+    // Bright and dark surfaces of a tile count alike. The answer itself can't weigh them: it is drawn at
+    // random from the voxels around, and the mean of ratios to it lies above the ratio of the means.
+    float even = 1.0 / max(albedo, 1e-4);
     float apart = (light - answer) * (light - answer);
     float* now = (float*)learned_tile(c, int2(pixel / LEARNED_TILE));
     atomic_add_f32(now, light * even);
@@ -276,20 +277,25 @@ public float learned_gain(LearnedLightGpu* c, uint2 pixel)
     return clamp(gain_toward(gain, late, 3.0, 0.05), 0.25, 4.0);
 }
 
+/// The albedo that the network's light at `hit` is over.
+public float3 learned_albedo(LearnedSurface hit)
+{
+    return unpack_rgb9e5(hit.diffuse) + ((hit.state & LEARNED_SHINES) != 0 ? float3(0.0) : unpack_rgb9e5(hit.specular));
+}
+
 // What the network answers for the first surface `hit` of `pixel` in `frame`, `far` m from the eye: the
 // light the surface sends to the eye past what settles there, in nits. Where `teaches`, it learns that
 // the surface sent `light`. Every lane of a SIMD-group calls it, or none (`net_eval`).
 public float3 learned_answer(LearnedLightGpu* c, SceneRoot* s, LearnedSurface hit, float far, uint2 pixel, uint frame, bool teaches, float3 light)
 {
     bool shines = (hit.state & LEARNED_SHINES) != 0;
-    float3 specular = shines ? float3(0.0) : unpack_rgb9e5(hit.specular);
-    float3 albedo = unpack_rgb9e5(hit.diffuse) + specular;
+    float3 albedo = learned_albedo(hit);
     LearnedQuery q;
     q.normal = oct_decode_snorm16(hit.normal);
     q.view = oct_decode_snorm16(hit.view);
     q.albedo = albedo;
     q.roughness = shines ? 1.0 : unpack_half(hit.state & 0xffff);
-    q.specular = learned_specular_share(specular, albedo);
+    q.specular = shines ? 0.0 : learned_specular_share(unpack_rgb9e5(hit.specular), albedo);
     uint4 h = pcg4d(uint4(pixel, frame, 0x51F15E));
     uint entry[LEARNED_LEVELS];
     learned_entries(s, hit.position, far, unit_floats(h), entry);

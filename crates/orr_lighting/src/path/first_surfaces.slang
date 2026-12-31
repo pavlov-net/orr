@@ -39,7 +39,7 @@ void main(uint3 id : SV_DispatchThreadID)
     if (!live)
         return;
     if (teaches)
-        learned_weigh(c, pixel, luminance_rec2020(hit.light), luminance_rec2020(answer));
+        learned_weigh(c, pixel, luminance_rec2020(hit.light), luminance_rec2020(answer), luminance_rec2020(through * learned_albedo(hit)));
     if (learned_warms(c))
         return;
     float pre_exposure = r.view.exposure[r.view.exposure_slot].pre_exposure;

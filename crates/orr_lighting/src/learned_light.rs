@@ -20,18 +20,16 @@ use crate::support::{Masked, SupportSet};
 
 /// Frames in which every pixel's path runs whole while the network learns a view it doesn't know.
 const WARM_FRAMES: u32 = 64;
-/// Frames of more steps and shorter means after the scene's lights change.
+/// Frames of shorter means after the scene's lights change.
 const BUSY_FRAMES: u32 = 32;
-/// Steps a frame while the network learns a new view, in the busy frames, and in the others.
+/// Steps a frame while the network learns a new view, and in the others.
 const MOST_STEPS: u32 = 8;
-const BUSY_STEPS: u32 = 4;
-const STEPS: u32 = 1;
+const STEPS: u32 = 4;
 /// How many times as much light as when it last did or as little the sky must give for the network to
 /// take it for a change of the lights.
 const SKY_CHANGE: f32 = 1.5;
-/// The share of the running means of the weights that a step keeps, at rest and in a busy frame.
-const KEEP_WEIGHTS: f32 = 0.99;
-const KEEP_WEIGHTS_BUSY: f32 = 0.95;
+/// The share of the running means of the weights that a step keeps.
+const KEEP_WEIGHTS: f32 = 0.95;
 
 /// The samples kept for a step, over those it takes (`learned_capacity`).
 const fn capacity(steps: u32) -> u32 {
@@ -159,13 +157,7 @@ impl LearnedLight {
         }
         let warms = self.warm > 0;
         let busy = self.busy > 0;
-        self.steps = if warms {
-            MOST_STEPS
-        } else if busy {
-            BUSY_STEPS
-        } else {
-            STEPS
-        };
+        self.steps = if warms { MOST_STEPS } else { STEPS };
         let light = self.roots.write(
             slot,
             LearnedLightGpu {
@@ -251,11 +243,7 @@ impl LearnedLight {
                 Step {
                     batch,
                     rate: RATE,
-                    keep: if busy {
-                        KEEP_WEIGHTS_BUSY
-                    } else {
-                        KEEP_WEIGHTS
-                    },
+                    keep: KEEP_WEIGHTS,
                     keep_squares: if busy {
                         KEEP_SQUARES_BUSY
                     } else {

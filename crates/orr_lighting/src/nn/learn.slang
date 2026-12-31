@@ -20,7 +20,7 @@ public static const float HALVES = 256.0;
 
 /// The shares of the slopes' running means, and of their squares', that a step of Adam keeps.
 public static const float NET_KEEP_SLOPES = 0.9;
-[Host] public static const float NET_KEEP_SQUARES = 0.999;
+[Host] public static const float NET_KEEP_SQUARES = 0.99;
 
 /// A network that learns. Its weights, the floats they round and what a step keeps of those all have
 /// one order.

@@ -36,9 +36,8 @@ static const uint MEANS = 4;
 /// The share of the slopes' mean squares that a step keeps after a change of the lights, whose larger
 /// slopes would otherwise carry the steps past their aim.
 [Host] static const float KEEP_SQUARES_BUSY = 0.9;
-// The share of the features' running means that a step keeps, at rest and after a change.
-static const float KEEP_FEATURES = 0.95;
-static const float KEEP_FEATURES_BUSY = 0.9;
+// The share of the features' running means that a step keeps.
+static const float KEEP_FEATURES = 0.8;
 // Added to the squared size of an answer in the relative loss.
 static const float LOSS_FLOOR = 0.1;
 
@@ -55,7 +54,7 @@ static const float JUMP_LEAST = 2.5;
 static const float JUMP_KEEP = 0.5;
 // The shares of `LearnedTile.late` and `slow` that a frame keeps.
 static const float LATE_KEEP = 0.75;
-static const float SLOW_KEEP = 0.96;
+static const float SLOW_KEEP = 0.85;
 static const float SLOW_KEEP_BUSY = 0.75;
 
 float4* part(uint which) { return root.light.trained + which * LEARNED_ENTRIES; }
@@ -286,7 +285,7 @@ void step_features(uint3 id: SV_DispatchThreadID)
     float4 m = lerp(g, part(MOMENTS)[e], NET_KEEP_SLOPES);
     float4 v = lerp(g * g, part(SQUARES)[e], busy() ? KEEP_SQUARES_BUSY : NET_KEEP_SQUARES);
     float4 f = part(FEATURES)[e] - net_rate(RATE, t) * m / (sqrt(v) + 1e-8);
-    float4 mean = lerp(f, part(MEANS)[e], min(busy() ? KEEP_FEATURES_BUSY : KEEP_FEATURES, 1.0 - 1.0 / t));
+    float4 mean = lerp(f, part(MEANS)[e], min(KEEP_FEATURES, 1.0 - 1.0 / t));
     part(FEATURES)[e] = f;
     part(MOMENTS)[e] = m;
     part(SQUARES)[e] = v;
