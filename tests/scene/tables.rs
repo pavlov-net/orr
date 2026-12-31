@@ -383,6 +383,53 @@ fn copies_share_an_entry_while_they_show_one_material_set() {
     assert_clean();
 }
 
+/// The tables of a scene of many copies stay where they are as it takes more, and hold those it had.
+#[test]
+fn large_copy_tables_grow_in_place() {
+    const MORE: u32 = 40_000;
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
+    let (_workers, model) = mount_quad(&mut scenes);
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let mut groups = Vec::new();
+    let mut tables = Vec::new();
+    for _ in 0..5 {
+        let root = run_frame(&mut scenes, s, |w| {
+            let transforms = w
+                .create_transform_group(&TransformGroupDesc {
+                    count: MORE,
+                    writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
+                    anchor: DVec3::ZERO,
+                })
+                .unwrap();
+            let range = w
+                .add_instances(&InstancesDesc {
+                    model,
+                    copies: MORE,
+                    transforms,
+                    first: 0,
+                    pose: None,
+                    material_set: None,
+                    flags: InstanceFlags::RASTER,
+                    rt_range: 0.0,
+                    animation_range: 0.0,
+                    user_tag: 0,
+                })
+                .unwrap();
+            groups.push((range.first, transforms.0));
+        });
+        for &(first, group) in &groups {
+            let held = slot_records(&root, first, MORE);
+            let wrong = (0..MORE)
+                .find(|&i| (held[i as usize].group, held[i as usize].group_index) != (group, i));
+            assert_eq!(wrong, None, "of {} copies", groups.len() as u32 * MORE);
+        }
+        tables.push([root.copies.address(), root.slot_state.address()]);
+    }
+    assert_eq!(tables[1..], [tables[1]; 4], "{tables:?}");
+    assert_clean();
+}
+
 #[test]
 fn transforms_land_in_one_scatter_from_one_or_four_threads() {
     const N: u32 = 100_000;

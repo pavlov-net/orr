@@ -69,6 +69,7 @@ use crate::shaders::{
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
 use crate::splats::SplatField;
 use crate::stream::pool_block;
+use crate::table::Landing;
 use crate::tessellate::{self, Patterns, TessKernels, TessellationStats};
 use crate::time::FrameTime;
 use crate::transparency::TransparencyPass;
@@ -2594,6 +2595,19 @@ impl Core {
         }
     }
 
+    /// Brings up the tables that grew since the last upload, those of the scenes `listed` with them:
+    /// see [`Column::land`](crate::table::Column::land).
+    fn land(&self, listed: &[SceneId], to: &mut Landing<'_>) -> Result<()> {
+        self.materials.table.land(to)?;
+        self.mounts.land(to)?;
+        for &id in listed {
+            let scene = self.scene(id)?;
+            let cpu = scene.cpu.lock().unwrap();
+            scene.land(&cpu, to)?;
+        }
+        Ok(())
+    }
+
     fn scene(&self, id: SceneId) -> Result<&Scene> {
         self.scenes
             .get(id.0 as usize)
@@ -3262,14 +3276,21 @@ impl<'a> Frame<'a> {
         let upload = orr_gpu::zone!("upload");
         list.begin_pass("upload", true);
         // Tables that grew move before the records that write them.
-        let mut moves = Vec::new();
-        core.materials.table.land(&mut moves, &mut records);
-        core.mounts.land(&mut moves, &mut records);
-        for &id in &self.listed {
-            let scene = core.scene(id)?;
-            let cpu = scene.cpu.lock().unwrap();
-            scene.land(&cpu, &mut moves, &mut records);
-        }
+        let mut landing = Landing {
+            device,
+            copies: Vec::new(),
+            records: &mut records,
+            binds: Vec::new(),
+        };
+        let landed = core.land(&self.listed, &mut landing);
+        let Landing {
+            copies: moves,
+            binds,
+            ..
+        } = landing;
+        // The next submit waits for the binds even where this frame fails.
+        core.loading.extend(binds);
+        landed?;
         if !moves.is_empty() {
             list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
         }

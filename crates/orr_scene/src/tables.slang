@@ -1173,7 +1173,7 @@ public struct SceneRoot
     uint producer_capacity;   ///< entries of `producers`
     uint emissive_capacity;   ///< entries of `emissive`
     float near_range;         ///< m
-    uint part_base;           ///< PTLAS index of pool instance 0; the instance slots come first, so also their count
+    uint part_base;           ///< PTLAS index of pool instance 0; those before it are the instance slots'
     uint part_capacity;       ///< pool instances the PTLAS holds, from which copies take their runs
     uint producer_base;       ///< PTLAS index of producer entry 0, the entries the PTLAS holds ending at `proxy_base`; also how `SurfaceInput`, `GSurface` and `VisibleCluster` name producer entries
     CutGpu* cut;              ///< the frame's cuts
