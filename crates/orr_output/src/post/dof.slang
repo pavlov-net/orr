@@ -9,8 +9,8 @@
 //   holds every surface in it. The share is accumulated as the source is where nothing moves,
 //   and read off the colors around the pixel where something does.
 // - `setup`: half-resolution color and CoC from each 2x2, keyed on the furthest depth.
-// - `stabilize`: the half-resolution history with CoC-bilateral rejection, and with ray hole
-//   filling lighting's background layer accumulated over frames.
+// - `stabilize`: over an accumulated source, the half-resolution history with CoC-bilateral
+//   rejection, and with ray hole filling lighting's background layer accumulated over frames.
 // - `select`: highlights split off as sprites, the gather source, and per-tile foreground
 //   CoC.
 // - `reduce`: the gather source's mips, without the foreground, and the foreground's own.
@@ -19,7 +19,8 @@
 //   lighting traces past the foreground next frame.
 // - `gather`: background rings, outermost first, and the foreground layer, with hole fill.
 // - `splat`: the highlight sprites' discs summed into `splats`, one group a sprite.
-// - `median_background`, `median_foreground`: 3x3 medians, with the sprites added.
+// - `median_background`, `median_foreground`: 3x3 medians over an accumulated source, with the
+//   sprites added.
 // - `composite`: full resolution, writing `target` and, on the guide path, `guide`.
 #include "orr_root.h"
 import orr_shaders.abi;
@@ -245,6 +246,14 @@ float* splats_at(int2 q, bool front)
     return root.splats + 3 * (row * root.half_width + uint(q.x));
 }
 
+// Whether the source is one frame's, as noisy as its samples, for what comes after to average. A
+// filter that isn't linear in it, such as a median or a clamp to its neighbors, loses the light that
+// few of its samples find.
+bool one_frame()
+{
+    return root.shares == nullptr;
+}
+
 // The render pixel whose jittered sample is nearest the center of pixel `p`.
 int2 render_pixel(int2 p)
 {
@@ -319,7 +328,7 @@ Defocused surface_of(float2 mean, float side)
 Sides sides_at(int2 p)
 {
     Sides d;
-    if (root.shares == nullptr)
+    if (one_frame())
     {
         d.behind.share = 1.0;
         d.behind.coc = coc_of(render_pixel(p));
@@ -925,7 +934,7 @@ void stabilize(uint3 id: SV_DispatchThreadID)
     accumulate_holes(q);
     Texture2D<float4> current = root.layer.get<Texture2D<float4>>();
     float4 c = current.Load(int3(q, 0));
-    if (root.reset != 0)
+    if (root.reset != 0 || one_frame())
     {
         root.stable_store.store(q, c);
         return;
@@ -1579,7 +1588,7 @@ void median_background(uint3 id: SV_DispatchThreadID)
     Texture2D<float4> layer = root.layer.get<Texture2D<float4>>();
     float4 center = layer.Load(int3(id.xy, 0));
     // Within one surface, by the CoC radius.
-    float4 m = median3x3(layer, int2(id.xy), center, max(1.0, 0.25 * abs(center.a)));
+    float4 m = one_frame() ? center : median3x3(layer, int2(id.xy), center, max(1.0, 0.25 * abs(center.a)));
     m.rgb += take_splats(int2(id.xy), false);
     root.chain0.store(id.xy, m);
 }
@@ -1591,8 +1600,9 @@ void median_foreground(uint3 id: SV_DispatchThreadID)
     if (any(id.xy >= half_extent()))
         return;
     Texture2D<float4> front = root.history.get<Texture2D<float4>>();
+    float4 center = front.Load(int3(id.xy, 0));
     // Across the layer's coverage, which `a` holds.
-    float4 m = median3x3(front, int2(id.xy), front.Load(int3(id.xy, 0)), 1.0);
+    float4 m = one_frame() ? center : median3x3(front, int2(id.xy), center, 1.0);
     m.rgb += take_splats(int2(id.xy), true);
     root.layer_store.store(id.xy, m);
 }
@@ -1765,22 +1775,25 @@ void composite(uint3 id: SV_DispatchThreadID)
     if (full < 1.0 && radius > 0.5)
     {
         near = slight(p, src.rgb, cc);
-        // Held inside the stable half-resolution neighborhood, so the full-resolution gather
-        // cannot flicker where the half-resolution one does not.
-        Texture2D<float4> stable = root.stable.get<Texture2D<float4>>();
-        int2 hq = clamp(int2(h), int2(0), last);
-        float3 lo = 1e30;
-        float3 hi = -1e30;
-        for (int dy = -1; dy <= 1; dy++)
+        if (!one_frame())
         {
-            for (int dx = -1; dx <= 1; dx++)
+            // Held inside the stable half-resolution neighborhood, so the full-resolution gather
+            // cannot flicker where the half-resolution one does not.
+            Texture2D<float4> stable = root.stable.get<Texture2D<float4>>();
+            int2 hq = clamp(int2(h), int2(0), last);
+            float3 lo = 1e30;
+            float3 hi = -1e30;
+            for (int dy = -1; dy <= 1; dy++)
             {
-                float3 n = stable.Load(int3(clamp(hq + int2(dx, dy), int2(0), last), 0)).rgb;
-                lo = min(lo, n);
-                hi = max(hi, n);
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    float3 n = stable.Load(int3(clamp(hq + int2(dx, dy), int2(0), last), 0)).rgb;
+                    lo = min(lo, n);
+                    hi = max(hi, n);
+                }
             }
+            near = lerp(near, clamp(near, lo, hi), saturate(radius - 0.5));
         }
-        near = lerp(near, clamp(near, lo, hi), saturate(radius - 0.5));
     }
     float3 backdrop = focused + d.share * lerp(near, back, full);
     float3 c = front.rgb + (1.0 - front.a) * backdrop;
