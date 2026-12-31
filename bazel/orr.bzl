@@ -160,17 +160,18 @@ def _dlss_env(root):
     })
 
 def _with_anr(value, otherwise):
-    """`value`, or `otherwise` in a build without ANR's SDK."""
+    """`value` of ANR's SDK's repository for the target, or `otherwise` in a build without it."""
     return select({
-        "//bazel:anr_windows": value,
+        "//bazel:anr_linux": value("@anr_linux"),
+        "//bazel:anr_windows": value("@anr_windows"),
         "//conditions:default": otherwise,
     })
 
 # What building orr_anr reads, and its build script's environment.
-ANR_BUILD_FILES = _with_anr(["@anr_windows//:build"], [])
+ANR_BUILD_FILES = _with_anr(lambda sdk: [sdk + "//:build"], [])
 ANR_BUILD_ENV = _with_anr(
-    {
-        "ANR_SDK": sdk_directory("@anr_windows//:build"),
+    lambda sdk: {
+        "ANR_SDK": sdk_directory(sdk + "//:build"),
         "CLANG_PATH": "$(CLANG_PATH)",
         "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
     },
@@ -179,16 +180,20 @@ ANR_BUILD_ENV = _with_anr(
 
 # ANR's library, and the models and kernels it reads, which orr_anr loads as a program runs.
 _ANR_RUNTIME = _with_anr(
-    [
-        "@anr_windows//:runtime",
-        "@anr_windows//:sdk",
+    lambda sdk: [
+        sdk + "//:runtime",
+        sdk + "//:sdk",
     ],
     [],
 )
 
 def _anr_env(root):
     """Where those are, as `_dlss_env` has DLSS's."""
-    return _with_anr({"ANR_SDK": root + "external/$(rlocationpath @anr_windows//:sdk)"}, {})
+    return select({
+        "//bazel:anr_linux": {"ANR_SDK": "$(rootpath @anr_linux//:sdk)"},
+        "//bazel:anr_windows": {"ANR_SDK": root + "external/$(rlocationpath @anr_windows//:sdk)"},
+        "//conditions:default": {},
+    })
 
 _OIDN_WEIGHTS = {
     "OIDN_PRUNED_WEIGHTS": "@oidn_pruned_weights//file",

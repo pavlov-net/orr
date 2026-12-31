@@ -19,7 +19,7 @@ library is linked.
 
 | orr_anr | ANR SDK |
 | --- | --- |
-| 0.0.3 | 0.2.0 |
+| 0.0.3 | 0.2.1 |
 
 Without `ANR_SDK` the crate builds without ANR and reports it unavailable at run time. For targets
 where orr_gpu has no Vulkan backend the crate is empty.
@@ -35,7 +35,7 @@ presents the generated images.
 
 The library is `anr.dll` on Windows and `libanr.so` on Linux. It loads from the executable's
 directory, or else from `$ANR_SDK/bin`, and reads its models and kernels from the directory it is
-in.
+in. On Linux it needs glibc 2.38 or newer.
 
 ## Shipping
 
