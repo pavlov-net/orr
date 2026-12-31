@@ -3,7 +3,7 @@
 use orr_color::{Chromaticity, RgbPrimaries};
 use orr_math::{DMat3, DVec2, DVec3};
 use shader_math::color::*;
-use shader_math::stats::Rng;
+use test_util::rng::Rng;
 
 fn d3(v: [f32; 3]) -> DVec3 {
     DVec3::from(v.map(f64::from))

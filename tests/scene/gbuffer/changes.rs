@@ -3,6 +3,7 @@
 
 use super::shortage::{Shortages, shortage, with_shortages, with_takes};
 use super::*;
+use test_util::rng::Rng;
 
 /// Copies a scene holds at most.
 const COPIES: u32 = 32;
@@ -280,7 +281,7 @@ fn asset(w: &World, mount: MountId, kind: Kind) -> Asset {
 }
 
 struct Changes {
-    rng: Lcg,
+    rng: Rng,
     copies: Vec<Copy>,
     /// Transforms no copy takes.
     free: Vec<u32>,
@@ -288,13 +289,13 @@ struct Changes {
 
 impl Changes {
     fn below(&mut self, n: usize) -> usize {
-        (self.rng.next() * n as f32) as usize
+        self.rng.below(n)
     }
 
     fn place(&mut self) -> Affine3 {
-        let at = (self.rng.rgb() - 0.5) * Vec3::new(5.0, 2.5, 4.0);
-        let turn = Quat::from_axis_angle(self.rng.unit(), self.rng.next() * 6.0);
-        let scale = 0.3 + 0.5 * self.rng.next();
+        let at = (Vec3::from(rgb(&mut self.rng)) - 0.5) * Vec3::new(5.0, 2.5, 4.0);
+        let turn = Quat::from_axis_angle(self.rng.unit().into(), self.rng.f32() * 6.0);
+        let scale = 0.3 + 0.5 * self.rng.f32();
         Affine3::from_scale_rotation_translation(Vec3::splat(scale), turn, at)
     }
 
@@ -352,7 +353,7 @@ impl Changes {
                 source,
                 index: self.free.pop().unwrap(),
                 place: self.place(),
-                pose: self.rng.next(),
+                pose: self.rng.f32(),
                 flags: self.flags(),
                 set,
                 mask,
@@ -393,7 +394,7 @@ impl Changes {
                 }
             }
             4 => {
-                self.copies[i].pose = self.rng.next();
+                self.copies[i].pose = self.rng.f32();
                 stage.write_pose(s, &self.copies[i]);
             }
             _ => {
@@ -511,12 +512,12 @@ fn assert_shows(w: &mut World, stage: &Stage, g: &Frame, eye: DVec3, copies: &[C
 /// as its table holds leave the table as it is.
 fn assert_slots_free(w: &mut World, stage: &Stage, ball: ModelId) {
     settle(w);
-    let before = table_entries(&w.scenes, stage.placed.scene);
+    let before = table_entries(&w.scenes, stage.placed.scene, "instances");
     let shot = Shot::at(DVec3::Z, DVec3::ZERO, 1);
     shoot_with(w, &stage.placed.placed(), &shot, |s| {
         let transforms = s
             .create_transform_group(&TransformGroupDesc {
-                count: before.slots,
+                count: before,
                 writer: GroupWriter::Cpu,
                 kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
@@ -524,7 +525,7 @@ fn assert_slots_free(w: &mut World, stage: &Stage, ball: ModelId) {
             .unwrap();
         s.add_instances(&InstancesDesc {
             model: ball,
-            copies: before.slots,
+            copies: before,
             transforms,
             first: 0,
             pose: None,
@@ -536,11 +537,8 @@ fn assert_slots_free(w: &mut World, stage: &Stage, ball: ModelId) {
         })
         .unwrap();
     });
-    let after = table_entries(&w.scenes, stage.placed.scene);
-    assert_eq!(
-        before.slots, after.slots,
-        "slots of removed copies stay taken"
-    );
+    let after = table_entries(&w.scenes, stage.placed.scene, "instances");
+    assert_eq!(before, after, "slots of removed copies stay taken");
 }
 
 /// Runs frames until what they and the ones before let go of is free: a mesh's finer cut goes 30
@@ -556,7 +554,8 @@ fn settle(w: &mut World) {
 fn source(w: &mut World, c: &mut Changes, edit: bool) -> Option<Source> {
     if !edit {
         let m = mounted(&mut w.scenes, pack());
-        load_meshes(&mut w.scenes, m, empty_frame);
+        let archive = Archive::from_memory(Arc::clone(pack())).unwrap();
+        load_meshes(&mut w.scenes, m, &archive, empty_frame);
         return Some(Source {
             held: Held::Mount(m),
             assets: assets(w, m),
@@ -621,7 +620,7 @@ fn change_scene(w: &mut World, seed: u64) {
     const ROUNDS: u32 = 10;
     let mut stage = Stage::new(w);
     let mut c = Changes {
-        rng: Lcg(seed),
+        rng: Rng::new(seed),
         copies: Vec::new(),
         free: (0..COPIES).collect(),
     };

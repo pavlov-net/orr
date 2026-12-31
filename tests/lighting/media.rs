@@ -32,7 +32,6 @@ use orr_lighting::{
 use orr_math::{DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
 use orr_pack::volume::GridSampler;
-use orr_scene::testing::renderer_desc;
 use orr_scene::{
     BoundTexture, InstanceFlags, MaterialGpu, MaterialId, MediumData, MediumProxy, MediumProxyId,
     Opacity, ProxyDensity, RendererDesc,
@@ -50,6 +49,7 @@ use tests::lighting::bed::{
 };
 use tests::lighting::shaders::{froxel_lookup, froxel_probe, segment_probe};
 use tests::lighting::{assert_clean, finish, pipeline, readback, render, texture, upload};
+use tests::renderer::renderer_desc;
 
 /// Kernels with the stock height fog linked as the medium (`media_types.slang`).
 fn fog_kernels() -> &'static KernelSet {

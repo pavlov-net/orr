@@ -5,7 +5,7 @@ import orr_lighting.environment;
 
 public struct ProceduralSky : IEnvironment
 {
-    static float3 radiance(uint64_t data, float3 dir, float3 eye_render)
+    static float3 radiance(uint64_t data, float3 dir, float3 eye_render, float jitter)
     {
         float3 sky = float3(600.0, 800.0, 1000.0) * (0.3 + 0.7 * max(dir.y, 0.0));
         float3 ground = float3(150.0, 120.0, 90.0);
@@ -18,12 +18,12 @@ public struct ProceduralSky : IEnvironment
 
     static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
     {
-        return radiance(data, dir, eye_render);
+        return radiance(data, dir, eye_render, 0.5);
     }
 
     static float3 baked_radiance(uint64_t data, float3 dir, float3 focus)
     {
-        return ProceduralSky.radiance(data, dir, focus);
+        return ProceduralSky.radiance(data, dir, focus, 0.5);
     }
 
     static float medium_end(uint64_t data, float3 origin, float3 dir, out float3 ground)

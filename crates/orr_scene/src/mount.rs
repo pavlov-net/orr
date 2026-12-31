@@ -55,7 +55,7 @@ use crate::loading::{
 };
 use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
-use crate::memory::{Block, RangeAllocator, UploadWindow};
+use crate::memory::{Block, RangeAllocator, TableFill, UploadWindow};
 use crate::neural::{self, NeuralLink, Precision};
 use crate::producer::ModelForms;
 use crate::residency::{Key, PlacedBytes, RequestSource, ResidencyClass, Start, UnitDesc};
@@ -5338,6 +5338,19 @@ impl Mounts {
         }
     }
 
+    /// What each table that all scenes read holds, but the materials'.
+    pub(crate) fn table_fills(&self) -> [TableFill; 7] {
+        [
+            self.models.fill(None),
+            self.meshes.fill(None),
+            self.model_materials.fill(None),
+            self.elements.fill(None),
+            self.card_sets.fill(None),
+            self.mesh_pages.table.fill(None),
+            self.mesh_pages.bases.fill(None),
+        ]
+    }
+
     /// The models of ready mount `m`, and of the edits of its meshes; none for other mounts.
     pub(crate) fn models_of(&self, m: MountId) -> Vec<ModelId> {
         let own = self.resident(m).map(|r| r.models.values().copied());
@@ -5369,14 +5382,6 @@ impl Mounts {
                 mount: m,
                 asset: id,
             })
-    }
-
-    /// The texture object of a cooked texture of a ready mount.
-    #[cfg(feature = "testing")]
-    pub(crate) fn texture_object(&self, m: MountId, id: AssetId) -> Option<Arc<Texture>> {
-        let r = self.resident(m).ok()?;
-        let t = r.placed_textures.iter().find(|t| t.id == id)?;
-        Some(Arc::clone(&t.texture))
     }
 
     /// Unmounts `m`: a pending mount is canceled, a ready one is freed once `frame` has

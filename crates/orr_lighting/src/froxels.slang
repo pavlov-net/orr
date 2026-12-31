@@ -1832,7 +1832,7 @@ float3 froxel_source<M : IMedium>(LightSetGpu* set, FroxelLights* lights, Medium
                 arriving *= beer(im.sigma_t, arrival[j].w / vis);
             }
             float cos_theta = dot(arrives, dir);
-            float3 through = in_interior || any(smoke_scatter > 0.0) ? M.transmittance(data, x, to_light, positive_infinity()) : float3(0.0);
+            float3 through = in_interior || any(smoke_scatter > 0.0) ? medium_transmittance<M>(data, x, to_light, positive_infinity()) : float3(0.0);
             medium_light += arriving * (in_interior ? through * hg_phase(im.anisotropy, cos_theta) : M.light_scattering(data, m, x, to_light, dir, view_origin));
             smoke_light += arriving * through * hg_phase(anisotropy, cos_theta);
         }
@@ -1948,8 +1948,9 @@ static const uint SCATTERED_DRAWS = 4;
 // since it last scattered, a free flight, so that air in front of what blocks the ray sends its
 // share, or SCATTERED_RANGE where it came straight through all of that. Light from a ground whose
 // light `E` holds leaves `x` level with that ground, as far as the ground lies: what stands on it
-// blocks the ray, and the ground itself does not. False where no such light arrives.
-bool scattered_ray<M : IMedium, E : IEnvironment>(LightSetGpu* set, MediumPoint m, float3 x, float3 dir, inout Sampler rng, out float3 to_light, out float t_max)
+// blocks the ray, and the ground itself does not. False where no such light arrives. With `flies` the
+// medium is the accumulation reference's (`IMedium.flight`), as in the functions below.
+bool scattered_ray<M : IMedium, E : IEnvironment>(LightSetGpu* set, MediumPoint m, float3 x, float3 dir, inout Sampler rng, out float3 to_light, out float t_max, bool flies = false)
 {
     uint64_t data = set.scene.medium;
     to_light = float3(0.0);
@@ -1979,7 +1980,10 @@ bool scattered_ray<M : IMedium, E : IEnvironment>(LightSetGpu* set, MediumPoint 
     if (!(total > 0.0))
         return false;
     float2 u = rng.next2();
-    t_max = min(SCATTERED_RANGE, M.distance(data, x, to_light, SCATTERED_RANGE, min(uint(u.x * 3.0), 2u), -log(1.0 - u.y)));
+    uint channel = min(uint(u.x * 3.0), 2u);
+    float3 passed;
+    t_max = min(SCATTERED_RANGE, flies ? M.flight(data, x, to_light, SCATTERED_RANGE, channel, u.y, rng.next_bits(), passed)
+                                       : M.distance(data, x, to_light, SCATTERED_RANGE, channel, -log(1.0 - u.y)));
     float3 ground;
     float end = E.medium_end(set.scene.environment, x, to_light, ground);
     if (any(ground != 0.0))
@@ -1997,9 +2001,9 @@ static const float SKY_BLOCKED_NEAR = 100.0;
 // The directional light that sent what the linked medium `M` scatters at `x` along unit `dir`, or
 // NO_LIGHT for light the medium scattered before: drawn by `u` by what each brings there
 // unshadowed that the environment `E` holds.
-uint light_scattered<M : IMedium, E : IEnvironment>(LightSetGpu* set, float3 x, float3 dir, float u)
+uint light_scattered<M : IMedium, E : IEnvironment>(LightSetGpu* set, float3 x, float3 dir, float u, bool flies)
 {
-    MediumPoint m = M.sample(set.scene.medium, x);
+    MediumPoint m = medium_point<M>(set.scene.medium, x, flies);
     uint light = NO_LIGHT;
     float before = 0.0;
     float sum = 0.0;
@@ -2008,7 +2012,7 @@ uint light_scattered<M : IMedium, E : IEnvironment>(LightSetGpu* set, float3 x, 
         uint id = set.directional_ids[j];
         float3 multiple;
         float share = E.light_share(set.scene.environment, id);
-        float w = share * luminance_rec2020(directional_source<M>(set, m, x, dir, x, id, multiple));
+        float w = share * luminance_rec2020(directional_source<M>(set, m, x, dir, x, id, multiple, flies));
         before += share * luminance_rec2020(multiple);
         if (w > 0.0 && pick_takes(u, w, sum))
             light = id;
@@ -2022,7 +2026,7 @@ uint light_scattered<M : IMedium, E : IEnvironment>(LightSetGpu* set, float3 x, 
 // `E` shows too much of along a ray that leaves the scene. One draw: a step and a light, picked out
 // of `steps` steps by what they add, whose shadow rays follow light the medium scattered before
 // back over up to `scatters` scatterings.
-public float3 sky_blocked<S : ISurfaces, M : IMedium, E : IEnvironment>(ViewConstants* v, LightSetGpu* set, float3 origin, float3 dir, float range, uint steps, uint scatters, inout Sampler rng)
+public float3 sky_blocked<S : ISurfaces, M : IMedium, E : IEnvironment>(ViewConstants* v, LightSetGpu* set, float3 origin, float3 dir, float range, uint steps, uint scatters, bool flies, inout Sampler rng)
 {
     uint64_t data = set.scene.medium;
     float end = shaded_sky_end<E>(set.scene.environment, origin, dir, range);
@@ -2042,10 +2046,12 @@ public float3 sky_blocked<S : ISurfaces, M : IMedium, E : IEnvironment>(ViewCons
         float s = SKY_BLOCKED_NEAR * (e - 1.0);
         float ds = SKY_BLOCKED_NEAR * grows * e / float(steps);
         float3 x = origin + dir * s;
-        MediumPoint m = M.sample(data, x);
+        MediumPoint m = medium_point<M>(data, x, flies);
         if (!any(m.sigma_s > 0.0))
             continue;
-        float3 weight = medium_transmittance<M>(data, origin, dir, s) * ds;
+        float3 weight = clear_transmittance<M>(data, origin, dir, s, flies) * ds;
+        if (!any(weight > 0.0))
+            continue;
         float3 before = float3(0.0);
         for (uint j = 0; j <= set.directional_count; j++)
         {
@@ -2057,7 +2063,7 @@ public float3 sky_blocked<S : ISurfaces, M : IMedium, E : IEnvironment>(ViewCons
                 id = set.directional_ids[j];
                 float3 multiple;
                 float share = E.light_share(set.scene.environment, id);
-                c = weight * share * directional_source<M>(set, m, x, dir, origin, id, multiple);
+                c = weight * share * directional_source<M>(set, m, x, dir, origin, id, multiple, flies);
                 before += share * multiple;
             }
             float w = luminance_rec2020(c);
@@ -2081,14 +2087,14 @@ public float3 sky_blocked<S : ISurfaces, M : IMedium, E : IEnvironment>(ViewCons
         float pdf;
         if (light != NO_LIGHT)
             to_light = directional_sample(set.scene.lights[light], rng.next2(), pdf);
-        else if (!scattered_ray<M, E>(set, M.sample(data, from), from, dir, rng, to_light, t_max))
+        else if (!scattered_ray<M, E>(set, medium_point<M>(data, from, flies), from, dir, rng, to_light, t_max, flies))
             break;
         passes *= thin_visibility<S>(set, v, from, to_light, t_max);
         if (light != NO_LIGHT || !(t_max < SCATTERED_RANGE) || !any(passes > 0.0) || i + 1 == scatters)
             break;
         from += to_light * t_max;
         dir = -to_light;
-        light = light_scattered<M, E>(set, from, dir, rng.next());
+        light = light_scattered<M, E>(set, from, dir, rng.next(), flies);
     }
     return picked * weights * (1.0 - passes);
 }
@@ -2121,7 +2127,7 @@ public float3 froxel_segment_inscatter<S : ISurfaces, M : IMedium>(FroxelVolume*
     float near_range = scene.near_range;
     uint3 grid = volume.grid;
     FroxelLights* lights = volume.lights;
-    transmittance = medium_transmittance<M>(data, origin, dir, t);
+    transmittance = clear_transmittance<M>(data, origin, dir, t);
     float end = t;
     if (all(transmittance < exp(-MARCH_DEPTH)))
     {
@@ -2131,7 +2137,7 @@ public float3 froxel_segment_inscatter<S : ISurfaces, M : IMedium>(FroxelVolume*
     }
     float under_sky = saturate(t / OPEN_SEGMENT);
     under_sky *= under_sky;
-    float dt = end / float(max(steps, 1u));
+    uint n = max(steps, 1u);
     float3 inscatter = float3(0.0);
     float3 through = float3(1.0);
     // The step outside the lit froxels and the directional light there that the shadow ray stands
@@ -2140,11 +2146,11 @@ public float3 froxel_segment_inscatter<S : ISurfaces, M : IMedium>(FroxelVolume*
     float weights = 0.0;
     float3 from = float3(0.0);
     uint light = NO_LIGHT;
-    for (uint k = 0; k < max(steps, 1u); k++)
+    for (uint k = 0; k < n; k++)
     {
-        float s = (float(k) + u.x) * dt;
-        float3 x = origin + dir * s;
-        float3 passed = cover.passed(s);
+        float2 s = M.step(data, origin, dir, end, k, n, u.x);
+        float3 x = origin + dir * s.x;
+        float3 passed = cover.passed(s.x);
         uint3 f;
         bool lit = froxel_at(grid, v, near_range, x, f);
         if (lit)
@@ -2170,7 +2176,7 @@ public float3 froxel_segment_inscatter<S : ISurfaces, M : IMedium>(FroxelVolume*
             }
             else
             {
-                float3 weight = through * passed * attenuated_length(m.sigma_t, dt);
+                float3 weight = through * passed * attenuated_length(m.sigma_t, s.y);
                 for (uint j = 0; j < set.directional_count; j++)
                 {
                     uint id = set.directional_ids[j];
@@ -2190,7 +2196,7 @@ public float3 froxel_segment_inscatter<S : ISurfaces, M : IMedium>(FroxelVolume*
                 }
             }
         }
-        march_step(m.sigma_t, source * passed, dt, inscatter, through);
+        march_step(m.sigma_t, source * passed, s.y, inscatter, through);
     }
     if (light != NO_LIGHT)
         inscatter += picked * weights * thin_visibility<S>(set, v, from, scene.lights[light].direction, positive_infinity());
@@ -2435,10 +2441,10 @@ public void aerial_build<M : IMedium>(FroxelRoot r, uint2 column)
             float d = d0 + float(j) * dt;
             float3 x = start + dir * (d + 0.5 * dt);
             MediumPoint m = M.sample(data, x);
-            float3 through = medium_transmittance<M>(data, start, dir, d);
+            float3 through = clear_transmittance<M>(data, start, dir, d);
             march_step(m.sigma_t, medium_source<M>(r.set, m, x, dir, start), dt, inscatter, through);
         }
-        float3 transmittance = medium_transmittance<M>(data, start, dir, d1);
+        float3 transmittance = clear_transmittance<M>(data, start, dir, d1);
         uint3 texel = uint3(column, k);
         r.aerial.store(texel, quantize_half(float4(apply_hdr_ceiling(inscatter * pre_exposure), luminance_rec2020(transmittance)), float4(0.5)));
         if (r.aerial_rgb.index != IMAGE_NONE)
@@ -2495,7 +2501,7 @@ public void far_light<M : IMedium, E : IEnvironment>(FroxelRoot r, uint2 column)
             float t1 = far_distance(float(k) + float(i + 1) / float(FAR_STEPS), near_range, shadow_range);
             float3 x = eye + dir * (0.5 * (t0 + t1));
             MediumPoint m = M.sample(data, x);
-            float3 through = medium_transmittance<M>(data, start, dir, t0 - near_range) * attenuated_length(m.sigma_t, t1 - t0) * pre_exposure;
+            float3 through = clear_transmittance<M>(data, start, dir, t0 - near_range) * attenuated_length(m.sigma_t, t1 - t0) * pre_exposure;
             for (uint n = 0; n < r.set.directional_count; n++)
             {
                 uint id = r.set.directional_ids[n];

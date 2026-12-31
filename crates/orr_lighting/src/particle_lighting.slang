@@ -162,7 +162,7 @@ public float3 particle_directional<M : IMedium>(ParticleLighting* l, float3 x, f
         if ((inside && !shadowed) || !any(v > 0.0))
             continue;
         light += directional_illuminance(set, id) * v * hg_phase(anisotropy, dot(-along, to_eye))
-            * M.transmittance(s.medium, x, to_light, positive_infinity());
+            * medium_transmittance<M>(s.medium, x, to_light, positive_infinity());
     }
     return light;
 }
@@ -215,7 +215,7 @@ float3 particle_fog<M : IMedium>(ParticleLighting* l, float2 p, float3 x, uint m
     if (t > ap_range)
     {
         float3 dir = (x - eye) / t;
-        far *= medium_transmittance<M>(l.scene.medium, eye + dir * ap_range, dir, t - ap_range);
+        far *= clear_transmittance<M>(l.scene.medium, eye + dir * ap_range, dir, t - ap_range);
     }
     transmittance *= far;
     return fog;

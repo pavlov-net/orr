@@ -1,29 +1,13 @@
 //! With the `ntc` feature, compiles the LibNTC shim against the headers of the RTXNTC-Library
-//! checkout in `ORR_NTC_SDK` and sets `ORR_COOK_NTC_INTERFACE` (the headers' `InterfaceVersion`)
-//! and `ORR_COOK_NTC_SCHEMA` (the NTC file schema version the checkout writes).
+//! checkout in `ORR_NTC_SDK`.
 //!
 //! Compiles the Far shim against the OpenSubdiv headers that opensubdiv-core-sys builds its
 //! library from. Bazel compiles it in BUILD.bazel instead.
-
-#[cfg(feature = "ntc")]
-use std::path::Path;
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     ntc();
     subd();
-}
-
-/// The value after `marker` up to the next `;`, with digit separators removed.
-#[cfg(feature = "ntc")]
-fn constant(text: &str, marker: &str, file: &Path) -> String {
-    let at = text
-        .find(marker)
-        .unwrap_or_else(|| panic!("{} has no `{marker}`", file.display()));
-    let rest = &text[at + marker.len()..];
-    rest[..rest.find(';').expect("constant ends")]
-        .trim()
-        .replace('\'', "")
 }
 
 /// The release whose LibNTC the shim is written against.
@@ -41,22 +25,16 @@ fn ntc() {
         )
     });
     let sdk = std::path::PathBuf::from(sdk);
-    let header = sdk.join("include/libntc/ntc.h");
-    let schema = sdk.join("src/JsonFileFormat.h");
-    for f in [&header, &schema] {
-        println!("cargo::rerun-if-changed={}", f.display());
+    for headers in ["include", "src"] {
+        println!("cargo::rerun-if-changed={}", sdk.join(headers).display());
     }
-    let read =
-        |f: &Path| std::fs::read_to_string(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
-    let interface = constant(&read(&header), "uint32_t InterfaceVersion =", &header);
-    let schema_version = constant(&read(&schema), "uint32_t SchemaVersion =", &schema);
-    println!("cargo::rustc-env=ORR_COOK_NTC_INTERFACE={interface}");
-    println!("cargo::rustc-env=ORR_COOK_NTC_SCHEMA={schema_version}");
     println!("cargo::rerun-if-changed=src/texture/ntc.cpp");
     cc::Build::new()
         .cpp(true)
         .std("c++17")
         .include(sdk.join("include"))
+        // For the version of the schema of the files LibNTC writes.
+        .include(sdk.join("src"))
         .define("NTC_STATIC", None)
         .file("src/texture/ntc.cpp")
         .compile("orr_ntc");

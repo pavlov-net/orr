@@ -281,7 +281,8 @@ fn memory_grids_match_their_input() {
 #[test]
 #[ignore = "takes a download; `bazelisk test //crates/orr_cook:cook_samples_test` runs it"]
 fn smoke_vdb_matches_vdb_rs() {
-    let path = std::path::PathBuf::from(std::env::var_os("ORR_SMOKE_SAMPLE").unwrap());
+    // The manifest reads a relative path from its own folder.
+    let path = std::path::absolute(std::env::var_os("ORR_SMOKE_SAMPLE").unwrap()).unwrap();
     let dir = crate::common::scratch().join("volume-smoke");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

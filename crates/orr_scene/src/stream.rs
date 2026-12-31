@@ -594,12 +594,6 @@ pub(crate) struct Streaming {
     tile_moves: Option<TileMoves>,
     /// The tiles bound to new slots whose copy back is in `moves`.
     tile_finished: FxHashSet<Key>,
-    /// A test holds the binds of moving tiles back, as a busy loading thread does.
-    #[cfg(feature = "test-hooks")]
-    tile_binds_held: bool,
-    /// A test fails the scratch allocations of tile moves, as a device out of memory does.
-    #[cfg(feature = "test-hooks")]
-    tile_scratch_fails: bool,
     /// Whether the render queue takes the sparse binds that move tiles.
     moves_tiles: bool,
     /// The slots moved tiles left and the scratch their texels crossed, freed once the frame
@@ -765,10 +759,6 @@ impl Streaming {
             moves: Vec::new(),
             tile_moves: None,
             tile_finished: FxHashSet::default(),
-            #[cfg(feature = "test-hooks")]
-            tile_binds_held: false,
-            #[cfg(feature = "test-hooks")]
-            tile_scratch_fails: false,
             moves_tiles: device.binds_sparse_on(QueueKind::Render),
             retired_tile_slots: Vec::new(),
             retired_scratch: Vec::new(),
@@ -2361,10 +2351,6 @@ impl Streaming {
         device: &Device,
     ) -> Result<Vec<TimelinePoint>> {
         let mut points = Vec::new();
-        #[cfg(feature = "test-hooks")]
-        if self.tile_binds_held {
-            return Ok(points);
-        }
         let Some(moves) = self.tile_moves.as_ref().filter(|m| m.copied) else {
             return Ok(points);
         };
@@ -2479,19 +2465,6 @@ impl Streaming {
         }
         let bytes = tiles.len() as u64 * tile_bytes;
         let scratch = device.gpu_malloc::<u8>(MemoryKind::DeviceLocal, bytes, "tile moves");
-        #[cfg(feature = "test-hooks")]
-        let scratch = scratch.and_then(|s| match self.tile_scratch_fails {
-            true => {
-                let kind = MemoryKind::DeviceLocal;
-                Err(orr_gpu::Error::no_memory(
-                    "test hook",
-                    "tile moves",
-                    bytes,
-                    kind,
-                ))
-            }
-            false => Ok(s),
-        });
         let scratch = match scratch {
             Ok(s) => s,
             Err(e) => {
@@ -2646,30 +2619,6 @@ impl Streaming {
             src,
             bytes,
         })
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub(crate) fn hold_tile_binds(&mut self, hold: bool) {
-        self.tile_binds_held = hold;
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub(crate) fn fail_tile_scratch(&mut self, fail: bool) {
-        self.tile_scratch_fails = fail;
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub(crate) fn hold_clas_binds(&self, hold: bool) {
-        if let Some(c) = &self.clas {
-            c.hold_binds(hold);
-        }
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub(crate) fn plan_clas_memory_tight(&self, tight: bool) {
-        if let Some(c) = &self.clas {
-            c.plan_tight(tight);
-        }
     }
 
     /// The copies of the units and tiles the steps moved that no submitted list has carried,

@@ -10,7 +10,7 @@ use orr_gpu::{
     QueueKind, QueueRequest, Stages, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
 };
 use tests::gpu::shaders::gate;
-use tests::gpu::{assert_clean, device, pipeline};
+use tests::gpu::{assert_clean, assert_clean_on, device, pipeline};
 
 /// Host pages from the global allocator, freed when dropped.
 struct Pages(NonNull<u8>, Layout);
@@ -275,7 +275,7 @@ fn labels_add_up_to_the_pools_allocations() {
         "the block's memory went back"
     );
     assert_eq!(after.freeing, 0);
-    assert_eq!(d.validation_messages(), 0);
+    assert_clean_on(&d);
 }
 
 /// Memory no device has is refused by the name and size of what asked for it, before the driver
@@ -336,7 +336,7 @@ fn staged_devices_work_at_any_memory_address() {
             let list = queue.command_list().unwrap();
             let done = queue.submit(vec![list], &[]).unwrap();
             queue.wait(done, Duration::from_secs(10)).unwrap();
-            assert_eq!(d.validation_messages(), 0, "staged device validation");
+            assert_clean_on(&d);
         }
     };
     std::thread::scope(|s| {

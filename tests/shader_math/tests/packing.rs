@@ -5,8 +5,8 @@ use bytemuck::Zeroable;
 use orr_math::DVec4;
 use orr_pack::mesh::{self, Cluster, MeshHeader, PageHeader, PageView};
 use orr_shaders::abi::METAL_TRIANGLE_BITS;
-use shader_math::stats::Rng;
 use shader_math::*;
+use test_util::rng::Rng;
 
 /// Unit vectors that sit on the octahedral map's folds and edges, then random ones.
 fn normals(count: usize) -> Vec<[f32; 3]> {

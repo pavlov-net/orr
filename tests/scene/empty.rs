@@ -11,7 +11,7 @@ use orr::scene::{FrameTime, Lens, Projection, RendererDesc, SceneDesc, TextureFi
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_gpu::{Format, MemoryKind, TextureDesc, TextureMemory, TextureUsage};
 use orr_math::{DVec3, Quat, UVec2, Vec2};
-use orr_scene::testing::{assert_clean, device, wait};
+use tests::gpu::{assert_clean, device, wait};
 
 /// What an allocation follows when it is not a table or a list of the scene's content.
 #[derive(Clone, Copy)]

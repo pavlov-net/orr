@@ -33,8 +33,18 @@ area_package(
         ] + deps,
     )
     for name, areas, srcs, deps in [
-        ("empty", [], [], []),
-        ("in_flight", [], [], []),
+        (
+            "empty",
+            ["gpu"],
+            [],
+            [],
+        ),
+        (
+            "in_flight",
+            ["gpu"],
+            [],
+            [],
+        ),
         (
             "low_latency",
             [
@@ -49,6 +59,7 @@ area_package(
             [
                 "scene",
                 "gpu",
+                "renderer",
             ],
             ["paged.rs"],
             [

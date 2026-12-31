@@ -23,7 +23,7 @@ use crate::groom::{self, GroomDesc, GroomPose};
 use crate::lights::{EMISSIVE_PRODUCER, GatheredList, Light, LightId, LightTables, light_gpu};
 use crate::material::{MaterialId, MaterialTable};
 use crate::medium_proxy::{MediumProxy, MediumProxyId, proxy_gpu};
-use crate::memory::{RangeAllocator, UploadWindow};
+use crate::memory::{RangeAllocator, TableFill, UploadWindow};
 use crate::mount::{InstancePage, ModelRow, MountId, Mounts, PageId, PagePrototype, RowRun};
 use crate::producer::{
     self, CopyForm, ModelCopy, ModelForms, Opacity, Palette, Producer, ProducerDesc, ProducerId,
@@ -502,6 +502,64 @@ pub(crate) struct Tables {
 }
 
 impl Tables {
+    /// What each holds.
+    pub(crate) fn fills(&self, scene: Option<SceneId>) -> [TableFill; 23] {
+        // Every field by name, so that this names each table.
+        let Self {
+            root: _,
+            copies,
+            placed,
+            slot_state,
+            slot_ptlas,
+            blocks,
+            groups,
+            material_sets,
+            page_sets,
+            choices,
+            runs,
+            model_runs,
+            lights,
+            emissive,
+            emissive_lists,
+            producers,
+            batches,
+            patches,
+            tess_state,
+            producer_state,
+            sky_stats: _,
+            interior: _,
+            skinned,
+            skin_state,
+            decals,
+            proxies,
+        } = self;
+        [
+            copies.fill(scene),
+            placed.fill(scene),
+            slot_state.fill(scene),
+            slot_ptlas.fill(scene),
+            blocks.fill(scene),
+            groups.fill(scene),
+            material_sets.fill(scene),
+            page_sets.fill(scene),
+            choices.fill(scene),
+            runs.fill(scene),
+            model_runs.fill(scene),
+            lights.fill(scene),
+            emissive.fill(scene),
+            emissive_lists.fill(scene),
+            producers.fill(scene),
+            batches.fill(scene),
+            patches.fill(scene),
+            tess_state.fill(scene),
+            producer_state.fill(scene),
+            skinned.fill(scene),
+            skin_state.fill(scene),
+            decals.fill(scene),
+            proxies.fill(scene),
+        ]
+    }
+
     /// The grid over the scene's awake blocks of slots, as this frame's animation pass sizes it.
     pub(crate) fn awake(&self) -> GpuPtr<DispatchArgs> {
         self.blocks.entry(BLOCK_ARGS).cast()
@@ -1316,6 +1374,8 @@ pub(crate) struct SceneCpu {
     /// The environment's data is for a type whose exact radiance is drawn
     /// ([`EnvironmentData::DRAWN`]).
     pub(crate) environment_drawn: bool,
+    /// The medium's data is [`MediumData::LAYERED`].
+    pub(crate) medium_layered: bool,
     /// `None` until `set_medium`: a data-free type's call sets null.
     pub(crate) medium: Option<u64>,
     pub(crate) surface_data: u64,
@@ -3112,6 +3172,7 @@ impl Scene {
                 origin_cell: IVec3::ZERO,
                 environment: None,
                 environment_drawn: false,
+                medium_layered: false,
                 medium: None,
                 surface_data: 0,
                 air: Air::default(),
@@ -3181,6 +3242,9 @@ pub trait MediumData: 'static {
     /// `TYPE` is safe on a null pointer, as it reads no data or checks for null, so
     /// [`SceneWriter::set_medium`] takes one.
     const NULL_SAFE: bool = false;
+    /// The medium holds a layer that view rays march (`IMedium::layer`). Two records of one `TYPE`
+    /// may differ in it: a scene given the one without compiles none of the layer's code.
+    const LAYERED: bool = false;
 }
 
 /// Writes one scene's changes into this frame's upload window. Returned slices are
@@ -5303,7 +5367,9 @@ impl<'f> SceneWriter<'f> {
     pub fn set_medium<T: MediumData>(&mut self, data: GpuPtr<T>) {
         let linked = self.kernels.medium;
         check_data(LinkPoint::Medium, linked, T::TYPE, T::NULL_SAFE, data);
-        self.scene.cpu.lock().unwrap().medium = Some(data.address().0);
+        let mut cpu = self.scene.cpu.lock().unwrap();
+        cpu.medium = Some(data.address().0);
+        cpu.medium_layered = T::LAYERED;
     }
 
     /// The frame's time.

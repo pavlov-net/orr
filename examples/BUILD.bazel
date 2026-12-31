@@ -115,6 +115,7 @@ orr_test(
             "gpui-overlay",
             "hdr-calibration",
             "many-lights",
+            "clouds",
             "ocean",
             "producer-field",
             "quality",

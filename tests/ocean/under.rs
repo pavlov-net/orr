@@ -3,8 +3,8 @@
 use orr::gpu::{Hazards, MemoryKind, ShaderStage, SpecData, Stages};
 use orr_math::{DVec2, DVec3, Vec2, Vec3};
 use orr_scene::WorldPos;
-use orr_scene::testing::{assert_clean, device};
 use orr_terrain::ocean::{Chart, Ocean};
+use tests::gpu::{assert_clean, device};
 use tests::ocean::Rig;
 use tests::ocean::kernels::under::{MODULE, Root, UnderGpu, WorldGpu};
 

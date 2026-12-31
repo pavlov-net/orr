@@ -4,7 +4,7 @@
 //! under `ORR_NTC_SET=<dir>` cooks them beside its BC textures: each set holds no more bytes than
 //! the BC textures it stands in for, and each texture meets the PSNR floor.
 //!
-//! `cargo test --release -p orr_cook --features ntc --test cook -- neural:: --ignored --nocapture`
+//! `ORR_NTC_SET=<dir> ORR_NTC_LIB=<path of libntc> bazelisk test --ntc //crates/orr_cook:neural_test`
 
 use std::path::{Path, PathBuf};
 
@@ -34,7 +34,7 @@ fn read_blob(a: &Archive, e: &orr_pack::Entry, i: usize) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "needs ORR_NTC_SET, LibNTC and a CUDA device"]
+#[ignore = "needs LibNTC and a CUDA device: `bazelisk test --ntc //crates/orr_cook:neural_test`"]
 fn neural_sets_meet_the_floor() {
     let dir = PathBuf::from(std::env::var_os("ORR_NTC_SET").expect("ORR_NTC_SET"));
     let mut paths = Vec::new();

@@ -7,6 +7,7 @@ use std::time::Duration;
 use orr_cook::gdeflate::Libdeflate;
 use orr_gpu::{DecompressRegion, Hazards, MemoryKind, QueueKind, Stages};
 use orr_pack::{Archive, ArchiveWriter, BlobIn, Class, Codec, GDEFLATE_PAGE, Hash32, Target};
+use test_util::rng::Rng;
 use tests::gpu::{assert_clean, device, readback, render, require, upload};
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -14,15 +15,8 @@ const WAIT: Duration = Duration::from_secs(60);
 /// Text, all-zero and incompressible pages in turn, then a short last page.
 fn source() -> Vec<u8> {
     let page = GDEFLATE_PAGE as usize;
-    let mut x = 11u64;
-    let mut random = |n: usize| -> Vec<u8> {
-        Vec::from_fn(n, |_| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            x as u8
-        })
-    };
+    let mut rng = Rng::new(1);
+    let mut random = |n: usize| -> Vec<u8> { Vec::from_fn(n, |_| rng.next_u32() as u8) };
     let mut bytes = Vec::new();
     for i in 0..30 {
         match i % 3 {

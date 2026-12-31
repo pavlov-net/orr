@@ -2,13 +2,13 @@
 
 //! The LUT passes against the f64 reference in the same wavelength groups.
 
-use orr_atmosphere::reference::{Channels, Geometry, Light, Precision, Reference};
+use orr_atmosphere::reference::{Channels, Light, Precision, Reference};
 use orr_atmosphere::spectrum::{SOLAR_ILLUMINANCE, SPECTRAL_GROUPS};
 use orr_atmosphere::{Atmosphere, SKY_VIEW_SIZE, TRANSMITTANCE_SIZE};
 use orr_color::luminance;
 use orr_math::DVec3;
-use orr_scene::testing::assert_clean;
 use tests::atmosphere::{Probe, Rig, dir, earth, foggy, probe, solar_rec2020};
+use tests::gpu::assert_clean;
 
 const EYE: DVec3 = DVec3::new(0.0, 2.0, 0.0);
 /// `SceneRoot::near_range` by default: the sky-view LUTs start there.
@@ -38,8 +38,7 @@ fn transmittance_lut_matches_reference() {
             let i = (y * TRANSMITTANCE_SIZE[0] + x) as usize;
             let (h, mu) = (f64::from(points[i][0]), f64::from(points[i][1]));
             let d = DVec3::new((1.0 - mu * mu).max(0.0).sqrt(), mu, 0.0);
-            let expected =
-                groups.transmittance(DVec3::new(0.0, h, 0.0), d, f64::INFINITY, Geometry::Sphere);
+            let expected = groups.transmittance(DVec3::new(0.0, h, 0.0), d, f64::INFINITY);
             // The ray from the ground along its tangent plane: the reference counts it as
             // reaching the ground.
             if expected.iter().all(|&e| e == 0.0) {
@@ -97,7 +96,7 @@ fn sky_view_error(multiple: bool, precision: &Precision, atmospheres: &[Atmosphe
             rig.frame(Some(sun), EYE);
             let all = Probe {
                 threads: n,
-                light: [0.0, 0.0, 0.0, EYE.y as f32],
+                light: rig.render(EYE),
                 ..Probe::default()
             };
             let texels = probe(rig.block(), "sky_view_texels", n.into(), all);
@@ -168,20 +167,20 @@ fn multiple_scattering_error(atmosphere: Atmosphere) {
 }
 
 #[test]
-#[ignore = "measurement, about 4 minutes: run with --ignored --nocapture"]
+#[ignore = "measurement: `bazelisk test //tests:multiple_scattering_error_test`"]
 fn sky_view_multiple_scattering_error() {
     multiple_scattering_error(earth());
 }
 
 #[test]
-#[ignore = "measurement, about 5 minutes: run with --ignored --nocapture"]
+#[ignore = "measurement: `bazelisk test //tests:multiple_scattering_error_test`"]
 fn sky_view_multiple_scattering_error_in_fog() {
     multiple_scattering_error(foggy());
 }
 
 /// The test's fog ten times as dense.
 #[test]
-#[ignore = "measurement, about 8 minutes: run with --ignored --nocapture"]
+#[ignore = "measurement: `bazelisk test //tests:multiple_scattering_error_test`"]
 fn sky_view_multiple_scattering_error_in_dense_fog() {
     let mut dense = foggy();
     if let Some(f) = dense.height_fog.as_mut() {
@@ -239,7 +238,7 @@ fn reference_sky_matches_reference() {
                         count: COUNT,
                         input: &input,
                         layer,
-                        light: [0.0, 0.0, 0.0, EYE.y as f32],
+                        light: rig.render(EYE),
                         ..Probe::default()
                     },
                 );

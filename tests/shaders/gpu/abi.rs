@@ -11,6 +11,7 @@ use orr_gpu::{
     TextureRegion, TextureUsage, Tlas,
 };
 use orr_math::Vec2;
+use test_util::rng::Rng;
 use tests::gpu::clusters::{self as cl, Builder, Cluster};
 use tests::gpu::{assert_clean, device, pipeline, readback, render, run, upload};
 use tests::shaders::abi::kernels::{alpha, atomic, candidates, mesh, pattern, texture};
@@ -19,13 +20,6 @@ const EDGE: f32 = 2e-4;
 /// `RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE` of `orr_shaders.trace`.
 const FORCE_OPACITY_MICROMAP_2_STATE: u32 = 0x400;
 const SIZE: u32 = 256;
-
-fn xorshift(state: &mut u64) -> u64 {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    *state
-}
 
 fn ray_at(x: u32, y: u32, size: u32) -> [f32; 2] {
     [
@@ -148,9 +142,9 @@ fn heap_texture_sample_and_storage_write() {
     let tex = d
         .create_texture(&desc, TextureMemory::Dedicated, "abi texture")
         .unwrap();
-    let mut state = 0x853c_49e6_748f_ea9bu64;
+    let mut rng = Rng::new(1);
     let texels: Vec<[f32; 4]> = (0..w * h)
-        .map(|_| [0; 4].map(|_| (xorshift(&mut state) >> 40) as f32 / 4096.0 - 2048.0))
+        .map(|_| [0; 4].map(|_| rng.range(-2048.0, 2048.0)))
         .collect();
     let src = upload(&texels, "abi texels");
     let source_slot = d.alloc_image_slot().unwrap();
@@ -228,8 +222,8 @@ fn heap_texture_sample_and_storage_write() {
 fn atomic_max_u64_through_pointer() {
     let count = 1u32 << 18;
     let slots = 257u32;
-    let mut state = 0x2545_f491_4f6c_dd1du64;
-    let values: Vec<u64> = (0..count).map(|_| xorshift(&mut state)).collect();
+    let mut rng = Rng::new(1);
+    let values: Vec<u64> = (0..count).map(|_| rng.next_u64()).collect();
     let mut expected = vec![0u64; slots as usize];
     for (i, &v) in values.iter().enumerate() {
         let s = &mut expected[i % slots as usize];
@@ -618,8 +612,8 @@ fn task_mesh_pixel_two_targets() {
     const W: u32 = 256;
     const H: u32 = 192;
     let d = device();
-    let mut state = 0x9e37_79b9_7f4a_7c15u64;
-    let mut next = || (xorshift(&mut state) >> 40) as f32 / (1u64 << 24) as f32;
+    let mut rng = Rng::new(1);
+    let mut next = || rng.f32();
     // One triangle in each cell of an 8x4 grid over clip space.
     let cell = [0.25, 0.5];
     let mut vertices = Vec::new();

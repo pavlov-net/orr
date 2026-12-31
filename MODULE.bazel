@@ -396,12 +396,45 @@ http_archive(
 
 # The SDK of Apex Neural Rendering (ANR), for `--anr`: its headers, library, models and kernels.
 http_archive(
+    name = "anr_linux",
+    add_prefix = "sdk",
+    build_file = "//bazel:anr.BUILD.bazel",
+    sha256 = "172c19e4ca50c02a588783c381ad7aacb7828696e019aa63e429d75bcfc4dc89",
+    strip_prefix = "anr-sdk-linux-x64-0.2.1",
+    url = "https://github.com/apex-compute/ANR/releases/download/v0.2.1/anr-sdk-linux-x64-0.2.1.tar.gz",
+)
+
+http_archive(
     name = "anr_windows",
     add_prefix = "sdk",
     build_file = "//bazel:anr.BUILD.bazel",
-    sha256 = "133fb21666cba908aeea554005a0463a582e08c9dd7ca56679d7294549d30451",
-    strip_prefix = "anr-sdk-windows-x64-0.2.0",
-    url = "https://github.com/apex-compute/ANR/releases/download/v0.2.0/anr-sdk-windows-x64-0.2.0.zip",
+    sha256 = "3c12d3dc4f47dc25e51aa6de28649857a0b6fe6660cbeb13b7a19b521128e5c5",
+    strip_prefix = "anr-sdk-windows-x64-0.2.1",
+    url = "https://github.com/apex-compute/ANR/releases/download/v0.2.1/anr-sdk-windows-x64-0.2.1.zip",
+)
+
+# LibNTC's headers for `--ntc`, as the RTXNTC release that crates/orr_cook/build.rs names has them.
+http_archive(
+    name = "rtxntc",
+    build_file_content = """
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "headers",
+    hdrs = glob([
+        "include/**/*.h",
+        "src/*.h",
+    ]),
+    includes = [
+        "include",
+        "src",
+    ],
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "5a54a065adbb09f34c75851e1c2b291e71fdf4ef99e6007f62743c1ca2e61023",
+    strip_prefix = "RTXNTC-Library-a8dca629c51708273560c08e9df771a496e49011",
+    url = "https://github.com/NVIDIA-RTX/RTXNTC-Library/archive/a8dca629c51708273560c08e9df771a496e49011.tar.gz",
 )
 
 # The weights of Open Image Denoise 3's temporal denoiser (Apache 2.0), as 8-bit integers: Intel's

@@ -6,22 +6,19 @@
 //! images before itself, scRGB presents as PQ while frame generation is on, the UI hook runs
 //! once per frame except with the UI per presented image, where it runs once per presented
 //! image and the cursor advances by equal steps from image to image, every frame id keeps
-//! one complete latency report, and the validation layer stays silent. Headless, a
-//! lens-distorted pan keeps its generated images aligned through the distortion field.
+//! one complete latency report, and the validation layer stays silent.
 #![cfg(all(windows, feature = "dlss"))]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use egui::epaint::ClippedShape;
 use egui::{Color32, Context, FullOutput, Pos2, RawInput, Rect, Shape, TexturesDelta, vec2};
 use orr::gpu::{
-    Device, DeviceDesc, Format, MemoryKind, OutputFormat, QueueKind, QueueRequest, SpecData,
-    StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
-    ViewDesc as ImageView,
+    Device, Format, MemoryKind, OutputFormat, QueueKind, SpecData, StorageImageIndex, Texture,
+    TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc as ImageView,
 };
-use orr::output::dlss::DlssSdk;
 use orr::output::{Display, DisplayRequest, FrameGenerationMode};
 use orr::scene::{
     ConsumerMarker, FrameTime, Lens, Projection, RendererDesc, SceneId, TextureFilter, ViewDesc,
@@ -30,20 +27,11 @@ use orr::scene::{
 use orr::{FrameDesc, Renderer};
 use orr_egui::Painter;
 use orr_math::{DVec3, Quat, UVec2, Vec2};
-use orr_output::dlss::Uuid;
 use tests::gpu::window::Window;
-use tests::gpu::{check_latency_reports, watch_latency_markers};
-use tests::output::pan::check_lens;
+use tests::gpu::{assert_clean_on, check_latency_reports, watch_latency_markers};
+use tests::output::dlss::{dlss, generates_frames};
 use tests::output::shaders::moving_bar;
 
-const PROJECT_ID: Uuid = Uuid::from_u128(0x2f6b_91c4_5a0e_4d3b_b7e2_0c18_d94a_6e53);
-
-/// NGX frame generation and the driver's latency reports are per process: a second test's
-/// frames break the first one's report order, so one test runs at a time.
-fn serial() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
-}
 /// Frames per phase.
 const PHASE: u64 = 160;
 const PHASES: u64 = 7;
@@ -120,29 +108,11 @@ fn phase(
 
 #[test]
 fn frame_generation_presents_generated_images_before_each_frame() {
-    let _serial = serial();
-    tests::gpu::log_to_stderr();
-    let hooks = DlssSdk::device_hooks(PROJECT_ID);
-    let records = test_util::dirs::compile_records();
-    let gpu = Device::new(&DeviceDesc {
-        name: "tests frame generation",
-        hooks: &[&hooks],
-        compile_records: records.as_deref(),
-        queues: QueueRequest {
-            render_compute: true,
-            async_compute: true,
-            copy: true,
-            present: true,
-        },
-        ..DeviceDesc::from_env().expect("device settings")
-    })
-    .unwrap();
-    let sdk = DlssSdk::new(&gpu, PROJECT_ID).unwrap();
-    let support = sdk.support();
-    if !support.fg {
-        log::warn!("skipped: NGX offers no frame generation here");
+    let (_turn, gpu, sdk) = dlss();
+    if !generates_frames(&sdk) {
         return;
     }
+    let support = sdk.support();
     let mut window = Window::new("orr frame generation", 1280, 720);
     let desc = RendererDesc::default();
     let request = |encoding| DisplayRequest {
@@ -387,35 +357,5 @@ fn frame_generation_presents_generated_images_before_each_frame() {
     drop(targets);
     drop(renderer);
     gpu.collect_garbage();
-    assert_eq!(
-        gpu.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
-}
-
-/// Frame generation of a lens-distorted pan (`check_lens`).
-#[test]
-fn distorted_pan_keeps_mid_frame_flip() {
-    let _serial = serial();
-    tests::gpu::log_to_stderr();
-    let hooks = DlssSdk::device_hooks(PROJECT_ID);
-    let gpu = Device::new(&DeviceDesc {
-        name: "tests lens frame generation",
-        hooks: &[&hooks],
-        ..DeviceDesc::from_env().expect("device settings")
-    })
-    .unwrap();
-    let sdk = DlssSdk::new(&gpu, PROJECT_ID).unwrap();
-    let support = sdk.support();
-    if !support.fg {
-        log::warn!("skipped: NGX offers no frame generation here");
-        return;
-    }
-    check_lens(&gpu, &sdk, support.max_generated);
-    assert_eq!(
-        gpu.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
+    assert_clean_on(&gpu);
 }

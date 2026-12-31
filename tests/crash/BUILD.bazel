@@ -1,3 +1,4 @@
+load("//bazel:orr.bzl", "ignored_test")
 load("//tests:area.bzl", "area_package", "area_test")
 
 area_package()
@@ -16,3 +17,20 @@ area_test(
         "@crates//log",
     ],
 )
+
+# Each of these loses the device or hangs the GPU, so it runs alone.
+[
+    ignored_test(
+        name = name + "_test",
+        env = {"ORR_GPU_EXPECT_FAULT": "1"},
+        gpu = True,
+        test = ":crash_test",
+        tests = [test],
+    )
+    for name, test in {
+        "abort_report": "device::abort_reports_pass_and_faults",
+        "assert_dump": "asserts::failed_assert_dumps_with_source_lines",
+        "hang_report": "device::hang_reports_pass_and_dumps",
+        "null_tlas": "asserts::null_tlas_aborts_with_asserts",
+    }.items()
+]

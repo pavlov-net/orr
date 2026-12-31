@@ -182,7 +182,7 @@ fn counters_land_on_their_pass_and_metric() {
             .all(|p| values(p)[0].is_some())
     );
     drop(s);
-    assert_eq!(d.validation_messages(), 0);
+    assert_clean_on(&d);
 }
 
 fn values(p: &PassResult) -> Vec<Option<f64>> {

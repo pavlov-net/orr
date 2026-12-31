@@ -239,7 +239,7 @@ fn a_render_that_runs_out_of_memory_leaves_its_work_to_the_next_frame() {
     // fail and the last to move it.
     let render = |like: Option<u32>| {
         let mut w = World::loaded_by(1, &renderer_desc(), pack());
-        load_meshes(&mut w.scenes, w.mount, empty_frame);
+        w.load_meshes();
         let mut placed = place(&mut w, &copies);
         // Lists that found no memory to grow drop work until they try again, once the streaming
         // budgets have had the frames to make room.
@@ -347,10 +347,10 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
     };
     let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
+    let archive = Archive::from_memory(Arc::clone(pack())).unwrap();
     let mut mount = |takes| {
         let (failed, short) = with_takes(layer, takes, true, true, || {
             let mount = scenes.mount(PackSource::Memory(Arc::clone(pack())));
-            let start = Instant::now();
             // A frame without the memory to submit it leaves its work to the next.
             let frame = |scenes: &mut Scenes| {
                 if let Err(e) = try_empty_frame(scenes) {
@@ -358,16 +358,8 @@ fn a_mount_that_runs_out_of_memory_ends_and_leaves_nothing() {
                     assert!(why.contains("out of device memory"), "{why}");
                 }
             };
-            while mount_pending(&scenes, mount) {
-                frame(&mut scenes);
-                std::thread::sleep(Duration::from_millis(1));
-                assert!(
-                    start.elapsed() < Duration::from_secs(20),
-                    "takes {takes}: pending"
-                );
-            }
-            if matches!(scenes.mount_state(mount), LoadState::Ready) {
-                load_meshes(&mut scenes, mount, frame);
+            if matches!(settle(&mut scenes, mount, frame), LoadState::Ready) {
+                load_meshes(&mut scenes, mount, &archive, frame);
             }
             let failed = matches!(scenes.mount_state(mount), LoadState::Failed(_));
             scenes.unmount(mount);

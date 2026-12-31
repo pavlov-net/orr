@@ -5,10 +5,10 @@
 
 use orr::gpu::{Hazards, MemoryKind, ShaderStage, SpecData, Stages};
 use orr_math::{DVec2, DVec3, Vec2};
-use orr_scene::testing::{assert_clean, device};
 use orr_shaders::bytemuck::{Pod, Zeroable};
 use orr_terrain::ground::LandData;
 use orr_terrain::ocean::{Cascade, Chart, Ocean, Shore, Spectrum};
+use tests::gpu::{assert_clean, device};
 use tests::ocean::Rig;
 use tests::ocean::kernels::points::{MODULE, PointGpu, Root};
 

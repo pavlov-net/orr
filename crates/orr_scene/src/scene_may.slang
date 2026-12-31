@@ -114,9 +114,11 @@ public bool may2(uint bit)
 
 /// A material's texture slot or tangent frame reads uv set 1, or a linked surface may.
 [Host] public static const uint MAY3_SECOND_UVS = 1 << 0;
+/// The scene's medium holds a layer that view rays march.
+[Host] public static const uint MAY3_MEDIUM_LAYER = 1 << 1;
 /// Decided by orr_lighting's view, not the scene: a real-time view's paths may leave light to the
 /// network it teaches (`ViewLighting::learned_light`).
-[Host] public static const uint MAY3_LEARNED_LIGHT = 1 << 1;
+[Host] public static const uint MAY3_LEARNED_LIGHT = 1 << 2;
 
 /// As `may2`, of the bits of `path_may3`.
 public bool may3(uint bit)

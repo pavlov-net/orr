@@ -1,5 +1,5 @@
 load("@crates//orr_dlss:data.bzl", "all_crate_deps", "crate_data")
-load("//bazel:orr.bzl", "DLSS_BUILD_ENV", "DLSS_BUILD_FILES", "orr_build_script", "orr_crate", "orr_library", "orr_test")
+load("//bazel:orr.bzl", "DLSS_BUILD_ENV", "DLSS_BUILD_FILES", "orr_crate")
 
 orr_crate(
     name = "orr_dlss",
@@ -12,54 +12,4 @@ orr_crate(
     # NGX's static library, which rustc puts in the crate.
     compile_data = DLSS_BUILD_FILES,
     crate = crate_data(),
-)
-
-[
-    orr_test(
-        name = name + "_test",
-        srcs = [
-            "tests/%s.rs" % name,
-            "tests/harness/mod.rs",
-        ],
-        all_crate_deps = all_crate_deps,
-        build_script = ":build_script",
-        crate = crate_data(),
-        gpu = True,
-    )
-    for name in [
-        "fg",
-        "rr",
-    ]
-]
-
-# `mock` replaces what the library does, so its test has a library of its own.
-_MOCK = crate_data() | {"crate_features": ["mock"]}
-
-orr_build_script(
-    name = "mock_build_script",
-    all_crate_deps = all_crate_deps,
-    compiles_slang = False,
-    crate = _MOCK,
-)
-
-orr_library(
-    name = "orr_dlss_mock",
-    srcs = glob(["src/**/*.rs"]),
-    build_script = ":mock_build_script",
-    build_sets_flags = True,
-    crate = _MOCK,
-    crate_name = "orr_dlss",
-    deps = all_crate_deps(normal = True),
-)
-
-orr_test(
-    name = "mock_test",
-    srcs = [
-        "tests/harness/mod.rs",
-        "tests/mock.rs",
-    ],
-    all_crate_deps = all_crate_deps,
-    crate = _MOCK,
-    gpu = True,
-    lib = ":orr_dlss_mock",
 )

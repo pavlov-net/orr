@@ -2,18 +2,12 @@
 //! made. In its own process so the allocation counts and heap slots it reads are its own; its
 //! tests take turns for the same reason.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use orr_gpu::{Hazards, MemoryKind, QueueKind, Stages, Workspace};
-use tests::gpu::{assert_clean, device, readback, render, upload};
+use tests::gpu::{assert_clean, device, readback, render, serial, upload};
 
 const WAIT: Duration = Duration::from_secs(10);
-
-fn one_at_a_time() -> MutexGuard<'static, ()> {
-    static TURN: Mutex<()> = Mutex::new(());
-    TURN.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 fn device_local_allocations() -> u64 {
     device()
@@ -24,7 +18,7 @@ fn device_local_allocations() -> u64 {
 
 #[test]
 fn deferred_free_waits_for_its_point() {
-    let _turn = one_at_a_time();
+    let _turn = serial();
     let d = device();
     let queue = d.queue(QueueKind::Render).unwrap();
     let victim = d
@@ -61,7 +55,7 @@ fn deferred_free_waits_for_its_point() {
 /// the buffer held, not memory handed out again since.
 #[test]
 fn a_drop_waits_for_the_lists_open_at_it() {
-    let _turn = one_at_a_time();
+    let _turn = serial();
     let d = device();
     const N: u32 = 4096;
     let held: Vec<u32> = (0..N).map(|i| i.wrapping_mul(0x9e37_79b9)).collect();
@@ -88,7 +82,7 @@ fn a_drop_waits_for_the_lists_open_at_it() {
 /// drop does not delay it.
 #[test]
 fn a_list_dropped_unsubmitted_holds_no_frees() {
-    let _turn = one_at_a_time();
+    let _turn = serial();
     let d = device();
     let victim = d
         .gpu_malloc::<u32>(MemoryKind::DeviceLocal, 1024, "victim")
@@ -120,7 +114,7 @@ fn a_list_dropped_unsubmitted_holds_no_frees() {
 /// it.
 #[test]
 fn a_workspace_waits_for_open_lists_before_its_memory_goes_to_another() {
-    let _turn = one_at_a_time();
+    let _turn = serial();
     let d = device();
     // More than other work of this process has asked for.
     let start = |w: &mut Workspace| {
@@ -141,7 +135,7 @@ fn a_workspace_waits_for_open_lists_before_its_memory_goes_to_another() {
 /// Memory freed soon goes to later work only until the next garbage collection.
 #[test]
 fn a_workspace_freed_soon_keeps_its_memory_until_the_next_collection() {
-    let _turn = one_at_a_time();
+    let _turn = serial();
     let d = device();
     let queue = d.queue(QueueKind::Render).unwrap();
     let live = || d.memory_report().kind(MemoryKind::Upload).bytes;

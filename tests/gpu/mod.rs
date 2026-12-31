@@ -3,12 +3,15 @@
 //! targets beside this.
 
 mod clusters;
-mod g1;
+mod commands;
+mod compute;
 mod interop;
 mod loading;
 mod mesh;
 mod pipeline_cache;
 mod pipeline_jobs;
 mod ray_pipeline;
+mod resources;
 mod rtas;
+mod tlas;
 mod vertex;

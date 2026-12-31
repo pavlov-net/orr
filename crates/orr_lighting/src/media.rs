@@ -571,6 +571,8 @@ pub(crate) struct MediaView {
     volume_roots: Ring<FroxelVolume>,
     particles: Ring<ParticleLighting>,
     particle_frames: [Option<u64>; FRAME_SLOTS],
+    /// The frame media apply last ran in.
+    applied: Option<u64>,
 }
 
 impl MediaView {
@@ -615,6 +617,7 @@ impl MediaView {
             volume_roots: Ring::new(device, "froxel volumes")?,
             particles: Ring::new(device, "particle lighting")?,
             particle_frames: [None; FRAME_SLOTS],
+            applied: None,
         })
     }
 
@@ -676,6 +679,11 @@ impl MediaView {
         }
     }
 
+    /// Whether media apply ran in `frame`.
+    pub(crate) fn applied(&self, frame: u64) -> bool {
+        self.applied == Some(frame)
+    }
+
     /// The particle lighting media apply of `frame` wrote; null when it recorded none.
     pub(crate) fn particle_lighting(&self, frame: u64) -> GpuPtr<ParticleLighting> {
         let slot = (frame % FRAME_SLOTS as u64) as usize;
@@ -711,8 +719,11 @@ pub(crate) fn readers(
 }
 
 /// What media apply writes under `lighting`'s debug view: `MediaApplyRoot.mode`.
-fn apply_mode(lighting: &ViewLighting) -> u32 {
+fn apply_mode(lighting: &ViewLighting, features: SceneFeatures) -> u32 {
     match lighting.debug_view {
+        LightingDebugView::Guide(_) if features.contains(SceneFeatures::MEDIUM_LAYER) => {
+            MEDIA_COMPOSE
+        }
         LightingDebugView::Media => MEDIA_INSCATTER,
         LightingDebugView::Froxels => MEDIA_FROXELS,
         LightingDebugView::RaysPerPixel
@@ -727,8 +738,8 @@ fn apply_mode(lighting: &ViewLighting) -> u32 {
 }
 
 /// Whether `lighting`'s debug view shows media apply, where a camera segment can hold a medium.
-pub(crate) fn shows_media(lighting: &ViewLighting) -> bool {
-    apply_mode(lighting) != MEDIA_OFF
+pub(crate) fn shows_media(lighting: &ViewLighting, features: SceneFeatures) -> bool {
+    apply_mode(lighting, features) != MEDIA_OFF
 }
 
 /// Whether a medium that scatters may lie on a camera segment of a scene that may hold
@@ -1326,6 +1337,7 @@ impl MediaKernels {
         let layers = view.layer_guides(pass.frame);
         let dof_background = view.dof_background_store(pass.frame);
         let overlay_front = view.overlay_front_words(pass.frame);
+        let medium_guide = view.medium_guide_storage();
         let media = &mut view.media;
         let slot = (pass.frame % FRAME_SLOTS as u64) as usize;
         let readers = media
@@ -1335,7 +1347,7 @@ impl MediaKernels {
         let guides = (layers, overlay_front);
         let particles = self.particle_lighting(media, readers, scene, pass, lighting, guides);
         let particles = media.particles.write(slot, particles);
-        let mode = apply_mode(lighting);
+        let mode = apply_mode(lighting, pass.scene_features);
         // Where the frame's froxel passes ran for a reader of the fog and the view shows it.
         let kernel = if masked.runs.media_apply {
             Masked::MediaApply
@@ -1357,13 +1369,14 @@ impl MediaKernels {
                 layers,
                 radiance,
                 dof_background,
+                medium_guide: medium_guide.unwrap_or(StorageImageIndex::NONE),
                 mode,
                 segment_steps: lighting.media.segment_steps,
                 proxy_rays: lighting.media.proxy_shadow_rays.min(MAX_PROXY_RAYS),
-                _pad0: 0,
             },
         );
         let [w, h] = extent;
+        media.applied = Some(pass.frame);
         list.begin_pass("media apply", false);
         list.dispatch(apply, root, [w.div_ceil(8), h.div_ceil(8), 1]);
         list.end_pass();

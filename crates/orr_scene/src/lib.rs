@@ -116,8 +116,6 @@ mod stream;
 mod subd;
 mod table;
 mod tessellate;
-#[cfg(feature = "testing")]
-pub mod testing;
 mod tiles;
 mod time;
 mod transparency;
@@ -143,7 +141,7 @@ pub use material::{
     BoundTexture, MaterialId, MaterialWriter, binding_sampler, material_flags, material_lobes,
 };
 pub use medium_proxy::{MediumProxy, MediumProxyId, ProxyDensity, VolumeRef};
-pub use memory::{ClasPages, PoolFill, SceneMemory, WindowFill};
+pub use memory::{ClasPages, PoolFill, SceneMemory, TableFill, WindowFill};
 pub use mount::{ClipRef, InstancePage, LoadState, MountId, PackSource, PageId, SkeletonRef};
 pub use neural::NeuralTextures;
 pub use partition::{
@@ -210,7 +208,7 @@ pub mod path_may2 {
 
 /// As [`path_may2`], the bits of `path_may3`, which the third word holds.
 pub mod path_may3 {
-    pub use crate::shaders::scene_may::{MAY3_LEARNED_LIGHT, MAY3_SECOND_UVS};
+    pub use crate::shaders::scene_may::{MAY3_LEARNED_LIGHT, MAY3_MEDIUM_LAYER, MAY3_SECOND_UVS};
 }
 
 /// The order the CLAS pool's `allocate` kernel places a batch's CLAS in, and its placement.

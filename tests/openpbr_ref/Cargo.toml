@@ -17,8 +17,6 @@ env_logger.workspace = true
 shader_math.workspace = true
 orr_math.workspace = true
 orr_color.workspace = true
-
-[dev-dependencies]
 test_util.workspace = true
 
 [build-dependencies]

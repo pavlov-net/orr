@@ -53,6 +53,7 @@ pub mod mesh;
 pub mod overlay;
 pub mod path;
 pub mod perf;
+pub mod planet;
 pub mod quality;
 pub mod scene;
 pub mod sea;
@@ -60,6 +61,7 @@ pub mod speedtree;
 pub mod sun_shade;
 pub mod town;
 pub mod vegetation;
+pub mod weather;
 pub mod window;
 
 /// mimalloc, as in the `orr_cook` command: many examples cook what they show.
@@ -75,6 +77,11 @@ pub mod shaders {
 /// medium.
 pub mod linked {
     include!(concat!(env!("OUT_DIR"), "/linked/orr_kernels.rs"));
+}
+
+/// orr's kernels with `CloudySky` linked as the environment and `CloudyAir` as the medium.
+pub mod linked_clouds {
+    include!(concat!(env!("OUT_DIR"), "/linked_clouds/orr_kernels.rs"));
 }
 
 /// [`linked`]'s kernels and orr_terrain's, with its grass on the examples' meadow (`grass/`) linked

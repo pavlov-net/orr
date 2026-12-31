@@ -110,6 +110,10 @@ name = "night-scenes"
 path = "night-scenes.rs"
 
 [[example]]
+name = "clouds"
+path = "clouds.rs"
+
+[[example]]
 name = "ocean"
 path = "ocean.rs"
 

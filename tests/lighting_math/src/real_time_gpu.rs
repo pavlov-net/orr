@@ -1,10 +1,10 @@
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use openpbr_ref::{Bsdf, Eval, Inputs, Lobe, Sample, Volume, log_to_stderr};
+use openpbr_ref::{Bsdf, Eval, Inputs, Lobe, Sample, Volume, device};
 use orr_gpu::{
-    Allocation, ComputePipeline, Device, DeviceDesc, Hazards, MemoryKind, QueueKind, ShaderStage,
-    SpecData, Stages,
+    Allocation, ComputePipeline, Device, Hazards, MemoryKind, QueueKind, ShaderStage, SpecData,
+    Stages,
 };
 use orr_lighting::BsdfTables;
 use orr_shaders::bytemuck::Pod;
@@ -18,16 +18,14 @@ const CHUNK: usize = 1 << 18;
 pub const MAX_MATERIALS: usize = 1 << 16;
 
 /// orr_lighting's `bsdf` in a Vulkan compute kernel (`gpu/bsdf_cases.slang`) reading the
-/// tables from [`BsdfTables`]. Every instance shares one device, created by the first
-/// [`RealTimeGpu::new`]; batch calls run in dispatches of up to 262,144 cases, one at a time
-/// across threads.
+/// tables from [`BsdfTables`]. Batch calls run in dispatches of up to 262,144 cases on
+/// openpbr_ref's [`device`], one at a time across threads.
 pub struct RealTimeGpu {
     inputs: Inputs,
     view: V3,
 }
 
 struct Context {
-    device: Device,
     pipeline: ComputePipeline,
     _tables: BsdfTables,
     staging: Mutex<Staging>,
@@ -49,16 +47,11 @@ impl RealTimeGpu {
         }
     }
 
-    /// The shared device, for its validation count.
-    pub fn device() -> &'static Device {
-        &context().device
-    }
-
     /// Runs `cases`, whose `material` indexes `materials`.
     pub fn run(materials: &[Inputs], cases: &[BsdfCase]) -> Vec<BsdfCaseResult> {
         assert!(materials.len() <= MAX_MATERIALS, "too many materials");
         let c = context();
-        let queue = c.device.queue(QueueKind::Render).expect("render queue");
+        let queue = device().queue(QueueKind::Render).expect("render queue");
         let mut s = c.staging.lock().unwrap();
         s.materials.as_mut_slice().expect("mapped")[..materials.len()].copy_from_slice(materials);
         let mut out = Vec::with_capacity(cases.len());
@@ -205,16 +198,11 @@ impl Bsdf for RealTimeGpu {
 fn context() -> &'static Context {
     static CONTEXT: OnceLock<Context> = OnceLock::new();
     CONTEXT.get_or_init(|| {
-        log_to_stderr();
-        let device = Device::new(&DeviceDesc {
-            name: "lighting_math",
-            ..DeviceDesc::from_env().expect("device settings")
-        })
-        .expect("Vulkan device");
-        let tables = BsdfTables::new(&device).expect("BSDF tables");
+        let device = device();
+        let tables = BsdfTables::new(device).expect("BSDF tables");
         let bytes = Spec::default().bytes();
         let stage = ShaderStage::new(
-            &device,
+            device,
             &MODULE,
             "main",
             SpecData {
@@ -226,10 +214,10 @@ fn context() -> &'static Context {
         let pipeline = device
             .create_compute_pipeline(&stage, "bsdf_cases")
             .expect("bsdf_cases pipeline");
-        let materials = malloc(&device, MemoryKind::Upload, MAX_MATERIALS, "bsdf materials");
-        let cases = malloc(&device, MemoryKind::Upload, CHUNK, "bsdf cases");
-        let results = malloc(&device, MemoryKind::Readback, CHUNK, "bsdf results");
-        let mut root = malloc(&device, MemoryKind::Upload, 1, "bsdf root");
+        let materials = malloc(device, MemoryKind::Upload, MAX_MATERIALS, "bsdf materials");
+        let cases = malloc(device, MemoryKind::Upload, CHUNK, "bsdf cases");
+        let results = malloc(device, MemoryKind::Readback, CHUNK, "bsdf results");
+        let mut root = malloc(device, MemoryKind::Upload, 1, "bsdf root");
         root.as_mut_slice().expect("mapped")[0] = Root {
             materials: materials.gpu(),
             cases: cases.gpu(),
@@ -246,7 +234,6 @@ fn context() -> &'static Context {
                 cases,
                 results,
             }),
-            device,
         }
     })
 }

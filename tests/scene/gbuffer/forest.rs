@@ -4,11 +4,12 @@
 use orr_cook::FoliageSettings;
 use orr_gpu::Allocation;
 use orr_pack::instance::InstancePageInfo;
-use orr_scene::testing::{
-    MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, TREES_LAG, renderer_desc,
-};
 use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindField};
+use test_util::rng::Rng;
+use tests::renderer::renderer_desc;
 use tests::scene::shaders::air_over;
+use tests::scene::shaders::orr_scene::air::TREES_LAG;
+use tests::scene::shaders::orr_scene::tables::{MARK_STANDS, RT_ANIMATED, RT_STOOD_IN};
 
 use super::*;
 
@@ -96,11 +97,8 @@ struct Leaflets {
 impl Leaflets {
     /// `n` of them within `reach` m of the origin along each axis.
     fn new(n: u32, reach: f32) -> Self {
-        let mut seed = 11u32;
-        let mut next = move || {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            seed as f32 / u32::MAX as f32 * 2.0 - 1.0
-        };
+        let mut rng = Rng::new(11);
+        let mut next = || rng.range(-1.0, 1.0);
         let mut out = Self {
             positions: Vec::new(),
             normals: Vec::new(),
@@ -430,7 +428,7 @@ fn aggregate_stands_in(posed: bool) {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let (placed, aggregate_start) = place_forest(&mut w, pack, posed, 1, DVec3::ZERO);
     let range = placed.ranges[0];
     let aggregate = range.first + range.count - 1;
@@ -543,7 +541,7 @@ fn a_page_aggregate_stands_beside_the_copies_it_lacks() {
     let _serial = serial();
     let pack = cook_forest(&PACK, true);
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let near = DVec3::new(8.0, 2.0, 8.0);
     let far = near + DVec3::Z * f64::from(0.9 * RT_RANGE);
     let (placed, _) = place_forest(&mut w, pack, false, 1, far);
@@ -599,7 +597,7 @@ fn pages_without_room_for_their_copies_keep_their_aggregate() {
     let _serial = serial();
     const PAGES: u32 = 400;
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let near = DVec3::new(8.0, 2.0, 8.0);
     let far = near + DVec3::Z * f64::from(0.9 * RT_RANGE);
     let (placed, _) = place_forest(&mut w, forest_pack(), false, PAGES, far);
@@ -645,7 +643,7 @@ fn pages_without_room_for_their_copies_keep_their_aggregate() {
 fn placed_trees_sit_in_zone_partitions_from_their_first_frame() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let tree = w.model("tree");
     let steps = [w.model("tree/cards"), w.model("tree/proxy")];
     w.scenes
@@ -968,7 +966,7 @@ fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let wind = steady(Vec2::new(0.0, 32.0));
     let t = place_tree(&mut w, 1e4, &wind);
     let copies = t.placed.ranges[0];
@@ -1048,7 +1046,7 @@ fn parts_no_view_met_trace_where_the_wind_left_them() {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let wind = steady(Vec2::new(0.0, 32.0));
     let t = place_tree(&mut w, 1e4, &wind);
     let blow = |c: &mut SceneCompute<'_, '_>| {
@@ -1058,7 +1056,8 @@ fn parts_no_view_met_trace_where_the_wind_left_them() {
     let last = 12;
     // The tree's one side at the edge of the view. Its clock stands still from frame `last` on, for
     // longer than a copy goes between two looks at whether it rests.
-    for frame in 1..=last + 2 + REST_LOOKS {
+    let still = 32;
+    for frame in 1..=last + still {
         let shot = Shot::at(eye, DVec3::new(2.3, 2.5, 0.7), frame.min(last));
         let mut f = begin_shot(&mut w, &t.placed, &shot, |s| {
             s.set_wind(&wind);
@@ -1102,7 +1101,7 @@ fn parts_no_view_met_trace_where_the_wind_left_them() {
 fn parts_keep_the_pose_of_two_frames_ago_where_a_view_blurs_motion() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let wind = steady(Vec2::new(23.0, 0.0));
     let t = place_tree(&mut w, 1e4, &wind);
     let turns = orr_scene::turn_requests(EXTENT);
@@ -1144,7 +1143,7 @@ fn parts_keep_the_pose_of_two_frames_ago_where_a_view_blurs_motion() {
 fn trees_that_wait_for_a_run_state_take_as_few_parts_as_the_others() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let wind = Vec2::new(12.0, 0.0);
     let others: Vec<Vec3> = (0..5000)
         .map(|i| Vec3::new(0.02 * (i % 50) as f32, 0.0, 49.0 + 0.015 * (i / 50) as f32))
@@ -1176,7 +1175,7 @@ fn trees_that_wait_for_a_run_state_take_as_few_parts_as_the_others() {
 fn trees_take_no_parts_before_a_scenes_first_focus() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let wind = Vec2::new(12.0, 0.0);
     let others: Vec<Vec3> = (0..64).map(|i| Vec3::X * (3.0 + i as f32)).collect();
     let t = place_tree_among(&mut w, 1e4, &steady(wind), &others, None);
@@ -1203,7 +1202,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let wind = Vec2::new(23.0, 0.0);
     let [still, t] = [Vec2::ZERO, wind].map(|wind| place_tree(&mut w, 1e4, &steady(wind)));
     let near = DVec3::new(0.0, 2.0, 6.0);
@@ -1288,7 +1287,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
         z *= rate;
         let (root, state, level, poses) =
             sway_frame(&mut w, &t, next(), DVec3::new(0.0, 2.0, z), wind);
-        let m = model_record(&w, w.model("tree"));
+        let m = model_record(&root, w.model("tree"));
         let step = usize::from(state.chain_step & 3);
         let narrow = t.narrowest(&m, step, (level & 0x3f) as usize);
         rate = 1.0 + f64::from(narrow / 8.0).clamp(2e-4, 0.0025);
@@ -1327,7 +1326,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
 fn a_gentle_breeze_only_stirs_a_tree() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let mut frame = 0;
     let [breeze, storm] = [5.0, 25.0].map(|speed| {
         let t = place_tree(&mut w, 1e4, &steady(Vec2::new(speed, 0.0)));
@@ -1353,7 +1352,7 @@ fn a_gentle_breeze_only_stirs_a_tree() {
 fn a_tree_sways_by_the_wind_of_the_field_at_its_place() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let mut cells = device()
         .gpu_malloc::<[f32; 2]>(MemoryKind::Upload, 4, "wind field")
         .unwrap();
@@ -1403,7 +1402,7 @@ const NEAR_TREE: DVec3 = DVec3::new(0.0, 2.0, 6.0);
 fn a_tree_takes_up_a_sudden_wind_as_a_spring() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let mut cells = field_cells();
     // The wind `at_tree` at the tree, everywhere or by a field that lies about the tree another way
     // each frame and over which the wind grows evenly.
@@ -1463,7 +1462,7 @@ fn moving_corner(frame: u32) -> Vec2 {
 fn a_tree_stands_in_the_wind_of_a_field_that_moves() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let mut cells = field_cells();
     // Ten cells from one crest to the next, one of them at the tree.
     let crests = std::f32::consts::TAU / (10.0 * CELL);
@@ -1868,11 +1867,12 @@ fn trees_trail_gusts_as_a_spring() {
 fn a_swaying_tree_comes_to_rest_by_the_end_of_its_animation_range() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let range = 30.0;
     let wind = Vec2::new(23.0, 0.0);
     let t = place_tree(&mut w, range, &steady(wind));
-    let m = model_record(&w, w.model("tree"));
+    let tree = w.model("tree");
+    let m = model_record(&empty_root(&mut w.scenes), tree);
     let [lo, hi] = [m.bounds_min, m.bounds_max].map(Vec3::from);
     // The center of the tree's box, and where the focus is `share` of its range from the sphere
     // around it.
@@ -1923,7 +1923,7 @@ fn a_body_beside_a_branch_turns_it_across_its_push_and_leaves_the_far_side_still
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let t = place_tree(&mut w, 1e4, &Wind::default());
     // The first branch runs along +x to its twig, whose shaft runs on along +x. The body stands
     // beside the twig's pivot, where both shafts meet, and pushes them along +z; the focus is
@@ -1995,9 +1995,10 @@ fn a_copy_behind_the_camera_leaves_the_step_of_the_first_frame() {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let t = place_tree(&mut w, 1e4, &steady(Vec2::ZERO));
-    let m = model_record(&w, w.model("tree"));
+    let tree = w.model("tree");
+    let m = model_record(&empty_root(&mut w.scenes), tree);
     // As far off as the tree itself is traced in view, and its next step out of view.
     let [next, last] = tree_switches();
     let away = f64::from((next * last).sqrt() / 8.0 * PIXELS_PER_RADIAN);
@@ -2030,7 +2031,7 @@ fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets()
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let t = place_tree(&mut w, 1e4, &steady(Vec2::ZERO));
     let switches = tree_switches();
     assert!(switches[0] < switches[1], "{switches:?}");
@@ -2041,7 +2042,7 @@ fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets()
         z *= 1.03;
         let at = DVec3::new(0.0, 2.0, z);
         let (root, state, _, _) = sway_frame(&mut w, &t, frame, at, Vec2::ZERO);
-        let m = model_record(&w, w.model("tree"));
+        let m = model_record(&root, w.model("tree"));
         let lo = Vec3::from(m.bounds_min);
         let hi = Vec3::from(m.bounds_max);
         let center = ((lo + hi) * 0.5).as_dvec3();
@@ -2195,7 +2196,7 @@ fn family_members_trace_their_shared_cards_where_the_raster_draws_them_in_their_
     );
 
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let items = [
         Item {
             model: "d/cards",
@@ -2280,7 +2281,7 @@ fn a_part_pool_shrinks_once_when_copies_leave() {
         .memory
         .remove(0);
     let mut w = World::with_pack(&renderer_desc(), &pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let model = w.model("sprigged");
     let placed = place_models_in(&mut w, &SceneDesc::default(), &[model; 16]);
     let list = [placed.scene];
@@ -2353,7 +2354,7 @@ fn runs_of_another_size_take_the_room_runs_leave() {
         .memory
         .remove(0);
     let mut w = World::with_pack(&renderer_desc(), &pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let small = COPIES * LARGE / SMALL;
     let mut models = vec![w.model("small"); small];
     models.extend([w.model("large"); COPIES]);
@@ -2425,7 +2426,7 @@ fn the_first_runs_of_many_copies_need_no_second_ptlas() {
         .memory
         .remove(0);
     let mut w = World::with_pack(&renderer_desc(), &pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let model = w.model("sprigged");
     let placed = place_models_in(
         &mut w,
@@ -2516,7 +2517,7 @@ fn copies_moved_outside_the_zone_grid_trace_from_the_spill_partition() {
         .memory
         .remove(0);
     let mut w = World::with_pack(&renderer_desc(), &pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let models = [w.model("sprigged"); (SIDE * SIDE) as usize];
     let placed = place_models_in(&mut w, &SceneDesc::default(), &models);
     let instances = placed.count * (1 + ELEMENTS as u32);
@@ -2596,7 +2597,7 @@ fn a_foliage_copy_refused_its_run_traces_its_stand_in_until_the_pool_has_room() 
         .memory
         .remove(0);
     let mut w = World::with_pack(&renderer_desc(), &pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let (model, cards) = (w.model("sprigged"), w.model("sprigged/cards"));
     let capped = SceneDesc {
         part_instances: Some(COPIES as u32 + COPIES as u32 / 2),
@@ -2733,7 +2734,7 @@ fn a_foliage_mesh_of_elements_alone_traces_where_the_raster_draws_it() {
     let info = MeshInfo::parse(&blob(&a, mesh, 0)).unwrap();
     assert!(info.pages.is_empty(), "no cluster of its own");
     let mut w = World::with_pack(&renderer_desc(), &pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let (model, cards) = (w.model("sprigs"), w.model("sprigs/cards"));
     let none = SceneDesc {
         part_instances: Some(1),

@@ -1,6 +1,6 @@
 [package]
 name = "orr_atmosphere"
-description = "Planetary sky and atmosphere for orr: spectral LUT passes, the atmosphere data block and an f64 reference integrator."
+description = "Planetary skies, volumetric clouds and wind for orr, with spectral atmosphere tables and an f64 reference integrator."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,11 +8,14 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 documentation = "https://orr.graphics/rust/orr_atmosphere/"
-keywords = ["atmosphere", "sky"]
+keywords = ["atmosphere", "sky", "clouds", "wind"]
 categories = ["rendering", "graphics"]
 links = "orr_atmosphere"
 
 [dependencies]
+blake3.workspace = true
+half.workspace = true
+log.workspace = true
 orr.workspace = true
 orr_shaders.workspace = true
 orr_color.workspace = true

@@ -4,17 +4,16 @@
 //! timeline holds frame N, and the render queue behind it, and the device's memory figures are
 //! this target's own. Its tests take turns.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use orr_gpu::{GpuPtr, MemoryKind, QueueKind, TimelinePoint};
 use orr_math::DVec3;
 use orr_pack::AffineRows;
-use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use orr_scene::{
     FrameDesc, FrameTime, GroupKind, GroupWriter, RendererDesc, SceneDesc, SceneRoot, SceneWriter,
     Scenes, TransformGroupDesc, TransformGroupId,
 };
+use tests::gpu::{assert_clean, device, read_buffer, serial, wait};
 
 fn filled(mark: f32) -> AffineRows {
     AffineRows {
@@ -22,14 +21,9 @@ fn filled(mark: f32) -> AffineRows {
     }
 }
 
-fn one_at_a_time() -> MutexGuard<'static, ()> {
-    static TURN: Mutex<()> = Mutex::new(());
-    TURN.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 #[test]
 fn cpu_records_ahead_and_windows_wait_for_their_frame() {
-    let _turn = one_at_a_time();
+    let _turn = serial();
     let d = device();
     let render = d.queue(QueueKind::Render).unwrap();
     let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
@@ -126,7 +120,7 @@ fn cpu_records_ahead_and_windows_wait_for_their_frame() {
 fn a_group_takes_memory_for_its_motion_once_it_moves_and_frees_all_of_it() {
     const COUNT: u32 = 1 << 20;
     const BUFFER: u64 = COUNT as u64 * size_of::<AffineRows>() as u64;
-    let _turn = one_at_a_time();
+    let _turn = serial();
     let d = device();
     let mut scenes = Scenes::new(d, &RendererDesc::default()).unwrap();
     let s = scenes.create_scene(&SceneDesc::default()).unwrap();

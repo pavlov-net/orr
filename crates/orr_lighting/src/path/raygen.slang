@@ -2379,7 +2379,7 @@ uint trace_ray<M : IMedium, let VIEW : bool, let PHOTON : bool>(PathRoot r, uint
                 // The numbers past those the march takes of the same draw.
                 Sampler rng = path_sampler(r, pixel);
                 rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
-                if (rng.next4().z < inscatter_chance(medium_transmittance<M>(r.scene.medium, ray.Origin, ray.Direction, h.t())))
+                if (rng.next4().z < inscatter_chance(clear_transmittance<M>(r.scene.medium, ray.Origin, ray.Direction, h.t())))
                     march = MARCH_FROXELS;
             }
             else if (h.t() >= INSCATTER_SEGMENT)
@@ -3270,7 +3270,7 @@ public void background_paths<E : IEnvironment, M : IMedium>(PathRoot r)
     float near = v.clip_from_view[2][3];
     float4 texel;
     if (!(depth > 0.0))
-        texel = float4(apply_hdr_ceiling(pre_exposure * sky_radiance<E, M>(r.set, v.eye_render.xyz, s.dir)), 0.0);
+        texel = float4(apply_hdr_ceiling(pre_exposure * sky_radiance<E, M>(r.set, v.eye_render.xyz, s.dir, sky_jitter(r, pixel))), 0.0);
     else
         texel = float4(apply_hdr_ceiling(pre_exposure * radiance), near / depth);
     r.dof_background.store(pixel, float4(quantize_half(texel.rgb, 0.5), texel.a));
