@@ -335,7 +335,8 @@ pub struct RendererDesc {
     /// Where no view saw a group's bounds in its last render of the scene (outside its
     /// frustum or behind the depth it drew), raster and ray tracing take this many times
     /// their thresholds, times [`DetailStats::hidden_scale`]; so do the ray-tracing thresholds
-    /// of copies no view drew last frame. At least 1.
+    /// of copies no view drew last frame, and the one cut a skinned copy takes for both. At
+    /// least 1.
     pub culled_error_scale: f32,
     /// How far the mesh page pool's detail scale ([`DetailStats::memory_scale`]) coarsens
     /// hidden geometry before visible geometry: hidden thresholds take up to this much of it
@@ -3587,6 +3588,7 @@ impl<'a> Frame<'a> {
         }
         list.end_pass();
         list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
+        let (visible, hidden) = core.detail_scales();
         for &(id, root, ..) in &roots {
             let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
             let Some(skin) = &mut cpu.skin_frame else {
@@ -3599,7 +3601,8 @@ impl<'a> Frame<'a> {
                 self.pipelines,
                 &core.skin,
                 root,
-                core.raster_error_pixels * core.detail_scales().0,
+                core.raster_error_pixels * visible,
+                core.culled_error_scale * hidden,
                 cpu.skinned_high_water,
                 self.id,
             )?;

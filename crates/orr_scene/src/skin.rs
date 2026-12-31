@@ -3,8 +3,9 @@
 //! templates and one cluster BLAS per traced copy, on the frame's list after scene compute.
 //!
 //! A copy takes one cut a frame by its distance from the scene's foci, the same for raster
-//! and ray tracing. Its vertex arrays hold every vertex of its mesh, by mesh cluster, so a
-//! cut change needs nothing moved; previous positions come from the palette group's previous
+//! and ray tracing, at [`RendererDesc::culled_error_scale`](crate::RendererDesc::culled_error_scale)
+//! times the error where no view drew it last frame. Its vertex arrays hold every vertex of its
+//! mesh, by mesh cluster, so a cut change needs nothing moved; previous positions come from the palette group's previous
 //! transforms and, on an edit's copies, last frame's rest positions, so motion follows both.
 //! The frame's instantiated CLAS and BLAS land in blocks sized for the clusters the copies ask
 //! for, from `SceneDesc::skinned_clusters` up: past the room, the copies of least detail
@@ -442,6 +443,7 @@ impl SkinFrame {
         k: &SkinKernels,
         scene: GpuPtr<SceneRoot>,
         error_pixels: f32,
+        culled_scale: f32,
         entries: u32,
         frame: u64,
     ) -> Result<()> {
@@ -452,6 +454,7 @@ impl SkinFrame {
                 frame: self.record.gpu(),
                 error_pixels,
                 entries,
+                culled_scale,
                 _pad: 0,
             },
         )?;

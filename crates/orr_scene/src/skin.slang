@@ -1,6 +1,7 @@
 // A scene's skinned copies for one frame, after scene compute. `begin` clears the frame's
-// counters; `select` takes each copy's cut by its distance from the foci (15% hysteresis) and
-// asks for the clusters of the cut its section mask shows, in the copy's distance bucket;
+// counters; `select` takes each copy's cut by its distance from the foci (15% hysteresis), coarser
+// where no view drew the copy last frame, and asks for the clusters of the cut its section mask
+// shows, in the copy's distance bucket;
 // `cutoff` finds the nearest bucket whose asks no longer fit the frame's room, and `admit`
 // lists the clusters of every copy nearer than that as work items, and of the cutoff bucket's
 // as they fit, and writes the cluster BLAS record over their CLAS; `args` sizes `skin`, which
@@ -58,7 +59,8 @@ struct SkinRoot
     SkinFrameGpu* frame;
     float error_pixels;
     uint entries;            // skinned copies to walk
-    uint64_t _pad;
+    float culled_scale;      // error scale of copies no view drew last frame
+    uint _pad;
 }
 ORR_ROOT(SkinRoot);
 
@@ -141,14 +143,15 @@ void select(uint3 id: SV_DispatchThreadID)
     uint cut = 0;
     if (focus)
     {
-        uint fresh = coarsest(sm, p.scale, distance, root.error_pixels);
+        float limit = root.error_pixels * (drawn_lately(s, k.slot) ? 1.0 : root.culled_scale);
+        uint fresh = coarsest(sm, p.scale, distance, limit);
         cut = fresh;
         if (previous_cut < sm.cut_count)
         {
-            uint coarser = coarsest(sm, p.scale, distance, root.error_pixels / SKIN_HYSTERESIS);
+            uint coarser = coarsest(sm, p.scale, distance, limit / SKIN_HYSTERESIS);
             if (coarser > previous_cut)
                 cut = coarser;
-            else if (projected(sm.cut_error[previous_cut], p.scale, distance) <= root.error_pixels * SKIN_HYSTERESIS)
+            else if (projected(sm.cut_error[previous_cut], p.scale, distance) <= limit * SKIN_HYSTERESIS)
                 cut = previous_cut;
         }
     }

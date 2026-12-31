@@ -13188,6 +13188,61 @@ fn the_skinning_room_goes_nearest_first_and_grows_to_what_the_copies_ask() {
     assert_clean();
 }
 
+/// Of two worms as far from the eye, the one behind it takes a coarser cut, and the finer one once
+/// the view has turned to it.
+#[test]
+fn a_skinned_copy_no_view_drew_takes_the_culled_threshold() {
+    let _serial = serial();
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![AssetSpec {
+                name: "worm".into(),
+                source: Source::Gltf {
+                    path: worm_glb(),
+                    settings: GltfSettings {
+                        mesh: MeshSettings {
+                            lod: LodMode::Discrete {
+                                errors: vec![0.01, 0.05],
+                            },
+                            ..MeshSettings::default()
+                        },
+                        ..GltfSettings::default()
+                    },
+                },
+            }],
+        )],
+    };
+    let mut packs = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory;
+    let desc = RendererDesc {
+        raster_error_pixels: 0.5,
+        culled_error_scale: 8.0,
+        ..renderer_desc()
+    };
+    let mut w = World::with_pack(&desc, &packs.remove(0));
+    let eye = DVec3::new(0.0, 0.8, 0.0);
+    let ahead = DVec3::new(0.0, 0.0, -4.0);
+    let copies = [ahead, -ahead].map(|p| (Mat3::IDENTITY, p.as_vec3()));
+    let worms = place_worms(&mut w, "worm", &copies, false);
+    let mut frame = 0;
+    let mut cuts = |toward: DVec3| {
+        // The first of these frames goes by what the views before it drew.
+        let [_, g] = [(); 2].map(|()| {
+            frame += 1;
+            let shot = Shot::at(eye, eye + toward, frame);
+            shoot_worms(&mut w, &worms, &shot, 0.7, 0.0)
+        });
+        [0, 1].map(|e| skinned_entry(&g.view, e).1.cut)
+    };
+    let [seen, behind] = cuts(ahead);
+    assert!(seen < behind, "cut {seen} ahead, {behind} behind");
+    let [behind, seen] = cuts(-ahead);
+    assert!(seen < behind, "turned: cut {seen} ahead, {behind} behind");
+    assert_clean();
+}
+
 /// A skinned copy of an animated page stands where its rows say, like one placed there by hand:
 /// the rows give the transform and the palette the pose.
 #[test]

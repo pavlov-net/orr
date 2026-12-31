@@ -492,6 +492,13 @@ public struct SlotStateGpu
     uint runs;               ///< 1 + its entry of `SceneRoot.run_states`; 0: none
 }
 
+/// Whether a view drew slot `slot`'s copy last frame or in this one.
+public bool drawn_lately(SceneRoot* s, uint slot)
+{
+    uint last = s.slot_state[slot].last_visible_frame;
+    return last != 0 && last + 1 >= s.frame_index;
+}
+
 /// What only the PTLAS kernels read of what a slot's PTLAS instance holds, zeroed as a slot is handed
 /// out.
 public struct SlotPtlasGpu

@@ -314,8 +314,7 @@ struct Lod
 // it draws.
 float cached_threshold(SceneRoot* s, uint slot)
 {
-    uint last = s.slot_state[slot].last_visible_frame;
-    return root.rt_pixels * (last != 0 && last + 1 >= s.frame_index ? 1.0 : root.culled_scale);
+    return root.rt_pixels * (drawn_lately(s, slot) ? 1.0 : root.culled_scale);
 }
 
 Lod slot_lod(SceneRoot* s, InstanceGpu inst, uint slot)
