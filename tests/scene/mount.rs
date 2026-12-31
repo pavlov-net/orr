@@ -44,7 +44,9 @@ use test_util::rng::Rng;
 use tests::gpu::{
     assert_clean, assert_clean_on, device, read_buffer_on, read_texture_on, serial, wait_on,
 };
-use tests::renderer::{Workers, empty_frame, load_meshes, ready, renderer_desc, settle, time};
+use tests::renderer::{
+    Workers, empty_frame, load_meshes, mounted_with, ready, renderer_desc, settle, time,
+};
 use tests::scene::{
     empty_root, focus, linked, pinned_page_bytes, streamed_page_bytes, table_entries,
 };
@@ -2241,8 +2243,7 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
     let mut held = Vec::new();
     let mut drawn = Vec::new();
     for _ in 0..MOUNTS {
-        let m = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
-        let state = settle(&mut scenes, m, |scenes| {
+        let m = mounted_with(&mut scenes, bytes, |scenes| {
             if let Some(&before) = models.last() {
                 scenes.prefetch(before, 0);
             }
@@ -2251,9 +2252,6 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
                 drawn.push(c.candidate_clusters);
             }
         });
-        if let LoadState::Failed(e) = state {
-            panic!("{m:?} failed: {e}");
-        }
         let model = scenes.model(m, AssetId::from_name("kit/dome")).unwrap();
         if models.is_empty() {
             drawn_frame(&mut scenes, scene, history, |s| {
@@ -5625,21 +5623,23 @@ impl Tiled {
             .lower_budget(ResidencyClass::Textures, mounts * self.tails + coarse);
     }
 
-    /// A frame that asks for the coarse tiles of the cubes of `mounts`.
-    fn frame(&mut self, mounts: &[usize]) {
+    /// Asks for the coarse tiles of the cubes of `mounts`.
+    fn prefetch(&mut self, mounts: &[usize]) {
         for &i in mounts {
             self.scenes
                 .prefetch_texture(self.mounts[i], self.textures[i], 1);
         }
+    }
+
+    /// A frame that asks for the coarse tiles of the cubes of `mounts`.
+    fn frame(&mut self, mounts: &[usize]) {
+        self.prefetch(mounts);
         empty_frame(&mut self.scenes);
     }
 
-    /// A frame that is never submitted. It asks for the coarse tiles of the first cube if `wanted`.
-    fn drop_frame(&mut self, wanted: bool) {
-        if wanted {
-            let (mount, texture) = (self.mounts[0], self.textures[0]);
-            self.scenes.prefetch_texture(mount, texture, 1);
-        }
+    /// As [`Self::frame`], but never submitted.
+    fn drop_frame(&mut self, mounts: &[usize]) {
+        self.prefetch(mounts);
         let desc = FrameDesc {
             time: FrameTime::default(),
             scenes: &[],
@@ -5777,7 +5777,7 @@ fn frames_dropped_while_tiles_move_leave_their_copies_to_the_next() {
     c.keep_coarse();
     c.until_moving();
     for _ in 0..3 {
-        c.drop_frame(true);
+        c.drop_frame(&[0]);
         c.frame(&[0]);
         assert_tiled(&c.scenes, dev, c.mounts[0], CUBE, 1..9);
     }
@@ -5806,27 +5806,28 @@ fn moving_tiles_evicted_before_their_bind_leave_their_move() {
         textures.resident_bytes
     };
     let start = Instant::now();
-    let drop_until = |c: &mut Tiled, wanted, done: &dyn Fn(&Tiled) -> bool, what: &str| {
-        while !done(c) {
-            assert!(start.elapsed() < tests::gpu::load_patience(), "{what}");
-            c.drop_frame(wanted);
-        }
-    };
+    let drop_until =
+        |c: &mut Tiled, mounts: &[usize], done: &dyn Fn(&Tiled) -> bool, what: &str| {
+            while !done(c) {
+                assert!(start.elapsed() < tests::gpu::load_patience(), "{what}");
+                c.drop_frame(mounts);
+            }
+        };
     let kept = c.tails + COARSE_TILES * c.tile;
     c.keep_coarse();
     drop_until(
         &mut c,
-        true,
+        &[0],
         &|c| resident(c) <= kept,
         "the fine tiles stayed",
     );
     // A frame that is submitted lets go of the fine tiles' slots, after which the pool plans to
     // empty blocks. The move starts in a frame that is dropped, which leaves its bind to the next.
     c.frame(&[0]);
-    drop_until(&mut c, true, &|c| c.pool().draining > 0, "no block drained");
+    drop_until(&mut c, &[0], &|c| c.pool().draining > 0, "no block drained");
     c.scenes.lower_budget(ResidencyClass::Textures, c.tails);
     let tails = c.tails;
-    drop_until(&mut c, false, &|c| resident(c) <= tails, "the tiles stayed");
+    drop_until(&mut c, &[], &|c| resident(c) <= tails, "the tiles stayed");
     let start = Instant::now();
     loop {
         empty_frame(&mut c.scenes);

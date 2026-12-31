@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::renderer::{Workers, empty_frame, renderer_desc, settle};
+use crate::renderer::{Workers, empty_frame, mounted_with, renderer_desc};
 pub use openpbr_ref::walk::fresnel;
 use orr_cook::{
     ArchiveSpec, AssetSpec, GltfSettings, GridInput, GridVoxels, LodMode, Manifest, MeshCopies,
@@ -34,12 +34,12 @@ use orr_pack::{AssetId, Span, Target};
 use orr_scene::{
     BoundTexture, Budgets, ClusterTopology, Decal, DecalChannels, FocusPoint, Frame, FrameDesc,
     FrameTime, GlowRange, GroupKind, GroupWriter, HitGroups, HitTableWriter, InstanceFlags,
-    InstanceRange, InstancesDesc, Lens, LoadState, MaterialGpu, MaterialId, MaterialWriter,
-    MediumProxy, MediumProxyId, ModelId, MountId, Opacity, PackSource, ProducerDesc, ProducerId,
-    ProducerUpdate, Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId,
-    SceneRoot, SceneWriter, Scenes, SkinStateGpu, SkinnedDesc, SlotPtlasGpu, SlotStateGpu,
-    SplatField, SplatsDesc, TextureFilter, TransformGroupDesc, TransformGroupId, Urgency,
-    ViewArena, ViewDesc, ViewHistoryId, VolumeRef, material_flags,
+    InstanceRange, InstancesDesc, Lens, MaterialGpu, MaterialId, MaterialWriter, MediumProxy,
+    MediumProxyId, ModelId, MountId, Opacity, ProducerDesc, ProducerId, ProducerUpdate, Projection,
+    RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes,
+    SkinStateGpu, SkinnedDesc, SlotPtlasGpu, SlotStateGpu, SplatField, SplatsDesc, TextureFilter,
+    TransformGroupDesc, TransformGroupId, Urgency, ViewArena, ViewDesc, ViewHistoryId, VolumeRef,
+    material_flags,
 };
 use orr_scene::{DirectionalLight, DiscProfile, DomeGpu, Light, LightId};
 use orr_shaders::bytemuck::Zeroable;
@@ -2682,16 +2682,11 @@ impl Bed {
         let workers = Workers::start(&scenes, 2);
         // Counts the frames a mount takes too, which `line_up` evens out.
         let mut frame = 0;
-        let mut mounted = |scenes: &mut Scenes, pack: &Arc<[u8]>| {
-            let mount = scenes.mount(PackSource::Memory(Arc::clone(pack)));
-            let state = settle(scenes, mount, |scenes| {
+        let mut mounted = |scenes: &mut Scenes, pack| {
+            mounted_with(scenes, pack, |scenes| {
                 frame += 1;
                 empty_frame(scenes);
-            });
-            if let LoadState::Failed(e) = state {
-                panic!("mount failed: {e}");
-            }
-            mount
+            })
         };
         let mount = mounted(&mut scenes, pack());
         let feature_mount = features.map(|_| mounted(&mut scenes, feature_pack()));

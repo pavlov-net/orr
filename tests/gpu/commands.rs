@@ -4,8 +4,6 @@
 use std::assert_matches;
 use std::time::{Duration, Instant};
 
-#[cfg(not(target_vendor = "apple"))]
-use orr_gpu::{Device, DeviceDesc, Format, TextureDesc, TextureMemory, TextureUsage};
 use orr_gpu::{Error, GpuPtr, Hazards, Stages};
 use tests::gpu::shaders::{counters, pattern};
 use tests::gpu::{assert_clean, device, on_cpu, pipeline, readback, render, upload};
@@ -232,7 +230,8 @@ fn exact_passes_time_their_own_work() {
 #[test]
 fn full_validation_reports_a_missing_barrier() {
     use orr_gpu::{
-        ClearColor, ColorAttachment, ColorLoad, QueueKind, Rendering, StoreOp, Validation,
+        ClearColor, ColorAttachment, ColorLoad, Device, DeviceDesc, Format, QueueKind, Rendering,
+        StoreOp, TextureDesc, TextureMemory, TextureUsage, Validation,
     };
     if !tests::gpu::require(
         !on_cpu(),

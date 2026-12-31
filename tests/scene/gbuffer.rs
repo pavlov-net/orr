@@ -16,8 +16,6 @@
 use std::assert_matches;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-#[cfg(not(target_vendor = "apple"))]
-use std::sync::Barrier;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -61,7 +59,9 @@ use test_util::rng::Rng;
 use tests::gpu::{
     assert_clean, device, dispatch, pipeline, read_buffer, read_texture, serial, upload, wait,
 };
-use tests::renderer::{Workers, empty_frame, load_meshes, mounted, renderer_desc, settle, time};
+use tests::renderer::{
+    Workers, empty_frame, load_meshes, mounted, mounted_with, renderer_desc, settle, time,
+};
 use tests::scene::shaders::orr_scene::cut::{CUT_FELL_BACK, RT_CUT_BUILT};
 use tests::scene::shaders::orr_scene::gbuffer::ORIGIN_STRAND;
 use tests::scene::shaders::orr_scene::tables::{
@@ -11535,12 +11535,10 @@ fn while_binding(work: impl FnOnce()) {
         count: 1,
         memory: None,
     };
-    let mut binds = orr_gpu::SparseBinds::new();
-    binds.pages(&range, &[page]).unwrap();
-    let bind = || dev.bind_sparse(&binds).unwrap();
+    let bind = || dev.bind_sparse_pages(&range, &[page]).unwrap();
     let working = Arc::new(());
     let ended = Arc::downgrade(&working);
-    let started = Barrier::new(3);
+    let started = std::sync::Barrier::new(3);
     std::thread::scope(|s| {
         // Dropped after `work`, or as it panics.
         let _working = working;
@@ -12808,15 +12806,12 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
         low_latency: None,
     };
     let mounted = |scenes: &mut Scenes, pack| {
-        let m = scenes.mount(PackSource::Memory(pack));
-        let state = settle(scenes, m, |scenes| {
+        mounted_with(scenes, pack, |scenes| {
             scenes.begin_frame(&desc).unwrap().end(&[]).unwrap();
-        });
-        assert_matches!(state, LoadState::Ready);
-        m
+        })
     };
-    let models = mounted(&mut scenes, models);
-    let pack = mounted(&mut scenes, pages);
+    let models = mounted(&mut scenes, &models);
+    let pack = mounted(&mut scenes, &pages);
     let page = scenes.instance_page(pack, entry.id).unwrap();
     let joints = worm_rig().0.joint_count() as u32;
 

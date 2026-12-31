@@ -93,7 +93,12 @@ pub fn settle(scenes: &mut Scenes, m: MountId, mut frame: impl FnMut(&mut Scenes
 /// Runs empty frames until mount `m` is ready.
 #[track_caller]
 pub fn ready(scenes: &mut Scenes, m: MountId) {
-    if let LoadState::Failed(e) = settle(scenes, m, empty_frame) {
+    ready_with(scenes, m, empty_frame);
+}
+
+#[track_caller]
+fn ready_with(scenes: &mut Scenes, m: MountId, frame: impl FnMut(&mut Scenes)) {
+    if let LoadState::Failed(e) = settle(scenes, m, frame) {
         panic!("{m:?} failed: {e}");
     }
 }
@@ -101,8 +106,18 @@ pub fn ready(scenes: &mut Scenes, m: MountId) {
 /// The mount of `bytes` in `scenes`, ready.
 #[track_caller]
 pub fn mounted(scenes: &mut Scenes, bytes: &Arc<[u8]>) -> MountId {
+    mounted_with(scenes, bytes, empty_frame)
+}
+
+/// The mount of `bytes` in `scenes`, ready after frames with `frame`.
+#[track_caller]
+pub fn mounted_with(
+    scenes: &mut Scenes,
+    bytes: &Arc<[u8]>,
+    frame: impl FnMut(&mut Scenes),
+) -> MountId {
     let m = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
-    ready(scenes, m);
+    ready_with(scenes, m, frame);
     m
 }
 
