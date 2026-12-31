@@ -6,18 +6,20 @@ use std::time::{Duration, Instant};
 
 use orr_pack::{Archive, Class};
 use orr_scene::{
-    Budgets, FrameDesc, FrameTime, LoadState, Loading, ModelId, MountId, PackSource, RendererDesc,
-    Scenes,
+    Budgets, FrameDesc, FrameTime, LoadState, Loading, ModelId, MountId, PackSource, PoolSize,
+    RendererDesc, Scenes,
 };
 
 use crate::gpu::load_patience;
 
-/// The default renderer with less room for loads in flight, which sizes the read arena it takes
-/// when it is made: the tests of one program hold many renderers at once.
+/// The default renderer with less room for loads in flight and for mesh pages: it takes the read
+/// arena and reserves the pages' addresses when it is made, and the tests of one program hold many
+/// renderers at once. Together, default ones run out of the driver's sparse addresses.
 pub fn renderer_desc() -> RendererDesc {
     RendererDesc {
         budgets: Budgets {
             in_flight_bytes: 32 << 20,
+            mesh_page_pool: PoolSize::Bytes(2 << 30),
             ..Budgets::default()
         },
         ..RendererDesc::default()
