@@ -57,9 +57,8 @@ use orr::lighting::{LightingDebugView, ReferenceSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Quat, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Exposure, HookPass, OutputDebug, Reconstruction,
-    ReconstructionMode, Screenshot, ScreenshotRequest, Srgb8Image, UpscaleMode, UpscaleQuality,
-    ViewOutput,
+    Accumulator, Exposure, HookPass, OutputDebug, Reconstruction, ReconstructionMode, Screenshot,
+    ScreenshotRequest, Srgb8Image, UpscaleMode, UpscaleQuality, ViewOutput,
 };
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
@@ -406,10 +405,9 @@ impl StillShowcase {
     fn run(&mut self, extent: [u32; 2], frames: u64, settings: StillSettings) -> StillRun {
         let gpu = device();
         let frames_in_flight = RendererDesc::default().frames_in_flight;
-        let mut average = settings.average.then(|| {
-            Accumulator::new(gpu, frames_in_flight, 16, AccumulatedImage::Mean)
-                .expect("accumulator")
-        });
+        let mut average = settings
+            .average
+            .then(|| Accumulator::new(gpu, frames_in_flight, 16).expect("accumulator"));
         let target = view_target(extent);
         let listed = [self.showcase.scene];
         let mut last = None;
