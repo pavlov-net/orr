@@ -16,7 +16,7 @@ orr = { workspace = true, features = ["metalfx"] }
 orr_atmosphere.workspace = true
 orr_egui.workspace = true
 orr_shaders.workspace = true
-egui.workspace = true
+egui = { workspace = true, features = ["default_fonts"] }
 env_logger.workspace = true
 libc.workspace = true
 log.workspace = true

@@ -394,6 +394,7 @@ impl Overlay {
                         .fill(Color32::from_black_alpha(160))
                         .inner_margin(0.01 * h)
                         .show(ui, |ui| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             let size = 0.028 * h;
                             ui.label(RichText::new(text).size(size).color(Color32::WHITE));
                         });

@@ -161,7 +161,12 @@ impl App {
             .replace(now)
             .map_or(0.0, |last| (now - last).as_secs_f64());
         let (name, reconstruction) = MODES[self.mode];
-        let size = window.outer_size();
+        // iOS leaves the safe area's margins out of the inner size, and a Mac adds the title bar to
+        // the outer one.
+        let size = cfg_select! {
+            target_os = "ios" => window.outer_size(),
+            _ => window.inner_size(),
+        };
         let drawn = sponza.frame(
             [size.width, size.height],
             reconstruction,
