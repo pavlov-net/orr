@@ -30,6 +30,8 @@ cargo run --locked --release -p orr_cli -- cook "$gltf" --out "$out/files/Sponza
 # A team that has no phone registered yet can only sign for one it is given.
 destination=generic/platform=iOS
 [ -z "$phone" ] || destination="platform=iOS,id=$phone"
+# Xcode doesn't sign an app again whose files only its script changed.
+rm -rf "$out/xcode"
 xcodebuild -project "$ios/OrrSponza.xcodeproj" -scheme OrrSponza -configuration Release \
     -destination "$destination" -derivedDataPath "$out/xcode" -allowProvisioningUpdates \
     -allowProvisioningDeviceRegistration -quiet \
