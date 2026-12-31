@@ -578,8 +578,9 @@ impl StillShowcase {
         while quiet < FRAMES {
             assert!(
                 start.elapsed() < Duration::from_secs(60),
-                "still loading: {:?}",
-                self.renderer.residency()
+                "still loading: {:?}\n{}",
+                self.renderer.residency(),
+                self.renderer.loading().report(device())
             );
             self.frame += 1;
             let mut f = self
