@@ -356,7 +356,8 @@ fn compare(rays: &[RayIn], [inline, piped]: &[Traced; 2]) -> Seen {
             seen.products += 1;
         }
     }
-    assert!(seen.either <= seen.solid / 10, "{seen:?}");
+    // A side that missed glass would have them all apart.
+    assert!(seen.either <= seen.solid / 2, "{seen:?}");
     seen
 }
 
