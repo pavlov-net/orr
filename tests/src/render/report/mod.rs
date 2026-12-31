@@ -274,7 +274,9 @@ pub struct StepResponse {
     pub lag_median: Option<u32>,
     pub lag_p90: Option<u32>,
     pub overshoot: Option<f64>,
-    pub ghosting: Option<f64>,
+    /// Per motion, the event and how many frames the shipping stack's and the control's pictures
+    /// trail behind it.
+    pub ghosting: Vec<(String, [f64; 2])>,
     pub samples: Vec<StepSample>,
 }
 
@@ -733,7 +735,7 @@ struct ShotVm {
     lag_median: String,
     lag_p90: String,
     overshoot: Option<String>,
-    ghosting: Option<String>,
+    ghosting: Vec<String>,
     chart: Option<StepChartVm>,
     ratios: Vec<ShotRatioVm>,
 }
@@ -1688,7 +1690,13 @@ impl ShotVm {
                 .lag_p90
                 .map_or_else(|| "—".into(), |v| format!("{v} frames")),
             overshoot: sr.overshoot.map(|v| format!("{v:.3}")),
-            ghosting: sr.ghosting.map(|v| format!("{v:.3}")),
+            ghosting: sr
+                .ghosting
+                .iter()
+                .map(|(event, [ours, control])| {
+                    format!("{event}: {ours:.3} frames behind, control {control:.3}")
+                })
+                .collect(),
             chart: build_step_chart(sr),
             ratios: shot
                 .ratios

@@ -1,10 +1,10 @@
-"""Costly arithmetic in SPIR-V modules as the shader build emits them, by source line.
+"""Costly arithmetic in SPIR-V modules as orr compiles them, by source line.
 
     python -I spv_ops.py [--top N] MODULE.spv [...]
-    python -I spv_ops.py [--top N] --kernel NAME [...]   path/NAME.spv from the newest build
-                                                         with line tables
+    python -I spv_ops.py [--top N] --kernel NAME [...]   path/NAME.slang, compiled from this
+                                                         checkout
 
-Needs a build with line tables (dev, the profiling profile, or ORR_SHADER_DEBUG_INFO=lines).
+A MODULE.spv needs line tables (ORR_SHADER_DEBUG_INFO=lines), which --kernel compiles with.
 Prints the total of each kind of costly instruction per module, then for each group of kinds
 the N source lines (default 20) with the most. A count is instructions over every inlined copy
 of the line, times vector lanes: code the driver compiles, not work the GPU runs.
@@ -25,12 +25,14 @@ pow is split by its exponent: pow.const (often a few multiplies) and pow.varying
 refract count once per call (one square root), other functions once per lane.
 """
 import collections
-import json
 import os
-import pathlib
 import struct
-import subprocess
 import sys
+
+# `-I` leaves the script's own directory out.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+import path_kernels
 
 OP_STRING, OP_LINE, OP_NO_LINE, OP_FUNCTION, OP_FUNCTION_END = 7, 8, 317, 54, 56
 OP_EXT_INST_IMPORT, OP_EXT_INST = 11, 12
@@ -223,8 +225,7 @@ def analyze(path):
     constants, frame = classify(insts)
 
     if not any(op == OP_LINE for op, _ in insts):
-        sys.exit("%s has no line info: build in dev, with the profiling profile or with "
-                 "ORR_SHADER_DEBUG_INFO=lines" % path)
+        sys.exit("%s has no line info: compile with ORR_SHADER_DEBUG_INFO=lines" % path)
     counts = collections.Counter()
     current, inside = None, False
     for op, operands in insts:
@@ -298,27 +299,6 @@ def report(paths, top):
             print("  %6d  %-16s %s:%d%s" % (sum(per), label(kind, bits, cls), file, line, split))
 
 
-def newest_kernels(kernels):
-    # The script lives in <checkout>/.claude/skills/<skill>/scripts, so this finds the build of
-    # the checkout the skill came from, worktrees included.
-    checkout = pathlib.Path(__file__).resolve().parents[4]
-    metadata = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--no-deps"],
-        cwd=checkout, capture_output=True, text=True, check=True)
-    build = pathlib.Path(json.loads(metadata.stdout)["build_directory"])
-    # All from one build, the newest whose modules have line tables.
-    builds = [[directory / ("%s.spv" % kernel) for kernel in kernels]
-              for directory in build.glob("*/build/orr_lighting/*/out/path")]
-    builds = [modules for modules in builds if all(module.exists() for module in modules)]
-    builds.sort(key=lambda modules: -modules[0].stat().st_mtime)
-    for modules in builds:
-        if any(op == OP_LINE for op, _ in instructions(modules[0])):
-            print(modules[0].parent)
-            return [str(module) for module in modules]
-    sys.exit("no build of path/{%s}.spv with line tables under %s: build the lighting crate in "
-             "dev or with the profiling profile" % (",".join(kernels), build))
-
-
 if __name__ == "__main__":
     args = sys.argv[1:]
     top = 20
@@ -332,7 +312,7 @@ if __name__ == "__main__":
         args = args[1:]
         if not args or any(arg.startswith("--") for arg in args):
             sys.exit(__doc__)
-        args = newest_kernels(args)
+        args = path_kernels.compiled(args, "lines")
     if not args or any(arg.startswith("--") for arg in args):
         sys.exit(__doc__)
     report(args, top)

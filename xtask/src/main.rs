@@ -21,6 +21,7 @@ mod manifests;
 mod pins;
 mod regen;
 mod slangd;
+mod spirv;
 #[cfg(test)]
 mod targets;
 
@@ -35,8 +36,11 @@ fn main() -> ExitCode {
         Some("kernels") => kernels::run(args.collect()),
         Some("regen") => regen::run(args.collect()),
         Some("slangd") => slangd::run(args.collect()),
+        Some("spirv") => spirv::run(args.collect()),
         _ => {
-            eprintln!("usage: cargo run -p xtask -- clean|compiles|kernels|regen|slangd [--help]");
+            eprintln!(
+                "usage: cargo run -p xtask -- clean|compiles|kernels|regen|slangd|spirv [--help]"
+            );
             ExitCode::from(2)
         }
     }

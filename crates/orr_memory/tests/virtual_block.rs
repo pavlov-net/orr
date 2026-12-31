@@ -1,5 +1,5 @@
-//! Ranges of a virtual block: alignment, overlap, freeing, and refusing a range from before a
-//! clear.
+//! Ranges of a virtual block: alignment, overlap, freeing, and refusing a range of another
+//! block.
 
 use std::alloc::Layout;
 
@@ -35,16 +35,13 @@ fn ranges_align_do_not_overlap_and_return_when_freed() {
     assert_eq!(b.stats().allocations, 0);
     let whole = b.allocate(layout(4096, 4096)).unwrap();
     assert_eq!(whole.offset, 0, "freed space returns");
-    b.clear();
-    assert_eq!(b.stats().largest_free, 4096);
 }
 
 #[test]
 #[should_panic = "does not hold it"]
-fn a_range_from_before_clear_is_refused() {
+fn a_range_of_another_block_is_refused() {
+    let mut a = VirtualBlock::new(256).unwrap();
     let mut b = VirtualBlock::new(256).unwrap();
-    let a = b.allocate(layout(16, 16)).unwrap();
-    b.clear();
-    let _other = b.allocate(layout(16, 16)).unwrap();
-    b.deallocate(a);
+    let range = a.allocate(layout(16, 16)).unwrap();
+    b.deallocate(range);
 }
