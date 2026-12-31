@@ -157,6 +157,9 @@ A spin holds until you write the entry's spin again. A `rate` of zero goes back 
 If an object teleports rather than moving smoothly (so it shouldn't smear across the screen),
 use `w.transforms_without_motion(group, first, count)` instead.
 
+For characters whose skin follows a skeleton, see [Animated characters](/guides/characters/), and for
+rigid bodies, [Physics, cloth, and hair](/guides/physics/).
+
 ## Letting the GPU choose what stands where
 
 A compute shader of yours can scatter copies over a world with nothing coming back to the CPU: write
@@ -240,7 +243,7 @@ for section in 0..sections {
 ```
 
 The strands hold still unless `GroomDesc::pose` says what moves them: a skeleton's palette, or
-positions your own simulation writes. [`orr_jolt`](/rust/orr_jolt/) can simulate them for you.
+positions your own simulation writes. [`orr_jolt`](/guides/physics/#hair) can simulate them for you.
 
 For a cage, call `set_subd` with a [`SubdDesc`](/rust/orr_scene/subddesc/). Set its `max_clusters`
 and `max_vertices`, the most geometry orr may generate for the copy each frame: both default to 0,
