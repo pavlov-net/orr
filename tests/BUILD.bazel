@@ -475,6 +475,11 @@ software_gpu_test(
                 "--skip=near_range_composition",
             ],
         ),
+        (
+            "clouds",
+            ":gpu_test",
+            ["clouds::"],
+        ),
         ("empty", "//tests/scene:empty_test", []),
         (
             "gbuffer",
@@ -528,6 +533,7 @@ software_gpu_test(
             ":gpu_test",
             [
                 "--skip=atmosphere::",
+                "--skip=clouds::",
                 "--skip=gpu::",
                 "--skip=lighting::",
                 "--skip=scene::gbuffer",

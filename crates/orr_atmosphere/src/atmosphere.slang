@@ -720,12 +720,6 @@ public uint3 atmosphere_ms_texel(uint4 index, uint views, uint layer)
     return uint3(index.w * views + index.z, index.y, layer * MS_ALTITUDES + index.x);
 }
 
-// The frame of a sky-view LUT of zenith `up`: longitude measured from `t` toward `b`.
-void sky_view_frame(float3 up, out float3 t, out float3 b)
-{
-    orthonormal_basis(up, t, b);
-}
-
 /// Zenith angle of the horizon seen from altitude $h$.
 public float horizon_zenith_angle(AtmosphereGpu* a, float h)
 {
@@ -764,8 +758,9 @@ SkyRows sky_rows(AtmosphereGpu* a, float h)
 /// outside the atmosphere the rows above the horizon end at its top; longitude is absolute and wraps.
 public float2 atmosphere_sky_view_uv(AtmosphereGpu* a, float4 eye, float3 dir)
 {
+    // Longitude is measured from `t` toward `b`.
     float3 t, b;
-    sky_view_frame(eye.xyz, t, b);
+    orthonormal_basis(eye.xyz, t, b);
     // From the sine and the cosine: from far away the limb spans less than acos rounds off.
     float theta = atan2(length(cross(eye.xyz, dir)), dot(eye.xyz, dir));
     float v = sky_rows(a, eye.w).unit(theta);
@@ -778,7 +773,7 @@ public float2 atmosphere_sky_view_uv(AtmosphereGpu* a, float4 eye, float3 dir)
 public float3 atmosphere_sky_view_direction(AtmosphereGpu* a, float4 eye, float2 uv)
 {
     float3 t, b;
-    sky_view_frame(eye.xyz, t, b);
+    orthonormal_basis(eye.xyz, t, b);
     float v = saturate((uv.y * float(SKY_VIEW_SIZE.y) - 0.5) / float(SKY_VIEW_SIZE.y - 1));
     float theta = sky_rows(a, eye.w).angle(v);
     float phi = uv.x * TWO_PI;

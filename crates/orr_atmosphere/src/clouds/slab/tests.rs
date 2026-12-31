@@ -26,12 +26,25 @@ fn cosine(a: f64, b: f64, azimuth: f64) -> f64 {
 }
 
 /// The march a renderer makes: sunlight of unit irradiance scattered once by the phase function,
-/// and the table's.
+/// and `scattered`, the source at a depth of sunlight scattered before.
+fn sunlit_march(
+    droplets: &Droplets,
+    total: f64,
+    mu_sun: f64,
+    (mu, azimuth): (f64, f64),
+    scattered: impl Fn(f64) -> f64,
+) -> f64 {
+    let phase = droplets.broad_albedo * droplets.phase(cosine(mu_sun, mu, azimuth));
+    march(total, mu, |above| {
+        phase * (-above / mu_sun).exp() + scattered(above)
+    })
+}
+
+/// The march with the table's source.
 fn radiance(slab: &Slab, total: f64, mu_sun: f64, mu_view: f64, azimuth: f64) -> f64 {
-    let droplets = slab.droplets();
-    let phase = droplets.broad_albedo * droplets.phase(cosine(mu_sun, mu_view, azimuth));
-    march(total, mu_view, |above| {
-        phase * (-above / mu_sun).exp() + slab.sun(total, above, mu_sun, mu_view, azimuth)
+    let view = (mu_view, azimuth);
+    sunlit_march(slab.droplets(), total, mu_sun, view, |above| {
+        slab.sun(total, above, mu_sun, mu_view, azimuth)
     })
 }
 
@@ -100,11 +113,13 @@ fn photons(total: f64, albedo: f64, mu_sun: f64, views: &[(f64, f64)]) -> Vec<(f
     const BATCHES: usize = 64;
     const PHOTONS: usize = 5000;
     const CAP: f64 = 0.1;
-    const ANGLES: usize = 4096;
+    const CHORDS: usize = 4096;
+    const RINGS: usize = 2000;
     let g_hg = f64::exp(-0.0990567 / (DIAMETER - 1.67154));
     let g_d = f64::exp(-2.20679 / (DIAMETER + 3.91029) - 0.428934);
     let alpha = f64::exp(3.62489 - 8.29288 / (DIAMETER + 5.52825));
     let w_d = f64::exp(-0.599085 / (DIAMETER - 0.641583) - 0.665888);
+    let sine = |c: f64| (1.0 - c * c).max(0.0).sqrt();
     let draw = |g: f64, u: f64| {
         let s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
         ((1.0 + g * g - s * s) / (2.0 * g)).clamp(-1.0, 1.0)
@@ -114,35 +129,40 @@ fn photons(total: f64, albedo: f64, mu_sun: f64, views: &[(f64, f64)]) -> Vec<(f
             * (1.0 + alpha * c * c)
             / (1.0 + alpha * (1.0 + 2.0 * g_d * g_d) / 3.0)
     };
-    // The lobe's mean over a cap at each angle from its axis: the share of the lobe's rings that
-    // lies in the cap, over the cap's solid angle.
-    let lobe = solver::parallel(ANGLES + 1, |i| {
-        let theta = PI * i as f64 / ANGLES as f64;
-        let inside: f64 = (0..2000)
-            .map(|k| {
-                let psi = draw(g_hg, (f64::from(k) + 0.5) / 2000.0).acos();
-                let reach = CAP.cos() - theta.cos() * psi.cos();
-                (reach / (theta.sin() * psi.sin()).max(1e-12))
-                    .clamp(-1.0, 1.0)
-                    .acos()
-                    / PI
+    let rings: Vec<(f64, f64)> = (0..RINGS)
+        .map(|k| {
+            let c = draw(g_hg, (k as f64 + 0.5) / RINGS as f64);
+            (c, sine(c))
+        })
+        .collect();
+    // The phase function at each length of the chord between two directions, which is even in the
+    // angle near the peak. The lobe's part is its mean over a cap: the share of the lobe's rings
+    // that lies in the cap, over the cap's solid angle.
+    let table = parallel(CHORDS + 1, |i| {
+        let chord = 2.0 * i as f64 / CHORDS as f64;
+        let c = 1.0 - 0.5 * chord * chord;
+        let s = sine(c);
+        let inside: f64 = rings
+            .iter()
+            .map(|&(ring_c, ring_s)| {
+                let reach = CAP.cos() - c * ring_c;
+                (reach / (s * ring_s).max(1e-12)).clamp(-1.0, 1.0).acos() / PI
             })
             .sum();
-        inside / 2000.0 / (2.0 * PI * (1.0 - CAP.cos()))
+        let lobe = inside / RINGS as f64 / (2.0 * PI * (1.0 - CAP.cos()));
+        (1.0 - w_d) * lobe + w_d * draine(c)
     });
     let phase = |c: f64| {
-        let x = c.clamp(-1.0, 1.0).acos() / PI * ANGLES as f64;
-        let i = (x as usize).min(ANGLES - 1);
-        let mean = lobe[i] + (lobe[i + 1] - lobe[i]) * (x - i as f64);
-        (1.0 - w_d) * mean + w_d * draine(c)
+        let x = (2.0 - 2.0 * c).max(0.0).sqrt() * (0.5 * CHORDS as f64);
+        let i = (x as usize).min(CHORDS - 1);
+        table[i] + (table[i + 1] - table[i]) * (x - i as f64)
     };
     // Directions of travel, with z down and the sun's light toward +x.
-    let sine = |mu: f64| (1.0 - mu * mu).max(0.0).sqrt();
     let toward: Vec<[f64; 3]> = views
         .iter()
         .map(|&(mu, azimuth)| [sine(mu) * azimuth.cos(), sine(mu) * azimuth.sin(), mu])
         .collect();
-    let batches = solver::parallel(BATCHES, |batch| {
+    let batches = parallel(BATCHES, |batch| {
         let mut random = Random(batch as u64 * 0x1234_5678_9abc);
         let mut sums = vec![0.0; views.len()];
         for _ in 0..PHOTONS {
@@ -190,16 +210,19 @@ fn photons(total: f64, albedo: f64, mu_sun: f64, views: &[(f64, f64)]) -> Vec<(f
         .collect()
 }
 
-/// A march with the table against photons through the unsplit droplets, in reflection and
-/// transmission. The margin over the photons' noise is for the table's interpolation, the split
-/// peak and the curvature of the light over a cap.
-fn assert_march_matches(slab: &Slab, albedo: f64, total: f64) {
-    let views = [(-0.9, 0.6), (-0.4, 2.5), (-0.3, 1.0), (0.6, 2.2)];
-    for mu_sun in [0.9, 0.15] {
-        let want = photons(total, albedo, mu_sun, &views);
-        let broad = total * slab.droplets().broad_share;
-        for ((mu, azimuth), (want, noise)) in views.into_iter().zip(want) {
-            let got = radiance(slab, broad, mu_sun, mu, azimuth);
+const SUNS: [f64; 2] = [0.9, 0.15];
+const VIEWS: [(f64, f64); 4] = [(-0.9, 0.6), (-0.4, 2.5), (-0.3, 1.0), (0.6, 2.2)];
+
+/// Marches of a slab of `total` optical depth of the droplets themselves, one per sun and view,
+/// against photons through the unsplit droplets, in reflection and transmission. The margin over
+/// the photons' noise is for the source's interpolation, the split peak and the curvature of the
+/// light over a cap.
+fn assert_matches_photons(albedo: f64, total: f64, march: impl Fn(usize, usize) -> f64) {
+    for (s, mu_sun) in SUNS.into_iter().enumerate() {
+        let want = photons(total, albedo, mu_sun, &VIEWS);
+        for (v, (want, noise)) in want.into_iter().enumerate() {
+            let got = march(s, v);
+            let (mu, azimuth) = VIEWS[v];
             assert!(
                 (got - want).abs() < 0.04 * want + 3.0 * noise,
                 "albedo {albedo}, depth {total}, sun {mu_sun}, view {mu} at {azimuth}: \
@@ -209,19 +232,49 @@ fn assert_march_matches(slab: &Slab, albedo: f64, total: f64) {
     }
 }
 
+/// The solver alone, at one depth: solving the whole table takes most of a CPU test's time limit.
 #[test]
-fn a_march_matches_photons() {
-    assert_march_matches(&SLAB, 1.0, 6.0);
+fn a_solved_slab_matches_photons() {
+    const LEVELS: usize = SUN_SIZE[1];
+    let droplets = Droplets::new(DIAMETER, 1.0);
+    let depth = 6.0;
+    let total = depth * droplets.broad_share;
+    let above: Vec<f64> = (0..LEVELS)
+        .map(|i| level_depth(i as f64 / (LEVELS - 1) as f64, total))
+        .collect();
+    let solution = solve(&droplets, &above, &SUNS, &VIEWS.map(|(mu, _)| mu), MODES);
+    assert_matches_photons(1.0, depth, |s, v| {
+        let azimuth = VIEWS[v].1;
+        let at_level = |level: usize| -> f64 {
+            let modes = &solution.sun[(level * SUNS.len() + s) * VIEWS.len() + v];
+            (0..MODES)
+                .map(|m| modes[m] * (m as f64 * azimuth).cos())
+                .sum()
+        };
+        sunlit_march(&droplets, total, SUNS[s], VIEWS[v], |above| {
+            let level = axis(level_coordinate(above, total), LEVELS);
+            linear([level], |[i]| [at_level(i)])[0]
+        })
+    });
 }
 
 mod slow {
     use super::*;
 
+    fn assert_march_matches(slab: &Slab, albedo: f64, total: f64) {
+        let broad = total * slab.droplets().broad_share;
+        assert_matches_photons(albedo, total, |s, v| {
+            let (mu, azimuth) = VIEWS[v];
+            radiance(slab, broad, SUNS[s], mu, azimuth)
+        });
+    }
+
     #[test]
     #[ignore = "slow"]
-    fn a_march_matches_photons_in_thin_deep_and_absorbing_cloud() {
-        assert_march_matches(&SLAB, 1.0, 0.6);
-        assert_march_matches(&SLAB, 1.0, 60.0);
+    fn a_march_matches_photons() {
+        for total in [0.6, 6.0, 60.0] {
+            assert_march_matches(&SLAB, 1.0, total);
+        }
         let absorbing = Slab::new(Droplets::new(DIAMETER, 0.99));
         assert_march_matches(&absorbing, 0.99, 60.0);
     }

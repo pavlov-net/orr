@@ -8,15 +8,26 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use solver::{Solution, solve};
 
+use crate::parallel::parallel;
+use crate::reference::phase::FogPhase;
+use crate::shaders::clouds::{
+    SLAB_DEPTHS, SLAB_KNEE, SLAB_MOST, SLAB_SUNS, SLAB_TOTALS, SLAB_VIEWS,
+};
+
 /// Texels of the sunlit table across broad optical depth, depth, the sun's elevation and the
 /// view's zenith angle.
-pub const SUN_SIZE: [usize; 4] = [32, 20, 16, 24];
+pub const SUN_SIZE: [usize; 4] = [
+    SLAB_TOTALS as usize,
+    SLAB_DEPTHS as usize,
+    SLAB_SUNS as usize,
+    SLAB_VIEWS as usize,
+];
 /// Fourier modes in azimuth of the sunlit table.
 pub const MODES: usize = 8;
 /// The largest broad optical depth of a table; thicker slabs read it.
-pub const MAX_DEPTH: f64 = 128.0;
+pub const MAX_DEPTH: f64 = SLAB_MOST as f64;
 /// The broad optical depth at which the tables' logarithmic coordinates turn from linear.
-pub const DEPTH_KNEE: f64 = 0.1;
+pub const DEPTH_KNEE: f64 = SLAB_KNEE as f64;
 
 /// The sun's cosine at the tables' lowest elevation, where they hold the limit toward the horizon.
 const GRAZING: f64 = 1e-4;
@@ -52,11 +63,12 @@ impl Droplets {
     pub fn new(diameter: f64, albedo: f64) -> Self {
         assert!((5.0..=50.0).contains(&diameter), "diameter {diameter} um");
         assert!((0.0..=1.0).contains(&albedo), "albedo {albedo}");
-        let d = diameter;
-        let g_hg = (-0.0990567 / (d - 1.67154)).exp();
-        let g = (-2.20679 / (d + 3.91029) - 0.428934).exp();
-        let alpha = (3.62489 - 8.29288 / (d + 5.52825)).exp();
-        let draine = (-0.599085 / (d - 0.641583) - 0.665888).exp();
+        let FogPhase {
+            g_hg,
+            g_d: g,
+            alpha,
+            w_d: draine,
+        } = FogPhase::new(diameter);
         let peak = g_hg * (1.0 - draine);
         let broad_share = 1.0 - albedo * peak;
         Self {
@@ -84,8 +96,10 @@ impl Droplets {
 /// broad extinction $\sigma$, broad optical depth $t$ above the point and $T$ of the whole slab,
 /// the radiance scattered toward the eye per meter is
 ///
-/// $$\sigma \left[ E \left( a\,p(d \cdot s)\, e^{-t / (s \cdot z)} + J \right)
-/// + L_\mathrm{sky} J_\mathrm{sky} + L_\mathrm{ground} J_\mathrm{ground} \right]$$
+/// $$
+/// \sigma \left[ E \left( a\,p(d \cdot s)\, e^{-t / (s \cdot z)} + J \right) +
+/// L_\mathrm{sky} J_\mathrm{sky} + L_\mathrm{ground} J_\mathrm{ground} \right]
+/// $$
 ///
 /// with $E$ the sun's irradiance on a plane facing it, $a$ `broad_albedo`, $p$
 /// [`Droplets::phase`], $J$ [`sun`](Self::sun), $J_\mathrm{sky}$ [`sky`](Self::sky) and
@@ -118,7 +132,7 @@ impl Slab {
             .map(|i| (FRAC_PI_2 * at(i, suns).powi(2)).sin().max(GRAZING))
             .collect();
         let mu_view: Vec<f64> = (0..views).map(|i| (PI * at(i, views)).cos()).collect();
-        let solutions = solver::parallel(depths - 1, |i| {
+        let solutions = parallel(depths - 1, |i| {
             let total = depth_at(at(i + 1, depths));
             let above: Vec<f64> = (0..levels)
                 .map(|l| level_depth(at(l, levels), total))

@@ -1,6 +1,6 @@
 //! Tiling noise and its mips.
 
-use super::slab::solver::parallel;
+use crate::parallel::parallel;
 use crate::shaders::clouds::{NOISE_MIPS, NOISE_SIZE};
 
 const SIZE: usize = NOISE_SIZE as usize;

@@ -11,6 +11,9 @@ import orr_shaders.packing;
 import orr_shaders.sampling;
 import orr_scene.scene_may;
 import orr_scene.tables;
+// A linked environment may test the mask, whose constant is part of the interface of every kernel that
+// links one.
+import orr_lighting.specialize;
 
 /// An environment linked into orr's kernels. `data` is the address the scene was given for
 /// it. Radiance in nits, linear Rec.2020, without directional light discs. `eye_render` is the

@@ -51,6 +51,7 @@
 mod block;
 mod clouds;
 mod luts;
+mod parallel;
 pub mod presets;
 pub mod reference;
 pub mod spectrum;

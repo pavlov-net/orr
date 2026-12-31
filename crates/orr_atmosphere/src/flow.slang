@@ -63,9 +63,7 @@ struct Root
     // The winds that carry the clouds at their shell's bottom, in xy, and top, along the map's axes, m/s.
     float4 winds;
     // Rows of the rotation that undoes the low wind at the step's time (`CloudsGpu.carried`).
-    float4 carried0;
-    float4 carried1;
-    float4 carried2;
+    float4 carried[3];
 }
 ORR_ROOT(Root);
 
@@ -224,11 +222,18 @@ float3 departure_at(float3 g)
                   linear_at(root.wind, g + float3(0.0, 0.0, 0.5)).z);
 }
 
-// The wind at a point, in cells per second.
-float3 speed_at(float3 g)
+// The wind at a point, m/s.
+float3 whole_wind(float3 g)
 {
     float3 v = departure_at(g);
     v.xy += carrying_wind(altitude_at(g));
+    return v;
+}
+
+// The wind at a point, in cells per second.
+float3 speed_at(float3 g)
+{
+    float3 v = whole_wind(g);
     float top = root.clouds.flow_top;
     float s = clamp(g.z / float(K), 0.0, 1.0);
     float level = (flow_altitude(s + 0.5 / float(K), top) - flow_altitude(s - 0.5 / float(K), top));
@@ -318,13 +323,6 @@ static const float EDDY_HEAT = 3.0;
 // The most a step may mix a cell with its neighbors on one axis and stay stable.
 static const float MOST_MIXED = 0.15;
 
-float3 whole_wind(float3 g)
-{
-    float3 v = departure_at(g);
-    v.xy += carrying_wind(altitude_at(g));
-    return v;
-}
-
 [shader("compute")]
 [numthreads(4, 4, 4)]
 void stir(uint3 id: SV_DispatchThreadID)
@@ -339,10 +337,9 @@ void stir(uint3 id: SV_DispatchThreadID)
     float3 bent = float3(x.y + y.x, x.z + z.x, y.z + z.y);
     float shear = 2.0 * (x.x * x.x + y.y * y.y + z.z * z.z) + dot(bent, bent);
 
-    float4 carried[3] = { root.carried0, root.carried1, root.carried2 };
     PlanetPoint p = planet_at(g);
     float4 air = linear_at(root.air, g);
-    float cloudy = cloud_share(root.clouds, p, air.xy, air.z, carried);
+    float cloudy = cloud_share(root.clouds, p, air.xy, air.z, root.carried);
     float bobs = stability(p.altitude, cloudy) + (linear_at(root.air, above).w - linear_at(root.air, below).w) / rise;
     float rate = sqrt(max(shear - EDDY_HEAT * bobs, 0.0));
     float2 size = EDDY_SIZE * float2(root.cell, pow(root.cell * root.cell * (face_altitude(id.z + 1) - face_altitude(id.z)), 1.0 / 3.0));

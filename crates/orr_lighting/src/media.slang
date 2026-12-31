@@ -198,14 +198,7 @@ float fog_extinction_at(float density, float base_height, float inv_falloff, flo
 public float height_fog_optical_depth(float density, float base_height, float falloff_height,
                                       float h0, float dir_y, float t)
 {
-    return height_fog_optical_depth_inv(density, base_height, 1.0 / falloff_height, h0, dir_y, t);
-}
-
-/// `height_fog_optical_depth` with the falloff height given as its reciprocal, which callers
-/// that hold it skip dividing for.
-public float height_fog_optical_depth_inv(float density, float base_height, float inv_falloff,
-                                          float h0, float dir_y, float t)
-{
+    float inv_falloff = 1.0 / falloff_height;
     float start = fog_extinction_at(density, base_height, inv_falloff, h0);
     float k = dir_y * inv_falloff;
     if (isinf(t))

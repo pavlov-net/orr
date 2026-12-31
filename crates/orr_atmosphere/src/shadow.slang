@@ -70,6 +70,19 @@ float height_at(float t)
     return pow(t, 1.6);
 }
 
+// The point `q` from the planet's center.
+PlanetPoint point_at(AtmosphereGpu* a, float3 q)
+{
+    float r = length(q);
+    return { q / r, r - a.planet_radius };
+}
+
+// The altitude `s` m along a line whose squared distance from the planet's center is `across`.
+float altitude_along(AtmosphereGpu* a, float across, float s)
+{
+    return sqrt(across + s * s) - a.planet_radius;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void map(uint3 id: SV_DispatchThreadID)
@@ -109,9 +122,7 @@ void map(uint3 id: SV_DispatchThreadID)
             if (i % BOUNDED_STEPS == 0)
             {
                 float end = to + (from - to) * height_at(1.0 - float(min(i + BOUNDED_STEPS, steps)) / float(steps));
-                float3 q = base + 0.5 * (above + end) * f.to_sun.xyz;
-                float r = length(q);
-                PlanetPoint p = { q / r, r - a.planet_radius };
+                PlanetPoint p = point_at(a, base + 0.5 * (above + end) * f.to_sun.xyz);
                 bounds = cloud_bounds(c, p, 0.5 * (above - end));
             }
             float below = to + (from - to) * height_at(1.0 - float(i + 1) / float(steps));
@@ -126,21 +137,19 @@ void map(uint3 id: SV_DispatchThreadID)
                 {
                     // Where the line crosses the ground, straight between the step's ends.
                     float s = above - dt * clearance / (clearance - left);
-                    ground = sqrt(across + s * s) - a.planet_radius;
+                    ground = altitude_along(a, across, s);
                     dt = above - s;
                     i = steps;
                 }
                 clearance = left;
             }
-            float3 q = base + (above - 0.5 * dt) * f.to_sun.xyz;
-            float r = length(q);
-            PlanetPoint p = { q / r, r - a.planet_radius };
+            PlanetPoint p = point_at(a, base + (above - 0.5 * dt) * f.to_sun.xyz);
             float share = (p.altitude - c.bottom) / (c.top - c.bottom);
             float more = bounds.holds(share, share) ? cloud_extinction(c, p, max(level.w, 0.5 * dt)) * dt : 0.0;
             while (next < SHADOW_DEPTHS && more > 0.0 && cloud_shadow_depth(next) <= depth + more)
             {
                 float s = above - dt * (cloud_shadow_depth(next) - depth) / more;
-                altitudes[next] = sqrt(across + s * s) - a.planet_radius;
+                altitudes[next] = altitude_along(a, across, s);
                 ++next;
             }
             depth += more;
@@ -156,26 +165,28 @@ void map(uint3 id: SV_DispatchThreadID)
             for (uint i = 0; i < falls; ++i)
             {
                 float s = to - dt * float(i + 1);
-                float3 q = base + s * f.to_sun.xyz;
-                float r = length(q);
-                float left = r - a.planet_radius - ground_height(c, q / r);
+                PlanetPoint p = point_at(a, base + s * f.to_sun.xyz);
+                float left = p.altitude - ground_height(c, p.up);
                 if (left <= 0.0)
                 {
                     s += dt * left / (left - clearance);
-                    ground = sqrt(across + s * s) - a.planet_radius;
+                    ground = altitude_along(a, across, s);
                     break;
                 }
                 clearance = left;
             }
         }
         float3 up = (base + from * f.to_sun.xyz) / outer;
+        bounds = cloud_bounds(c, { up, c.bottom }, 0.0);
         float high = 1.0;
         for (uint i = root.steps; i-- > 0;)
         {
             float low = height_at(float(i) / float(root.steps));
             float rise = (high - low) * (c.top - c.bottom);
-            PlanetPoint p = { up, c.bottom + 0.5 * (high + low) * (c.top - c.bottom) };
-            column += cloud_extinction(c, p, max(level.w, 0.5 * rise)) * rise;
+            float share = 0.5 * (high + low);
+            PlanetPoint p = { up, c.bottom + share * (c.top - c.bottom) };
+            if (bounds.holds(share, share))
+                column += cloud_extinction(c, p, max(level.w, 0.5 * rise)) * rise;
             high = low;
         }
     }

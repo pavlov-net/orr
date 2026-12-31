@@ -1,7 +1,7 @@
 //! The clouds as real time marches them against the path-traced reference, and the parts the march
 //! reads against marches of their own.
 
-use orr_atmosphere::{Clouds, Ground, Wind};
+use orr_atmosphere::{Atmosphere, Clouds, Ground, Wind};
 use orr_math::{DMat3, DVec2, DVec3, Vec3};
 use tests::clouds::{Rig, airless, dir, earth};
 use tests::gpu::assert_clean;
@@ -9,6 +9,13 @@ use tests::gpu::assert_clean;
 const RADIUS: f64 = 6_360_000.0;
 /// Rays along one side of a view's square.
 const SIDE: usize = 24;
+
+/// Point `i` of a spiral by the golden angle about the y axis, at height `y` on the unit sphere.
+fn spiral(i: u32, y: f64) -> DVec3 {
+    let turn = f64::from(i) * std::f64::consts::PI * (3.0 - 5f64.sqrt());
+    let s = (1.0 - y * y).sqrt();
+    DVec3::new(s * turn.cos(), y, s * turn.sin())
+}
 
 /// At the base a ray either hits the ground or reenters the shell beyond the horizon.
 #[test]
@@ -33,6 +40,38 @@ fn rays_starting_on_the_cloud_boundaries() {
     assert!((f64::from(spans[2][1]) - tangent).abs() < 0.1);
     assert!(spans[3][1] <= spans[3][0]);
     assert!((spans[4][1] - (top - base)).abs() < 0.01);
+    assert_clean();
+}
+
+/// Without air, clouds or a sun, the reference sky is the airglow, brighter toward the horizon as the
+/// ray crosses its layer at more of a slant, over an even background of half its brightness overhead.
+#[test]
+fn the_reference_sky_keeps_the_airglow() {
+    let air = Atmosphere {
+        night_background: true,
+        ..airless()
+    };
+    let clouds = Clouds {
+        cover: -30.0,
+        ice: -1.0,
+        ..Clouds::default()
+    };
+    let rig = Rig::new(&air, &clouds, dir(-60.0, 0.0), DVec3::ZERO);
+    let elevations = [90.0, 40.0, 15.0, 5.0];
+    let rays = elevations.map(|e| dir(e, 0.0).as_vec3().extend(0.0).to_array());
+    let eye = rig.render(DVec3::new(0.0, 10.0, 0.0));
+    let sky = rig.probe("reference", &rays, eye, 0.0, 0);
+    let overhead = luminance(&sky[0]);
+    assert!(overhead > 0.0);
+    for (elevation, c) in elevations.into_iter().zip(&sky) {
+        let sine = RADIUS / (RADIUS + 90_000.0) * elevation.to_radians().cos();
+        let want = (2.0 / (1.0 - sine * sine).sqrt() + 1.0) / 3.0;
+        let got = luminance(c) / overhead;
+        assert!(
+            (got / want - 1.0).abs() < 1e-3,
+            "{elevation}: {got} against {want}"
+        );
+    }
     assert_clean();
 }
 
@@ -174,9 +213,7 @@ fn a_coarse_look_has_the_mean_of_a_fine_one() {
     let input: Vec<[f32; 4]> = (0..n)
         .map(|i| {
             let z = 1.0 - (2.0 * f64::from(i) + 1.0) / f64::from(n);
-            let turn = f64::from(i) * std::f64::consts::PI * (3.0 - 5f64.sqrt());
-            let s = (1.0 - z * z).sqrt();
-            let up = DVec3::new(s * turn.cos(), z, s * turn.sin()).as_vec3();
+            let up = spiral(i, z).as_vec3();
             up.extend(1_200.0 + 350.0 * (i % 16) as f32).to_array()
         })
         .collect();
@@ -209,9 +246,7 @@ fn small_clouds_live_shorter_than_wide_ones() {
         let input: Vec<[f32; 4]> = (0..n)
             .map(|i| {
                 let z = 1.0 - (2.0 * f64::from(i) + 1.0) / f64::from(n);
-                let a = f64::from(i) * std::f64::consts::PI * (3.0 - 5f64.sqrt());
-                let s = (1.0 - z * z).sqrt();
-                let up = DVec3::new(s * a.cos(), z, s * a.sin());
+                let up = spiral(i, z);
                 up.as_vec3().extend(1_800.0).to_array()
             })
             .collect();
@@ -275,9 +310,7 @@ fn the_wind_carries_the_clouds() {
             (0..n)
                 .map(|i| {
                     let z = 1.0 - (2.0 * f64::from(i) + 1.0) / f64::from(n);
-                    let a = f64::from(i) * std::f64::consts::PI * (3.0 - 5f64.sqrt());
-                    let s = (1.0 - z * z).sqrt();
-                    let up = turned * DVec3::new(s * a.cos(), z, s * a.sin());
+                    let up = turned * spiral(i, z);
                     up.as_vec3().extend(altitude).to_array()
                 })
                 .collect()
@@ -332,10 +365,7 @@ fn a_layer_moves_with_its_wind() {
         let eye = DVec3::new(0.0, 10.0, 0.0);
         let rays: Vec<[f32; 4]> = (0..2_000)
             .map(|i| {
-                let a = f64::from(i) * std::f64::consts::PI * (3.0 - 5f64.sqrt());
-                let y = 0.1 + 0.9 * (f64::from(i) + 0.5) / 2_000.0;
-                let s = (1.0 - y * y).sqrt();
-                DVec3::new(s * a.cos(), y, s * a.sin())
+                spiral(i, 0.1 + 0.9 * (f64::from(i) + 0.5) / 2_000.0)
                     .as_vec3()
                     .extend(0.0)
                     .to_array()
@@ -379,9 +409,7 @@ fn bounds_allow_every_cloud_in_reach() {
         let input: Vec<[f32; 4]> = (0..n)
             .map(|i| {
                 let z = 1.0 - (2.0 * f64::from(i) + 1.0) / f64::from(n);
-                let turn = f64::from(i) * std::f64::consts::PI * (3.0 - 5f64.sqrt());
-                let s = (1.0 - z * z).sqrt();
-                let up = DVec3::new(s * turn.cos(), z, s * turn.sin()).as_vec3();
+                let up = spiral(i, z).as_vec3();
                 let share = (i % 64) as f32 / 64.0;
                 let altitude = clouds.bottom + share * (clouds.top - clouds.bottom);
                 up.extend(altitude).to_array()

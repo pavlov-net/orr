@@ -18,7 +18,7 @@
 //! directional and have no disc.
 
 mod medium;
-mod phase;
+pub(crate) mod phase;
 
 use std::sync::LazyLock;
 
@@ -29,6 +29,7 @@ use self::medium::{COMPONENTS, Columns, Densities, Leg, Profile, Ray};
 use self::phase::{FogPhase, Rng};
 use crate::Atmosphere;
 use crate::block::ozone_peak;
+use crate::parallel::parallel;
 use crate::spectrum::{self, Bands, rgb_at};
 
 static REC2020_TO_XYZ: LazyLock<DMat3> = LazyLock::new(|| RgbPrimaries::REC2020.rgb_to_xyz());
@@ -203,25 +204,6 @@ impl Reference {
             }
         })
     }
-}
-
-/// `f` over `0..n` on the machine's threads, in index order.
-fn parallel<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let chunk = n.div_ceil(threads).max(1);
-    let f = &f;
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..n)
-            .step_by(chunk)
-            .map(|first| {
-                scope.spawn(move || (first..n.min(first + chunk)).map(f).collect::<Vec<_>>())
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap())
-            .collect()
-    })
 }
 
 struct Chan {

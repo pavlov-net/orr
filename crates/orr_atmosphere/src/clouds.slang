@@ -50,6 +50,8 @@ public static const uint WEATHER_REACH = WEATHER_BLOCK - 1;
 [Host] static const uint SLAB_DEPTHS = 20;
 [Host] static const uint SLAB_SUNS = 16;
 [Host] static const uint SLAB_VIEWS = 24;
+[Host] static const float SLAB_KNEE = 0.1;
+[Host] static const float SLAB_MOST = 128.0;
 
 /// The clouds as the GPU reads them, published as the environment's and the medium's data.
 public struct CloudsGpu
@@ -224,14 +226,15 @@ float3 turned_by(float4 rows[3], float3 v)
 // Where the weather map holds the zenith `up`, which the wind has not moved yet.
 float2 weather_uv(CloudsGpu* c, float3 up)
 {
-    float3 d = float3(dot(c.weather_axes[0].xyz, up), dot(c.weather_axes[1].xyz, up), dot(c.weather_axes[2].xyz, up));
+    float3 d = turned_by(c.weather_axes, up);
     return float2(atan2(d.y, d.x) / TWO_PI + 0.5, clamp(acos(clamp(d.z, -1.0, 1.0)) / PI, 0.5 / float(WEATHER_HEIGHT), 1.0 - 0.5 / float(WEATHER_HEIGHT)));
 }
 
-// `w`, of the weather map, with its ice cover and convection shifted.
+// `w`, a texel of the weather map, shifted: the cover in standard deviations of the noise, the share of
+// the shell under the column's top, the ice cover, and how convective the column is.
 float4 shifted(CloudsGpu* c, float4 w)
 {
-    return float4(w.xy, saturate(w.zw + float2(c.ice, c.convection)));
+    return float4((w.x - 0.5) * 8.0 + c.cover, max(w.y, 0.02), saturate(w.zw + float2(c.ice, c.convection)));
 }
 
 // The weather map there.
@@ -248,11 +251,11 @@ float4 most_weather(CloudsGpu* c, float3 up)
     return shifted(c, c.weather_bounds.get<Texture2D<float4>>().Load(int3(int2(block), 0)));
 }
 
-// The weather over the zenith `up`: the ice's comes with the wind aloft.
-float4 weather_at(CloudsGpu* c, float3 up)
+// The weather over the zenith `up`: the ice's comes with the wind aloft, and holds only with `icy`.
+float4 weather_at(CloudsGpu* c, float3 up, bool icy)
 {
     float4 w = weather_over(c, turned_by(c.carried, up));
-    if (c.shear.w > 0.0)
+    if (icy && c.shear.w > 0.0)
         w.z = weather_over(c, turned_by(c.ice_carried, up)).z;
     return w;
 }
@@ -446,14 +449,14 @@ public float cloud_share(CloudsGpu* c, PlanetPoint p, float2 shift, float rise, 
     if (!(p.altitude > c.bottom && p.altitude < c.top))
         return 0.0;
     float4 w = weather_over(c, turned_by(carried, moved_back(c, p.up, shift)));
-    float u = (p.altitude - rise - c.bottom) / ((c.top - c.bottom) * max(w.y, 0.02));
+    float u = (p.altitude - rise - c.bottom) / ((c.top - c.bottom) * w.y);
     if (u >= 1.0)
         return 0.0;
     float variance = 0.0;
     [ForceUnroll]
     for (uint k = 0; k < NOISE_SCALES; ++k)
         variance += c.scales[k].y * c.scales[k].y;
-    return standard_normal_cdf(cover_at((w.x - 0.5) * 8.0 + c.cover + rise / LIFT, w.w, max(u, 0.0)) / sqrt(variance));
+    return standard_normal_cdf(cover_at(w.x + rise / LIFT, w.w, max(u, 0.0)) / sqrt(variance));
 }
 
 /// The clouds' extinction at `p`, 1/m, averaged over a neighborhood `width` m wide: noise finer
@@ -476,14 +479,15 @@ public float cloud_extinction(CloudsGpu* c, PlanetPoint p, float width, out floa
     float altitude = p.altitude;
     float3 here = p.up * (c.atmosphere.planet_radius + altitude);
     p = without_ground(c, p);
-    float4 w = weather_at(c, p.up);
-    float cover = (w.x - 0.5) * 8.0 + c.cover + (altitude - p.altitude) / LIFT;
     float span = c.top - c.bottom;
     float share = (p.altitude - c.bottom) / span;
-    float tall = max(w.y, 0.02);
-    float u = max(share / tall, 0.0);
     float ice_at = (share - ICE_SPAN.x) / (ICE_SPAN.y - ICE_SPAN.x);
-    bool icy = w.z > 0.0 && ice_at > 0.0 && ice_at < 1.0;
+    bool icy = ice_at > 0.0 && ice_at < 1.0;
+    float4 w = weather_at(c, p.up, icy);
+    icy = icy && w.z > 0.0;
+    float cover = w.x + (altitude - p.altitude) / LIFT;
+    float tall = w.y;
+    float u = max(share / tall, 0.0);
     float mean = cover_at(cover, w.w, u);
     bool wet = u < 1.0 && mean + noise_most(c) > 0.0;
     if (!wet && !icy)
@@ -553,6 +557,19 @@ uint shadow_level(ShadowFrame* f, float2 at)
     return SHADOW_LEVELS - 1;
 }
 
+// The shadow maps' axes at the zenith `up`: times a point's distance from the planet's center, where
+// the point lies on them.
+float2 across_maps(ShadowFrame* f, float3 up)
+{
+    return float2(dot(up, f.across.xyz), dot(up, f.along.xyz));
+}
+
+// The texture coordinates of the point `at` on the maps' axes, on map `level`.
+float2 map_uv(ShadowFrame* f, uint level, float2 at)
+{
+    return (at - f.levels[level].xy) / f.levels[level].z + 0.5;
+}
+
 // The maps march the sunward half of each line. At the limb a texel can straddle the
 // shell's edge, and on the far half the same altitude would read the opposite point.
 // Give the map its full weight once the whole bilinear footprint is inside the limb.
@@ -563,7 +580,7 @@ float shadow_share(CloudsGpu* c, PlanetPoint p)
     if (mu <= 0.0)
         return 0.0;
     float outer = c.atmosphere.planet_radius + c.top;
-    float2 top = outer * float2(dot(p.up, f.across.xyz), dot(p.up, f.along.xyz));
+    float2 top = outer * across_maps(f, p.up);
     float texel = f.levels[shadow_level(f, top)].w;
     return saturate((outer - length(top)) / (sqrt(2.0) * texel));
 }
@@ -571,10 +588,10 @@ float shadow_share(CloudsGpu* c, PlanetPoint p)
 float3 mapped_depths(CloudsGpu* c, PlanetPoint p)
 {
     ShadowFrame* f = c.frame;
-    float2 across = float2(dot(p.up, f.across.xyz), dot(p.up, f.along.xyz));
+    float2 across = across_maps(f, p.up);
     float2 at = across * (c.atmosphere.planet_radius + p.altitude);
     uint level = shadow_level(f, at);
-    float2 uv = (at - f.levels[level].xy) / f.levels[level].z + 0.5;
+    float2 uv = map_uv(f, level, at);
     Texture2DArray<float4> map = c.shadow.get<Texture2DArray<float4>>();
     SamplerState s = c.clamped.get();
     float base = float(level * SHADOW_LAYERS);
@@ -582,7 +599,7 @@ float3 mapped_depths(CloudsGpu* c, PlanetPoint p)
     // A column lies in the map where its top does, which can be past the edge of the point's own.
     float2 top = across * (c.atmosphere.planet_radius + c.top);
     uint over = shadow_level(f, top);
-    float3 column = float3((top - f.levels[over].xy) / f.levels[over].z + 0.5, float(over * SHADOW_LAYERS) + 2.0);
+    float3 column = float3(map_uv(f, over, top), float(over * SHADOW_LAYERS) + 2.0);
     float3 depths = float3(last.z, last.z, map.SampleLevel(s, column, 0.0).w);
     if (p.altitude > c.bottom)
     {
@@ -613,9 +630,9 @@ public float ground_light(CloudsGpu* c, PlanetPoint p)
     if (!(c.ground_axes[0].w > 0.0))
         return 1.0;
     ShadowFrame* f = c.frame;
-    float2 at = float2(dot(p.up, f.across.xyz), dot(p.up, f.along.xyz)) * (c.atmosphere.planet_radius + p.altitude);
+    float2 at = across_maps(f, p.up) * (c.atmosphere.planet_radius + p.altitude);
     uint level = shadow_level(f, at);
-    float2 texel = ((at - f.levels[level].xy) / f.levels[level].z + 0.5) * float(SHADOW_SIZE) - 0.5;
+    float2 texel = map_uv(f, level, at) * float(SHADOW_SIZE) - 0.5;
     int2 corner = int2(floor(texel));
     float2 t = texel - floor(texel);
     // Along its line, what each texel holds is as soft as it is wide, and never finer than a half can
@@ -704,11 +721,13 @@ bool mapped(ShadowFrame* f, float3 dir)
 /// maps.
 public float cloud_light(CloudsGpu* c, float3 p_render, float3 dir, float t)
 {
+    PlanetPoint p = planet_point(c.atmosphere, p_render);
+    if (p.altitude >= c.top && dot(dir, p.up) >= 0.0)
+        return 1.0;
     float share = 0.0;
     float depth = 0.0;
     if (c.exact == 0 && isinf(t) && mapped(c.frame, dir))
     {
-        PlanetPoint p = planet_point(c.atmosphere, p_render);
         share = shadow_share(c, p);
         if (share > 0.0)
             depth = mapped_depths(c, p).x;
@@ -780,9 +799,6 @@ float slab_log(float x)
 {
     return log(1.0 + x / SLAB_KNEE);
 }
-
-static const float SLAB_KNEE = 0.1;
-static const float SLAB_MOST = 128.0;
 
 float texel_center(float unit, uint n)
 {
@@ -987,11 +1003,11 @@ public CloudBounds cloud_bounds(CloudsGpu* c, PlanetPoint p, float reach)
     if (c.shear.w > 0.0)
         w.z = most_weather(c, turned_by(c.ice_carried, p.up)).z;
     // `cloud_extinction` takes at least the smaller of its two shapes off the cover.
-    float most = max((w.x - 0.5) * 8.0 + c.cover + moved.y / LIFT + noise_most(c), 0.0);
+    float most = max(w.x + moved.y / LIFT + noise_most(c), 0.0);
     float u = min(max(pow(most / 6.0, 1.0 / 6.0), sqrt(most / 2.6)), 1.0);
     // Past the rounding of either side.
     b.moved = 1.0001 * moved.y / (c.top - c.bottom);
-    b.wet = max(w.y, 0.02) * u * 1.0001 + b.moved;
+    b.wet = w.y * u * 1.0001 + b.moved;
     b.ice = w.z > 0.0;
     return b;
 }
@@ -1119,13 +1135,13 @@ float next_unit(inout uint state)
 // The clouds' largest extinction between the points p0 and p1 of a stretch.
 float cloud_majorant(CloudsGpu* c, PlanetPoint p0, PlanetPoint p1)
 {
-    float4 w = max(weather_at(c, p0.up), weather_at(c, p1.up));
+    float4 w = max(weather_at(c, p0.up, true), weather_at(c, p1.up, true));
     // The ground moves air by more than a stretch's ends tell.
     float2 uv = ground_uv(c, p0.up);
     if (all(abs(uv - 0.5) < 0.5 + FLIGHT_STRETCH * c.ground_axes[0].w / c.atmosphere.planet_radius))
         return c.broad_share * c.density * (1.0 + ICE);
     float ice = w.z > 0.0 ? ICE : 0.0;
-    float water = (w.x - 0.5) * 8.0 + c.cover + noise_most(c) + FLIGHT_MARGIN > 0.0 ? 1.0 : 0.0;
+    float water = w.x + noise_most(c) + FLIGHT_MARGIN > 0.0 ? 1.0 : 0.0;
     return c.broad_share * c.density * (water + ice);
 }
 
@@ -1203,7 +1219,7 @@ public float3 clouds_reference_sky(CloudsGpu* c, float3 p_render, float3 dir, ui
             throughput *= passed * 3.0 / dot(passed, float3(1.0));
         if (!droplet && !molecule && !ground)
         {
-            radiance += throughput * atmosphere_night_background(a, a.top_radius - a.planet_radius, mu);
+            radiance += throughput * atmosphere_night_background(a, h, mu);
             break;
         }
         up = atmosphere_zenith(a, p);
@@ -1302,8 +1318,10 @@ public struct CloudySky : IEnvironment
         if (!any(l.transmittance < 1.0))
             return clear;
         float3 near = exp(-atmosphere_optical_depth(a, eye, dir, l.distance));
-        float2 span = atmosphere_span(a, max(atmosphere_altitude(a, eye), 0.0), dot(dir, up));
-        float3 whole = exp(-atmosphere_optical_depth(a, eye, dir, span.y));
+        float h = max(atmosphere_altitude(a, eye), 0.0);
+        float mu = dot(dir, up);
+        float end = atmosphere_ray_hits_ground(a, h, mu) ? atmosphere_distance_to_ground(a, h, mu) : atmosphere_span(a, h, mu).y;
+        float3 whole = exp(-atmosphere_optical_depth(a, eye, dir, end));
         float3 front = clear * saturate((1.0 - near) / max(1.0 - whole, 1e-6));
         return front + near * l.radiance + l.transmittance * (clear - front);
     }

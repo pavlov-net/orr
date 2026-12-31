@@ -15,6 +15,8 @@ const STREAMS: usize = 16;
 const ORDERS: usize = 2 * STREAMS;
 /// The optical depth under which a layer scatters light once.
 const THIN: f64 = 1e-8;
+/// The columns of a matrix product summed at once, few enough for their sums to stay in registers.
+const BLOCK: usize = 8;
 
 /// One slab at the levels, suns and views it was solved for.
 pub(super) struct Solution {
@@ -354,8 +356,19 @@ impl Matrix {
             .chunks_exact_mut(other.columns)
             .zip(self.data.chunks_exact(self.columns))
         {
+            let (blocks, rest) = to.as_chunks_mut::<BLOCK>();
+            let start = blocks.len() * BLOCK;
+            for (b, block) in blocks.iter_mut().enumerate() {
+                let mut sums = [0.0; BLOCK];
+                for (&a, from) in row.iter().zip(other.data.chunks_exact(other.columns)) {
+                    for (s, f) in sums.iter_mut().zip(&from.as_chunks::<BLOCK>().0[b]) {
+                        *s += a * f;
+                    }
+                }
+                *block = sums;
+            }
             for (&a, from) in row.iter().zip(other.data.chunks_exact(other.columns)) {
-                for (t, f) in to.iter_mut().zip(from) {
+                for (t, f) in rest.iter_mut().zip(&from[start..]) {
                     *t += a * f;
                 }
             }
@@ -454,29 +467,4 @@ pub(super) fn gauss_legendre(n: usize, from: f64, to: f64) -> (Vec<f64>, Vec<f64
             (from + half * (x + 1.0), half * weight)
         })
         .unzip()
-}
-
-/// `f` of 0 to `n`, on every core.
-pub(crate) fn parallel<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let next = AtomicUsize::new(0);
-    let mut results: Vec<(usize, T)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.min(n))
-            .map(|_| {
-                scope.spawn(|| {
-                    std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)))
-                        .take_while(|&i| i < n)
-                        .map(|i| (i, f(i)))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap())
-            .collect()
-    });
-    results.sort_by_key(|r| r.0);
-    results.into_iter().map(|r| r.1).collect()
 }

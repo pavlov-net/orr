@@ -48,15 +48,15 @@ pub(super) fn sample_cornette_shanks(g: f64, rng: &mut Rng) -> f64 {
 
 /// Jendersie and d'Eon's (2023) HG plus Draine fit for water droplets of a mean
 /// diameter, valid from 5 to 50 um.
-pub(super) struct FogPhase {
-    g_hg: f64,
-    g_d: f64,
-    alpha: f64,
-    w_d: f64,
+pub(crate) struct FogPhase {
+    pub(crate) g_hg: f64,
+    pub(crate) g_d: f64,
+    pub(crate) alpha: f64,
+    pub(crate) w_d: f64,
 }
 
 impl FogPhase {
-    pub(super) fn new(diameter: f64) -> Self {
+    pub(crate) fn new(diameter: f64) -> Self {
         let d = diameter.clamp(5.0, 50.0);
         FogPhase {
             g_hg: (-0.099_056_7 / (d - 1.671_54)).exp(),

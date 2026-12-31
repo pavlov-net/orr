@@ -277,36 +277,31 @@ impl Flow {
         let (_, steps) = self.next(clock);
         let count = steps.clone().count();
         let [[a, b], [c, d]] = wind.at(up).map(over);
-        let root = |step: i64, now: usize| {
-            let [carried0, carried1, carried2] = carried_back(wind.low, step as f64 * STEP, radius);
-            Root {
-                clouds,
-                pressure: self.pressure.gpu(),
-                demand: self.demand.gpu(),
-                open: self.open.gpu(),
-                stirred: self.stirred.gpu(),
-                ground: self.ground.gpu(),
-                levels: self.levels.gpu(),
-                most: self.most.gpu(),
-                wind: self.winds[0].sampled,
-                wind_store: self.winds[1].storage,
-                air: self.airs[now].sampled,
-                air_store: self.airs[1 - now].storage,
-                air_before: self.airs[1 - now].sampled,
-                shown: self.shown.storage,
-                shown_read: self.shown.sampled,
-                share: (clock / STEP).rem_euclid(1.0) as f32,
-                cell: cell as f32,
-                dt: STEP as f32,
-                coriolis: (2.0 * TURN * f64::from(up.dot(pole.normalize()))) as f32,
-                omega: (2.0 / (1.0 + (1.0 - spread * spread).sqrt())) as f32,
-                winds: [a, b, c, d],
-                land_drag: self.land_drag,
-                carried0,
-                carried1,
-                carried2,
-                ..Zeroable::zeroed()
-            }
+        let root = |step: i64, now: usize| Root {
+            clouds,
+            pressure: self.pressure.gpu(),
+            demand: self.demand.gpu(),
+            open: self.open.gpu(),
+            stirred: self.stirred.gpu(),
+            ground: self.ground.gpu(),
+            levels: self.levels.gpu(),
+            most: self.most.gpu(),
+            wind: self.winds[0].sampled,
+            wind_store: self.winds[1].storage,
+            air: self.airs[now].sampled,
+            air_store: self.airs[1 - now].storage,
+            air_before: self.airs[1 - now].sampled,
+            shown: self.shown.storage,
+            shown_read: self.shown.sampled,
+            share: (clock / STEP).rem_euclid(1.0) as f32,
+            cell: cell as f32,
+            dt: STEP as f32,
+            coriolis: (2.0 * TURN * f64::from(up.dot(pole.normalize()))) as f32,
+            omega: (2.0 / (1.0 + (1.0 - spread * spread).sqrt())) as f32,
+            winds: [a, b, c, d],
+            land_drag: self.land_drag,
+            carried: carried_back(wind.low, step as f64 * STEP, radius),
+            ..Zeroable::zeroed()
         };
         // Between `advect` and `carry` the wind goes back the other way.
         let within = Root {
