@@ -20,11 +20,10 @@ public void placed_box(Placement p, float3 lo, float3 hi, out float3 center, out
 
 /// The least over the scene's foci of the m from each to the box of half extents `half` about
 /// `center`, relative to the first focus, per that focus's foliage pixels per radian: m off per
-/// pixel at one pixel per radian. 0 without a focus.
+/// pixel at one pixel per radian. Past every switch distance without a focus: nothing looks at the
+/// box yet.
 public float foliage_measure(SceneRoot* s, float3 center, float3 half)
 {
-    if (s.focus_count == 0)
-        return 0.0;
     float3 first = s.foci[0].render.xyz;
     float o = 1e30;
     for (uint k = 0; k < s.focus_count; k++)
@@ -83,12 +82,9 @@ public float copy_distance(SceneRoot* s, ModelGpu* model, Placement p)
 /// to the focus that sees it largest per foliage pixel at one pixel per radian (`foliage_measure`),
 /// in mesh space, over `SceneRoot.part_throttle`; `CHAIN_UNSEEN_SCALE` times that where no view's
 /// frustum holds the box and that changes its representation (`unseen_changes`). `distance` gets
-/// the m from its sphere to the nearest focus, as other chains measure. Both 0 without a focus.
+/// the m from its sphere to the nearest focus, as other chains measure; 0 without a focus.
 public float copy_reach(SceneRoot* s, SeenView* views, uint view_count, ModelGpu* model, Placement p, float exceed, out float distance)
 {
-    distance = 0.0;
-    if (s.focus_count == 0)
-        return 0.0;
     distance = copy_distance(s, model, p);
     float3 center, half;
     placed_box(p, model.bounds_min, model.bounds_max, center, half);
