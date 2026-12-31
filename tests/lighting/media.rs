@@ -26,7 +26,8 @@ use orr_lighting::path_may::{
     MAY_VIEW,
 };
 use orr_lighting::{
-    AERIAL_SIZE, LightingDebugView, MediaSettings, ReferenceSettings, ViewLighting,
+    AERIAL_SIZE, DofBackgroundPass, LightingDebugView, MediaSettings, ReferenceSettings,
+    ViewLighting,
 };
 use orr_math::{DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
@@ -44,11 +45,11 @@ use tests::lighting::bed::{
     EXTENT, FLOOR, GLASS_PANE, GLASS_SLAB, GLASS_SPHERE, GLAZED_CEILING, Gate, Item, LEAF,
     MILK_SPHERE, MIRROR, NEAR, PLUME, POOL_IOR, PRISM_HALF_HEIGHT, Particle, ParticleLook, Paths,
     ROUGH_TURBID_WATER, RT_RANGE, SKY, SUN, Spec, TURBID_SIGMA_S, TURBID_SIGMA_T, TURBID_WATER,
-    WATER_BOX, WHITE_SPHERE, assert_gate, fresnel, look, pixel_of, plume_volume, prism_corners,
-    rec2020, reference, water_transmission,
+    WATER_BOX, WHITE_SPHERE, assert_gate, fresnel, look, pixel_of, pixel_ray, plume_volume,
+    prism_corners, rec2020, reference, water_transmission,
 };
 use tests::lighting::shaders::{froxel_lookup, froxel_probe, segment_probe};
-use tests::lighting::{assert_clean, finish, pipeline, readback, render, upload};
+use tests::lighting::{assert_clean, finish, pipeline, readback, render, texture, upload};
 
 /// Kernels with the stock height fog linked as the medium (`media_types.slang`).
 fn fog_kernels() -> &'static KernelSet {
@@ -2811,6 +2812,166 @@ fn smoke_past_the_froxels_matches_the_reference_march() {
                 "a block's in-scatter is {g:.2}, the reference's {r:.2}"
             );
         }
+    }
+    assert_clean();
+}
+
+/// Particles, points and smoke spread behind a sphere, with some in front of it: around the sphere
+/// the image is what it is without the sphere, up to its silhouette, and on it what it is without
+/// those behind. The view lists no particle that lies well inside the silhouette.
+#[test]
+fn what_a_sphere_hides_of_particles_and_smoke_leaves_the_rest_as_it_is() {
+    enum Shape {
+        Squares,
+        Points,
+        Smoke,
+    }
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let target = Vec3::new(0.0, 2.0, -10.0);
+    let (center, radius) = (Vec3::new(0.7, 2.2, -6.0), 1.5);
+    let sphere = Item {
+        model: BLACK_SPHERE,
+        linear: Mat3::from_diagonal(Vec3::splat(radius)),
+        at: center,
+    };
+    let across = |z: f32, pitch: f32, size: f32, middle: Vec3, n: usize| {
+        // In blocks of 8 x 8, so that the points that share a cluster lie together.
+        Vec::from_fn(64 * n * n, |i| {
+            let (block, k) = (i / 64, i % 64);
+            let x = (8 * (block % n) + k % 8) as f32 + 0.5 - 4.0 * n as f32;
+            let y = (8 * (block / n) + k / 8) as f32 + 0.5 - 4.0 * n as f32;
+            Particle {
+                center: Vec3::new(middle.x + pitch * x, middle.y + pitch * y, z),
+                size,
+            }
+        })
+    };
+    // Pixels from the sphere's silhouette, positive outside it.
+    let to = (center - eye).as_dvec3();
+    let outside = |spec: &Spec, p: Vec2| {
+        let per_radian = f64::from(EXTENT[1]) / (2.0 * (0.5 * f64::from(spec.fov_y)).tan());
+        let angle = pixel_ray(spec, p).angle_between(to);
+        (angle - (f64::from(radius) / to.length()).asin()) * per_radian
+    };
+    for (shape, size) in [
+        (Shape::Squares, 0.05),
+        (Shape::Points, 0.05),
+        (Shape::Points, 0.002),
+        (Shape::Smoke, 0.1),
+    ] {
+        let behind = across(-12.0, 0.125, size, target, 10);
+        let front = across(-3.0, 0.1, size, 0.5 * (eye + center), 1);
+        let all = [behind.clone(), front.clone()].concat();
+        let render = |copies: Vec<Item>, particles: &[Particle]| {
+            let (mut bed, _fog) = foggy(&CLEAR, copies, Vec::new(), None, eye, target);
+            let shine = ParticleLook {
+                albedo: [0.0; 3],
+                emission: [1.0; 3],
+                opacity: 1.0,
+                anisotropy: 0.0,
+            };
+            let mut lighting = ViewLighting::default();
+            match shape {
+                Shape::Squares => bed.set_particles(particles, shine, Opacity::Particle),
+                Shape::Points => bed.set_points(particles, shine, None),
+                Shape::Smoke => {
+                    bed.set_particles(particles, smoke_look(0.9, 0.0), Opacity::Smoke);
+                    // Its red channel is the transmittance.
+                    lighting.debug_view = LightingDebugView::Froxels;
+                }
+            }
+            let a = shown(&mut bed, lighting, 1);
+            let red: Vec<f64> = a.mean.iter().map(|p| f64::from(p[0])).collect();
+            (red, bed.listed_particles(), bed.spec.clone())
+        };
+        let (got, listed, spec) = render(vec![sphere], &all);
+        let (open, every, _) = render(Vec::new(), &all);
+        let (covered, ..) = render(vec![sphere], &front);
+        let (least, most) = open
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, m), &t| (l.min(t), m.max(t)));
+        let full = most - least;
+        assert!(full > 1e-3, "size {size}: an even image, {full}");
+        let mut compared = [0; 2];
+        for (i, &g) in got.iter().enumerate() {
+            let [x, y] = [i as u32 % EXTENT[0], i as u32 / EXTENT[0]].map(|c| c as f32 + 0.5);
+            let pixels = outside(&spec, Vec2::new(x, y));
+            // A frame's jitter moves the silhouette by up to half a pixel along each axis, and the
+            // sphere is a mesh inside the true one.
+            let want = if pixels > 1.5 {
+                open[i]
+            } else if pixels < -4.0 {
+                covered[i]
+            } else {
+                continue;
+            };
+            compared[usize::from(pixels > 0.0)] += 1;
+            assert!(
+                (g - want).abs() <= 0.01 * full,
+                "size {size}: pixel {x}, {y}, {pixels:.1} pixels outside the sphere, shows {g:.5}, not {want:.5}"
+            );
+        }
+        assert!(compared.iter().all(|&n| n > 500), "compared {compared:?}");
+        let hidden = behind
+            .iter()
+            .filter(|p| outside(&spec, pixel_of(&spec, p.center)) < -8.0)
+            .count() as u32;
+        match shape {
+            Shape::Squares => assert!(
+                listed + hidden <= every,
+                "{listed} squares listed of {every}, {hidden} of them well hidden"
+            ),
+            Shape::Points => assert!(listed < every, "{listed} clusters of points of {every}"),
+            Shape::Smoke => {}
+        }
+    }
+    assert_clean();
+}
+
+/// The background layer of depth of field shows the smoke behind a sphere as the view without the
+/// sphere does.
+#[test]
+fn a_background_layer_shows_the_smoke_behind_what_is_in_front() {
+    let eye = Vec3::new(0.0, 2.0, 0.0);
+    let target = Vec3::new(0.0, 2.0, -10.0);
+    let sphere = Item {
+        model: BLACK_SPHERE,
+        linear: Mat3::from_diagonal(Vec3::splat(1.5)),
+        at: Vec3::new(0.0, 2.0, -6.0),
+    };
+    // Every pixel's rays start 9 m down the view axis, past the sphere.
+    let past = [[NEAR / 9.0, 0.0, 0.0, 0.0]; (EXTENT[0] * EXTENT[1]) as usize];
+    let mask = texture(EXTENT[0], EXTENT[1], &past, "dof mask");
+    let focus = upload(&[6.0f32], "focus distance");
+    let [with, without] = [vec![sphere], Vec::new()].map(|copies| {
+        let (mut bed, _fog) = foggy(&CLEAR, copies, Vec::new(), Some([1.0; 3]), eye, target);
+        let smoke = Particle {
+            center: Vec3::new(0.0, 2.0, -12.0),
+            size: 2.0,
+        };
+        bed.set_particles(&[smoke], smoke_look(0.9, 0.0), Opacity::Smoke);
+        bed.accumulate_background_layer(true);
+        let mut paths = fog_paths();
+        paths.settings = ViewLighting::default();
+        paths.dof_background = Some(DofBackgroundPass {
+            mask: mask.index,
+            aperture_radius: 0.01,
+            focus_distance: focus.gpu(),
+        });
+        let layer = bed.accumulate(1, 3, &mut |list, f| paths.record(list, f));
+        paths.dof_background = None;
+        layer
+    });
+    let middle = (EXTENT[1] / 2 * EXTENT[0] + EXTENT[0] / 2) as usize;
+    let dimmed = without.mean[middle][0];
+    assert!(dimmed < 0.2, "the smoke lets {dimmed} of the sky through");
+    for (i, (a, b)) in with.mean.iter().zip(&without.mean).enumerate() {
+        assert!(
+            (a[0] - b[0]).abs() < 0.01,
+            "pixel {i}: {} behind the sphere, {} without it",
+            a[0],
+            b[0]
+        );
     }
     assert_clean();
 }

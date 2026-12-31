@@ -421,9 +421,10 @@ pub struct RasterView {
     pub hzb: Arc<Texture>,
     /// Visible clusters asked for, then visible clusters and cluster work dropped for want
     /// of room, 1, cluster work items asked for, mesh-shader opaque and alpha draws,
-    /// software-rastered clusters, and visible particle clusters; entry 16 counts the visible
+    /// software-rastered clusters, and particle clusters in the frustum and not wholly behind
+    /// [`depth`](RasterView::depth); entry 16 counts the visible
     /// dielectric and presence clusters that drew into `targets.layer_tiles`, and entry 17 the
-    /// visible smoke clusters. The lists hold what the scene's copies and producers can ask of
+    /// smoke clusters in the frustum. The lists hold what the scene's copies and producers can ask of
     /// them ([`crate::Budgets`]), so they drop only where that is more than a cluster to each
     /// pixel of the detail target's error over the render extent, in the frames before they
     /// have grown to what the frames ask for; while device memory has no room for them; and
