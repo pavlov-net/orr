@@ -12,22 +12,15 @@ impl Streaming {
         self.residency.note_outcomes(on);
     }
 
-    /// Mesh page `page` of mesh `mesh` of `mount`, or with `node` its node page `page`; `None`
-    /// when no such unit streams.
-    pub(crate) fn page_status(
+    /// Mesh page `page` of mesh `mesh` of `mount`; `None` when no such unit streams.
+    pub(crate) fn mesh_page_status(
         &self,
         mount: MountId,
         mesh: u32,
         page: u32,
-        node: bool,
     ) -> Option<UnitStatus> {
         let m = self.mounts.get(&mount)?;
-        let pages = if node {
-            m.node_pages.get(mesh as usize)?
-        } else {
-            m.mesh_pages.get(mesh as usize)?
-        };
-        let unit = *pages.get(page as usize)?;
+        let unit = *m.mesh_pages.get(mesh as usize)?.get(page as usize)?;
         self.residency.status(Key { mount, unit })
     }
 
