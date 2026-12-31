@@ -2603,6 +2603,7 @@ pub struct Bed {
     last_id: u64,
     /// The scene root of the last frame run.
     last_root: GpuPtr<SceneRoot>,
+    last_counts: GpuPtr<u32>,
     last_overlay: Option<TextureIndex>,
     /// The scene id of the light in each of the test's slots; `Spec::lights` fill them from 0.
     lights: Vec<Option<LightId>>,
@@ -2870,6 +2871,7 @@ impl Bed {
             frame,
             last_id: 0,
             last_root: GpuPtr::NULL,
+            last_counts: GpuPtr::NULL,
             traced_primary: true,
             mip_bias: 0.0,
             last_overlay: None,
@@ -2983,6 +2985,11 @@ impl Bed {
     /// The root of the scene at the last frame run.
     pub fn scene_root(&self) -> SceneRoot {
         read(self.last_root, 1)[0]
+    }
+
+    /// The particle clusters the last frame's view kept (`RasterView::counts`).
+    pub fn listed_particles(&self) -> u32 {
+        read(self.last_counts.offset(8), 1)[0]
     }
 
     /// The state the last frame left instance slot `slot` in.
@@ -3737,6 +3744,7 @@ impl Bed {
         let id = f.id();
         self.last_id = id;
         self.last_root = view.scene;
+        self.last_counts = view.counts;
         let (list, scene_hits) = f.list_and_hits(self.scene).unwrap();
         let hits = self
             .hit_pipeline
@@ -4023,8 +4031,7 @@ pub fn item_at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
     Item { model, linear, at }
 }
 
-/// The glass scene named `what`: `slabs`, `frosted`, `frosted edge`, `lens`, `pane`, `prism`,
-/// `water` or `milk`.
+/// The glass scene named `what`: `frosted edge`, `lens`, `pane`, `prism`, `water` or `milk`.
 pub fn glass_scene(what: &str) -> Spec {
     let lit = |copies: Vec<Item>, lights: Vec<Light>, eye: Vec3, target: Vec3| Spec {
         copies: [vec![item_at(FLOOR, Mat3::IDENTITY, Vec3::ZERO)], copies].concat(),
@@ -4036,25 +4043,6 @@ pub fn glass_scene(what: &str) -> Spec {
         focus: None,
     };
     match what {
-        "slabs" => lit(
-            vec![
-                item_at(GLASS_SLAB, Mat3::IDENTITY, Vec3::new(-0.5, 0.5, 0.0)),
-                item_at(TINTED_SLAB, Mat3::IDENTITY, Vec3::new(0.9, 0.4, -0.6)),
-            ],
-            Vec::new(),
-            Vec3::new(0.0, 2.0, 3.5),
-            Vec3::new(0.0, 0.4, 0.0),
-        ),
-        "frosted" => lit(
-            vec![item_at(
-                ROUGH_SLAB,
-                Mat3::IDENTITY,
-                Vec3::new(0.0, 0.5, 0.0),
-            )],
-            Vec::new(),
-            Vec3::new(0.0, 2.0, 3.5),
-            Vec3::new(0.0, 0.4, 0.0),
-        ),
         // The slab's edge up close, so it blurs what shows by many pixels. The floor lies inside the
         // slab, whose glass dims the light on it.
         "frosted edge" => Spec {

@@ -23,7 +23,7 @@ use tests::render::report::{
     ShotReport, StepResponse, StepSample, problem_lines, render_html, render_results,
     write_mode_images,
 };
-use tests::render::run::{Outcome, Tally};
+use tests::render::run::{Outcome, RunKind, Tally};
 use tests::render::shot::{ColdRuns, Frozen, Shot, Trace, Windows, judge as judge_shot};
 use tests::render::single_frame::{self, Figure, SingleFrame, Tile};
 use tests::render::{coverage, masks, scenes};
@@ -32,7 +32,7 @@ type Check = fn() -> Outcome;
 
 fn main() -> ExitCode {
     let args = Args::from_env();
-    let checks: [(&str, Check); 15] = [
+    let checks: [(&str, Check); 17] = [
         ("playlists_load", playlists_load),
         ("coverage_names_real_scenes", coverage_names_real_scenes),
         (
@@ -61,8 +61,16 @@ fn main() -> ExitCode {
             shot_error_takes_out_the_reference_noise,
         ),
         (
+            "ghosting_reads_how_far_a_picture_trails",
+            ghosting_reads_how_far_a_picture_trails,
+        ),
+        (
             "shot_frames_map_to_their_states_and_windows",
             shot_frames_map_to_their_states_and_windows,
+        ),
+        (
+            "a_shot_s_view_travels_between_its_cameras",
+            a_shot_s_view_travels_between_its_cameras,
         ),
         (
             "single_frame_error_reads_the_frames_noise_without_the_references",
@@ -402,7 +410,7 @@ fn shot_error_takes_out_the_reference_noise() -> Outcome {
     let reference = Frozen::new([&gray(1.0, 0.1, 1), &gray(1.0, 0.1, 2)]);
     let frame = tests::render::shot::luminances(gray(1.0, 0.05, 3).rgb);
     let mut trace = Trace::new(0, EXTENT[0]);
-    if let Err(e) = trace.add(frame, &reference) {
+    if let Err(e) = trace.add(frame, &reference, None) {
         return Outcome::Failed(e);
     }
     // The frame's variance over the reference plus the floor of 1% of its mean, squared; the
@@ -412,6 +420,87 @@ fn shot_error_takes_out_the_reference_noise() -> Outcome {
         e if (e - expected).abs() < 3e-4 => Outcome::Ok,
         e => Outcome::Failed(format!("error {e}, not {expected:.5}")),
     }
+}
+
+/// Of dark stripes that move a pixel a frame, a picture mixed from this frame and the one before
+/// trails by the share of the older one, and a picture of its own frame doesn't, however noisy the
+/// references are.
+fn ghosting_reads_how_far_a_picture_trails() -> Outcome {
+    let [w, h] = EXTENT;
+    // `shares` of the stripes as they were 0, 1, ... frames before frame 17.
+    let stripes = |shares: &[(i32, f32)], sigma: f64, stream: u32| {
+        let level = |p: u32| {
+            shares.iter().map(move |&(back, share)| {
+                let dark = ((p % w) as i32 + back).rem_euclid(16) < 5;
+                share * if dark { 0.5 } else { 1.0 }
+            })
+        };
+        let rgb = (0..w * h).map(|p| [level(p).sum(); 3]).collect();
+        gray_noisy(&Image { size: EXTENT, rgb }, sigma, stream)
+    };
+    let reference = |back: i32, stream: u32| {
+        let [a, b] = [stream, stream + 1].map(|s| stripes(&[(back, 1.0)], 0.05, s));
+        Frozen::new([&a, &b])
+    };
+    let (now, before) = (reference(0, 1), reference(1, 3));
+    let shot = serde_json::json!({
+        "frames": 50,
+        "references": [0, 17],
+        "events": { "slide": { "frame": 16, "until": 17 } },
+    });
+    let shot: Shot = match serde_json::from_value(shot) {
+        Ok(s) => s,
+        Err(e) => return Outcome::Failed(e.to_string()),
+    };
+    for (shares, want) in [(&[(0, 1.0)][..], 0.0), (&[(0, 0.7), (1, 0.3)][..], 0.3)] {
+        let mut trace = Trace::new(17, w);
+        let frame = tests::render::shot::luminances(stripes(shares, 0.02, 5).rgb);
+        if let Err(e) = trace.add(frame, &now, Some(&before)) {
+            return Outcome::Failed(e);
+        }
+        match Trace::ghosting(&[trace], &shot.events[0]) {
+            Some(g) if (g - want).abs() < 0.02 => {}
+            g => return Outcome::Failed(format!("{shares:?} trails by {g:?}, not {want}")),
+        }
+    }
+    Outcome::Ok
+}
+
+/// A camera with an `until` is traveled to, from the pose at the event's frame to the camera's own
+/// at `until`, each still, and isn't a cut; back to the first camera likewise.
+fn a_shot_s_view_travels_between_its_cameras() -> Outcome {
+    let shot: Shot = match serde_json::from_value(serde_json::json!({
+        "frames": 128,
+        "camera": "/A",
+        "references": (0..=88).collect::<Vec<u32>>(),
+        "events": {
+            "out": { "frame": 32, "until": 40, "camera": "/B" },
+            "back": { "frame": 80, "until": 88, "camera": "/A" },
+        },
+    })) {
+        Ok(s) => s,
+        Err(e) => return Outcome::Failed(e.to_string()),
+    };
+    if let Some(e) = shot.events.iter().find(|e| e.cold()) {
+        return Outcome::Failed(format!("{} counts as a cut", e.name));
+    }
+    let b = || Some("/B".to_owned());
+    for (f, camera, travel) in [
+        (32, None, None),
+        (34, None, Some((b(), 0.25))),
+        (40, b(), None),
+        (86, b(), Some((None, 0.75))),
+        (88, None, None),
+    ] {
+        let state = shot.state(f);
+        if (&state.camera, &state.travel) != (&camera, &travel) {
+            return Outcome::Failed(format!("frame {f} is at {state:?}"));
+        }
+        if shot.moved(f) != (f != 32) {
+            return Outcome::Failed(format!("frame {f} moved: {}", shot.moved(f)));
+        }
+    }
+    Outcome::Ok
 }
 
 /// A shot's frames take the reference of their state, a light back at its authored scale
@@ -1110,7 +1199,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             lag_median: Some(1),
             lag_p90: Some(2),
             overshoot: Some(0.01),
-            ghosting: Some(0.0),
+            ghosting: Vec::new(),
             samples: vec![
                 StepSample {
                     frame: 15,
@@ -1148,7 +1237,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             lag_median: Some(14),
             lag_p90: Some(24),
             overshoot: Some(0.08),
-            ghosting: Some(0.12),
+            ghosting: vec![("slide".into(), [0.12, 0.05])],
             samples: vec![
                 StepSample {
                     frame: 15,
@@ -1183,11 +1272,10 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
     // Intentionally supply scenes and shots out of order to verify sorting.
     let report = RunReport {
         rev: "abc1234".into(),
-        playlist: "quick".into(),
+        kind: RunKind::Quick,
         local: true,
         frames: 64,
         warmup: 64,
-        specialize: false,
         device_seconds: Some(1.5),
         startup_seconds: Some(0.5),
         mask_union: Some(Outcome::Ok),

@@ -931,7 +931,7 @@ impl MediaKernels {
     }
 
     /// `media`'s froxels as this frame's passes read them.
-    fn volume(media: &MediaView) -> FroxelVolume {
+    fn volume(media: &MediaView, pass: &ViewPass) -> FroxelVolume {
         let v = media.volumes.as_ref();
         let sampled = |t: Option<&Volume>| t.map_or(TextureIndex::NONE, |t| t.sampled);
         let current = |p: Option<&[Volume; 2]>| sampled(p.map(|p| &p[media.current]));
@@ -950,6 +950,8 @@ impl MediaKernels {
             blocked: sampled(v.and_then(|v| v.far.as_ref()).map(|f| &f.blocked)),
             shadow_range: media.shadow_range,
             grid: v.map_or_default(|v| v.shape.grid),
+            layered: u32::from(pass.dof_background.is_some()),
+            _pad0: 0,
         }
     }
 
@@ -1122,7 +1124,7 @@ impl MediaKernels {
             frame: pass.frame,
             readers,
         });
-        media.volume_roots.write(slot, Self::volume(media));
+        media.volume_roots.write(slot, Self::volume(media, pass));
         let roots: [_; BATCHES] = std::array::from_fn(|b| {
             let trace = Self::trace_root(media, b, scene, pass);
             let trace = media.trace_roots[b].write(slot, trace);

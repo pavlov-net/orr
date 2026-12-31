@@ -1,9 +1,8 @@
 # Finding costly arithmetic
 
-`python -I ${CLAUDE_SKILL_DIR}/scripts/spv_ops.py --kernel plain rich walk layer`, on a build
-with line tables (dev, or the `profiling` profile), totals each path kernel's divides, powers,
-trigonometry, exponentials, square roots and 64-bit multiplies, and lists the source lines with
-the most of each.
+`python -I ${CLAUDE_SKILL_DIR}/scripts/spv_ops.py --kernel plain rich walk layer` compiles those
+path kernels from the checkout, totals each one's divides, powers, trigonometry, exponentials,
+square roots and 64-bit multiplies, and lists the source lines with the most of each.
 
 - A count is a line's instructions over all its inlined copies, times vector lanes: code the
   driver compiles, not work the GPU runs. A line in a loop every path runs can matter more than

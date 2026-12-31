@@ -29,9 +29,10 @@ void main(uint3 id: SV_DispatchThreadID)
     if (b.points != 0)
     {
         float4 p = root.particles[id.x];
-        uint v = alloc_vertices(b, 1);
-        if (v == NO_ROOM)
+        if (alloc_vertices(b, 1) == NO_ROOM)
             return;
+        // As listed, so that points that share a cluster lie where the list puts them.
+        uint v = id.x;
         b.positions[v] = p.xyz;
         b.radii[v] = p.w;
         if (b.colors != nullptr)

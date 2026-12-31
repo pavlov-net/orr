@@ -30,7 +30,7 @@ use super::coverage::Cover;
 use super::gates::{FlipGate, Gate, GateState, Measured, Patch, Region, Thresholds, Verdict};
 use super::image::Image;
 use super::masks::{GateBit, bit_names};
-use super::run::Outcome;
+use super::run::{Outcome, RunKind};
 use super::single_frame::{Figure, SingleFrame};
 use crate::libtest::Args;
 
@@ -60,14 +60,15 @@ pub fn report_dir() -> PathBuf {
 /// Windows' 260 characters.
 const MAX_RUN_NAME: usize = 72;
 
-/// Where a run's report goes: `render-<rev>` under [`report_dir`], then `-complete` for the
-/// complete playlist and `-local` for local playlists. A run with filters or skips ends the name
-/// in as much of its filters as fits and a hash of its arguments, so that it leaves other runs'
-/// reports alone.
-pub fn run_report_dir(rev: &str, complete: bool, local: bool, args: &Args) -> PathBuf {
+/// Where a run's report goes: `render-<rev>` under [`report_dir`], then the run's
+/// kind unless it is quick, and `-local` for local playlists. A run with filters or skips ends the
+/// name in as much of its filters as fits and a hash of its arguments, so that it leaves other
+/// runs' reports alone.
+pub fn run_report_dir(rev: &str, kind: RunKind, local: bool, args: &Args) -> PathBuf {
     let mut name = format!("render-{rev}");
-    if complete {
-        name.push_str("-complete");
+    if kind != RunKind::Quick {
+        name.push('-');
+        name.push_str(kind.name());
     }
     if local {
         name.push_str("-local");
@@ -106,11 +107,10 @@ pub fn run_report_dir(rev: &str, complete: bool, local: bool, args: &Args) -> Pa
 #[derive(Clone, Debug)]
 pub struct RunReport {
     pub rev: String,
-    pub playlist: String,
+    pub kind: RunKind,
     pub local: bool,
     pub frames: u32,
     pub warmup: u32,
-    pub specialize: bool,
     pub device_seconds: Option<f64>,
     pub startup_seconds: Option<f64>,
     pub mask_union: Option<Outcome>,
@@ -274,7 +274,9 @@ pub struct StepResponse {
     pub lag_median: Option<u32>,
     pub lag_p90: Option<u32>,
     pub overshoot: Option<f64>,
-    pub ghosting: Option<f64>,
+    /// Per motion, the event and how many frames the shipping stack's and the control's pictures
+    /// trail behind it.
+    pub ghosting: Vec<(String, [f64; 2])>,
     pub samples: Vec<StepSample>,
 }
 
@@ -529,11 +531,10 @@ struct PageContext {
     style_css: &'static str,
     report_js: &'static str,
     rev: String,
-    playlist: String,
+    kind: &'static str,
     source: &'static str,
     frames: u32,
     warmup: u32,
-    specialize: bool,
     startup: Option<StartupVm>,
     mask_union: Option<MaskUnionVm>,
     compared_with: Option<ComparedVm>,
@@ -733,7 +734,7 @@ struct ShotVm {
     lag_median: String,
     lag_p90: String,
     overshoot: Option<String>,
-    ghosting: Option<String>,
+    ghosting: Vec<String>,
     chart: Option<StepChartVm>,
     ratios: Vec<ShotRatioVm>,
 }
@@ -885,11 +886,10 @@ impl PageContext {
             style_css: STYLE_CSS,
             report_js: REPORT_JS,
             rev: report.rev.clone(),
-            playlist: report.playlist.clone(),
+            kind: report.kind.name(),
             source: if report.local { "local" } else { "pinned" },
             frames: report.frames,
             warmup: report.warmup,
-            specialize: report.specialize,
             startup,
             mask_union,
             compared_with: report.compared_with.as_ref().map(|c| {
@@ -1688,7 +1688,13 @@ impl ShotVm {
                 .lag_p90
                 .map_or_else(|| "—".into(), |v| format!("{v} frames")),
             overshoot: sr.overshoot.map(|v| format!("{v:.3}")),
-            ghosting: sr.ghosting.map(|v| format!("{v:.3}")),
+            ghosting: sr
+                .ghosting
+                .iter()
+                .map(|(event, [ours, control])| {
+                    format!("{event}: {ours:.3} frames behind, control {control:.3}")
+                })
+                .collect(),
             chart: build_step_chart(sr),
             ratios: shot
                 .ratios

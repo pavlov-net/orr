@@ -184,5 +184,9 @@ void resolve(uint group: SV_GroupID, uint t: SV_GroupThreadID)
     if (r.gbuffer.turns.index != IMAGE_NONE)
         store_turn(r.gbuffer, pixel, visible_turn(s, v, vc, hit, visibility_triangle(w), relative, moved));
     r.gbuffer.origins[index] = origin_word(hit.origin_scale, offset);
-    r.depth[index] = clip.z / clip.w;
+    float depth = clip.z / clip.w;
+    r.depth[index] = depth;
+    // What lies between the triangle and the point it shows is in sight.
+    if (offset > 0.0)
+        r.hzb[0].store(pixel, depth);
 }

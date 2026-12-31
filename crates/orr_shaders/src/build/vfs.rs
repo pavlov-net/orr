@@ -446,8 +446,9 @@ unsafe extern "system" fn fs_combine(
             }
             _ => return E_INVALID_ARG,
         };
-        let combined = if path.starts_with(['/', '\\']) || dir.is_empty() {
-            simplify(path)
+        let path = simplify(path);
+        let combined = if path.starts_with('/') || dir.is_empty() {
+            path
         } else {
             simplify(&format!("{dir}/{path}"))
         };

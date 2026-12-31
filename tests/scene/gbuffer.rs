@@ -2558,6 +2558,8 @@ fn a_linked_surface_offsets_depth_and_motion_like_the_geometry_it_stands_for() {
             }
         }
     }
+    let hides: Vec<f32> = texels(&a.view.hzb);
+    assert_eq!(hides, a.depth, "what the card hides starts where it shows");
     let slab_pixels = b.ids.iter().filter(|&&id| id != 0).count();
     assert!(
         compared * 10 > slab_pixels * 8,
@@ -13185,6 +13187,67 @@ fn the_skinning_room_goes_nearest_first_and_grows_to_what_the_copies_ask() {
     shoot_worms(&mut w, &worms, &worm_shot(frame + 1), 0.7, 0.0);
     let skin = w.scenes.stats().skin;
     assert_eq!((skin.asked, skin.refused), (8 * one, 0));
+    assert_clean();
+}
+
+/// Of two worms as far from the eye, the one behind it takes a coarser cut once a view has not seen
+/// it, and the finer one once the view has turned to it. The skinning room is asked to hold both at
+/// the finer cut throughout, so that a view that turns finds them all.
+#[test]
+fn a_skinned_copy_no_view_saw_takes_the_culled_threshold() {
+    let _serial = serial();
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![AssetSpec {
+                name: "worm".into(),
+                source: Source::Gltf {
+                    path: worm_glb(),
+                    settings: GltfSettings {
+                        mesh: MeshSettings {
+                            lod: LodMode::Discrete {
+                                errors: vec![0.01, 0.05],
+                            },
+                            ..MeshSettings::default()
+                        },
+                        ..GltfSettings::default()
+                    },
+                },
+            }],
+        )],
+    };
+    let mut packs = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory;
+    let desc = RendererDesc {
+        raster_error_pixels: 0.5,
+        culled_error_scale: 8.0,
+        ..renderer_desc()
+    };
+    let mut w = World::with_pack(&desc, &packs.remove(0));
+    let eye = DVec3::new(0.0, 0.8, 0.0);
+    let ahead = DVec3::new(0.0, 0.0, -4.0);
+    let copies = [ahead, -ahead].map(|p| (Mat3::IDENTITY, p.as_vec3()));
+    let worms = place_worms(&mut w, "worm", &copies, false);
+    let mut frame = 0;
+    let mut shoot = |w: &mut World, toward: DVec3| {
+        frame += 1;
+        let g = shoot_worms(w, &worms, &Shot::at(eye, eye + toward, frame), 0.7, 0.0);
+        [0, 1].map(|e| skinned_entry(&g.view, e).1)
+    };
+    let [seen, new] = shoot(&mut w, ahead);
+    assert_eq!(seen.cut, new.cut, "before any view");
+    let [seen, behind] = shoot(&mut w, ahead);
+    assert_eq!(seen.cut, new.cut, "ahead");
+    assert!(seen.cut < behind.cut, "cut {} behind", behind.cut);
+    // The frame that turns goes by what the view before it saw.
+    shoot(&mut w, -ahead);
+    let [behind, turned] = shoot(&mut w, -ahead);
+    assert_eq!(turned.cut, seen.cut, "turned to");
+    assert!(seen.cut < behind.cut, "cut {} turned from", behind.cut);
+    let skin = last_stats(&mut w, 5).skin;
+    assert_eq!(skin.clusters, seen.clusters + behind.clusters);
+    assert_eq!(skin.asked, 2 * seen.clusters);
     assert_clean();
 }
 
