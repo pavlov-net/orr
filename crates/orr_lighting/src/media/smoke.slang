@@ -70,9 +70,12 @@ void add_smoke(FroxelRoot r, uint3 f, float3 tint, float3 emission, float anisot
 }
 
 // Places polygon `p` of the workgroup, planar with view-space corners `q`, `count` of them in order
-// around it, in the columns: clipped to the near plane, with the box of cells it may cover.
-void place_polygon(FroxelRoot r, uint p, float3 q[4], uint count)
+// around it, in the columns: clipped to the near plane, with the box of cells it may cover, whose
+// count it returns, and in `far` whether it reaches past the froxels; 0 and false where no pixel sees
+// it.
+uint place_polygon(FroxelRoot r, uint p, float3 q[4], uint count, out bool far)
 {
+    far = false;
     uint n = 0;
     float lo = positive_infinity();
     float hi = 0.0;
@@ -98,12 +101,11 @@ void place_polygon(FroxelRoot r, uint p, float3 q[4], uint count)
         }
     }
     float near_range = r.scene.near_range;
-    if (n < 3)
-        return;
-    if (hi >= near_range)
-        InterlockedOr(r.volume.lights.far_smoke, 1u);
+    if (n < 3 || smoke_hidden(r, low, high, lo))
+        return 0;
+    far = hi >= near_range;
     if (!(lo < near_range))
-        return;
+        return 0;
     float2 grid = float2(r.volume.grid.xy);
     int2 first = int2(clamp(floor(low + 0.5), 0.0, grid));
     int2 last = int2(clamp(floor(high + 0.5), -1.0, grid - 1.0));
@@ -113,7 +115,7 @@ void place_polygon(FroxelRoot r, uint p, float3 q[4], uint count)
     shared_plane[p] = float4(normal, dot(normal, q[0]));
     shared_reach[p] = float2(lo, hi);
     shared_box[p] = uint3(uint2(first), uint(size.x));
-    shared_cells[p] = uint(size.x * size.y);
+    return uint(size.x * size.y);
 }
 
 // The area of the part of polygon `p` in the cell of column `cell`, a square of side 1 around it,
@@ -163,13 +165,15 @@ void splat_cell(FroxelRoot r, uint p, uint i)
     uint3 box = shared_box[p];
     uint row = i / box.z;
     uint2 cell = box.xy + uint2(i - row * box.z, row);
+    float near_range = r.scene.near_range;
+    float2 reach = shared_reach[p];
+    if (!smoke_seen(r, cell, uint(froxel_slice(reach.x, r.volume.grid.z, near_range))))
+        return;
     float2 center;
     float coverage = cell_coverage(p, float2(cell), center);
     if (!(coverage > 0.0))
         return;
-    float near_range = r.scene.near_range;
     float4 plane = shared_plane[p];
-    float2 reach = shared_reach[p];
     float along = dot(plane.xyz, normalize(unjittered_ray(r.view, column_pixel(r, center))));
     float t = abs(along) > 1e-6 ? plane.w / along : 0.5 * (reach.x + reach.y);
     t = clamp(t, reach.x, reach.y);
@@ -224,6 +228,14 @@ void place_corners(ParticleDraw d, uint p, uint4 corners, uint count, float2 mid
         float3 x = place(d.placement, d.batch.positions[vertex]);
         q[i] = view_from_relative(root.view, x);
         relative += x;
+    }
+    bool far;
+    uint cells = place_polygon(root, p, q, count, far);
+    if (cells == 0 && !far)
+        return;
+    for (uint i = 0; i < count; i++)
+    {
+        uint vertex = d.cluster.first_vertex + corners[i];
         uv += producer_uv(d.batch.attrs[vertex]);
         color += producer_vertex_color(d.batch, vertex);
     }
@@ -236,7 +248,9 @@ void place_corners(ParticleDraw d, uint p, uint4 corners, uint count, float2 mid
         return;
     shared_tint[p] = float4(albedo, opacity);
     shared_glow[p] = float4(emission, anisotropy);
-    place_polygon(root, p, q, count);
+    shared_cells[p] = cells;
+    if (far)
+        InterlockedOr(root.volume.lights.far_smoke, 1u);
 }
 
 [shader("compute")]

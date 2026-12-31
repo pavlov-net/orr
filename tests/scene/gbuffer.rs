@@ -2558,6 +2558,8 @@ fn a_linked_surface_offsets_depth_and_motion_like_the_geometry_it_stands_for() {
             }
         }
     }
+    let hides: Vec<f32> = texels(&a.view.hzb);
+    assert_eq!(hides, a.depth, "what the card hides starts where it shows");
     let slab_pixels = b.ids.iter().filter(|&&id| id != 0).count();
     assert!(
         compared * 10 > slab_pixels * 8,
