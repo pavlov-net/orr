@@ -52,8 +52,9 @@ For a heavy body, look at how many sites reach it and whether each needs it: one
 possible, a narrower helper where a site needs only part, the mask where a scene needs none.
 
 Per-hit bookkeeping is code in play too. Pixel chains count each copy's pixels from the resolve
-and from camera-ray and first-bounce hits (`count_pixel`): one atomic add, on even pixels only,
-gated by `MAY2_PIXEL_CHAINS`. Keep any such counting that small and gated the same way.
+(`count_drawn_pixel`) and from camera-ray and first-bounce hits (`count_traced_pixel`): a few
+atomics, on even pixels only, gated by `MAY2_PIXEL_CHAINS`. Keep any such counting that small and
+gated the same way.
 
 ## Gating with the mask
 
