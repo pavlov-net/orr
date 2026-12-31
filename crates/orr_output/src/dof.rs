@@ -44,7 +44,8 @@ pub struct DepthOfFieldPass<'a> {
     pub overlay: Option<OverlayFront>,
     /// The source is RR's: each of its pixels holds the samples of many jittered frames, where
     /// `rr_depth` holds this frame's alone. The pass then accumulates how much of each pixel is
-    /// out of focus. Unread on the guide path, whose source is one frame's.
+    /// out of focus, and steadies the blur over frames, which would darken a source as noisy as
+    /// one frame's. Unread on the guide path, whose source is one frame's.
     pub accumulated: bool,
     /// The extent the effect runs at: the output extent after RR, the render extent on the
     /// guide path.

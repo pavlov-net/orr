@@ -7,8 +7,6 @@ use crate::sys;
 /// slots, a file. It touches no memory and needs no device.
 pub struct VirtualBlock {
     raw: sys::VmaVirtualBlock,
-    /// Bumped by [`VirtualBlock::clear`], so stale ranges are caught when freed.
-    generation: u64,
 }
 
 // SAFETY: the block is plain bookkeeping owned by this value; `&mut self` serializes changes.
@@ -25,7 +23,6 @@ pub struct VirtualAllocation {
     pub size: u64,
     raw: sys::VmaVirtualAllocation,
     block: sys::VmaVirtualBlock,
-    generation: u64,
 }
 
 // SAFETY: the handle is an opaque key into its block.
@@ -40,8 +37,6 @@ pub struct VirtualStats {
     pub allocations: u32,
     /// Units in live ranges.
     pub allocation_bytes: u64,
-    /// The largest free range.
-    pub largest_free: u64,
 }
 
 impl VirtualBlock {
@@ -58,7 +53,7 @@ impl VirtualBlock {
         if unsafe { sys::vmaCreateVirtualBlock(&raw const info, &raw mut raw) } != sys::VK_SUCCESS {
             return Err(AllocError);
         }
-        Ok(Self { raw, generation: 0 })
+        Ok(Self { raw })
     }
 
     /// A range of `layout.size()` units at a multiple of `layout.align()`. Fails when no free
@@ -86,41 +81,27 @@ impl VirtualBlock {
             size: info.size,
             raw,
             block: self.raw,
-            generation: self.generation,
         })
     }
 
-    /// Frees `a` now. Panics if `a` came from another block or from before a
-    /// [`VirtualBlock::clear`].
+    /// Frees `a` now. Panics if `a` came from another block.
     pub fn deallocate(&mut self, a: VirtualAllocation) {
         assert!(
-            a.block == self.raw && a.generation == self.generation,
+            a.block == self.raw,
             "a range freed into a block that does not hold it"
         );
         // SAFETY: `a` is a live range of this block, given back once.
         unsafe { sys::vmaVirtualFree(self.raw, a.raw) };
     }
 
-    /// Frees every range.
-    pub fn clear(&mut self) {
-        // SAFETY: a live block.
-        unsafe { sys::vmaClearVirtualBlock(self.raw) };
-        self.generation += 1;
-    }
-
     /// What the block holds now.
     pub fn stats(&self) -> VirtualStats {
-        let mut s = sys::VmaDetailedStatistics::default();
-        // SAFETY: a live block and an out pointer.
-        unsafe { sys::vmaCalculateVirtualBlockStatistics(self.raw, &raw mut s) };
+        let mut s = sys::VmaStatistics::default();
+        // SAFETY: a live block and out-pointer.
+        unsafe { sys::vmaGetVirtualBlockStatistics(self.raw, &raw mut s) };
         VirtualStats {
-            allocations: s.statistics.allocationCount,
-            allocation_bytes: s.statistics.allocationBytes,
-            largest_free: if s.unusedRangeCount == 0 {
-                0
-            } else {
-                s.unusedRangeSizeMax
-            },
+            allocations: s.allocationCount,
+            allocation_bytes: s.allocationBytes,
         }
     }
 }

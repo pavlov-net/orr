@@ -160,7 +160,8 @@ be paired with DLSS or MetalFX ray reconstruction).
 
 For ground-truth comparisons or offline renders of a still camera, enable the unbiased
 accumulation reference mode and pair it with [`orr::output::Accumulator`](/rust/orr_output/accumulator/) in
-[`ViewHooks::scene_referred`](/rust/orr/viewhooks/):
+[`ViewHooks::scene_referred`](/rust/orr/viewhooks/), or after the view to have its motion blur and
+depth of field in the mean:
 
 ```rust
 use orr::lighting::{ReferenceSettings, ViewLighting};

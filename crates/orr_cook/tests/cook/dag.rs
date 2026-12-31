@@ -1554,6 +1554,88 @@ fn static_displacement_bakes_a_crack_free_surface() {
     }
 }
 
+/// A section that isn't displaced keeps its normals beside one that is, where they share vertices:
+/// a floor whose displaced half also turns down a wall at its edge, so that the displaced half's
+/// normal at the corner leans over.
+#[test]
+fn static_displacement_leaves_the_normals_beside_it() {
+    let d = fresh("dag-displaced-beside");
+    // Quads over `u` and `v` from a corner, facing `n`.
+    let quad = |at: [f32; 3], u: [f32; 3], v: [f32; 3]| {
+        let point = |s: f32, t: f32| std::array::from_fn(|i| at[i] + s * u[i] + t * v[i]);
+        [
+            point(0.0, 0.0),
+            point(0.0, 1.0),
+            point(1.0, 1.0),
+            point(1.0, 0.0),
+        ]
+    };
+    let (up, out) = ([0.0, 1.0, 0.0], [0.0, 0.0, -1.0]);
+    let along = [0.5, 0.0, 0.0];
+    let displaced = [
+        quad([0.0; 3], along, [0.0, 0.0, 1.0]),
+        quad([0.0, -1.0, 0.0], along, [0.0, 1.0, 0.0]),
+    ];
+    let beside = [quad([0.5, 0.0, 0.0], along, [0.0, 0.0, 1.0])];
+    let mut g = Glb::default();
+    let mut primitive = |quads: &[[[f32; 3]; 4]], normals: &[[f32; 3]], material: u32| {
+        let normals: Vec<[f32; 3]> = normals.iter().flat_map(|n| [*n; 4]).collect();
+        let n = quads.len() as u32;
+        let indices: Vec<u32> = (0..n)
+            .flat_map(|q| [0, 1, 2, 0, 2, 3].map(|k| 4 * q + k))
+            .collect();
+        let position = g.floats(quads.as_flattened(), "VEC3");
+        let normal = g.floats(&normals, "VEC3");
+        let uv = g.floats(&vec![[0.5f32; 2]; normals.len()], "VEC2");
+        let indices = g.indices(&indices);
+        format!(
+            r#"{{"attributes":{{"POSITION":{position},"NORMAL":{normal},"TEXCOORD_0":{uv}}},"indices":{indices},"material":{material}}}"#
+        )
+    };
+    let primitives = [
+        primitive(&displaced, &[up, out], 0),
+        primitive(&beside, &[up], 1),
+    ]
+    .join(",");
+    let img = g.image(&png(4, 4, |_, _| [0, 0, 0, 255]));
+    let path = d.join("corner.glb");
+    g.write(
+        &path,
+        &format!(
+            r#""scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],
+"meshes":[{{"primitives":[{primitives}]}}],
+"extensionsUsed":["KHR_materials_displacement"],
+"materials":[{{"extensions":{{"KHR_materials_displacement":{{"displacementGeometryFactor":0.04,"displacementGeometryTexture":{{"index":0}}}}}}}},{{}}],
+"textures":[{{"source":0}}],"images":[{{"bufferView":{img},"mimeType":"image/png"}}]"#
+        ),
+    );
+    let settings = GltfSettings {
+        mesh: MeshSettings {
+            displace_static: Some(StaticDisplacement {
+                max_edge: 0.1,
+                target_error: 0.0,
+            }),
+            ..dag()
+        },
+        ..Default::default()
+    };
+    let a = cook_archive("g", Source::Gltf { path, settings });
+    let dag = load(&a, "g/mesh");
+    let (mut beside, mut leaning) = (0, false);
+    for c in dag.select(Cut::Uniform(0.0), |_| true) {
+        let c = &dag.clusters[c];
+        for (t, n) in c.tris.iter().zip(&c.normals) {
+            if t.iter().all(|p| p[0] >= 0.5) {
+                beside += 1;
+                assert!(n.iter().all(|n| n[1] > 0.999), "{t:?} has normals {n:?}");
+            } else {
+                leaning |= n.iter().any(|n| n[1] > 0.1 && n[1] < 0.9);
+            }
+        }
+    }
+    assert!(beside > 0 && leaning, "{beside} triangles, {leaning}");
+}
+
 /// Plates on a barrel vault of radius [`R`] about the x axis, as a vaulted roof lays them:
 /// $\mathit{rows} \times \mathit{cols}$ plates of $6 \times 4$ quads, 20 cm along the axis and
 /// 30 cm around it, 1 cm apart. Each is an outer and an inner sheet 4 mm apart whose normals point

@@ -541,9 +541,11 @@ fn assert_slots_free(w: &mut World, stage: &Stage, ball: ModelId) {
     assert_eq!(before, after, "slots of removed copies stay taken");
 }
 
-/// Runs frames until what they and the ones before let go of is free.
+/// Runs frames until what they and the ones before let go of is free: a mesh's finer cut goes 30
+/// frames after its last use or a build that ends late, and a page of the CLAS pool or the cluster
+/// table after 64 without use.
 fn settle(w: &mut World) {
-    for _ in 0..8 {
+    for _ in 0..128 {
         wait(try_empty_frame(&mut w.scenes).unwrap());
     }
 }
@@ -693,56 +695,59 @@ fn change_scene(w: &mut World, seed: u64) {
     stage.destroy(w);
 }
 
-/// Copies placed in a frame that is dropped before it updates their scene, with their group, stand
-/// in the next one as in a frame that wasn't.
+/// Copies placed in a frame that is dropped, before or after it updates their scene, with their
+/// group, stand in the next one as in a frame that wasn't, and rays soon meet them and those there
+/// were before them. Each frame places so many that the scene takes another PTLAS.
 #[test]
 fn copies_placed_in_a_dropped_frame_stay() {
     let _serial = serial();
-    let mut w = World::new(&KernelSet::NONE);
-    let copies: Vec<Item> = (0..3)
-        .map(|i| Item {
-            model: "ball",
-            linear: Mat3::IDENTITY,
-            at: Vec3::new(i as f32 - 1.0, 0.0, 0.0),
-        })
-        .collect();
-    let models = vec![w.model("ball"); copies.len()];
-    let shown = [false, true].map(|dropped| {
+    let mut w = finest_world();
+    let ball = w.model("ball");
+    let shown = [None, Some(0), Some(1)].map(|dropped| {
         let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
         let history = w.scenes.create_view_history().unwrap();
-        let mut placed = Placed {
+        let placed = Placed {
             scene,
             ranges: Vec::new(),
             group: TransformGroupId(0),
             history,
-            count: copies.len() as u32,
+            count: 0,
         };
-        let shot = Shot::at(DVec3::new(0.3, 1.0, 4.0), DVec3::ZERO, 1);
-        let mut made = None;
-        let f = begin_shot(&mut w, &placed, &shot, |s| {
-            made = Some(place_copies(
-                s,
-                &copies,
-                &models,
-                DVec3::ZERO,
-                REACH,
-                None,
-                None,
-            ));
-        });
-        if dropped {
-            drop(f);
+        // `n` copies side by side, of which the camera sees the first few.
+        let row = |s: &mut SceneWriter<'_>, at: f32, n: u32| {
+            let copies: Vec<Item> = (0..n)
+                .map(|i| Item {
+                    model: "ball",
+                    linear: Mat3::from_diagonal(Vec3::splat(0.5)),
+                    at: Vec3::new(i as f32 - 1.0, at, 0.0),
+                })
+                .collect();
+            let models = vec![ball; copies.len()];
+            place_copies(s, &copies, &models, DVec3::ZERO, REACH, None, None);
+        };
+        let shot = |frame| Shot::at(DVec3::new(0.3, 1.0, 4.0), DVec3::ZERO, frame);
+        shoot_with(&mut w, &placed, &shot(1), |s| row(s, -1.0, 3));
+        let grow = |s: &mut SceneWriter<'_>| row(s, 0.0, 200);
+        if let Some(ends) = dropped {
+            lose_frame(&mut w, &placed, &shot(2), grow, ends);
         } else {
-            wait(f.end(&[]).unwrap());
+            shoot_with(&mut w, &placed, &shot(2), grow);
         }
-        (placed.group, placed.ranges) = made.expect("the frame wrote the scene");
         let at = EXTENT.map(|n| n / 2);
-        let (shown, probe) = shoot_probed(&mut w, &placed, &shot, |_| {}, |_| {}, &[at]);
+        let more = |s: &mut SceneWriter<'_>| row(s, 1.0, 1000);
+        let (shown, probe) = shoot_probed(&mut w, &placed, &shot(3), more, |_| {}, &[at]);
         assert_probe(&shown, &probe[0]);
+        for frame in 4..7 {
+            shoot(&mut w, &placed, &shot(frame));
+        }
+        let last = shoot(&mut w, &placed, &shot(7));
+        let rays = rays(&last.view, &trace::MODULE, "pixels", 0);
+        assert_parity(&last, &rays, 0.999, &format!("dropped {dropped:?}"));
         (shown.ids, shown.depth)
     });
-    assert!(shown[0].0.iter().any(|&id| id != 0), "nothing shows");
-    assert!(shown[0] == shown[1], "the renders differ");
+    for dropped in &shown[1..] {
+        assert!(*dropped == shown[0], "the renders differ");
+    }
     assert_clean();
 }
 

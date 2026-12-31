@@ -9,7 +9,8 @@
 //! longest of the moves. A vertex's move is its unit normal, or its normal through its section's
 //! frame ([`orr_pack::mesh::Frame`]). A height across the surface moves it along the direction its
 //! uvs give there, which the frame stretches. Normals become the area-weighted face normals at
-//! each position. The baked sections are then simplified to `target_error`.
+//! each position; the other sections keep theirs. The baked sections are then simplified to
+//! `target_error`.
 
 use orr_math::{DMat3, DVec3, Vec3};
 use rustc_hash::FxHashMap;
@@ -31,6 +32,7 @@ pub(super) fn bake(
     if !baked.iter().any(|&b| b) {
         return baked;
     }
+    own_vertices(w, &baked);
     split(w, parts, &baked, d.max_edge);
 
     // Per position over the baked vertices.
@@ -151,6 +153,27 @@ fn uv_frames(w: &Welded, indices: &[u32], set: usize) -> FxHashMap<u32, [DVec3; 
         *frame = frame.map(|d| (d - n * n.dot(d)).normalize_or_zero());
     }
     sums
+}
+
+/// Gives the baked sections a copy of each vertex another section shares, so that a new normal is
+/// theirs alone.
+fn own_vertices(w: &mut Welded, baked: &[bool]) {
+    let mut kept = vec![false; w.positions.len()];
+    for (&r, _) in w.sections.iter().zip(baked).filter(|(_, baked)| !**baked) {
+        for &v in &w.indices[r] {
+            kept[v as usize] = true;
+        }
+    }
+    let mut own: FxHashMap<u32, u32> = FxHashMap::default();
+    for s in (0..baked.len()).filter(|&s| baked[s]) {
+        for i in w.sections[s] {
+            let v = w.indices[i];
+            if !kept[v as usize] {
+                continue;
+            }
+            w.indices[i] = *own.entry(v).or_insert_with(|| w.duplicate(v));
+        }
+    }
 }
 
 /// Longest-edge bisection of the baked sections' triangles until no edge is over

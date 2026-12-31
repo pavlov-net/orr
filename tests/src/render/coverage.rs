@@ -33,6 +33,8 @@ macro_rules! fields {
 
 const NO_SCENE: &str = "no scene sets it yet";
 const NO_CAGES: &str = "the render area cooks subdivision surfaces as triangles, not as cages";
+const NO_STAND_INS: &str = "the render area cooks no foliage, whose far forms alone have \
+    stand-ins, and a copy traces one only while the scene's part instances have no room";
 /// The scenes whose materials displace their meshes. The render area's cook bakes their
 /// displacement into the meshes, so these scenes check the fields the bake reads.
 const DISPLACED: &[&str] = &[
@@ -165,7 +167,7 @@ pub fn table() -> Vec<(String, Cover)> {
             subd: Uncovered(NO_CAGES),
             groom: By(&["geometry/strands", "materials/hair"]),
             skeleton: Uncovered(NO_SCENE),
-            stand_in: Uncovered(NO_SCENE),
+            stand_in: Uncovered(NO_STAND_INS),
             materials: Every,
         }),
         fields!(LightSource::Directional {

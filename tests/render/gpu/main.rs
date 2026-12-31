@@ -640,6 +640,14 @@ fn judge_shot(
         })
         .collect();
     let step = shots::step(shot, 0, &runs.shipping[0]);
+    let ghosting: Vec<_> = shot
+        .events
+        .iter()
+        .filter_map(|e| {
+            let of = |runs| shots::Trace::ghosting(runs, e);
+            Some((e.name.clone(), [of(&runs.shipping)?, of(&runs.control)?]))
+        })
+        .collect();
     let percentile = |p: usize| {
         step.lags
             .get((step.lags.len() * p / 100).min(step.lags.len().saturating_sub(1)))
@@ -650,7 +658,7 @@ fn judge_shot(
         lag_median: percentile(50),
         lag_p90: percentile(90),
         overshoot: step.overshoot,
-        ghosting: None,
+        ghosting: ghosting.clone(),
         samples: (0..shot.frames as usize)
             .map(|f| StepSample {
                 frame: f as u32,
@@ -677,6 +685,7 @@ fn judge_shot(
         "cold_shipping": runs.cold.shipping.iter().map(trace).collect::<Vec<_>>(),
         "cold": runs.cold.starts.iter().map(|(i, t)| (shot.events[*i].name.clone(), t.iter().map(trace).collect::<Vec<_>>())).collect::<std::collections::BTreeMap<_, _>>(),
         "reference_means": runs.reference_means,
+        "ghosting": ghosting,
     });
     if let Err(e) = write_json(&records(out, &scene.path).join("shot.json"), &record) {
         report.outcome = failing(report.outcome, e);
@@ -702,7 +711,7 @@ fn bare_shot_report(scene: &Scene, shot: &Shot, outcome: Outcome) -> ShotReport 
             lag_median: None,
             lag_p90: None,
             overshoot: None,
-            ghosting: None,
+            ghosting: Vec::new(),
             samples: Vec::new(),
         },
         ratios: Vec::new(),
@@ -796,7 +805,8 @@ impl Comparison<'_> {
         };
         let (measured, verdict, images) = match truth {
             Ok(truth) => {
-                let (mut measured, heatmap) = measure([a, b], &truth, self.regions);
+                let known = self.known.map_or_else(Vec::new, |d| d.rects(self.regions));
+                let (mut measured, heatmap) = measure([a, b], &truth, self.regions, &known);
                 let missing = self.known.map_or_else(Vec::new, |d| {
                     known::apply(&mut measured, d, self.reference_mode)
                 });
@@ -896,7 +906,8 @@ fn judge_scene(
         .ok()
         .and_then(|d| known::lookup(d, &scene.path));
     let oracle_label = oracle.as_ref().map_or(RENDERED, |o| &o.label);
-    let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
+    let blurred = real_time.is_ok_and(|r| r.blurred);
+    let [reference_thresholds, real_time_thresholds] = h.gates.thresholds(blurred);
     let truth = || match (oracle, &differences) {
         (Err(v), _) => Err(v.clone()),
         (Ok(_), Err(e)) => Err(Verdict::Fail(e.clone())),

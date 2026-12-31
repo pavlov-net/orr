@@ -2226,7 +2226,10 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
     // Pixels across the lamp's near face.
     const FACE: f64 = 4.0;
     const FOCUS: f32 = 1.0;
-    const F_NUMBER: f32 = 1.6;
+    // A blur at half resolution, and one of 2 pixels, too small for it: the F-number, the stops that
+    // keep the lamp from clipping under it, and how far off its radius may be, more where the width
+    // of the pixels it reads shows.
+    const BLURS: [(f32, f32, f64); 2] = [(1.6, 0.0, 0.05), (10.0, 3.0, 0.08)];
     const SENSOR_HEIGHT_MM: f32 = 200.0;
     let pixels_per_radian = 120.0 / 0.5f64.tan();
     let distance = lamp_eye_distance(FACE) - 0.5;
@@ -2257,7 +2260,7 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
     wait(f.end().unwrap());
 
     // The view's linear green, once its exposure has settled.
-    let mut render = |image: &orr_gpu::Texture, depth_of_field, reconstruction, dof_path| {
+    let mut render = |image: &orr_gpu::Texture, depth_of_field, stops, reconstruction, dof_path| {
         for _ in 0..4 {
             frame += 1;
             let mut f = r
@@ -2281,7 +2284,9 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
                 },
                 &ViewLighting::default(),
                 &ViewOutput {
-                    exposure: Exposure::Manual { ev100: LAMP_EV100 },
+                    exposure: Exposure::Manual {
+                        ev100: LAMP_EV100 + stops,
+                    },
                     reconstruction,
                     post: PostQuality {
                         dof_path,
@@ -2297,16 +2302,20 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
         }
         linear_green(image)
     };
-    let dof = DepthOfField {
-        f_number: F_NUMBER,
-        focus: Focus::Manual { distance_m: FOCUS },
-        blades: 0,
-        round_at_f_number: 0.0,
-        max_coc: 0.2,
+    let blur = |f_number: f32| {
+        let dof = DepthOfField {
+            f_number,
+            focus: Focus::Manual { distance_m: FOCUS },
+            blades: 0,
+            round_at_f_number: 0.0,
+            max_coc: 0.2,
+        };
+        let focal = 0.5e-3 * f64::from(SENSOR_HEIGHT_MM) / 0.5f64.tan();
+        let aperture_radius = focal / (2.0 * f64::from(f_number));
+        let radius =
+            aperture_radius * pixels_per_radian * (1.0 / f64::from(FOCUS) - 1.0 / distance);
+        (dof, radius)
     };
-    let focal = 0.5e-3 * f64::from(SENSOR_HEIGHT_MM) / 0.5f64.tan();
-    let aperture_radius = focal / (2.0 * f64::from(F_NUMBER));
-    let expected = aperture_radius * pixels_per_radian * (1.0 / f64::from(FOCUS) - 1.0 / distance);
     let energy = FACE * FACE * f64::from(LAMP_EXPOSED);
 
     for width in [320u32, 480] {
@@ -2330,14 +2339,25 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
                 "view image",
             )
             .unwrap();
-        let (_, sharp) = spread(&render(&image, None, Reconstruction::Off, DofPath::AfterRr));
-        for (reconstruction, path) in [
+        let (_, sharp) = spread(&render(
+            &image,
+            None,
+            0.0,
+            Reconstruction::Off,
+            DofPath::AfterRr,
+        ));
+        let modes = [
             (Reconstruction::Off, DofPath::AfterRr),
             (Reconstruction::default(), DofPath::AfterRr),
             (Reconstruction::default(), DofPath::Guide),
-        ] {
-            let case = format!("{width} wide, {reconstruction:?}, {path:?}");
-            let (sum, blurred) = spread(&render(&image, Some(dof), reconstruction, path));
+        ];
+        for ((f_number, stops, tolerance), (reconstruction, path)) in
+            BLURS.into_iter().flat_map(|f| modes.map(|m| (f, m)))
+        {
+            let case = format!("{width} wide, f/{f_number}, {reconstruction:?}, {path:?}");
+            let (dof, expected) = blur(f_number);
+            let energy = energy / f64::from(stops.exp2());
+            let (sum, blurred) = spread(&render(&image, Some(dof), stops, reconstruction, path));
             assert!(
                 (sum / energy - 1.0).abs() < 0.05,
                 "{case}: {sum} of the lamp's {energy}"
@@ -2346,7 +2366,7 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
                 // A disc's variance along an axis is a quarter of its radius squared.
                 let radius = 2.0 * (blurred - sharp).sqrt();
                 assert!(
-                    (radius / expected - 1.0).abs() < 0.05,
+                    (radius / expected - 1.0).abs() < tolerance,
                     "{case}: a radius of {radius} pixels, not {expected}"
                 );
             }

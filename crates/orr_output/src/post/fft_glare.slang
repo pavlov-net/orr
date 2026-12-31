@@ -91,9 +91,9 @@ ORR_ROOT(Root);
 
 static groupshared float2 data[MAX_FFT];
 
-// In-place radix-2 FFT of `data` from bit-reversed order to natural order; `sign` -1 is the
-// forward transform, 1 the inverse without the 1/n.
-void fft_dit(uint tid, uint log2n, float sign)
+// The forward transform of `data` in place from bit-reversed order to natural order, by a radix-2
+// FFT.
+void fft_forward(uint tid, uint log2n)
 {
     uint n = 1u << log2n;
     GroupMemoryBarrierWithGroupSync();
@@ -106,7 +106,7 @@ void fft_dit(uint tid, uint log2n, float sign)
             uint i0 = ((b >> s) << (s + 1)) + j;
             uint i1 = i0 + half;
             float2 a = data[i0];
-            float2 t = cmul(twiddle(j, 2 * half, sign), data[i1]);
+            float2 t = cmul(twiddle(j, 2 * half, -1.0), data[i1]);
             data[i0] = a + t;
             data[i1] = a - t;
         }
@@ -114,8 +114,9 @@ void fft_dit(uint tid, uint log2n, float sign)
     }
 }
 
-// In-place radix-2 FFT of `data` from natural order to bit-reversed order.
-void fft_dif(uint tid, uint log2n, float sign)
+// The inverse transform of `data` without the 1/n, in place from natural order to bit-reversed
+// order, by a radix-2 FFT.
+void fft_inverse(uint tid, uint log2n)
 {
     uint n = 1u << log2n;
     GroupMemoryBarrierWithGroupSync();
@@ -130,7 +131,7 @@ void fft_dif(uint tid, uint log2n, float sign)
             float2 a = data[i0];
             float2 c = data[i1];
             data[i0] = a + c;
-            data[i1] = cmul(a - c, twiddle(j, 2 * half, sign));
+            data[i1] = cmul(a - c, twiddle(j, 2 * half, 1.0));
         }
         GroupMemoryBarrierWithGroupSync();
     }
@@ -328,7 +329,7 @@ void kernel_rows(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
             if (i < m)
                 data[bit_reverse(i, log2m)] = float2(even[q][c], odd[q][c]);
         }
-        fft_dit(tid, log2m, -1.0);
+        fft_forward(tid, log2m);
         split_real(tid, plane_row(c, group.x));
     }
 }
@@ -351,7 +352,7 @@ void kernel_columns(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
             v = plane_row(c, uint(dy + r))[kx];
         data[bit_reverse(y, root.log2_ny)] = v;
     }
-    fft_dit(tid, root.log2_ny, -1.0);
+    fft_forward(tid, root.log2_ny);
     for (uint ky = tid; ky <= ny / 2; ky += THREADS)
         spectrum_at(c, kx, ky)[0] = data[ky].x;
 }
@@ -395,7 +396,7 @@ void rows(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
             if (i < m)
                 data[bit_reverse(i, log2m)] = float2(even[q][c], odd[q][c]);
         }
-        fft_dit(tid, log2m, -1.0);
+        fft_forward(tid, log2m);
         split_real(tid, plane_row(c, y));
     }
 }
@@ -419,13 +420,13 @@ void columns(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
         int row = padded(y, root.height, ny);
         data[bit_reverse(y, root.log2_ny)] = row >= 0 ? plane_row(c, uint(row))[kx] : 0.0;
     }
-    fft_dit(tid, root.log2_ny, -1.0);
+    fft_forward(tid, root.log2_ny);
     // The forward transforms are unnormalized; the inverse row transform of half length
     // leaves a factor nx / 2, the inverse column transform ny.
     float norm = root.strength / float((1u << (root.log2_nx - 1)) * ny);
     for (uint ky = tid; ky < ny; ky += THREADS)
         data[ky] *= norm * spectrum_at(c, kx, min(ky, ny - ky))[0];
-    fft_dif(tid, root.log2_ny, 1.0);
+    fft_inverse(tid, root.log2_ny);
     for (uint y = tid; y < root.height; y += THREADS)
         plane_row(c, y)[kx] = data[bit_reverse(y, root.log2_ny)];
 }
@@ -456,7 +457,7 @@ void inverse_rows(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID)
             // e + i o
             data[k] = e + float2(-o.y, o.x);
         }
-        fft_dif(tid, log2m, 1.0);
+        fft_inverse(tid, log2m);
         [ForceUnroll]
         for (uint q = 0; q < PER_THREAD; q++)
         {

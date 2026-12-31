@@ -5330,9 +5330,8 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
     let e = entry(&a, AssetId::from_name("kit/sheet/mesh"));
     let info = MeshInfo::parse(&blob(&a, e, 0)).unwrap();
     let pinned = info.header.pinned_pages as usize;
-    // A page of room past what the source streams: only the pages no other depends on can leave,
-    // and one of them may free less than the page to land takes.
-    let budget = sheet_budget(&info, dev, 3) + streamed_page_bytes(&info.pages[pinned], dev);
+    // No room past what the source streams, so its pages leave with those that depend on them.
+    let budget = sheet_budget(&info, dev, 3);
     let mut scenes = Scenes::new(
         dev,
         &RendererDesc {

@@ -83,7 +83,8 @@ there, or none.
 
 For a complete working example of linking shading ([`ISurface`](/slang/orr_scene/surface/isurface/)) alongside
 [`orr_atmosphere`](/rust/orr_atmosphere/), look at how `examples/build.rs` links the grass of
-[`orr_terrain`](/rust/orr_terrain/) in the repository.
+[`orr_terrain`](/rust/orr_terrain/) in the repository. [Terrain and grass](/guides/terrain/) walks
+through a land and a site of your own.
 
 ### What a surface or displacement may leave to orr
 

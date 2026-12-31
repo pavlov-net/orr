@@ -52,7 +52,7 @@ orr render boat.usd --out dusk.png --camera Bow --sun 4,250 --time 2.5
 
 ### Quality
 
-`--quality realtime`, the default, is the picture a game would show, denoised. With DLSS or MetalFX it renders
+`--quality realtime`, the default, is the picture a game would show, denoised. With DLSS, MetalFX or Open Image Denoise it renders
 fewer pixels and upscales them; `--reconstruction native` renders them all. `draft` starts from fewer still. `--quality reference` traces every path to its end and takes the mean of 1024 samples a
 frame, which is slow and has no denoiser. `--samples` changes how many it takes, and `--time-limit`
 ends each frame after some seconds with the samples it has by then. Motion blur and depth of field come out

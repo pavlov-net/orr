@@ -52,8 +52,9 @@ For a heavy body, look at how many sites reach it and whether each needs it: one
 possible, a narrower helper where a site needs only part, the mask where a scene needs none.
 
 Per-hit bookkeeping is code in play too. Pixel chains count each copy's pixels from the resolve
-and from camera-ray and first-bounce hits (`count_pixel`): one atomic add, on even pixels only,
-gated by `MAY2_PIXEL_CHAINS`. Keep any such counting that small and gated the same way.
+(`count_drawn_pixel`) and from camera-ray and first-bounce hits (`count_traced_pixel`): a few
+atomics, on even pixels only, gated by `MAY2_PIXEL_CHAINS`. Keep any such counting that small and
+gated the same way.
 
 ## Gating with the mask
 
@@ -102,10 +103,10 @@ scene, mask and build, and report those with the GPU and driver beside every num
   either, so neither figure alone is spill.
   These figures move with the driver, the compiler and the GPU, so nothing holds them to fixed
   numbers: compare a run before the change with one after it, on the same machine.
-- **Call sites.** `python -I ${CLAUDE_SKILL_DIR}/scripts/spv_size.py --lines --kernel plain`,
-  on a build with line tables (dev, or the `profiling` profile), lists a path kernel's
-  instructions by source file and the lines with the most copies: a heavy body inlined at many
-  sites.
+- **Call sites.** `python -I ${CLAUDE_SKILL_DIR}/scripts/spv_size.py --lines --kernel plain`
+  compiles a path kernel from the checkout and lists its instructions by source file and the lines
+  with the most copies: a heavy body inlined at many sites. Without `--lines` it gives the kernel's
+  size as it ships.
 - **Costly arithmetic.** `scripts/spv_ops.py` lists a path kernel's divides, powers,
   trigonometry and square roots by source line, and says which divisors the host could replace;
   `references/costly-arithmetic.md` says how to run it and read its counts.
