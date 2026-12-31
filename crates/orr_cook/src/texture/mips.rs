@@ -356,6 +356,9 @@ fn rects(img: &Img, cells: Option<[u32; 2]>) -> Vec<Rect> {
 /// Sub-samples per texel axis for the coverage metric.
 const SUB: usize = 4;
 
+/// The bins of [`Coverage::histogram`].
+const BINS: usize = 1 << 16;
+
 /// Per sub-sample position along an axis, at -3/8, -1/8, 1/8 and 3/8 texel from the
 /// texel's center: the bilinear weight of the second texel of its pair, and where the pair
 /// starts in the texel's $3 \times 3$ neighborhood.
@@ -508,7 +511,7 @@ impl<'a> Coverage<'a> {
     }
 
     /// Histogram of the unscaled sub-sample values.
-    fn histogram(&self, bins: usize) -> Vec<u32> {
+    fn histogram(&self) -> Vec<u32> {
         let r = self.r;
         // Rows per partial histogram, so each counts about a million samples.
         let rows = (1 << 16) / r.w as usize + 1;
@@ -520,13 +523,13 @@ impl<'a> Coverage<'a> {
             .into_par_iter()
             .with_min_len(rows)
             .fold(
-                || vec![0u32; bins],
+                || vec![0u32; BINS],
                 |mut hist, y| {
                     dispatch!(simd::level(), s => self.histogram_row(s, y, &mut hist));
                     hist
                 },
             )
-            .reduce(|| vec![0u32; bins], add)
+            .reduce(|| vec![0u32; BINS], add)
     }
 
     /// The hits at `scale`, and the sub-samples that miss there but reach the cutoff at a
@@ -554,8 +557,7 @@ impl<'a> Coverage<'a> {
     /// Adds the histogram of row `y` to `hist`, [`Self::histogram`]'s bins.
     #[simd]
     fn histogram_row<S: Simd>(&self, _: S, y: u32, hist: &mut [u32]) {
-        let bins = hist.len();
-        let bin = |a: f32| ((a * (bins - 1) as f32) as usize).min(bins - 1);
+        let bin = |a: f32| ((a * (BINS - 1) as f32) as usize).min(BINS - 1);
         self.row(y, 1.0, |_, a| {
             // Bilinear weights summing to 1 keep 0 and 1 exact.
             let v = a[0][0];
@@ -702,8 +704,7 @@ fn coverage_scale(c: &Coverage, target: f32) -> f32 {
     // Before texels clamp to 1, coverage at scale s counts samples with a >= cutoff / s, so
     // a histogram gives the scale directly. Clamping only lowers coverage, so that scale is
     // a lower bound; where it falls short, bisect above it.
-    const BINS: usize = 1 << 16;
-    let hist = c.histogram(BINS);
+    let hist = c.histogram();
     let n = c.samples();
     let want = (f64::from(target) * n as f64).round() as u64;
     let mut above = 0u64;

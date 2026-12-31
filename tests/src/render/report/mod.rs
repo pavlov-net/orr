@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 
 use super::compare::Then;
 use super::coverage::Cover;
-use super::gates::{FlipGate, Gate, GateState, Measured, Region, Thresholds, Verdict};
+use super::gates::{FlipGate, Gate, GateState, Measured, Patch, Region, Thresholds, Verdict};
 use super::image::Image;
 use super::masks::{GateBit, bit_names};
 use super::run::Outcome;
@@ -274,7 +274,9 @@ pub struct StepResponse {
     pub lag_median: Option<u32>,
     pub lag_p90: Option<u32>,
     pub overshoot: Option<f64>,
-    pub ghosting: Option<f64>,
+    /// Per motion, the event and how many frames the shipping stack's and the control's pictures
+    /// trail behind it.
+    pub ghosting: Vec<(String, [f64; 2])>,
     pub samples: Vec<StepSample>,
 }
 
@@ -733,7 +735,7 @@ struct ShotVm {
     lag_median: String,
     lag_p90: String,
     overshoot: Option<String>,
-    ghosting: Option<String>,
+    ghosting: Vec<String>,
     chart: Option<StepChartVm>,
     ratios: Vec<ShotRatioVm>,
 }
@@ -1059,6 +1061,8 @@ enum Kind {
     Tile,
     Authored,
     Color,
+    /// The worst patch.
+    Patch,
 }
 
 impl Kind {
@@ -1076,28 +1080,38 @@ impl Kind {
             Self::Tile => "tile",
             Self::Authored => "region",
             Self::Color => "color",
+            Self::Patch => "patch",
         }
     }
 
     fn limit(self, g: &Gate, t: Thresholds) -> f64 {
         g.limit(match self {
             Self::Color => t.delta_e,
+            Self::Patch => t.patch_tolerance,
             Self::Tile | Self::Authored => t.region_tolerance,
         })
+    }
+
+    fn state(self, g: &Gate, t: Thresholds) -> GateState {
+        let limit = self.limit(g, t);
+        match self {
+            Self::Patch => Patch::state(g, limit),
+            Self::Tile | Self::Authored | Self::Color => g.state(limit),
+        }
     }
 
     fn limit_text(self, g: &Gate, t: Thresholds) -> String {
         let limit = self.limit(g, t);
         match self {
             Self::Color => format!("ΔE ≤ {limit:.2}"),
-            Self::Tile | Self::Authored => format!("±{:.1}%", limit * 100.0),
+            Self::Tile | Self::Authored | Self::Patch => format!("±{:.1}%", limit * 100.0),
         }
     }
 
     fn value(self, g: &Gate) -> String {
         match self {
             Self::Color => format!("ΔE {:.2}", g.error),
-            Self::Tile | Self::Authored => fmt_gate(g),
+            Self::Tile | Self::Authored | Self::Patch => fmt_gate(g),
         }
     }
 
@@ -1106,18 +1120,22 @@ impl Kind {
     fn noise(self, g: &Gate) -> String {
         match self {
             Self::Color => format!("±{:.2}", g.noise),
-            Self::Tile | Self::Authored => format!("±{:.2}%", g.judged_with_noise().1 * 100.0),
+            Self::Tile | Self::Authored | Self::Patch => {
+                format!("±{:.2}%", g.judged_with_noise().1 * 100.0)
+            }
         }
     }
 }
 
-/// Every gate with its kind: tiles, then authored regions, then color regions.
-fn kinds(m: &Measured) -> impl Iterator<Item = (Kind, &Gate)> {
-    let regions = m.regions.iter().map(|g| (Kind::of(g), g));
-    let tiles = regions.clone().filter(|(k, _)| *k == Kind::Tile);
-    let authored = regions.filter(|(k, _)| *k == Kind::Authored);
-    let colors = m.colors.iter().map(|g| (Kind::Color, g));
-    tiles.chain(authored).chain(colors)
+/// Every gate with its kind, and where it lies if it isn't one of the scene's regions: tiles, then
+/// authored regions, then color regions, then the worst patch.
+fn kinds(m: &Measured) -> impl Iterator<Item = (Kind, &Gate, Option<[u32; 4]>)> {
+    let regions = m.regions.iter().map(|g| (Kind::of(g), g, None));
+    let tiles = regions.clone().filter(|(k, ..)| *k == Kind::Tile);
+    let authored = regions.filter(|(k, ..)| *k == Kind::Authored);
+    let colors = m.colors.iter().map(|g| (Kind::Color, g, None));
+    let patch = m.patch.iter().map(|p| (Kind::Patch, &p.gate, Some(p.rect)));
+    tiles.chain(authored).chain(colors).chain(patch)
 }
 
 impl ModeVm {
@@ -1175,11 +1193,13 @@ impl ModeVm {
             None => (Vec::new(), None),
         };
         let placed = || {
-            mode.measured.iter().flat_map(kinds).filter_map(|(k, g)| {
-                at.rects
-                    .get(g.name.as_str())
-                    .map(|rect| (k, g, *rect, g.state(k.limit(g, t))))
-            })
+            mode.measured
+                .iter()
+                .flat_map(kinds)
+                .filter_map(|(k, g, rect)| {
+                    let rect = rect.or_else(|| at.rects.get(g.name.as_str()).copied())?;
+                    Some((k, g, rect, k.state(g, t)))
+                })
         };
         let regions: Vec<RegionDataVm> = placed()
             .map(|(k, g, rect, _)| region_data(k, g, rect, t))
@@ -1248,7 +1268,7 @@ impl ModeVm {
 }
 
 fn region_data(k: Kind, g: &Gate, rect: [u32; 4], t: Thresholds) -> RegionDataVm {
-    let st = g.state(k.limit(g, t));
+    let st = k.state(g, t);
     let heat = (k == Kind::Tile).then(|| {
         // A known tile shades by how far it strays from its figure.
         let signed = g.judged_signed();
@@ -1271,7 +1291,9 @@ fn region_data(k: Kind, g: &Gate, rect: [u32; 4], t: Thresholds) -> RegionDataVm
         heat,
         short: match k {
             Kind::Color => format!("{:.2}", g.error),
-            Kind::Tile | Kind::Authored => format!("{:+.1}%", g.bias.unwrap_or(g.error) * 100.0),
+            Kind::Tile | Kind::Authored | Kind::Patch => {
+                format!("{:+.1}%", g.bias.unwrap_or(g.error) * 100.0)
+            }
         },
     }
 }
@@ -1336,9 +1358,9 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
             status: gate_state_label(flip_state),
         },
     )];
-    for (k, g) in kinds(m) {
+    for (k, g, _) in kinds(m) {
         let limit = k.limit(g, t);
-        let st = g.state(limit);
+        let st = k.state(g, t);
         let sigmas = sigmas_past(g, limit);
         match pass_counts.iter_mut().find(|(kind, ..)| *kind == k) {
             Some((_, pass, all)) => {
@@ -1437,6 +1459,10 @@ fn build_gates(m: &Measured, t: Thresholds) -> (Vec<ProblemVm>, Option<String>, 
             Kind::Tile => "tiles",
             Kind::Authored => "authored regions",
             Kind::Color => "color regions",
+            Kind::Patch => {
+                passing.push("every patch".into());
+                continue;
+            }
         };
         passing.push(if pass == all {
             format!("all {all} {noun}")
@@ -1664,7 +1690,13 @@ impl ShotVm {
                 .lag_p90
                 .map_or_else(|| "—".into(), |v| format!("{v} frames")),
             overshoot: sr.overshoot.map(|v| format!("{v:.3}")),
-            ghosting: sr.ghosting.map(|v| format!("{v:.3}")),
+            ghosting: sr
+                .ghosting
+                .iter()
+                .map(|(event, [ours, control])| {
+                    format!("{event}: {ours:.3} frames behind, control {control:.3}")
+                })
+                .collect(),
             chart: build_step_chart(sr),
             ratios: shot
                 .ratios

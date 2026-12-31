@@ -111,7 +111,7 @@ mod shaders {
     include!(concat!(env!("OUT_DIR"), "/orr_shaders.rs"));
 }
 
-pub use accumulate::{Accumulated, AccumulatedImage, Accumulator};
+pub use accumulate::{Accumulated, Accumulator};
 #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
 pub use anr_backend::Anr;
 pub use display::{CalibrationPattern, DisplayRequest, PatternLevels, ResolvedDisplay};

@@ -7,14 +7,15 @@ use orr_gpu::{
     Format, Hazards, MemoryKind, QueueKind, Stages, StorageImageIndex, TextureDesc, TextureIndex,
     TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
-use orr_output::{Accumulated, AccumulatedImage, Accumulator, HookPass, Primaries};
+use orr_output::{Accumulated, Accumulator, HookPass, Primaries};
 use orr_scene::testing::{assert_clean, device, wait};
 use orr_scene::{ExposureState, ViewConstants};
 
 const EXTENT: [u32; 2] = [64, 32];
 const PIXELS: usize = (EXTENT[0] * EXTENT[1]) as usize;
 const FRAMES_IN_FLIGHT: u32 = 2;
-/// Frames each run renders; the first run skips the first `SKIP`.
+/// Frames each run renders; the first run skips the first `SKIP`. The first adds them in a hook, the
+/// second after the view.
 const FRAMES: u32 = 64;
 const SKIP: u32 = 3;
 /// A power of two, so the pre-exposed image holds the radiance exactly.
@@ -83,7 +84,7 @@ fn check(accumulated: &Accumulated, reference: &[[f64; 3]]) {
 #[test]
 fn accumulator_mean_matches_f64_mean() {
     let gpu = device();
-    let usage = TextureUsage::STORAGE;
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
     let desc = TextureDesc::d2(Format::Rgba32Float, EXTENT[0], EXTENT[1], usage);
     let image = gpu
         .create_texture(&desc, TextureMemory::Dedicated, "accumulated image")
@@ -93,6 +94,8 @@ fn accumulator_mean_matches_f64_mean() {
         &image,
         &ViewDesc::default(),
     );
+    let slot = gpu.alloc_image_slot().unwrap();
+    let sampled = gpu.write_sampled(slot, &image, &ViewDesc::default());
 
     let frame_bytes = PIXELS * 16;
     let mut upload = gpu
@@ -131,8 +134,7 @@ fn accumulator_mean_matches_f64_mean() {
         .unwrap();
     view.as_mut_slice().unwrap()[0] = constants;
 
-    let mut accumulator =
-        Accumulator::new(gpu, FRAMES_IN_FLIGHT, SKIP, AccumulatedImage::Frame).unwrap();
+    let mut accumulator = Accumulator::new(gpu, FRAMES_IN_FLIGHT, SKIP).unwrap();
     let queue = gpu.queue(QueueKind::Render).unwrap();
     let mut in_flight = VecDeque::new();
     let mut frame = 0;
@@ -154,22 +156,28 @@ fn accumulator_mean_matches_f64_mean() {
             let whole = TextureRegion::whole_mip(image.desc(), 0);
             list.copy_to_texture(&image, &whole, upload.gpu().offset(at));
             list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
-            let mut hook = accumulator.hook(frame, EXTENT, k + 1 == FRAMES).unwrap();
-            hook(&mut HookPass {
-                cmd: &mut list,
-                image: store,
-                source: TextureIndex::NONE,
-                depth: TextureIndex::NONE,
-                motion: TextureIndex::NONE,
-                distortion: StorageImageIndex::NONE,
-                distortion_source: TextureIndex::NONE,
-                distortion_written: false,
-                extent: EXTENT,
-                view: view.gpu(),
-                jitter: [0.0; 2],
-                primaries: Primaries::Rec2020,
-            });
-            drop(hook);
+            let capture = k + 1 == FRAMES;
+            if run == 1 {
+                accumulator
+                    .add(&mut list, frame, sampled, view.gpu(), EXTENT, capture)
+                    .unwrap();
+            } else {
+                let mut hook = accumulator.hook(frame, EXTENT, capture).unwrap();
+                hook(&mut HookPass {
+                    cmd: &mut list,
+                    image: store,
+                    source: TextureIndex::NONE,
+                    depth: TextureIndex::NONE,
+                    motion: TextureIndex::NONE,
+                    distortion: StorageImageIndex::NONE,
+                    distortion_source: TextureIndex::NONE,
+                    distortion_written: false,
+                    extent: EXTENT,
+                    view: view.gpu(),
+                    jitter: [0.0; 2],
+                    primaries: Primaries::Rec2020,
+                });
+            }
             in_flight.push_back(queue.submit(vec![list], &[]).unwrap());
         }
     }

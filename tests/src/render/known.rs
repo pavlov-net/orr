@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::gates::{Expected, Measured};
+use super::gates::{Expected, Measured, Region};
 
 /// The name an entry gives HDR-FLIP's p99.
 pub const FLIP: &str = "HDR-FLIP p99";
@@ -69,6 +69,16 @@ impl Figure {
             Figure::One(x) => [x; 3],
             Figure::Channels(x) => x,
         }
+    }
+}
+
+impl Difference {
+    /// Where the regions it names lie, whose figures are of each region whole.
+    pub fn rects(&self, regions: &[Region]) -> Vec<[u32; 4]> {
+        let named = regions
+            .iter()
+            .filter(|r| self.expected.contains_key(&r.name));
+        named.map(|r| r.rect).collect()
     }
 }
 

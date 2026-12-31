@@ -26,8 +26,7 @@ use orr::gpu::{
 use orr::lighting::{CausticSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Mat3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, HookPass, Screenshot, ScreenshotRequest, UiPass,
-    ViewOutput,
+    Accumulator, DisplayRequest, HookPass, Screenshot, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::layout::CameraSource;
 use orr::pack::{AffineRows, AssetId, Target, names};
@@ -345,13 +344,8 @@ fn run(options: &Options) -> Option<Screenshot> {
         ..ViewLighting::default()
     };
     let capture = options.headless || options.out.is_some();
-    let mut average = Accumulator::new(
-        gpu,
-        desc.frames_in_flight,
-        ACCUMULATE_AFTER,
-        AccumulatedImage::Mean,
-    )
-    .expect("accumulator");
+    let mut average =
+        Accumulator::new(gpu, desc.frames_in_flight, ACCUMULATE_AFTER).expect("accumulator");
     let mut overlay = Overlay::new(desc.frames_in_flight);
     let mut perf = Perf::default();
     let frames = options

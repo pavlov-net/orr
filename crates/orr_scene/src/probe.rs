@@ -378,10 +378,10 @@ pub(crate) fn resolve(p: &PendingProbe, mounts: &Mounts, read_at: u64) -> PixelP
     }
     let streams = |page: u32| gpu.pinned_pages != gpu.page_count && page >= gpu.pinned_pages;
     if streams(gpu.mesh_page) {
-        out.page = streaming.page_status(m.mount, m.mesh, gpu.mesh_page, false);
+        out.page = streaming.mesh_page_status(m.mount, m.mesh, gpu.mesh_page);
     }
     if gpu.flags & PROBE_FROM_GROUP != 0 && streams(gpu.from_page) {
-        out.from_page = streaming.page_status(m.mount, m.mesh, gpu.from_page, false);
+        out.from_page = streaming.mesh_page_status(m.mount, m.mesh, gpu.from_page);
     }
     out
 }

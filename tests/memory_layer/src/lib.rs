@@ -236,12 +236,13 @@ unsafe extern "system" fn create_buffer(
     unsafe {
         let create: vk::PFN_vkCreateBuffer = transmute(of_device(device, c"vkCreateBuffer"));
         let result = create(device, info, alloc, out);
-        if result == vk::Result::SUCCESS
-            && !(*info)
+        if result == vk::Result::SUCCESS {
+            let size = (*info).size;
+            let sparse = (*info)
                 .flags
-                .contains(vk::BufferCreateFlags::SPARSE_BINDING)
-        {
-            fence::created(*out, (*info).size);
+                .contains(vk::BufferCreateFlags::SPARSE_BINDING);
+            let range = sparse.then(|| fence::reserve(device, *out, size));
+            fence::created(*out, size, range);
         }
         result
     }
@@ -387,7 +388,14 @@ unsafe extern "system" fn get_instance_proc(
             b"vkCreateImage" => create_image as *const (),
             b"vkGetPhysicalDeviceMemoryProperties2" => memory_properties as *const (),
             _ if instance == vk::Instance::null() => return None,
-            _ => return (next(table(instance)).get)(instance, name),
+            // The loader asks here for the device's functions of an instance extension.
+            bytes => match (
+                (next(table(instance)).get)(instance, name),
+                fence::proc(bytes),
+            ) {
+                (Some(_), Some(own)) => own,
+                (next, _) => return next,
+            },
         };
         transmute(own)
     }
