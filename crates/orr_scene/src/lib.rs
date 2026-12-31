@@ -243,6 +243,10 @@ pub enum Error {
     /// above 0.
     #[error("{0:?} is not a focus")]
     InvalidFocus(FocusPoint),
+    /// A projection that shows nothing: its near plane is not finite and above 0, its field of view
+    /// is not between 0° and 180°, or its left or bottom edge is not below the other.
+    #[error("{0:?} shows nothing")]
+    InvalidProjection(Projection),
     /// A [`SceneWriter`] of the scene is already out this frame.
     #[error("{0:?} already has a writer this frame")]
     WriterTaken(SceneId),

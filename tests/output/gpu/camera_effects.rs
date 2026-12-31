@@ -8,7 +8,7 @@ use orr_gpu::{
     Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
     ViewDesc,
 };
-use orr_math::Vec3;
+use orr_math::{Vec2, Vec3, Vec4};
 use orr_output::{
     ChainImages, MotionBlurPass, OutputKernels, OutputView, OverlayFront, ViewOutput,
 };
@@ -25,12 +25,14 @@ const SUBFRAMES: u32 = 64;
 /// Pixels per unit of view-space slope.
 const FOCAL: f32 = 700.0;
 
-/// A projection of `focal` pixels per unit of slope.
-fn clip_from_view(focal: f32) -> [[f32; 4]; 4] {
-    let [x, y] = OUT.map(|n| 2.0 * focal / n as f32);
+/// A projection of [`FOCAL`] whose camera looks `center` pixels from the
+/// image's middle.
+fn clip_from_view(center: Vec2) -> [[f32; 4]; 4] {
+    let [x, y] = OUT.map(|n| 2.0 * FOCAL / n as f32);
+    let c = center * 2.0 / Vec2::from(OUT.map(|n| n as f32));
     [
-        [x, 0.0, 0.0, 0.0],
-        [0.0, -y, 0.0, 0.0],
+        [x, 0.0, -c.x, 0.0],
+        [0.0, -y, -c.y, 0.0],
         [0.0, 0.0, 0.0, 0.1],
         [0.0, 0.0, -1.0, 0.0],
     ]
@@ -54,6 +56,10 @@ struct Wheel {
     drift: Vec3,
     /// Pixels.
     ground: f32,
+    /// Where the camera looks, pixels from the image's middle.
+    center: Vec2,
+    /// What [`Self::center`] moves by, pixels.
+    center_drift: Vec2,
 }
 
 /// One view's chain, depth and motion at `OUT` (render extent equal to output, no jitter),
@@ -124,9 +130,6 @@ impl Blur {
         let mut constants = gpu.gpu_malloc(MemoryKind::Upload, 1, "view").unwrap();
         let mut c: ViewConstants = bytemuck::Zeroable::zeroed();
         c.extent = OUT;
-        let clip = clip_from_view(FOCAL);
-        c.clip_from_view = clip;
-        c.prev_clip_from_view = clip;
         constants.as_mut_slice().unwrap()[0] = c;
         let queue = gpu.queue(QueueKind::Render).unwrap();
         let mut list = queue.command_list().unwrap();
@@ -210,11 +213,15 @@ impl Blur {
             motion_scale,
             time: 0.0,
             focal: FOCAL,
-            _pad0: 0,
+            grid: 1,
             rate: self.wheel.rate.extend(self.wheel.ground).to_array(),
             axle: self.wheel.axle.extend(0.0).to_array(),
             drift: self.wheel.drift.extend(0.0).to_array(),
+            center: Vec4::from((self.wheel.center, self.wheel.center_drift)).to_array(),
         };
+        let c = &mut self.constants.as_mut_slice().unwrap()[0];
+        c.clip_from_view = clip_from_view(self.wheel.center);
+        c.prev_clip_from_view = clip_from_view(self.wheel.center - self.wheel.center_drift);
     }
 
     /// The scene at time 0 into RR's output, blurred with `shutter` and `generated`. Returns
@@ -352,29 +359,50 @@ fn turning_wheels_match_shutter_reference() {
     let mut b = Blur::new();
     let face = Vec3::Z;
     let tilted = Vec3::new(0.6, 0.0, 0.8);
-    for (rate, drift, mean) in [
+    let off = Vec2::new(90.0, -40.0);
+    for (rate, drift, center, center_drift, mean) in [
         // A quarter turn while the shutter is open, and more than half of one.
-        (-face * 2.137, Vec3::ZERO, 0.02),
-        (-face * 6.41, Vec3::ZERO, 0.02),
-        (-tilted * 2.137, Vec3::ZERO, 0.017),
+        (-face * 2.137, Vec3::ZERO, Vec2::ZERO, Vec2::ZERO, 0.02),
+        (-face * 6.41, Vec3::ZERO, Vec2::ZERO, Vec2::ZERO, 0.02),
+        (-tilted * 2.137, Vec3::ZERO, Vec2::ZERO, Vec2::ZERO, 0.017),
+        // The camera looks off the image's middle, then the image moves with the arch and the ground
+        // as well.
+        (-tilted * 2.137, Vec3::ZERO, off, Vec2::ZERO, 0.017),
+        (
+            -tilted * 2.137,
+            Vec3::ZERO,
+            off,
+            Vec2::new(-14.0, 6.0),
+            0.045,
+        ),
         // Rolling past.
-        (-face * 0.534, Vec3::X * 0.534 * 0.312, 0.028),
+        (
+            -face * 0.534,
+            Vec3::X * 0.534 * 0.312,
+            Vec2::ZERO,
+            Vec2::ZERO,
+            0.028,
+        ),
     ] {
+        // The axle stays in the image's middle.
+        let axle = Vec3::new(-center.x, center.y, -FOCAL) * 3.0 / FOCAL;
         b.wheel = Wheel {
             rate,
-            axle: Vec3::new(0.0, 0.0, -3.0),
+            axle,
             drift,
             ground: 0.0,
+            center,
+            center_drift,
         };
         let reference = b.reference(Scene::Spokes);
         let (chords, _) = b.render(Scene::Spokes, 1.0, |p| p.turns = TextureIndex::NONE);
         let (arcs, _) = b.render(Scene::Spokes, 1.0, |_| {});
         let [chords, arcs] = [chords, arcs].map(|i| flip_against(&reference, &i));
-        log::info!("{rate} {drift}: FLIP {arcs:?}, along chords {chords:?}");
-        assert!(arcs.mean <= mean, "{rate} {drift}: {arcs:?}");
+        log::info!("{rate} {drift} {center}: FLIP {arcs:?}, along chords {chords:?}");
+        assert!(arcs.mean <= mean, "{rate} {drift} {center}: {arcs:?}");
         assert!(
             arcs.mean < 0.5 * chords.mean,
-            "{rate} {drift}: {arcs:?} against {chords:?}"
+            "{rate} {drift} {center}: {arcs:?} against {chords:?}"
         );
     }
     assert_clean();
@@ -485,7 +513,7 @@ mod depth_of_field {
     }
 
     fn projection() -> Projection {
-        Projection {
+        Projection::Centered {
             fov_y: 2.0 * tan_y().atan(),
             near: NEAR,
         }

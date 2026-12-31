@@ -69,6 +69,7 @@ use crate::shaders::{
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
 use crate::splats::SplatField;
 use crate::stream::pool_block;
+use crate::table::Landing;
 use crate::tessellate::{self, Patterns, TessKernels, TessellationStats};
 use crate::time::FrameTime;
 use crate::transparency::TransparencyPass;
@@ -1222,7 +1223,8 @@ impl Scenes {
     /// where the swing the model loses standing still is within `switch.motion` pixels, 15% farther
     /// once swaying. With `switch.posed`, steps whose mesh has the model's parts take the copy's
     /// pose. Past the last step, an instance page's aggregate stands in for the page's copies past
-    /// its cooked start. Otherwise as [`Self::set_chain`].
+    /// its cooked start. Before a scene's first focus its copies count as past every distance.
+    /// Otherwise as [`Self::set_chain`].
     pub fn set_pixel_chain(
         &mut self,
         model: ModelId,
@@ -2593,6 +2595,19 @@ impl Core {
         }
     }
 
+    /// Brings up the tables that grew since the last upload, those of the scenes `listed` with them:
+    /// see [`Column::land`](crate::table::Column::land).
+    fn land(&self, listed: &[SceneId], to: &mut Landing<'_>) -> Result<()> {
+        self.materials.table.land(to)?;
+        self.mounts.land(to)?;
+        for &id in listed {
+            let scene = self.scene(id)?;
+            let cpu = scene.cpu.lock().unwrap();
+            scene.land(&cpu, to)?;
+        }
+        Ok(())
+    }
+
     fn scene(&self, id: SceneId) -> Result<&Scene> {
         self.scenes
             .get(id.0 as usize)
@@ -2905,11 +2920,11 @@ impl<'a> Frame<'a> {
             let work = cpu.work(&core.model_cpu, &core.chains);
             let run_copies = u32::try_from(work.run_copies).unwrap_or(u32::MAX);
             let period = response_period(core.fif);
+            cpu.ptlas.set_classes(&core.run_classes.1);
             match (cpu.ptlas).follow_copies(device, run_copies, self.id, period) {
                 Err(e) if e.is_out_of_memory() => short.push(e),
                 r => r?,
             }
-            cpu.ptlas.set_classes(&core.run_classes.1);
             let tlas = cpu.ptlas.tlas(device, core.fif, producers)?;
             let layout = cpu.ptlas.layout();
             let detail = DetailTarget {
@@ -2946,6 +2961,7 @@ impl<'a> Frame<'a> {
             }
             short.extend(cpu.wake_landed(device, self.id, period)?);
             let cuts = cpu.cuts.as_mut().expect("made above");
+            cpu.ptlas.fit_list(device, cuts.blocks())?;
             cuts.follow_models(device, table_size)?;
             cuts.follow_entries(device, core.mounts.mesh_pages.entries())?;
             match cuts.fit(device, self.id, period, floors) {
@@ -3260,14 +3276,21 @@ impl<'a> Frame<'a> {
         let upload = orr_gpu::zone!("upload");
         list.begin_pass("upload", true);
         // Tables that grew move before the records that write them.
-        let mut moves = Vec::new();
-        core.materials.table.land(&mut moves, &mut records);
-        core.mounts.land(&mut moves, &mut records);
-        for &id in &self.listed {
-            let scene = core.scene(id)?;
-            let cpu = scene.cpu.lock().unwrap();
-            scene.land(&cpu, &mut moves, &mut records);
-        }
+        let mut landing = Landing {
+            device,
+            copies: Vec::new(),
+            records: &mut records,
+            binds: Vec::new(),
+        };
+        let landed = core.land(&self.listed, &mut landing);
+        let Landing {
+            copies: moves,
+            binds,
+            ..
+        } = landing;
+        // The next submit waits for the binds even where this frame fails.
+        core.loading.extend(binds);
+        landed?;
         if !moves.is_empty() {
             list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
         }
@@ -4070,6 +4093,7 @@ impl<'a> Frame<'a> {
         if !self.listed.contains(&view.scene) {
             return Err(Error::NotListed(view.scene));
         }
+        view.projection.check()?;
         let candidates = if traced {
             (GpuPtr::NULL, 0)
         } else {

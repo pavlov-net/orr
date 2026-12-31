@@ -71,7 +71,7 @@ use crate::stream::{
     Streaming,
 };
 use crate::subd::{CageShape, CageTables, ModelCage};
-use crate::table::{Column, Table, TableCopy, grow};
+use crate::table::{Column, Landing, Table, grow};
 use crate::tiles::{TexStream, TileGrid};
 use crate::traverse::{PAGED_DEPTH, PageFeedback};
 use crate::upload::Record;
@@ -3464,9 +3464,10 @@ impl MeshPages {
     }
 
     /// As [`Column::land`].
-    fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
-        self.table.land(copies, records);
-        self.bases.land(copies, records);
+    fn land(&self, to: &mut Landing<'_>) -> Result<()> {
+        self.table.land(to)?;
+        self.bases.land(to)?;
+        Ok(())
     }
 
     /// As [`Column::submitted`].
@@ -5414,13 +5415,14 @@ impl Mounts {
 
     /// Moves the model, mesh, section-material, element, card set and mesh page tables that grew
     /// since the last upload: see [`Table::land`].
-    pub(crate) fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
-        self.models.land(copies, records);
-        self.meshes.land(copies, records);
-        self.model_materials.land(copies, records);
-        self.elements.land(copies, records);
-        self.card_sets.land(copies, records);
-        self.mesh_pages.land(copies, records);
+    pub(crate) fn land(&self, to: &mut Landing<'_>) -> Result<()> {
+        self.models.land(to)?;
+        self.meshes.land(to)?;
+        self.model_materials.land(to)?;
+        self.elements.land(to)?;
+        self.card_sets.land(to)?;
+        self.mesh_pages.land(to)?;
+        Ok(())
     }
 
     /// Frees the mounts unmounted at or before `completed`.

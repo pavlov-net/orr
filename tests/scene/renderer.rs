@@ -3,7 +3,7 @@
 //! memory, the glare and depth of field a view's lens asks for, exposure and ray
 //! reconstruction's resets across a camera cut, traced views beside the frame before, views while
 //! the path kernels compile, the path mask a view asks for, the independence of a view's seeds,
-//! and the box filter its jitter gives a converged reference.
+//! the box filter its jitter gives a converged reference, and views that share a frame.
 
 use std::assert_matches;
 use std::cell::Cell;
@@ -40,9 +40,8 @@ use orr_math::{Affine3, DVec3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
 use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, renderer_desc, wait};
-use tests::scene::focus;
 use tests::scene::hot::fill;
-use tests::scene::{Workers, mount_pack, time};
+use tests::scene::{Workers, crop, focus, mount_pack, time};
 
 #[test]
 fn empty_frames_and_scene_frames_submit_in_order() {
@@ -86,7 +85,7 @@ fn empty_frames_and_scene_frames_submit_in_order() {
             history,
             position: DVec3::new(f64::from(i) * 700.0, 2.0, 0.0),
             rotation: Quat::IDENTITY,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 1.0,
                 near: 0.1,
             },
@@ -459,7 +458,7 @@ pub(super) fn view_of<'a>(
         position: eye,
         rotation: orr_math::camera::rh::view::look_at_quat(eye.as_vec3(), Vec3::ZERO, Vec3::Y)
             .inverse(),
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: 1.0,
             near: 0.05,
         },
@@ -2668,6 +2667,119 @@ fn a_converged_reference_shows_the_box_filtered_edge() {
         (worst.1, worst.2),
         worst.0
     );
+    assert_clean();
+}
+
+/// Views of one frame, each with its history, its image and an off-center projection, as a
+/// headset's eyes have, light what they show as the wider image they are the parts of does.
+#[test]
+fn off_center_views_of_a_frame_are_lit_as_the_wider_one() {
+    const WHOLE: [u32; 2] = [192, 128];
+    const SIZE: [u32; 2] = [96, 96];
+    const PARTS: [[u32; 2]; 2] = [[0, 32], [96, 0]];
+    const BLOCK: u32 = 16;
+    let d = device();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
+    let _workers = Workers::with_loading(r.loading(), 1);
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
+    let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    let histories = [(); 3].map(|()| r.create_view_history().unwrap());
+    r.wait_paths().unwrap();
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let images = [WHOLE, SIZE, SIZE].map(|[w, h]| {
+        d.create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, w, h, usage),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap()
+    });
+    let (fov_y, near) = (1.0, 0.05);
+    let part = |i: usize| crop(fov_y, near, WHOLE, PARTS[i], SIZE);
+    let projections = [Projection::Centered { fov_y, near }, part(0), part(1)];
+    let output = ViewOutput {
+        exposure: Exposure::Manual { ev100: 15.0 },
+        debug: OutputDebug::Linear,
+        ..ViewOutput::default()
+    };
+    let mut sums = [WHOLE, SIZE, SIZE].map(|[w, h]| vec![0.0; (w * h) as usize]);
+    let listed = [scene];
+    for i in 0..40 {
+        frame += 1;
+        let mut f = r
+            .begin_frame(FrameDesc {
+                time: time(frame),
+                scenes: &listed,
+                display: None,
+            })
+            .unwrap();
+        if i == 0 {
+            place_floor_and_box(&f, scene, models);
+        }
+        let views = std::array::from_fn::<_, 3, _>(|v| LitView {
+            projection: projections[v],
+            lens: Lens {
+                glare: None,
+                ..Lens::default()
+            },
+            ..view_of(scene, histories[v], DVec3::new(2.0, 2.5, 4.0), &images[v])
+        });
+        for view in &views {
+            f.prepare_view(view, &ViewLighting::default(), &output)
+                .unwrap();
+        }
+        f.update_scenes(&mut |_| {}).unwrap();
+        for view in &views {
+            let rendered = f
+                .render_view(
+                    view,
+                    &ViewLighting::default(),
+                    &output,
+                    &mut ViewHooks::default(),
+                )
+                .unwrap();
+            assert!(!rendered.compiling);
+        }
+        wait(f.end().unwrap());
+        // The histories have settled after a few.
+        if i >= 8 {
+            for (sum, image) in sums.iter_mut().zip(&images) {
+                for (s, v) in sum.iter_mut().zip(linear_green(image)) {
+                    *s += v;
+                }
+            }
+        }
+    }
+
+    let block = |sum: &[f64], width: u32, first: [u32; 2]| -> f64 {
+        (0..BLOCK * BLOCK)
+            .map(|i| sum[((first[1] + i / BLOCK) * width + first[0] + i % BLOCK) as usize])
+            .sum()
+    };
+    let [whole, parts @ ..] = &sums;
+    let brightest = whole.iter().copied().fold(0.0, f64::max) * f64::from(BLOCK * BLOCK);
+    for (part, at) in parts.iter().zip(PARTS) {
+        let (mut least, mut most) = (f64::MAX, 0f64);
+        for y in (0..SIZE[1]).step_by(BLOCK as usize) {
+            for x in (0..SIZE[0]).step_by(BLOCK as usize) {
+                let a = block(part, SIZE[0], [x, y]);
+                let b = block(whole, WHOLE[0], [at[0] + x, at[1] + y]);
+                (least, most) = (least.min(b), most.max(b));
+                assert!(
+                    (a - b).abs() < 0.003 * brightest,
+                    "the block at {x}, {y} of the part at {at:?} is {a}, {b} in the wider image"
+                );
+            }
+        }
+        assert!(
+            least < 0.5 * most,
+            "the part at {at:?} shows one light level"
+        );
+    }
     assert_clean();
 }
 

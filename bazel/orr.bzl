@@ -159,6 +159,37 @@ def _dlss_env(root):
         "//conditions:default": {},
     })
 
+def _with_anr(value, otherwise):
+    """`value`, or `otherwise` in a build without ANR's SDK."""
+    return select({
+        "//bazel:anr_windows": value,
+        "//conditions:default": otherwise,
+    })
+
+# What building orr_anr reads, and its build script's environment.
+ANR_BUILD_FILES = _with_anr(["@anr_windows//:build"], [])
+ANR_BUILD_ENV = _with_anr(
+    {
+        "ANR_SDK": sdk_directory("@anr_windows//:build"),
+        "CLANG_PATH": "$(CLANG_PATH)",
+        "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
+    },
+    {},
+)
+
+# ANR's library, and the models and kernels it reads, which orr_anr loads as a program runs.
+_ANR_RUNTIME = _with_anr(
+    [
+        "@anr_windows//:runtime",
+        "@anr_windows//:sdk",
+    ],
+    [],
+)
+
+def _anr_env(root):
+    """Where those are, as `_dlss_env` has DLSS's."""
+    return _with_anr({"ANR_SDK": root + "external/$(rlocationpath @anr_windows//:sdk)"}, {})
+
 _OIDN_WEIGHTS = {
     "OIDN_PRUNED_WEIGHTS": "@oidn_pruned_weights//file",
     "OIDN_WEIGHTS": "@oidn_weights//file",
@@ -660,10 +691,10 @@ def orr_test(
         env = {
             "ORR_KERNEL_STORE": "$(ORR_CACHE)/kernels",
             "ORR_TEST_PIPELINE_STORE": "$(ORR_CACHE)/test-pipelines",
-        } | _dlss_env("") | env
+        } | _anr_env("") | _dlss_env("") | env
 
         # Bazel can't see the driver, whose version is in the file.
-        data = data + _DLSS_SHARED_LIBRARIES + ["@host_tools//:gpu.txt"]
+        data = data + _ANR_RUNTIME + _DLSS_SHARED_LIBRARIES + ["@host_tools//:gpu.txt"]
 
         # A driver with nothing cached can compile for longer than a `medium` test's 5 minutes.
         kwargs = {"timeout": "long"} | kwargs
@@ -834,8 +865,8 @@ def orr_binary(
         binary_name = binary_name,
         srcs = srcs,
         crate_root = crate_root,
-        data = data + _DLSS_SHARED_LIBRARIES + (OIDN_WEIGHTS if dev else []) + ["%s:kernels" % package for package in kernels],
-        env = _run_env(binary_name) | _dlss_env(_build_directory(binary_name) + "/") | (oidn_env(_build_directory(binary_name) + "/") if dev else {}),
+        data = data + _ANR_RUNTIME + _DLSS_SHARED_LIBRARIES + (OIDN_WEIGHTS if dev else []) + ["%s:kernels" % package for package in kernels],
+        env = _run_env(binary_name) | _anr_env(_build_directory(binary_name) + "/") | _dlss_env(_build_directory(binary_name) + "/") | (oidn_env(_build_directory(binary_name) + "/") if dev else {}),
         rustc_env = _rustc_env(),
         deps = all_crate_deps(normal = True, normal_dev = dev) + ([lib] if lib else []),
         **(_program_attributes(crate) | kwargs),

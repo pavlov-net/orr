@@ -1173,7 +1173,7 @@ public struct SceneRoot
     uint producer_capacity;   ///< entries of `producers`
     uint emissive_capacity;   ///< entries of `emissive`
     float near_range;         ///< m
-    uint part_base;           ///< PTLAS index of pool instance 0; the instance slots come first, so also their count
+    uint part_base;           ///< PTLAS index of pool instance 0; those before it are the instance slots'
     uint part_capacity;       ///< pool instances the PTLAS holds, from which copies take their runs
     uint producer_base;       ///< PTLAS index of producer entry 0, the entries the PTLAS holds ending at `proxy_base`; also how `SurfaceInput`, `GSurface` and `VisibleCluster` name producer entries
     CutGpu* cut;              ///< the frame's cuts
@@ -1407,9 +1407,10 @@ void decide_step(ModelGpu* model, float distance, uint pixels, inout uint step, 
 
 /// The chain step a copy of `model` with slot state `st` (as the animation pass finds it) takes
 /// this frame, and its fade: by `reach` for a pixel chain and `distance` for others, a pixel
-/// chain's copy the views met in too few pixels last frame staying coarser (`decide_step`). Step 0
-/// where it is not placed or has no chain. The sway writer, which runs before that pass, poses a
-/// copy for the step this gives.
+/// chain's copy the views met in too few pixels last frame staying coarser (`decide_step`), and one
+/// measured without a focus taking its step anew once there is one. Step 0 where it is not placed
+/// or has no chain. The sway writer, which runs before that pass, poses a copy for the step this
+/// gives.
 public void frame_chain_step(SceneRoot* s, SlotStateGpu st, ModelGpu* model, bool placed, float reach, float distance, out uint step, out uint fade)
 {
     step = 0;
@@ -1419,6 +1420,8 @@ public void frame_chain_step(SceneRoot* s, SlotStateGpu st, ModelGpu* model, boo
     step = st.chain_step;
     fade = st.fade;
     decide_step(model, (model.chain_flags & CHAIN_PIXELS) != 0 ? reach : distance, copy_pixels(st, model), step, fade);
+    if ((model.chain_flags & CHAIN_PIXELS) != 0 && s.focus_count == 0)
+        step &= ~CHAIN_SEEN;
 }
 
 /// Whether a pixel chain's copy with slot state `st` (as the animation pass finds it) was met in

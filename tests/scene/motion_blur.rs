@@ -303,7 +303,7 @@ impl Bed {
         f.update_scenes(&mut |_| {}).unwrap();
         let view = LitView {
             rotation: Quat::from_rotation_z(m.roll * t),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: FOV_Y,
                 near: 0.05,
             },

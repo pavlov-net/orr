@@ -32,7 +32,8 @@ use orr_pack::{
 use orr_scene::PageId;
 use orr_scene::testing::{
     assert_clean, assert_clean_on, device, global_tables, load_meshes, mesh_page_tables,
-    mount_pending, mounted_texture, read_buffer_on, read_texture_on, renderer_desc, wait_on,
+    mount_pending, mounted_texture, read_buffer_on, read_texture_on, renderer_desc, table_entries,
+    wait_on,
 };
 use orr_scene::{
     BoundTexture, Budgets, DirectionalLight, DiscProfile, EmissiveGpu, Error, FrameDesc, FrameTime,
@@ -1648,10 +1649,11 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
     });
     let (copies, placed, group) = (copies.unwrap(), placed.unwrap(), group.unwrap());
     let gpu = Gpu(device());
-    let state = |gpu: &Gpu<'_>| -> (Vec<u8>, usize) {
+    let state = |scenes: &Scenes| -> (Vec<u8>, usize) {
         // The slot tables move when the scene takes more slots than they hold.
         let root: SceneRoot = gpu.value(root);
-        let instances: Vec<orr_scene::CopyGpu> = gpu.values(root.copies, root.part_base);
+        let instances: Vec<orr_scene::CopyGpu> =
+            gpu.values(root.copies, table_entries(scenes, s).slots);
         let entries: Vec<EmissiveGpu> = gpu.values(root.emissive, root.emissive_capacity);
         let flags = instances.iter().map(|i| i.flags).collect();
         (flags, entries.iter().filter(|e| e.kind != 0).count())
@@ -1659,7 +1661,7 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
 
     // The page's records land and write its slots and entries.
     let start = Instant::now();
-    while state(&gpu).1 < 2 * (2 + 3) {
+    while state(&scenes).1 < 2 * (2 + 3) {
         assert!(
             start.elapsed() < tests::gpu::load_patience(),
             "the page's records never landed"
@@ -1670,7 +1672,7 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
     for _ in 0..3 {
         frame_with(&mut scenes, s, |_| {});
     }
-    let (flags, entries) = state(&gpu);
+    let (flags, entries) = state(&scenes);
     assert!(flags.iter().all(|&f| f == 0), "copies outlive their model");
     assert_eq!(entries, 0, "emissive entries outlive their model");
 
@@ -1698,7 +1700,7 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
         .unwrap();
     });
     frame_with(&mut scenes, s, |_| {});
-    assert_eq!(state(&gpu).1, 2);
+    assert_eq!(state(&scenes).1, 2);
     assert_clean();
 }
 
@@ -1821,7 +1823,7 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
         written += rt.writes;
         assert_eq!(rt.dropped, 0);
         assert_eq!(rt.partitions, 3, "a partition per run");
-        let instances: Vec<orr_scene::CopyGpu> = gpu.values(root.copies, root.part_base);
+        let instances: Vec<orr_scene::CopyGpu> = gpu.values(root.copies, COPIES);
         let placed = instances.iter().filter(|i| i.placed != 0).count();
         if placed == COPIES as usize && written >= COPIES && rt.deferred == 0 {
             for (slot, i) in (0..).zip(&instances).filter(|(_, i)| i.placed != 0) {
@@ -3450,7 +3452,7 @@ fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
             history,
             position: DVec3::Z * 2.0,
             rotation: Quat::IDENTITY,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.05,
             },
@@ -4409,7 +4411,7 @@ fn view_from(
         history,
         position,
         rotation,
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: 0.9,
             near: 0.05,
         },
@@ -7166,9 +7168,10 @@ def Scope "Night" (
     });
     let lit_id = lit_id.unwrap();
     let gpu = Gpu(device());
-    let state = |gpu: &Gpu<'_>| {
+    let state = |scenes: &Scenes| {
         let root: SceneRoot = gpu.value(root);
-        let instances: Vec<orr_scene::CopyGpu> = gpu.values(root.copies, root.part_base);
+        let instances: Vec<orr_scene::CopyGpu> =
+            gpu.values(root.copies, table_entries(scenes, s).slots);
         let lights: Vec<LightGpu> = gpu.values(root.lights, root.light_capacity);
         let decals: [DecalGpu; 2] = gpu.values(root.decals, 2).try_into().unwrap();
         let copies = instances.iter().filter(|i| i.flags != 0).count();
@@ -7180,14 +7183,14 @@ def Scope "Night" (
 
     // Each partition places its part of the stage once: two copies.
     let start = Instant::now();
-    while state(&gpu).0 < 2 {
+    while state(&scenes).0 < 2 {
         assert!(
             start.elapsed() < tests::gpu::load_patience(),
             "the partitions' records never landed"
         );
         frame_with(&mut scenes, s, |_| {});
     }
-    let (copies, kinds, decals, skies) = state(&gpu);
+    let (copies, kinds, decals, skies) = state(&scenes);
     assert_eq!(copies, 2);
     assert!(
         kinds.iter().all(|&k| k != 0),
@@ -7227,7 +7230,7 @@ def Scope "Night" (
     // A partition removed takes its copy with it.
     frame_with(&mut scenes, s, |w| w.remove_partition(placed[1]).unwrap());
     frame_with(&mut scenes, s, |_| {});
-    assert_eq!(state(&gpu).0, 1);
+    assert_eq!(state(&scenes).0, 1);
 
     // The lit mount going empties its partition's lights and decal, whose ids the partition
     // keeps; the consumer's stay, but for a copy of its field.
@@ -7250,7 +7253,7 @@ def Scope "Night" (
     for _ in 0..3 {
         frame_with(&mut scenes, s, |_| {});
     }
-    let (_, kinds, decals, skies) = state(&gpu);
+    let (_, kinds, decals, skies) = state(&scenes);
     assert_eq!(kinds[1..], [0, 0]);
     assert_ne!(kinds[0], 0);
     assert_eq!(decals, [decal_material.0, 0]);
@@ -7284,7 +7287,7 @@ def Scope "Night" (
     for _ in 0..3 {
         frame_with(&mut scenes, s, |_| {});
     }
-    let (copies, kinds, decals, _) = state(&gpu);
+    let (copies, kinds, decals, _) = state(&scenes);
     assert_eq!(copies, 0);
     assert_eq!(decals, [0, 0]);
     assert!(kinds[0] != 0 && kinds[1] != 0);

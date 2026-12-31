@@ -110,6 +110,7 @@ area(
         "//crates/orr_output",
         "//crates/orr_scene",
         "//crates/orr_shaders",
+        "//tests/test_util",
         "@crates//bytemuck",
         "@crates//egui",
         "@crates//half",

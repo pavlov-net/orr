@@ -49,7 +49,7 @@ let dlss_hooks = DlssSdk::device_hooks(PROJECT_ID);
 
 let gpu = Device::new(&DeviceDesc {
     name: "my-orr-app",
-    hooks: Some(&dlss_hooks),
+    hooks: &[&dlss_hooks],
     queues: QueueRequest { present: true, render_compute: true, ..QueueRequest::default() },
     ..DeviceDesc::default()
 })
@@ -107,6 +107,40 @@ pruned from it, which is faster and less exact, loads the same way.
 orr's examples use it where the GPU has no DLSS. Set `ORR_DENOISER=oidn`, or `oidn-pruned` for the
 smaller network, to use it on an NVIDIA GPU too.
 
+### Apex Neural Rendering (experimental)
+
+[Apex Neural Rendering](https://github.com/apex-compute/ANR) (ANR) denoises, upscales and generates
+frames on NVIDIA, AMD and Intel GPUs. orr runs it through its Windows SDK behind the `anr` feature,
+which is off by default. Set `ANR_SDK` to the absolute path of the unpacked SDK, which the build
+reads headers from and a program its library, and create the device with ANR's hooks:
+
+```rust
+use orr::output::Anr;
+use orr::output::anr::AnrSdk;
+
+let hooks = AnrSdk::device_hooks();
+let gpu = Device::new(&DeviceDesc {
+    hooks: &[&hooks],
+    ..DeviceDesc::default()
+})?;
+// ...
+if let Ok(anr) = Anr::new(&gpu) {
+    renderer.set_reconstruction(anr);
+}
+```
+
+For a device that also runs DLSS, list both libraries' hooks.
+
+Behind a lens with distortion, its generated frames can ghost at the edges of fast objects.
+
+orr's examples use ANR with `ORR_DENOISER=anr` where they are built with it: with Bazel, `--anr`
+downloads the SDK.
+
+:::caution[Shipping ANR with your app]
+ANR is closed source, and its SDK comes without a license. Get terms from Apex Compute in writing
+before you give anyone an app with ANR's files in it.
+:::
+
 ### Choosing a quality preset
 
 [`ViewOutput::default()`](/rust/orr_output/viewoutput/) enables ray reconstruction automatically ([`Reconstruction::Upscale`](/rust/orr_output/reconstruction/)([`UpscaleQuality::Auto`](/rust/orr_output/upscalequality/))),
@@ -125,8 +159,8 @@ let output = ViewOutput {
 
 ## Frame generation
 
-Both DLSS and MetalFX support frame generation on [`Display`](/rust/orr_output/display/) where the GPU supports it. Clone the
-same backend (`DlssSdk` or `MetalFx`) and pass it to `display.set_frame_generation`:
+DLSS, MetalFX and ANR support frame generation on [`Display`](/rust/orr_output/display/) where the GPU supports it. Clone the
+same backend (`DlssSdk`, `MetalFx` or `Anr`) and pass it to `display.set_frame_generation`:
 
 ```rust
 use orr::output::{FrameGenerationBackend, FrameGenerationMode};

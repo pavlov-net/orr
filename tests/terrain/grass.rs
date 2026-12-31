@@ -39,7 +39,7 @@ const PATH: f64 = 1.5;
 
 /// The render size of a view.
 const EXTENT: UVec2 = UVec2::new(192, 64);
-const PROJECTION: Projection = Projection {
+const PROJECTION: Projection = Projection::Centered {
     fov_y: 0.12,
     near: 0.05,
 };

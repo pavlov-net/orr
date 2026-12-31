@@ -797,11 +797,17 @@ fn steady(velocity: Vec2) -> Wind {
 /// far from it.
 fn place_tree(w: &mut World, range: f32, wind: &Wind) -> SwayingTree {
     let others = [500.0, 520.0, 540.0].map(|x| Vec3::X * x);
-    place_tree_among(w, range, wind, &others)
+    place_tree_among(w, range, wind, &others, Some(DVec3::ZERO))
 }
 
-/// [`place_tree`] with the others at `others`.
-fn place_tree_among(w: &mut World, range: f32, wind: &Wind, others: &[Vec3]) -> SwayingTree {
+/// [`place_tree`] with the others at `others`, in a frame of focus `focus`.
+fn place_tree_among(
+    w: &mut World,
+    range: f32,
+    wind: &Wind,
+    others: &[Vec3],
+    focus: Option<DVec3>,
+) -> SwayingTree {
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     let info = |name: &str| {
         let e = a.find(AssetId::from_name(name)).expect(name);
@@ -851,7 +857,9 @@ fn place_tree_among(w: &mut World, range: f32, wind: &Wind, others: &[Vec3]) -> 
         .unwrap();
     let mut s = f.scene(scene).unwrap();
     s.set_wind(wind);
-    f.add_focus(scene, focus_at(DVec3::ZERO)).unwrap();
+    if let Some(at) = focus {
+        f.add_focus(scene, focus_at(at)).unwrap();
+    }
     let mut plant = |at: &[Vec3]| {
         let count = at.len() as u32;
         let mut group = |count, writer, kind| {
@@ -1141,17 +1149,49 @@ fn trees_that_wait_for_a_run_state_take_as_few_parts_as_the_others() {
     let others: Vec<Vec3> = (0..5000)
         .map(|i| Vec3::new(0.02 * (i % 50) as f32, 0.0, 49.0 + 0.015 * (i / 50) as f32))
         .collect();
-    let t = place_tree_among(&mut w, 1e4, &steady(wind), &others);
+    let t = place_tree_among(&mut w, 1e4, &steady(wind), &others, Some(DVec3::ZERO));
     let focus = DVec3::new(0.0, 2.0, 40.0);
-    let room = [1, 2].map(|frame| sway_frame(&mut w, &t, frame, focus, wind).0.part_capacity);
-    let rt = last_rt(&mut w, 2);
-    assert_eq!((rt.run_states, rt.parts_refused), (5001, 0), "{rt:?}");
-    assert!(rt.parts < 2 * rt.run_states, "{rt:?}");
+    let mut figures = vec![last_rt(&mut w, 1)];
+    for frame in [2, 4] {
+        sway_frame(&mut w, &t, frame, focus, wind);
+        figures.push(last_rt(&mut w, frame + 1));
+    }
+    assert!(figures[0].run_states_refused > 0, "{figures:?}");
+    let few = |parts, states| parts <= 2 * states;
     assert!(
-        room.iter().all(|&r| r <= rt.parts + rt.parts / 4),
-        "room for {room:?} instances, {} held",
-        rt.parts
+        figures
+            .iter()
+            .all(|rt| few(rt.parts_refused, rt.run_states_refused)),
+        "{figures:?}"
     );
+    let rt = figures[2];
+    assert_eq!((rt.run_states, rt.parts_refused), (5001, 0), "{rt:?}");
+    assert!(few(rt.parts, rt.run_states), "{rt:?}");
+    assert_clean();
+}
+
+/// Trees that no view has seen yet stand still at their last step. The first frame seen from among
+/// them gives them the step of their distance at once, and their parts.
+#[test]
+fn trees_take_no_parts_before_a_scenes_first_focus() {
+    let _serial = serial();
+    let mut w = World::with_pack(&renderer_desc(), forest_pack());
+    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    let wind = Vec2::new(12.0, 0.0);
+    let others: Vec<Vec3> = (0..64).map(|i| Vec3::X * (3.0 + i as f32)).collect();
+    let t = place_tree_among(&mut w, 1e4, &steady(wind), &others, None);
+    let unseen = last_rt(&mut w, 1);
+    assert_eq!(
+        (unseen.run_states, unseen.parts, unseen.parts_refused),
+        (0, 0, 0),
+        "{unseen:?}"
+    );
+    let near = DVec3::new(0.0, 2.0, 6.0);
+    let (_, state, _, _) = sway_frame(&mut w, &t, 2, near, wind);
+    assert_eq!(state.chain_step, CHAIN_SEEN, "the first step");
+    assert!(state.rt_flags & RT_ANIMATED != 0, "{:#x}", state.rt_flags);
+    let seen = last_rt(&mut w, 3);
+    assert!(seen.parts > 0 && seen.parts_refused == 0, "{seen:?}");
     assert_clean();
 }
 
@@ -2359,11 +2399,13 @@ fn runs_of_another_size_take_the_room_runs_leave() {
 }
 
 /// Where a few of a scene's many copies take runs, all in one leaf of the zone grid, the PTLAS of its
-/// first frame has room for them.
+/// first frame has room for them, and for a few copies more.
 #[test]
 fn the_first_runs_of_many_copies_need_no_second_ptlas() {
     const ELEMENTS: usize = 24;
     const SHOWN: usize = 48;
+    /// Within the slots the PTLAS has ahead.
+    const MORE: u32 = 32;
     /// Frames until the CPU has read what those before took.
     const READ: usize = 4;
     let _serial = serial();
@@ -2412,6 +2454,40 @@ fn the_first_runs_of_many_copies_need_no_second_ptlas() {
         }
     }
     assert_eq!(bytes.len(), 1, "PTLASes of {bytes:?} bytes");
+    let partitions = || {
+        let labels = device().memory_breakdown().labels;
+        labels
+            .iter()
+            .find(|l| &*l.label == "zone partition table")
+            .map(|l| l.bytes)
+    };
+    let before = partitions();
+    for frame in 0..READ as u32 + 2 {
+        let mut shot = Shot::at(
+            DVec3::new(0.0, 1.5, 3.0),
+            DVec3::new(0.0, 1.45, 0.0),
+            1000 + frame,
+        );
+        shot.focus = Some(DVec3::ZERO);
+        shoot_with(&mut w, &placed, &shot, |s| {
+            if frame == 0 {
+                s.add_instances(&InstancesDesc {
+                    model,
+                    copies: MORE,
+                    transforms: placed.group,
+                    first: 0,
+                    pose: None,
+                    material_set: None,
+                    flags: InstanceFlags::RAY,
+                    rt_range: 1000.0,
+                    animation_range: 0.0,
+                    user_tag: 0,
+                })
+                .unwrap();
+            }
+        });
+    }
+    assert_eq!(partitions(), before, "partitions for {MORE} copies more");
     assert_clean();
 }
 

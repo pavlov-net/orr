@@ -813,7 +813,7 @@ impl View<'_> {
             history,
             position: self.camera.position,
             rotation: self.camera.rotation,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: self.camera.frame.fov_y(),
                 near: self.camera.near,
             },

@@ -7,12 +7,18 @@
 //! records into an old one follow their entries. Frames recorded before the move read the old
 //! allocation, which is freed once the submit that moved the table has completed. The next
 //! frame moves the table again where that one was never submitted.
+//!
+//! A large table lies in an address range reserved once and grows in place: a grow takes memory for
+//! the pages it adds, and the frame's upload binds them ahead of its submit.
 
 use std::ops::Range;
 use std::sync::Mutex;
 
 use bytemuck::Pod;
-use orr_gpu::{Allocation, Device, GpuPtr, MemoryKind, MemoryPriority};
+use orr_gpu::{
+    Allocation, Device, GpuPtr, MemoryKind, MemoryPriority, PageBind, QueueKind, SparseAllocation,
+    SparseBinds, TimelinePoint,
+};
 
 use crate::memory::RangeAllocator;
 use crate::shares::scene_malloc;
@@ -21,6 +27,29 @@ use crate::{Error, Result};
 
 /// A copy the frame's upload makes before its scatter: destination, source and bytes.
 pub(crate) type TableCopy = (GpuPtr<u8>, GpuPtr<u8>, u64);
+
+/// What the frame's upload does for the tables that grew since the last.
+pub(crate) struct Landing<'a> {
+    pub(crate) device: &'a Device,
+    /// Made before `records` are scattered.
+    pub(crate) copies: Vec<TableCopy>,
+    pub(crate) records: &'a mut Vec<Record>,
+    /// The binds of the pages the tables took, which the frame waits for.
+    pub(crate) binds: Vec<TimelinePoint>,
+}
+
+/// Queues `binds` on the render queue where it takes binds, ahead of the frame's work: the loading
+/// queue may be behind a long build the frame does not wait for.
+pub(crate) fn bind_for_frame(
+    device: &Device,
+    binds: &SparseBinds<'_>,
+) -> Result<TimelinePoint, orr_gpu::Error> {
+    if device.binds_sparse_on(QueueKind::Render) {
+        device.bind_sparse_on(QueueKind::Render, binds)
+    } else {
+        device.bind_sparse(binds)
+    }
+}
 
 /// The entries a table of `capacity` grows to for `count` more: twice what it holds at least,
 /// so the entries it copies across its grows stay within twice what it ends up holding, and
@@ -34,19 +63,22 @@ pub(crate) fn with_quarter(n: u32) -> u32 {
     n.saturating_add(n / 4)
 }
 
-/// The most entries that [`grown_large`] doubles a table at.
+/// The most entries of a table in an allocation of its own; one of more lies in a range.
 const LARGE: u32 = 1 << 16;
 
-/// As [`grown`], for a table that may hold millions of entries: past [`LARGE`] it grows by as
-/// many, or by a quarter where that is more, which leaves less of it empty and copies up to four
-/// times what it ends up holding. [`Column::grow_with`] frees what it outgrows within a frame.
+/// Bytes of the range a table's first grow past [`LARGE`] reserves: a buffer of any device holds as
+/// many. A table that outgrows its range moves to one of twice its entries.
+const RANGE: u64 = 1 << 30;
+
+/// As [`grown`], for a table that may hold millions of entries: past [`LARGE`], from where it grows
+/// in place, it takes as many more, or a sixteenth where that is more.
 pub(crate) fn grown_large(
     what: &'static str,
     capacity: u32,
     count: u32,
     limit: u32,
 ) -> Result<u32> {
-    let step = capacity.min(LARGE).max(capacity / 4);
+    let step = capacity.min(LARGE).max(capacity / 16);
     grown_by(what, capacity, count, limit, step)
 }
 
@@ -129,9 +161,9 @@ fn bytes<T>(n: u32) -> u64 {
     u64::from(n) * size_of::<T>() as u64
 }
 
-/// The addresses of the first `n` entries of `a`.
-fn span<T>(a: &Allocation<T>, n: u32) -> Range<u64> {
-    let start = a.gpu().address().0;
+/// The addresses of the first `n` entries of `m`.
+fn span<T>(m: &Memory<T>, n: u32) -> Range<u64> {
+    let start = m.gpu().address().0;
     start..start + bytes::<T>(n)
 }
 
@@ -142,6 +174,107 @@ fn follow(records: &mut [Record], old: &[Range<u64>], to: u64) {
             r.dst = to + (r.dst - span.start);
         }
     }
+}
+
+/// Where a table lies.
+enum Memory<T: 'static> {
+    /// One of [`LARGE`] entries at most.
+    Whole(Allocation<T>),
+    Paged(Paged<T>),
+}
+
+/// An address range whose first pages have memory.
+struct Paged<T: 'static> {
+    range: SparseAllocation<T>,
+    /// What each grow took, in the order of its pages.
+    pages: Vec<Allocation<u8>>,
+    /// How many of `pages` are bound.
+    bound: usize,
+}
+
+impl<T: Pod> Paged<T> {
+    /// A range for `entries` entries, a table's first [`RANGE`] bytes at least.
+    fn new(device: &Device, entries: u32, name: &str) -> Result<Self> {
+        let count = (2 * u64::from(entries)).max(RANGE / size_of::<T>() as u64);
+        Ok(Self {
+            range: device.gpu_malloc_sparse(count, name)?,
+            pages: Vec::new(),
+            bound: 0,
+        })
+    }
+
+    /// Bytes of the pages with memory.
+    fn held(&self) -> u64 {
+        self.pages.iter().map(Allocation::size).sum()
+    }
+
+    /// Memory for the pages that `entries` entries take beyond those that have it, or none.
+    fn more(
+        &self,
+        device: &Device,
+        priority: MemoryPriority,
+        entries: u32,
+        name: &str,
+    ) -> Result<Option<Allocation<u8>>> {
+        let wanted = bytes::<T>(entries).next_multiple_of(self.range.page_size);
+        let more = wanted.saturating_sub(self.held());
+        (more > 0)
+            .then(|| scene_malloc(device, priority, more, name))
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    /// Binds the pages that grows took since the last bind. The frame waits for the point.
+    fn bind(&mut self, device: &Device) -> Result<Option<TimelinePoint>> {
+        let page = self.range.page_size;
+        let mut first = 0;
+        let mut runs = Vec::new();
+        for (i, a) in self.pages.iter().enumerate() {
+            let count = a.size() / page;
+            if i >= self.bound {
+                runs.push(PageBind {
+                    first_page: first,
+                    count,
+                    memory: Some((a, 0)),
+                });
+            }
+            first += count;
+        }
+        if runs.is_empty() {
+            return Ok(None);
+        }
+        let mut binds = SparseBinds::new();
+        let point = bind_for_frame(device, binds.pages(&self.range, &runs)?)?;
+        self.bound = self.pages.len();
+        Ok(Some(point))
+    }
+}
+
+impl<T> Memory<T> {
+    fn gpu(&self) -> GpuPtr<T> {
+        match self {
+            Self::Whole(a) => a.gpu(),
+            Self::Paged(p) => p.range.gpu,
+        }
+    }
+
+    /// Frees it now: no command list may use it.
+    fn free_unused(self, device: &Device) {
+        match self {
+            Self::Whole(a) => device.gpu_free_unused(a),
+            Self::Paged(p) => (p.pages.into_iter()).for_each(|a| device.gpu_free_unused(a)),
+        }
+    }
+}
+
+/// The memory a table grows into.
+pub(crate) struct TableRoom<T: 'static>(Taken<T>);
+
+enum Taken<T: 'static> {
+    /// Where the table moves.
+    New(Memory<T>),
+    /// The pages that follow those of its range, none where these have room.
+    Pages(Option<Allocation<u8>>),
 }
 
 /// The device memory of a table of `T`, whose owner names the entries.
@@ -155,16 +288,20 @@ pub(crate) struct Column<T: 'static> {
 
 struct State<T: 'static> {
     /// Where records write entries from now on.
-    current: Allocation<T>,
+    current: Memory<T>,
     capacity: u32,
+    /// The entries the GPU's table holds, which are the first of these, or those of the first of
+    /// `passed`.
+    held: u32,
     /// Whether a command list may use `current`: an upload has moved the table there, or it is the
     /// table's first.
     used: bool,
     /// Allocations grown past, oldest first, with their entries: the GPU holds the first's,
     /// and a frame's upload moves them to `current`.
-    passed: Vec<(Allocation<T>, u32)>,
-    /// How many of `passed` the last upload moved from, until it is submitted.
-    moved: usize,
+    passed: Vec<(Memory<T>, u32)>,
+    /// How many of `passed` the last upload moved from and the entries it left the table with, until
+    /// it is submitted.
+    moved: Option<(usize, u32)>,
 }
 
 impl<T: Pod> Column<T> {
@@ -180,16 +317,17 @@ impl<T: Pod> Column<T> {
             priority,
             zeroed,
             state: Mutex::new(State {
-                current: device.gpu_malloc_with_priority(
+                current: Memory::Whole(device.gpu_malloc_with_priority(
                     MemoryKind::DeviceLocal,
                     priority,
                     1,
                     name,
-                )?,
+                )?),
                 capacity: 0,
+                held: 0,
                 used: true,
                 passed: Vec::new(),
-                moved: 0,
+                moved: None,
             }),
         })
     }
@@ -218,28 +356,36 @@ impl<T: Pod> Column<T> {
 
     /// The memory [`Self::grow`] takes for a table of `capacity` entries, at most
     /// [`Self::limit`]: none when the table holds as many. Fails without device memory.
-    pub(crate) fn room(&self, device: &Device, capacity: u32) -> Result<Option<Allocation<T>>> {
-        if capacity <= self.capacity() {
+    pub(crate) fn room(&self, device: &Device, capacity: u32) -> Result<Option<TableRoom<T>>> {
+        let s = self.state.lock().unwrap();
+        if capacity <= s.capacity {
             return Ok(None);
         }
-        Ok(Some(scene_malloc(
-            device,
-            self.priority,
-            u64::from(capacity),
-            self.name,
-        )?))
+        let (priority, name) = (self.priority, self.name);
+        let taken = match &s.current {
+            Memory::Paged(p) if bytes::<T>(capacity) <= p.range.size => {
+                Taken::Pages(p.more(device, priority, capacity, name)?)
+            }
+            _ if capacity <= LARGE => {
+                let count = u64::from(capacity);
+                Taken::New(Memory::Whole(scene_malloc(device, priority, count, name)?))
+            }
+            _ => {
+                let mut p = Paged::new(device, capacity, name)?;
+                p.pages.extend(p.more(device, priority, capacity, name)?);
+                Taken::New(Memory::Paged(p))
+            }
+        };
+        Ok(Some(TableRoom(taken)))
     }
 
     /// Makes `room`, from [`Self::room`] for `capacity` entries, the table.
-    pub(crate) fn grow(&self, room: Option<Allocation<T>>, capacity: u32) {
-        let Some(next) = room else {
-            return;
-        };
+    pub(crate) fn grow(&self, room: Option<TableRoom<T>>, capacity: u32) {
         let s = &mut *self.state.lock().unwrap();
-        let old = std::mem::replace(&mut s.current, next);
-        s.passed.push((old, s.capacity));
-        s.capacity = capacity;
-        s.used = false;
+        if let Some((old, entries)) = s.take(room, capacity) {
+            s.passed.push((old, entries));
+            s.used = false;
+        }
     }
 
     /// As [`Self::grow`], given all the `records` that write the table's entries since an upload
@@ -249,21 +395,19 @@ impl<T: Pod> Column<T> {
     pub(crate) fn grow_with(
         &self,
         device: &Device,
-        room: Option<Allocation<T>>,
+        room: Option<TableRoom<T>>,
         capacity: u32,
         records: &mut [Record],
     ) {
-        let Some(next) = room else {
+        let s = &mut *self.state.lock().unwrap();
+        let Some((old, entries)) = s.take(room, capacity) else {
             return;
         };
-        let s = &mut *self.state.lock().unwrap();
-        let old = std::mem::replace(&mut s.current, next);
-        let entries = std::mem::replace(&mut s.capacity, capacity);
         if std::mem::replace(&mut s.used, false) {
             s.passed.push((old, entries));
         } else {
             follow(records, &[span(&old, entries)], s.current.gpu().address().0);
-            device.gpu_free_unused(old);
+            old.free_unused(device);
         }
     }
 
@@ -275,41 +419,65 @@ impl<T: Pod> Column<T> {
         Ok(())
     }
 
-    /// Moves the table in the frame's upload when it has grown since the last: the copy of the
-    /// entries the GPU holds goes to `copies`, and `records` that write into an allocation
-    /// grown past write the same entries of the current one.
-    pub(crate) fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
+    /// Brings the table up in the frame's upload when it has grown since the last. Pages it took
+    /// bind. Where it moved, the entries the GPU holds are copied, and `Landing::records` that write
+    /// into memory grown past write the same entries of the current one. Fails where the binds do.
+    pub(crate) fn land(&self, to: &mut Landing<'_>) -> Result<()> {
         let s = &mut *self.state.lock().unwrap();
-        let Some(&(ref held, entries)) = s.passed.first() else {
-            return;
-        };
-        let to = s.current.gpu().address().0;
-        if entries > 0 {
-            copies.push((
-                s.current.gpu().cast(),
-                held.gpu().cast(),
-                bytes::<T>(entries),
-            ));
+        s.used = true;
+        if let Memory::Paged(p) = &mut s.current {
+            to.binds.extend(p.bind(to.device)?);
         }
-        let old: Vec<Range<u64>> = s.passed.iter().map(|&(ref a, n)| span(a, n)).collect();
-        follow(records, &old, to);
+        if s.capacity == s.held {
+            return Ok(());
+        }
+        let at = s.current.gpu();
+        if let Some((held, _)) = s.passed.first()
+            && s.held > 0
+        {
+            to.copies
+                .push((at.cast(), held.gpu().cast(), bytes::<T>(s.held)));
+        }
+        let old: Vec<Range<u64>> = s.passed.iter().map(|&(ref m, n)| span(m, n)).collect();
+        let at = at.address().0;
+        follow(to.records, &old, at);
         if self.zeroed {
             // Sequence 0 applies before every write.
-            records.push(Record::fill(
+            to.records.push(Record::fill(
                 0,
-                to + bytes::<T>(entries),
-                (s.capacity - entries) * entry_words::<T>(),
+                at + bytes::<T>(s.held),
+                (s.capacity - s.held) * entry_words::<T>(),
                 0,
             ));
         }
-        s.moved = s.passed.len();
-        s.used = true;
+        s.moved = Some((s.passed.len(), s.capacity));
+        Ok(())
     }
 
-    /// The upload that [`Self::land`] moved the table in was submitted.
+    /// The upload that [`Self::land`] brought the table up in was submitted.
     pub(crate) fn submitted(&self) {
         let s = &mut *self.state.lock().unwrap();
-        s.passed.drain(..std::mem::take(&mut s.moved));
+        if let Some((passed, entries)) = s.moved.take() {
+            s.passed.drain(..passed);
+            s.held = entries;
+        }
+    }
+}
+
+impl<T> State<T> {
+    /// Gives the table `room` for `capacity` entries: the memory it leaves, with its entries, where
+    /// it moves.
+    fn take(&mut self, room: Option<TableRoom<T>>, capacity: u32) -> Option<(Memory<T>, u32)> {
+        let TableRoom(taken) = room?;
+        let entries = std::mem::replace(&mut self.capacity, capacity);
+        match (taken, &mut self.current) {
+            (Taken::New(next), current) => Some((std::mem::replace(current, next), entries)),
+            (Taken::Pages(more), Memory::Paged(p)) => {
+                p.pages.extend(more);
+                None
+            }
+            (Taken::Pages(_), Memory::Whole(_)) => unreachable!("pages of a table in a range"),
+        }
     }
 }
 
@@ -398,8 +566,8 @@ impl<T: Pod> Table<T> {
     }
 
     /// As [`Column::land`].
-    pub(crate) fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
-        self.column.land(copies, records);
+    pub(crate) fn land(&self, to: &mut Landing<'_>) -> Result<()> {
+        self.column.land(to)
     }
 
     /// As [`Column::submitted`].
@@ -442,14 +610,14 @@ mod tests {
     }
 
     #[test]
-    fn a_large_table_grows_by_a_quarter() {
-        let g = |capacity, count| grown_large("entries", capacity, count, 20 * LARGE).ok();
+    fn a_large_table_grows_by_a_sixteenth() {
+        let g = |capacity, count| grown_large("entries", capacity, count, 40 * LARGE).ok();
         assert_eq!(g(4, 1), Some(8));
         assert_eq!(g(LARGE, 1), Some(2 * LARGE));
         assert_eq!(g(2 * LARGE, 1), Some(3 * LARGE));
-        assert_eq!(g(8 * LARGE, 1), Some(10 * LARGE));
-        assert_eq!(g(8 * LARGE, 3 * LARGE), Some(11 * LARGE));
-        assert_eq!(g(18 * LARGE, 1), Some(20 * LARGE));
-        assert_eq!(g(20 * LARGE, 1), None);
+        assert_eq!(g(32 * LARGE, 1), Some(34 * LARGE));
+        assert_eq!(g(32 * LARGE, 3 * LARGE), Some(35 * LARGE));
+        assert_eq!(g(39 * LARGE, 1), Some(40 * LARGE));
+        assert_eq!(g(40 * LARGE, 1), None);
     }
 }

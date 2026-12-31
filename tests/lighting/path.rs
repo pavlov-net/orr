@@ -1007,7 +1007,7 @@ fn a_coarser_traced_cut_casts_no_self_shadow_speckle() {
         fov_y,
         focus: Some((
             eye,
-            Projection { fov_y, near: NEAR }.pixels_per_radian(EXTENT[1]),
+            Projection::Centered { fov_y, near: NEAR }.pixels_per_radian(EXTENT[1]),
         )),
     };
     // The raster draws the finest level; ray tracing holds the coarsest, whose error stays
@@ -1944,7 +1944,7 @@ fn a_points_pixels_add_up_to_its_sphere_at_any_size() {
         focus: None,
     };
     // Pixels per radian on the view axis, and the render-space size of a pixel 4 m away.
-    let ppr = Projection {
+    let ppr = Projection::Centered {
         fov_y: spec.fov_y,
         near: NEAR,
     }

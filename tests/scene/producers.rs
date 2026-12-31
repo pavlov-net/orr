@@ -76,8 +76,9 @@ const DRAWN_GROUP: u32 = 8;
 /// The field's camera, whose projection `Plane::frame` renders with too.
 const EYE: Vec3 = Vec3::new(0.0, 0.3, 1.0);
 const TARGET: Vec3 = Vec3::new(-0.1, 0.1, -2.0);
-const PROJECTION: Projection = Projection {
-    fov_y: 0.9,
+const FOV_Y: f32 = 0.9;
+const PROJECTION: Projection = Projection::Centered {
+    fov_y: FOV_Y,
     near: 0.05,
 };
 
@@ -1373,7 +1374,7 @@ impl Plane {
             for &at in self.before.iter().chain([&focus]) {
                 f.add_focus(
                     self.scene,
-                    FocusPoint::new(at.as_dvec3(), EXTENT[1] as f32 / PROJECTION.fov_y),
+                    FocusPoint::new(at.as_dvec3(), EXTENT[1] as f32 / FOV_Y),
                 )
                 .unwrap();
             }
@@ -1813,13 +1814,13 @@ fn few_diced_triangles_are_much_blunter_than_even_ones() {
                 let p = t.map(|c| g.positions[k.first_vertex as usize + usize::from(c)] - eye);
                 let middle = (p[0] + p[1] + p[2]) / 3.0;
                 let away = middle.length();
-                if middle.angle_between(target - eye) > 0.5 * PROJECTION.fov_y {
+                if middle.angle_between(target - eye) > 0.5 * FOV_Y {
                     continue;
                 }
                 let sides = [0, 1, 2].map(|e| p[e].distance(p[(e + 1) % 3]));
                 let twice = (p[1] - p[0]).cross(p[2] - p[0]).length();
                 let solid = 0.5 * twice * eye.y / away.powi(3);
-                let segment = away * dice_pixels * PROJECTION.fov_y / EXTENT[1] as f32;
+                let segment = away * dice_pixels * FOV_Y / EXTENT[1] as f32;
                 seen += solid;
                 // The circle's radius is the product of the sides over twice `twice`.
                 if sides.iter().product::<f32>() > 2.0 * twice * 2.0 * segment {
@@ -1979,7 +1980,7 @@ fn pixel_ray(eye: Vec3, target: Vec3, i: usize) -> Vec3 {
         (px + 0.5) / EXTENT[0] as f32 * 2.0 - 1.0,
         1.0 - (py + 0.5) / EXTENT[1] as f32 * 2.0,
     );
-    let t = (PROJECTION.fov_y * 0.5).tan();
+    let t = (FOV_Y * 0.5).tan();
     look(eye, target) * Vec3::new(ndc.x * t * aspect, ndc.y * t, -1.0).normalize()
 }
 
@@ -3542,7 +3543,7 @@ impl CageScene {
                 history: self.history,
                 position: eye.as_dvec3(),
                 rotation: look(eye, target),
-                projection: Projection { fov_y, near: 0.05 },
+                projection: Projection::Centered { fov_y, near: 0.05 },
                 lens: Lens::default(),
                 render_extent: UVec2::from(EXTENT),
                 output_extent: UVec2::from(EXTENT),
@@ -4604,7 +4605,7 @@ impl<'d> Strands<'d> {
                 history,
                 position: eye.as_dvec3(),
                 rotation: look(eye, Vec3::new(0.0, 0.2, -0.7)),
-                projection: Projection {
+                projection: Projection::Centered {
                     fov_y: 0.9,
                     near: 0.05,
                 },
