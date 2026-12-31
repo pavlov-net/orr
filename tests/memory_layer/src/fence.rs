@@ -4,7 +4,8 @@
 //!
 //! This needs a driver that runs on the CPU, where a buffer's address is one of the process's own.
 //! A buffer in memory only the device uses gets pages of its own in its place, between two that
-//! allow no access, and starts out full of [`FILL`]. The pages of a destroyed buffer stay closed.
+//! allow no access, and starts out full of [`FILL`]. The pages of a destroyed buffer stay closed. Those
+//! of a sparse buffer are closed while no memory is bound to them.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, c_int, c_void};
@@ -12,11 +13,12 @@ use std::fmt::Write as _;
 use std::mem::{MaybeUninit, transmute};
 use std::ptr;
 use std::sync::{Mutex, MutexGuard, Once, PoisonError, TryLockError};
+use std::time::Duration;
 
 use lye::vk;
 use lye::vk::{Handle, TaggedStructure};
 
-use crate::of_device;
+use crate::{next, of_device, table};
 
 /// The size of a page, and the alignment of host memory a driver on the CPU takes.
 const PAGE: usize = 4096;
@@ -33,6 +35,8 @@ struct Buffer {
     size: usize,
     /// Once it has its pages.
     pages: Option<Pages>,
+    /// The address of a sparse buffer, whose pages are closed while no memory is bound to them.
+    range: Option<usize>,
     name: String,
 }
 
@@ -75,19 +79,50 @@ fn fences() -> Held {
 }
 
 /// Notes a buffer the next layer made.
-pub(crate) fn created(buffer: vk::Buffer, size: u64) {
+pub(crate) fn created(buffer: vk::Buffer, size: u64, range: Option<usize>) {
     let made = Buffer {
         size: size as usize,
         pages: None,
+        range,
         name: String::new(),
     };
     fences().get().buffers.insert(buffer.as_raw(), made);
+}
+
+/// Closes the pages of a sparse buffer the next layer made, and gives their address. As memory is
+/// bound to some, the driver puts open ones in their place.
+///
+/// # Safety
+///
+/// `device` and `buffer` are live, and nothing uses the buffer yet.
+pub(crate) unsafe fn reserve(device: vk::Device, buffer: vk::Buffer, size: u64) -> usize {
+    let info = vk::BufferDeviceAddressInfo::default().buffer(buffer);
+    // SAFETY: the driver reserves the range, whole pages, as it makes the buffer.
+    unsafe {
+        let address: vk::PFN_vkGetBufferDeviceAddress =
+            transmute(of_device(device, c"vkGetBufferDeviceAddress"));
+        let at = address(device, &raw const info) as usize;
+        close(at, size as usize);
+        at
+    }
+}
+
+/// Closes the pages of a sparse buffer's `size` bytes at `at`.
+///
+/// # Safety
+///
+/// Nothing may use them.
+unsafe fn close(at: usize, size: usize) {
+    // SAFETY: as the caller promises.
+    let closed = unsafe { libc::mprotect(at as *mut c_void, size, libc::PROT_NONE) };
+    assert_eq!(closed, 0, "the driver's range is of whole pages");
 }
 
 /// The function the layer puts before the device's own `name`.
 pub(crate) fn proc(name: &[u8]) -> Option<*const ()> {
     Some(match name {
         b"vkBindBufferMemory" => bind_buffer as *const (),
+        b"vkQueueBindSparse" => bind_sparse as *const (),
         b"vkBindBufferMemory2" | b"vkBindBufferMemory2KHR" => bind_buffers as *const (),
         b"vkDestroyBuffer" => destroy_buffer as *const (),
         b"vkMapMemory" => map as *const (),
@@ -189,6 +224,58 @@ unsafe extern "system" fn bind_buffers(
             transmute(of_device(device, c"vkBindBufferMemory2"));
         bind(device, count, infos.as_ptr())
     }
+}
+
+unsafe extern "system" fn bind_sparse(
+    queue: vk::Queue,
+    count: u32,
+    infos: *const vk::BindSparseInfo<'_>,
+    signals: vk::Fence,
+) -> vk::Result {
+    // SAFETY: the caller's arguments, handed on, and the slices they name. A queue has its device's
+    // table.
+    unsafe {
+        let device = next(table(queue)).device;
+        let bind: vk::PFN_vkQueueBindSparse = transmute(of_device(device, c"vkQueueBindSparse"));
+        let result = bind(queue, count, infos, signals);
+        if result != vk::Result::SUCCESS {
+            return result;
+        }
+        let mut unbound = Vec::new();
+        for info in std::slice::from_raw_parts(infos, count as usize) {
+            for of in slice(info.p_buffer_binds, info.buffer_bind_count) {
+                let mut fences = fences();
+                let buffer = fences.get().buffers.get(&of.buffer.as_raw());
+                let start = buffer.and_then(|b| b.range).expect("a sparse buffer");
+                let binds = slice(of.p_binds, of.bind_count).iter();
+                let gone = binds.filter(|b| b.memory == vk::DeviceMemory::null());
+                unbound.extend(gone.map(|b| (start + b.resource_offset as usize, b.size as usize)));
+            }
+        }
+        if !unbound.is_empty() {
+            // The driver opens the pages as the queue comes to the unbind.
+            let wait: vk::PFN_vkQueueWaitIdle = transmute(of_device(device, c"vkQueueWaitIdle"));
+            let waited = wait(queue);
+            assert_eq!(waited, vk::Result::SUCCESS, "the queue unbinds");
+        }
+        for (at, size) in unbound {
+            close(at, size);
+        }
+        result
+    }
+}
+
+/// The `count` values at `at`, which may be null for none.
+///
+/// # Safety
+///
+/// As for [`std::slice::from_raw_parts`] where there are any.
+unsafe fn slice<'a, T>(at: *const T, count: u32) -> &'a [T] {
+    if count == 0 {
+        return &[];
+    }
+    // SAFETY: as the caller promises.
+    unsafe { std::slice::from_raw_parts(at, count as usize) }
 }
 
 unsafe extern "system" fn destroy_buffer(
@@ -360,12 +447,28 @@ fn quit(why: &str) -> ! {
 
 /// Says which buffer an access at `address` missed.
 fn explain(address: usize) -> Option<String> {
-    let fences = match FENCES.try_lock() {
-        Ok(f) => f,
-        Err(TryLockError::Poisoned(f)) => f.into_inner(),
-        Err(TryLockError::WouldBlock) => return None,
-    };
+    // Another thread that faulted may hold them as it says so, or this one, which must not wait
+    // for itself forever.
+    let fences = (0..1000).find_map(|_| match FENCES.try_lock() {
+        Ok(f) => Some(f),
+        Err(TryLockError::Poisoned(f)) => Some(f.into_inner()),
+        Err(TryLockError::WouldBlock) => {
+            std::thread::sleep(Duration::from_millis(1));
+            None
+        }
+    })?;
     let fences = fences.as_ref()?;
+    let unbound = fences.buffers.values().find_map(|b| {
+        let offset = address.checked_sub(b.range?)?;
+        (offset < b.size).then_some((b, offset))
+    });
+    if let Some((b, offset)) = unbound {
+        return Some(format!(
+            "memory fault: {} of {} bytes is used at byte {offset}, where no memory is bound",
+            described(&b.name),
+            b.size
+        ));
+    }
     let holds = |b: &&Buffer| b.pages.as_ref().is_some_and(|p| p.holds(address));
     let live = fences.buffers.values().find(holds);
     let of = live.or_else(|| fences.closed.iter().rev().find(holds))?;
