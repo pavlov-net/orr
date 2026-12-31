@@ -296,9 +296,9 @@ playlists = use_repo_rule("//bazel:playlists.bzl", "playlists")
 [
     playlists(
         name = name,
-        complete = {"render-2026.12.26": "7d94bf7225c445533e76fe8d0a1d822906e4a736367912d918ffc6805d4a450e"},
+        complete = {"render-2026.12.31": "c0477bb165e3d353cc5df1d3ea2c87256e0fcbf98528e39150c3f23c36f4a86c"},
         every_file = every_file,
-        quick = {"render-2026.12.26": "a3e271096995e8438b4c511a1e4229ae5816817576f239f37986dd05ceb3e2f8"},
+        quick = {"render-2026.12.31": "ca1e35507043b65ce453f2ca53274d9ebed606ad0d2f799bbd796e694c780620"},
     )
     for name, every_file in {
         "render_playlists": False,

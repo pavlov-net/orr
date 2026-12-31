@@ -84,7 +84,7 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_MORE_TEXTURES,
     path_may2::MAY2_PRODUCERS,
     path_may2::MAY2_STRANDS,
-    path_may2::MAY2_SKINNING => "the harness places no posed content",
+    path_may2::MAY2_SKINNING,
     path_may2::MAY2_COATED_EMITTERS,
     path_may2::MAY2_THIN_DIELECTRICS,
     path_may2::MAY2_NEURAL_TEXTURES,
