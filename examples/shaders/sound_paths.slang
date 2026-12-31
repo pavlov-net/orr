@@ -5,7 +5,7 @@
 import orr_shaders;
 import orr_scene;
 
-extern struct Surface : ISurfaces = StandardSurface;
+typealias Surface = StandardSurface;
 
 [Host] public static const uint BINS = 200;
 [Host] public static const uint BIN_VALUES = 12;
