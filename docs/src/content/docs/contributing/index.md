@@ -108,7 +108,7 @@ program of every GPU test `gpu_test`, and runs one at a time.
 Without a GPU, on x86-64 Linux, `//tests:gpu_software_test` runs the backend's tests on Mesa's
 software driver, with validation, as CI does for each push. The others are slow there, so CI runs
 them each night, as targets that run only when you name them, such as
-`//tests:lighting_software_slow_test`. Those that trace paths can take 10 GB of memory.
+`//tests:lighting_software_slow_test`. Those that trace paths can take 16 GB of memory.
 
 A failing test's log is in `bazel-testlogs/<package>/<test>/test.log`, with any files it wrote
 beside it in `test.outputs`. After a GPU run, `cargo run -p xtask -- compiles` lists the pipelines
