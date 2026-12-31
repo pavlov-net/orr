@@ -165,7 +165,7 @@
     },
     {
       "matchPackageNames": ["apex-compute/ANR"],
-      "prBodyNotes": ["Update the ANR SDK version that `crates/orr_anr/README.md` names, and run `bazelisk test --anr //tests/output:anr_test` on Windows."]
+      "prBodyNotes": ["Update the ANR SDK version that `crates/orr_anr/README.md` names, and run `bazelisk test --anr //tests/output:anr_test` on Linux and Windows."]
     },
     {
       "matchDepNames": ["shader-slang/slang"],
