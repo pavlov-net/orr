@@ -1,5 +1,5 @@
 //! Generates NGX bindings from the DLSS SDK at `DLSS_SDK` and links NGX's static library for
-//! the target's C runtime. With the `mock` feature, or without `DLSS_SDK`, nothing is linked.
+//! the target's C runtime. Without `DLSS_SDK`, nothing is linked.
 
 use std::path::PathBuf;
 
@@ -10,9 +10,7 @@ fn main() {
     println!("cargo::rerun-if-env-changed=DLSS_SDK");
     println!("cargo::rerun-if-env-changed=VULKAN_SDK");
     // On Apple targets, where orr_gpu has no Vulkan backend, the crate is empty.
-    if std::env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple")
-        || std::env::var_os("CARGO_FEATURE_MOCK").is_some()
-    {
+    if std::env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
         return;
     }
     let Some(sdk) = std::env::var_os("DLSS_SDK")

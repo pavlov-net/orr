@@ -12,20 +12,10 @@ use orr_cook::{
 use orr_gpu::{Allocation, GpuAddress, GpuPtr, MemoryKind};
 use orr_pack::volume::{GridSampler, VolumeGpu, VolumeInfo};
 use orr_pack::{Archive, AssetId, Class};
-use orr_scene::testing::{assert_clean, device};
+use test_util::rng::Rng;
+use tests::gpu::{assert_clean, device, dispatch, upload};
+use tests::pack::read;
 use tests::pack::shaders::volume_sample::{MODULE, Root};
-use tests::pack::{dispatch, dispatch_entry, read};
-
-struct Rng(u64);
-
-impl Rng {
-    fn unit(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 40) as f32 / (1u64 << 24) as f32
-    }
-}
 
 /// A puff of density in 8^3 blocks with gaps between them, and a dense temperature ramp on
 /// a non-zero background.
@@ -179,20 +169,12 @@ fn resident(c: &Cooked) -> (Allocation<u8>, GpuPtr<VolumeGpu>) {
     (memory, record)
 }
 
-fn upload<T: bytemuck::Pod>(values: &[T], name: &str) -> Allocation<T> {
-    let mut a = device()
-        .gpu_malloc::<T>(MemoryKind::Upload, values.len() as u64, name)
-        .unwrap();
-    a.as_mut_slice().unwrap().copy_from_slice(values);
-    a
-}
-
 /// A point inside `info`'s bounds grown by `margin` m.
 fn point(info: &VolumeInfo, rng: &mut Rng, margin: f32) -> [f32; 4] {
     let b = info.header.bounds();
     let p = [0, 1, 2].map(|a| {
         let (lo, hi) = (b.min[a] - margin, b.max[a] + margin);
-        lo + (hi - lo) * rng.unit()
+        lo + (hi - lo) * rng.f32()
     });
     [p[0], p[1], p[2], 0.0]
 }
@@ -204,13 +186,13 @@ fn resident_volumes_sample_as_the_cpu_reference() {
         let (_memory, volume) = resident(&c);
         let info = &c.info;
         let h = info.header;
-        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut rng = Rng::new(1);
         let n = 20_000usize;
         let points: Vec<[f32; 4]> = Vec::from_fn(n, |_| point(info, &mut rng, 0.6));
         let voxels: Vec<[i32; 4]> = Vec::from_fn(n, |_| {
             let v = [0, 1, 2].map(|a| {
                 let span = (h.bricks[a] * 8 + 4) as f32;
-                h.brick_min[a] - 2 + (span * rng.unit()) as i32
+                h.brick_min[a] - 2 + (span * rng.f32()) as i32
             });
             [v[0], v[1], v[2], 0]
         });
@@ -234,7 +216,7 @@ fn resident_volumes_sample_as_the_cpu_reference() {
                 }],
                 "root",
             );
-            dispatch(&MODULE, root.gpu(), n.div_ceil(64) as u32);
+            dispatch(&MODULE, "main", root.gpu(), n.div_ceil(64) as u32);
             assert_clean();
             let s = GridSampler::new(info, g, &c.pages[g]).unwrap();
             let grid = &info.grids[g];
@@ -278,14 +260,12 @@ fn majorant_cells_along_a_ray_bound_every_sample() {
         .map(|a| (b.max[a] - b.min[a]).powi(2))
         .sum::<f32>()
         .sqrt();
-    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let mut rng = Rng::new(2);
     let n = 4096usize;
     let points: Vec<[f32; 4]> = Vec::from_fn(n, |_| point(info, &mut rng, 1.0));
     let dirs: Vec<[f32; 4]> = Vec::from_fn(n, |_| {
-        let z = 2.0 * rng.unit() - 1.0;
-        let phi = std::f32::consts::TAU * rng.unit();
-        let r = (1.0 - z * z).sqrt();
-        [r * phi.cos(), r * phi.sin(), z, diagonal]
+        let [x, y, z] = rng.unit();
+        [x, y, z, diagonal]
     });
     let pts = upload(&points, "points");
     let dir = upload(&dirs, "directions");
@@ -306,7 +286,7 @@ fn majorant_cells_along_a_ray_bound_every_sample() {
         }],
         "root",
     );
-    dispatch_entry(&MODULE, "spans", root.gpu(), n.div_ceil(64) as u32);
+    dispatch(&MODULE, "spans", root.gpu(), n.div_ceil(64) as u32);
     assert_clean();
     let s = GridSampler::new(info, 0, &c.pages[0]).unwrap();
     let mut empty = 0;
@@ -338,21 +318,19 @@ fn a_grid_past_the_records_grid_count_reads_0() {
     memory.as_mut_slice().unwrap()[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
     let info = &c.info;
     let h = info.header;
-    let mut rng = Rng(0x6a09_e667_f3bc_c909);
+    let mut rng = Rng::new(3);
     let n = 1024usize;
     let points: Vec<[f32; 4]> = Vec::from_fn(n, |_| point(info, &mut rng, 0.6));
     let voxels: Vec<[i32; 4]> = Vec::from_fn(n, |_| {
         let v = [0, 1, 2].map(|a| {
             let span = (h.bricks[a] * 8 + 4) as f32;
-            h.brick_min[a] - 2 + (span * rng.unit()) as i32
+            h.brick_min[a] - 2 + (span * rng.f32()) as i32
         });
         [v[0], v[1], v[2], 0]
     });
     let dirs: Vec<[f32; 4]> = Vec::from_fn(n, |_| {
-        let z = 2.0 * rng.unit() - 1.0;
-        let phi = std::f32::consts::TAU * rng.unit();
-        let r = (1.0 - z * z).sqrt();
-        [r * phi.cos(), r * phi.sin(), z, 10.0]
+        let [x, y, z] = rng.unit();
+        [x, y, z, 10.0]
     });
     let pts = upload(&points, "points");
     let vox = upload(&voxels, "voxels");
@@ -378,8 +356,8 @@ fn a_grid_past_the_records_grid_count_reads_0() {
         "root",
     );
     let groups = n.div_ceil(64) as u32;
-    dispatch(&MODULE, root.gpu(), groups);
-    dispatch_entry(&MODULE, "spans", root.gpu(), groups);
+    dispatch(&MODULE, "main", root.gpu(), groups);
+    dispatch(&MODULE, "spans", root.gpu(), groups);
     assert_clean();
     for (r, p) in out.as_slice().unwrap().iter().zip(&points) {
         assert_eq!(r[..3], [0.0; 3], "sample, majorant and voxel at {p:?}");

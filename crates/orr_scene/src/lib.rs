@@ -116,8 +116,6 @@ mod stream;
 mod subd;
 mod table;
 mod tessellate;
-#[cfg(feature = "testing")]
-pub mod testing;
 mod tiles;
 mod time;
 mod transparency;
@@ -143,7 +141,7 @@ pub use material::{
     BoundTexture, MaterialId, MaterialWriter, binding_sampler, material_flags, material_lobes,
 };
 pub use medium_proxy::{MediumProxy, MediumProxyId, ProxyDensity, VolumeRef};
-pub use memory::{ClasPages, PoolFill, SceneMemory, WindowFill};
+pub use memory::{ClasPages, PoolFill, SceneMemory, TableFill, WindowFill};
 pub use mount::{ClipRef, InstancePage, LoadState, MountId, PackSource, PageId, SkeletonRef};
 pub use neural::NeuralTextures;
 pub use partition::{

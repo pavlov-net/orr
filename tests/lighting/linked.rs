@@ -9,7 +9,6 @@ use orr_gpu::{GpuPtr, KernelSet};
 use orr_lighting::{LightingDebugView, ReferenceSettings, ViewLighting};
 use orr_math::{Affine3, Mat3, Vec3};
 use orr_pack::material::{Material, slot};
-use orr_scene::testing::renderer_desc;
 use orr_scene::{
     BoundTexture, Light, MaterialGpu, MaterialId, MaterialWriter, Opacity, material_flags,
 };
@@ -22,6 +21,7 @@ use tests::lighting::bed::{
     line_up, luminance, mean_where, pixel_of, quad_scene, reference, render_paths, surface_mean,
 };
 use tests::lighting::{TestScene, assert_clean, linked};
+use tests::renderer::renderer_desc;
 
 fn at(model: &'static str, linear: Mat3, at: Vec3) -> Item {
     Item { model, linear, at }

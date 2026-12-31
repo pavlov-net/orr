@@ -176,7 +176,7 @@
       "description": "Every RTXNTC release is a beta",
       "matchDepNames": ["NVIDIA-RTX/RTXNTC"],
       "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-beta)?$",
-      "prBodyNotes": ["Check that orr_cook builds with its `ntc` feature against this release."]
+      "prBodyNotes": ["Take the commit of the release's `libraries/RTXNTC-Library` for `rtxntc` in `MODULE.bazel`, and check that orr_cook builds with `--ntc`."]
     },
     {
       "description": "A branch gives no release dates, so Renovate would hold its commits for good",

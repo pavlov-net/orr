@@ -15,7 +15,7 @@ use orr_gpu::{
 #[cfg(target_vendor = "apple")]
 use orr_gpu::{Cull, RasterState};
 use tests::gpu::shaders::{cached, cached_rays};
-use tests::gpu::{log_to_stderr, on_cpu, raygen_pipeline, require};
+use tests::gpu::{assert_clean_on, log_to_stderr, on_cpu, raygen_pipeline, require};
 
 /// An empty directory for the store of `test`.
 fn store_dir(test: &str) -> PathBuf {
@@ -254,21 +254,13 @@ impl Set {
     }
 }
 
-fn assert_clean(d: &Device) {
-    assert_eq!(
-        d.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
-}
-
 /// A new device finds every pipeline of the set of `value`.
 fn assert_warm(dir: &Path, value: u32) {
     let d = open(dir);
     let set = Set::new(&d, value);
     assert_eq!(d.counts(), (set.kinds(), 0));
     set.check(&d);
-    assert_clean(&d);
+    assert_clean_on(&d);
 }
 
 /// A handle that only takes cached pipelines refuses a pipeline no cache holds, without compiling
@@ -309,7 +301,7 @@ fn a_cached_only_handle_compiles_nothing() {
         raygen_pipeline(&d, &stage, "cached raygen").unwrap();
         raygen_pipeline(&only, &stage, "cached raygen").unwrap();
     }
-    assert_clean(&d);
+    assert_clean_on(&d);
 }
 
 /// A pipeline is kept as it compiles, with no save, so another device and a cached-only handle
@@ -326,7 +318,7 @@ fn a_compiled_pipeline_is_kept() {
     let n = set.kinds();
     assert_eq!(d.counts(), (0, n));
     set.check(&d);
-    assert_clean(&d);
+    assert_clean_on(&d);
     drop((set, d));
     assert_warm(&dir, value);
 
@@ -367,7 +359,7 @@ fn a_damaged_file_compiles_again() {
     let set = Set::new(&d, value);
     assert_eq!(d.counts(), (n, n));
     set.check(&d);
-    assert_clean(&d);
+    assert_clean_on(&d);
     drop((set, d));
     assert_warm(&dir, value);
 }
@@ -391,7 +383,7 @@ fn one_pipeline_requested_at_once_compiles_once() {
         }
     });
     assert_eq!(d.counts(), (7, 1));
-    assert_clean(&d);
+    assert_clean_on(&d);
 }
 
 /// Threads asking for mesh pipelines with one set of stages and two raster states compile each
@@ -425,7 +417,7 @@ fn mesh_pipelines_that_differ_in_state_compile_apart() {
         }
     });
     assert_eq!(d.counts(), (6, 2));
-    assert_clean(&d);
+    assert_clean_on(&d);
 }
 
 #[test]
@@ -454,6 +446,6 @@ fn concurrent_creation() {
         if warm && kept() {
             assert_eq!(misses, 0);
         }
-        assert_clean(&d);
+        assert_clean_on(&d);
     }
 }

@@ -10,9 +10,10 @@ use orr_math::{Vec2, Vec3, Vec4};
 use orr_pack::material::Material;
 use orr_pack::mesh::{self, Cluster, MeshHeader, MeshInfo, PageHeader, PageView};
 use orr_pack::{Archive, AssetId, Span, Target};
-use orr_scene::testing::{assert_clean, device};
+use test_util::rng::Rng;
+use tests::gpu::{assert_clean, device, dispatch};
 use tests::pack::shaders::page::{self, TriangleOut, VertexOut};
-use tests::pack::{UNWRITTEN, decode_stored, dispatch, read, stored_pages};
+use tests::pack::{UNWRITTEN, decode_stored, read, stored_pages};
 
 /// Slots per cluster in the kernel's outputs: the most vertices and triangles a cluster has.
 const SLOTS: usize = 256;
@@ -75,7 +76,7 @@ fn check(page: &[u8], mesh: &MeshHeader, spread: &mut Spread) {
         attributes: u32::from(mesh.attributes),
         exponent: i32::from(mesh.position_exponent),
     };
-    dispatch(&page::MODULE, root.gpu(), n as u32);
+    dispatch(&page::MODULE, "main", root.gpu(), n as u32);
 
     assert_eq!(
         bytemuck::bytes_of(&header.as_slice().unwrap()[0]),
@@ -136,25 +137,6 @@ fn check(page: &[u8], mesh: &MeshHeader, spread: &mut Spread) {
         }
     }
     assert_clean();
-}
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 16) as u32
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        self.next() as usize % n
-    }
-
-    fn float(&mut self, lo: f32, hi: f32) -> f32 {
-        lo + (hi - lo) * (self.next() as f32 / u32::MAX as f32)
-    }
 }
 
 /// A resident page of up to `clusters` clusters, as many as leave room in a page for the
@@ -230,7 +212,7 @@ fn synthetic(
                 .map(|s| steps[s].map(|step| (rng.below(1 << 20) as f32 - 524288.0) * step)),
             omm_first,
             section: i as u16,
-            area: rng.float(0.0, 10.0),
+            area: rng.range(0.0, 10.0),
             ..bytemuck::Zeroable::zeroed()
         };
         let at = size_of::<PageHeader>() + i * size_of::<Cluster>();
@@ -238,17 +220,17 @@ fn synthetic(
         for v in 0..vn {
             let at = positions + (v0 + v) * 6;
             for b in &mut p[at..at + 6] {
-                *b = rng.next() as u8;
+                *b = rng.next_u32() as u8;
             }
             if highs {
                 let at = highs_offset + (v0 + v) * 6;
                 for a in 0..3 {
-                    p[at + 2 * a] = rng.next() as u8;
+                    p[at + 2 * a] = rng.next_u32() as u8;
                 }
             }
             let at = attrs + (v0 + v) * attr_stride;
             for b in &mut p[at..at + attr_stride] {
-                *b = rng.next() as u8;
+                *b = rng.next_u32() as u8;
             }
         }
         for t in 0..tn * 3 {
@@ -268,7 +250,7 @@ fn synthetic(
         ];
         omm[e * 8..e * 8 + 8].copy_from_slice(entry.as_flattened());
         let states = (1usize << (2 * level)).div_ceil(4);
-        omm.extend((0..states).map(|_| rng.next() as u8));
+        omm.extend((0..states).map(|_| rng.next_u32() as u8));
     }
     p.extend(omm);
     let h = PageHeader {
@@ -289,7 +271,7 @@ fn synthetic(
 
 #[test]
 fn synthetic_pages_load_alike_at_every_attribute_layout() {
-    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut rng = Rng::new(1);
     let mut spread = Spread::default();
     for attributes in [
         0,
@@ -509,7 +491,7 @@ fn check_decode(stored: &[Vec<u8>]) -> usize {
 
 #[test]
 fn synthetic_pages_decode_alike_on_the_gpu() {
-    let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+    let mut rng = Rng::new(2);
     let mut stored = Vec::new();
     for attributes in [
         0,
@@ -541,7 +523,7 @@ fn cooked_mesh_pages_decode_alike_on_the_gpu() {
 /// alike.
 #[test]
 fn damaged_pages_are_rejected_alike_on_the_gpu() {
-    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut rng = Rng::new(3);
     let mut stored = Vec::new();
     for attributes in [0, MeshHeader::TANGENT | MeshHeader::UV1 | MeshHeader::SKIN] {
         let stride = mesh::attr_stride(attributes) as usize;

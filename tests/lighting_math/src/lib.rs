@@ -16,7 +16,7 @@ use openpbr_ref::report::{Counts, Results, evaluate};
 use openpbr_ref::spec::Spec;
 use openpbr_ref::{Bsdf, Eval, Inputs, Lobe, Sample, Volume};
 use orr_math::Vec3;
-use shader_math::stats::Rng;
+use test_util::rng::Rng;
 
 /// `gpu/` compiled to SPIR-V: `bsdf_cases` runs the same calls with heap LUTs.
 pub mod gpu {

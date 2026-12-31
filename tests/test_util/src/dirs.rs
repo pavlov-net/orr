@@ -73,7 +73,7 @@ pub fn compile_records() -> Option<PathBuf> {
     var("TEST_UNDECLARED_OUTPUTS_DIR").map(|dir| dir.join(COMPILE_RECORDS))
 }
 
-/// The name of a test's [`compile_records`], as orr_scene's test device names it too.
+/// The name of a test's [`compile_records`].
 pub const COMPILE_RECORDS: &str = "compiles.txt";
 
 /// The file or directory a person names in `named_by`, if they do: absolute, or else from the

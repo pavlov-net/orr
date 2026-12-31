@@ -1620,8 +1620,8 @@ impl Scenes {
         self.core.mounts.streaming.lower_budget(class, bytes);
     }
 
-    /// What the streamed pools, the CLAS pool and the frames' upload windows hold, gathered
-    /// on demand; it can wait for a streamed CLAS build to submit.
+    /// What the streamed pools, the CLAS pool, the frames' upload windows and the scenes' tables
+    /// hold, gathered on demand; it can wait for a streamed CLAS build to submit.
     pub fn memory(&self) -> SceneMemory {
         let mut out = SceneMemory {
             windows: self.core.windows.iter().map(UploadWindow::fill).collect(),
@@ -1629,6 +1629,15 @@ impl Scenes {
         };
         self.core.mounts.streaming.memory(&mut out);
         out.pools.push(self.core.mounts.clusters().fill());
+        out.tables.extend(self.core.mounts.table_fills());
+        out.tables.push(self.core.materials.table.fill(None));
+        for (i, scene) in self.core.scenes.iter().enumerate() {
+            let Some(scene) = scene else { continue };
+            let id = Some(SceneId(i as u32));
+            out.tables.extend(scene.tables.fills(id));
+            out.tables
+                .extend(scene.cpu.lock().unwrap().ptlas.table_fills(id));
+        }
         out
     }
 
@@ -1641,94 +1650,6 @@ impl Scenes {
     /// [`SceneWriter::producer_entry`] gives it.
     pub fn producer_entry(&self, scene: SceneId, id: ProducerId) -> Result<Option<u32>> {
         Ok(self.core.scene(scene)?.producer_entry(id))
-    }
-
-    /// Holds back the binds that finish tile moves, as a loading thread busy binding does, or
-    /// lets them go.
-    #[cfg(feature = "test-hooks")]
-    pub fn hold_tile_binds(&mut self, hold: bool) {
-        self.core.mounts.streaming.hold_tile_binds(hold);
-    }
-
-    /// Fails the scratch allocations of tile moves as a device out of memory does, or lets
-    /// them be.
-    #[cfg(feature = "test-hooks")]
-    pub fn fail_tile_scratch(&mut self, fail: bool) {
-        self.core.mounts.streaming.fail_tile_scratch(fail);
-    }
-
-    /// Holds back the binds that move CLAS pool pages to other memory, as a loading side
-    /// holding the pool does, or lets them go.
-    #[cfg(feature = "test-hooks")]
-    pub fn hold_clas_binds(&mut self, hold: bool) {
-        self.core.mounts.streaming.hold_clas_binds(hold);
-    }
-
-    /// Has the memory of the CLAS pool's pages empty every block the others have room for,
-    /// as it does while its heap is over its mark, or lets the heap decide.
-    #[cfg(feature = "test-hooks")]
-    pub fn plan_clas_memory_tight(&mut self, tight: bool) {
-        self.core.mounts.streaming.plan_clas_memory_tight(tight);
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn texture_object(&self, m: MountId, id: AssetId) -> Option<Arc<orr_gpu::Texture>> {
-        self.core.mounts.texture_object(m, id)
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn model_materials(&self) -> GpuPtr<u32> {
-        self.core.mounts.model_materials.gpu()
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn models_of(&self, m: MountId) -> Vec<ModelId> {
-        self.core.mounts.models_of(m)
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn mesh_page_tables(&self) -> (GpuPtr<u64>, GpuPtr<u32>, u32) {
-        let pages = &self.core.mounts.mesh_pages;
-        (pages.table.gpu(), pages.bases.gpu(), pages.entries())
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn global_table_entries(&self) -> crate::testing::GlobalTableEntries {
-        let m = &self.core.mounts;
-        crate::testing::GlobalTableEntries {
-            models: m.models.capacity(),
-            meshes: m.meshes.capacity(),
-            materials: self.core.materials.table.capacity(),
-            model_materials: m.model_materials.capacity(),
-        }
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn table_entries(&self, scene: SceneId) -> Result<crate::testing::TableEntries> {
-        let t = &self.core.scene(scene)?.tables;
-        Ok(crate::testing::TableEntries {
-            slots: t.copies.capacity(),
-            groups: t.groups.capacity(),
-            material_sets: t.material_sets.capacity(),
-            page_material_sets: t.page_sets.capacity(),
-            skinned: t.skinned.capacity(),
-        })
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn tables(
-        &self,
-    ) -> (
-        GpuPtr<crate::ModelGpu>,
-        GpuPtr<crate::MeshGpu>,
-        GpuPtr<crate::MaterialGpu>,
-    ) {
-        let m = &self.core.mounts;
-        (
-            m.models.gpu(),
-            m.meshes.gpu(),
-            self.core.materials.table.gpu(),
-        )
     }
 
     /// The device the scenes are on.
@@ -4875,39 +4796,8 @@ impl<'f> HitTableWriter<'f> {
         pipeline: &RayPipeline,
         groups: &HitGroups,
     ) -> Result<HitTable> {
-        self.write_table(
-            &mut self.scene.cpu.lock().unwrap().hits,
-            list,
-            pipeline,
-            groups,
-        )
-    }
-
-    /// Writes a complete table independent of the scene's cached tables for this list.
-    #[cfg(feature = "testing")]
-    pub fn fresh_table(
-        &self,
-        list: &mut CommandList<'_>,
-        pipeline: &RayPipeline,
-        groups: &HitGroups,
-    ) -> Result<HitTable> {
-        self.write_table(
-            &mut crate::hits::HitTables::default(),
-            list,
-            pipeline,
-            groups,
-        )
-    }
-
-    fn write_table(
-        &self,
-        tables: &mut crate::hits::HitTables,
-        list: &mut CommandList<'_>,
-        pipeline: &RayPipeline,
-        groups: &HitGroups,
-    ) -> Result<HitTable> {
         let s = self.scene;
-        tables.table(
+        s.cpu.lock().unwrap().hits.table(
             self.device,
             list,
             self.window,

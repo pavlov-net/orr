@@ -2,11 +2,11 @@
 //! In its own process: a host timeline holds the render queue.
 
 use orr_gpu::GpuPtr;
-use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use orr_scene::{
     FrameDesc, FrameTime, InstanceFlags, InstanceRange, InstancesDesc, RendererDesc, SceneDesc,
     SceneRoot, Scenes, TransformGroupId,
 };
+use tests::gpu::{assert_clean, device, read_buffer, wait};
 use tests::scene::slot_records;
 
 #[test]

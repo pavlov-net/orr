@@ -30,9 +30,10 @@ use orr_math::{Affine3, DVec3, Mat3, Mat4, Quat, UVec2, Vec2, Vec3};
 use orr_pack::groom::{GroomInfo, Strands};
 use orr_pack::mesh::oct_decode;
 use orr_scene::SceneRoot;
-use orr_scene::testing::{assert_clean, device, read_buffer, renderer_desc, wait};
+use tests::gpu::{assert_clean, device, read_buffer, wait};
 use tests::pack::read;
-use tests::scene::{Workers, mount_pack, texels, time};
+use tests::renderer::{Workers, renderer_desc, time};
+use tests::scene::{mount_pack, texels};
 
 /// A wall that stands still 3 m behind a crate that flies to the right, a step's 0.1 m at a time,
 /// and one that rests.

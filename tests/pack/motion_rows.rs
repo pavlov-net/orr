@@ -5,8 +5,7 @@ use orr_gpu::MemoryKind;
 use orr_math::{Affine3, DMat3, Mat3, Quat, Vec3};
 use orr_pack::AffineRows;
 use orr_pack::instance::{self, InstancePageHeader, MotionRow};
-use orr_scene::testing::{assert_clean, device};
-use tests::pack::dispatch;
+use tests::gpu::{assert_clean, device, dispatch};
 use tests::pack::shaders::motion;
 
 /// The GPU transform of each `(row, dt)` between `left` and `right`; `None` where it hides.
@@ -49,7 +48,7 @@ fn motion_on_gpu(
         count: n as u32,
         _pad0: 0,
     };
-    dispatch(&motion::MODULE, root.gpu(), n.div_ceil(64) as u32);
+    dispatch(&motion::MODULE, "main", root.gpu(), n.div_ceil(64) as u32);
     assert_clean();
     let hidden = |m: &AffineRows| m.rows == [[0.0; 4]; 3];
     out.as_slice()

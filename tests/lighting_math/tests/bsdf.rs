@@ -19,7 +19,8 @@ use openpbr_ref::spec::Spec;
 use openpbr_ref::walk::fresnel;
 use openpbr_ref::{Bsdf, Inputs, Lobe, Reference};
 use orr_math::{DVec3, Vec3};
-use shader_math::stats::{Rng, SphereGrid};
+use shader_math::stats::SphereGrid;
+use test_util::rng::Rng;
 
 /// Directional albedo accuracy the approximation must reach, absolute.
 const ALBEDO: f64 = 0.02;

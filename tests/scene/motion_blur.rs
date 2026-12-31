@@ -16,9 +16,10 @@ use orr_gpu::{Format, Texture, TextureDesc, TextureMemory, TextureUsage};
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_pack::AssetId;
 use orr_pack::material::Material;
-use orr_scene::testing::{assert_clean, device, renderer_desc, wait};
 use test_util::images::{Image, Pixels, flip, flip_mean_where};
-use tests::scene::{Workers, mount_pack, time};
+use tests::gpu::{assert_clean, device, wait};
+use tests::renderer::{Workers, renderer_desc, time};
+use tests::scene::mount_pack;
 
 use super::renderer::{linear_rgb, pack_of, quad, view_of};
 

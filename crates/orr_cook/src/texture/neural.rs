@@ -578,6 +578,8 @@ mod libntc {
                 error: *mut c_char,
                 error_len: usize,
             ) -> i32;
+            safe fn orr_ntc_interface() -> u32;
+            safe fn orr_ntc_schema() -> u32;
         }
 
         struct Lib {
@@ -642,16 +644,14 @@ mod libntc {
                     lib.get(b"GetLibraryVersion").map_err(fail)?;
                 (iface(), version())
             };
-            let built = env!("ORR_COOK_NTC_INTERFACE");
-            let interface = u32::from_str_radix(built.trim_start_matches("0x"), 16)
-                .expect("hex interface version");
+            let interface = orr_ntc_interface();
             if iface != interface {
                 return Err(format!(
                     "{} has interface {iface:#x}; orr_cook was built against {interface:#x}",
                     path.display()
                 ));
             }
-            let schema = env!("ORR_COOK_NTC_SCHEMA").parse().expect("schema version");
+            let schema = orr_ntc_schema();
             let text = |p: *const c_char| {
                 if p.is_null() {
                     String::new()

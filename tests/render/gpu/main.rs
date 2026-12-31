@@ -23,13 +23,13 @@ mod scene;
 mod shot;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orr::Renderer;
-use orr::gpu::{Device, DeviceDesc, DeviceHooks, QueueRequest};
+use orr::gpu::{Device, DeviceHooks};
 use orr::scene::RendererDesc;
 use serde_json::json;
 #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
@@ -68,9 +68,7 @@ const TEARDOWN: &str = "teardown";
 const STARTUP_DEADLINE: Duration = Duration::from_secs(3600);
 
 fn main() -> ExitCode {
-    if log::set_logger(&StderrLog).is_ok() {
-        log::set_max_level(log::LevelFilter::Info);
-    }
+    tests::gpu::log_to_stderr();
     let args = Args::from_env();
     let watch = Watchdog::start();
     let loaded = RunKind::from_env().and_then(|kind| Ok((kind, scenes(kind != RunKind::Quick)?)));
@@ -755,11 +753,8 @@ fn not_run(watch: &Watchdog, scenes: &[&Scene], why: &str, scene_reports: &mut V
     }
 }
 
-/// The test device: every queue kind, with the pipeline store `ORR_TEST_PIPELINE_STORE` names and
-/// the validation and diagnostics the environment asks for.
+/// A device like the other tests', with what the denoisers need.
 fn device() -> Result<&'static Device, String> {
-    let store = std::env::var_os("ORR_TEST_PIPELINE_STORE").map(PathBuf::from);
-    let records = test_util::dirs::compile_records();
     #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
     let anr = orr::output::anr::AnrSdk::device_hooks();
     let asked: &[Option<&dyn DeviceHooks>] = &[
@@ -769,20 +764,7 @@ fn device() -> Result<&'static Device, String> {
         (denoiser::asked() == Denoiser::Anr).then_some(&anr),
     ];
     let hooks: Vec<_> = asked.iter().copied().flatten().collect();
-    let desc = DeviceDesc {
-        name: "orr-render-test",
-        pipeline_store: store.as_deref(),
-        compile_records: records.as_deref(),
-        hooks: &hooks,
-        queues: QueueRequest {
-            render_compute: true,
-            async_compute: true,
-            copy: true,
-            present: true,
-        },
-        ..DeviceDesc::from_env().map_err(|e| e.to_string())?
-    };
-    let device = Device::new(&desc).map_err(|e| format!("device: {e}"))?;
+    let device = tests::gpu::device_with_hooks(&hooks)?;
     Ok(Box::leak(Box::new(device)))
 }
 
@@ -1346,22 +1328,4 @@ impl Drop for Workers {
             let _ = t.join();
         }
     }
-}
-
-/// Logs to stderr, where Bazel keeps it with the test's output.
-struct StderrLog;
-
-impl log::Log for StderrLog {
-    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-        m.level() <= log::max_level()
-    }
-
-    #[allow(clippy::print_stderr)]
-    fn log(&self, r: &log::Record<'_>) {
-        if self.enabled(r.metadata()) {
-            eprintln!("{} {}", r.level(), r.args());
-        }
-    }
-
-    fn flush(&self) {}
 }

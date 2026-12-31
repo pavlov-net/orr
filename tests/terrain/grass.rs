@@ -21,18 +21,16 @@ use orr_gpu::{
 use orr_math::{Affine3, DVec2, DVec3, IVec2, Mat4, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::{AssetId, Span, Target};
-use orr_scene::testing::{assert_clean, device, read_texture, renderer_desc, wait};
 use orr_terrain::gpu::Field;
 use orr_terrain::grass::{
     Clearing, ClearingProfile, FrameInput, Grass, GrassDesc, GrassSettings, Look as Sways, Palette,
     Pipelines, SiteData, Sun, TILE_SIZE, tile_of,
 };
-use tests::pack::dispatch;
-use tests::scene::{Workers, focus, mount_pack, time};
+use tests::gpu::{assert_clean, device, dispatch, read_texture, upload, wait};
+use tests::renderer::{Workers, renderer_desc, time};
+use tests::scene::{focus, mount_pack};
 use tests::terrain::linked_grass as linked;
 use tests::terrain::shaders::{clearings, drawn, kept, slid, tile};
-
-use super::upload;
 
 /// m to each side of z = 0 that the ground's path takes (`site/site.slang`).
 const PATH: f64 = 1.5;
@@ -143,12 +141,15 @@ impl Bed {
         let scene = r
             .create_scene(&SceneDesc::default(), &Default::default())
             .unwrap();
-        let sky = upload(&[DomeGpu {
-            color: [sky; 3],
-            from_world: orr_pack::AffineRows::from(Affine3::IDENTITY).rows,
-            primaries: orr_color::Primaries::Rec2020.id().into(),
-            ..DomeGpu::zeroed()
-        }]);
+        let sky = upload(
+            &[DomeGpu {
+                color: [sky; 3],
+                from_world: orr_pack::AffineRows::from(Affine3::IDENTITY).rows,
+                primaries: orr_color::Primaries::Rec2020.id().into(),
+                ..DomeGpu::zeroed()
+            }],
+            "sky",
+        );
 
         frame += 1;
         let list = [scene];
@@ -906,7 +907,7 @@ fn a_profile_caps_the_grass_about_a_clearing() {
 /// What the clearings of `field` leave at `points` (`clearings.slang`).
 fn left_at(field: GpuPtr<Field>, points: &[[f32; 4]]) -> Vec<[f32; 2]> {
     let count = points.len() as u32;
-    let at = upload(points);
+    let at = upload(points, "points");
     run(&clearings::MODULE, count, |left| clearings::Root {
         field,
         points: at.gpu(),
@@ -926,8 +927,8 @@ fn run<T: bytemuck::Pod, R: bytemuck::Pod>(
     let out = device()
         .gpu_malloc::<T>(MemoryKind::Readback, count.into(), "written")
         .unwrap();
-    let root = upload(&[root(out.gpu())]);
+    let root = upload(&[root(out.gpu())], "root");
     let module = linked::KERNELS.module(module).unwrap();
-    dispatch(module, root.gpu(), count.div_ceil(64));
+    dispatch(module, "main", root.gpu(), count.div_ceil(64));
     out.as_slice().unwrap().to_vec()
 }

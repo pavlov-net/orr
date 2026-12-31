@@ -12,20 +12,21 @@ build = "build/main.rs"
 test = false
 
 [features]
-default = ["dlss", "metalfx", "oidn", "atmosphere", "gpu", "lighting", "ocean", "output", "pack", "render", "scene", "shaders", "terrain"]
+default = ["dlss", "metalfx", "oidn", "atmosphere", "gpu", "lighting", "ocean", "output", "pack", "render", "renderer", "scene", "shaders", "terrain"]
 # The areas, each a module of the library with the Slang its tests compile. Bazel builds every
 # area by itself, so that a test depends on the areas it uses alone.
-atmosphere = []
+atmosphere = ["gpu", "renderer"]
 gpu = []
-lighting = ["gpu"]
-ocean = []
+lighting = ["gpu", "renderer"]
+ocean = ["gpu", "renderer"]
 output = ["gpu"]
-pack = []
+pack = ["gpu"]
 render = []
-scene = []
+renderer = ["gpu"]
+scene = ["gpu", "renderer"]
 shaders = []
 terrain = []
-# Frame generation's tests, and ray reconstruction in the render area's temporal shots, which
+# DLSS's own tests, and ray reconstruction in the render area's temporal shots, which
 # without `dlss` or `metalfx` are not assessed.
 dlss = ["orr_output/dlss", "orr/dlss"]
 metalfx = ["orr_output/metalfx", "orr/metalfx"]
@@ -56,7 +57,7 @@ orr_lighting.workspace = true
 orr_math.workspace = true
 orr_output.workspace = true
 orr_pack.workspace = true
-orr_scene = { workspace = true, features = ["test-hooks", "testing"] }
+orr_scene.workspace = true
 orr_shaders.workspace = true
 orr_terrain.workspace = true
 png.workspace = true
@@ -95,7 +96,6 @@ objc2-app-kit = { workspace = true, features = [
 
 # The targets' own.
 [dev-dependencies]
-blake3.workspace = true
 gpui.workspace = true
 libloading.workspace = true
 lye.workspace = true
@@ -168,6 +168,10 @@ harness = false
 name = "output_anr"
 path = "output/anr.rs"
 required-features = ["anr"]
+
+[[test]]
+name = "output_dlss"
+path = "output/dlss/main.rs"
 
 [[test]]
 name = "output_frame_generation"

@@ -35,7 +35,7 @@ use orr_pack::{Aabb, AffineRows};
 use rustc_hash::FxHashMap;
 
 use crate::features::SURFACE_MAY;
-use crate::memory::{SlotFrames, UploadWindow};
+use crate::memory::{SlotFrames, TableFill, UploadWindow};
 use crate::pipelines::{PipelineId, Pipelines};
 use crate::raster::thread_grid;
 use crate::scene::SceneDesc;
@@ -48,7 +48,7 @@ use crate::shaders::tables::{RUN_STATE_STACK, SLOT_BLOCK};
 use crate::shares::scene_malloc;
 use crate::table::{Column, Landing, TableRoom, grown, with_quarter};
 use crate::upload::Record;
-use crate::{Error, HeldPoseGpu, Result, RunStateGpu, SceneFeatures};
+use crate::{Error, HeldPoseGpu, Result, RunStateGpu, SceneFeatures, SceneId};
 
 /// m: the edge of a zone grid's leaf, about the 100 m² the paper's grid cells cover. A grid's
 /// leaves are this times a power of two.
@@ -1155,6 +1155,16 @@ impl Ptlas {
         self.run_state_free.land(to)?;
         self.run_state_released.land(to)?;
         Ok(())
+    }
+
+    /// What each table of `scene`, whose PTLAS this is, holds here.
+    pub(crate) fn table_fills(&self, scene: Option<SceneId>) -> [TableFill; 4] {
+        [
+            self.slot_table.fill(scene),
+            self.run_states.fill(scene),
+            self.run_state_free.fill(scene),
+            self.run_state_released.fill(scene),
+        ]
     }
 
     fn tables_submitted(&self) {

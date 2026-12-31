@@ -641,7 +641,6 @@ def orr_test(
         library = None,
         program = None,
         lib = None,
-        build_script = None,
         srcs = None,
         crate_root = None,
         deps = None,
@@ -666,7 +665,6 @@ def orr_test(
         `crate_root` are a test of its own.
       program: The `orr_binary` whose unit tests these are.
       lib: The library a test of its own checks, if it isn't the package's.
-      build_script: The package's build script, for a test of its own that reads its `cfg`s.
       srcs: Its sources, if it has more than its root.
       crate_root: Its root module, if it isn't `tests/<name>.rs` without the `_test`.
       deps: Its dependencies, where they are fewer than every one the package has.
@@ -716,8 +714,6 @@ def orr_test(
         if not tested:
             package = native.package_name().split("/")[-1]
             deps = deps + all_crate_deps(normal = True) + [lib or ":" + package]
-    if build_script:
-        deps = deps + [build_script]
     binary_name = _program(name, _GPU_PROGRAM if gpu else name)
     rust_test(
         name = name,
@@ -797,6 +793,32 @@ rerun_test = rule(
     },
     test = True,
 )
+
+def ignored_test(name, test, tests, gpu = False, tags = [], **kwargs):
+    """Runs `#[ignore]` tests of another target, which `//...` leaves out.
+
+    Args:
+      name: The target, which ends in `_test`.
+      test: The other target.
+      tests: The tests' paths.
+      gpu: Whether they need a GPU.
+      tags: Further tags.
+      **kwargs: Passed to `rerun_test`.
+    """
+    if gpu:
+        kwargs = {"exec_properties": GPU_EXEC_PROPERTIES} | kwargs
+        tags = tags + ["gpu"]
+    rerun_test(
+        name = name,
+        args = [
+            "--ignored",
+            "--exact",
+            "--nocapture",
+        ] + tests,
+        tags = tags + ["manual"],
+        test = test,
+        **kwargs,
+    )
 
 def orr_kernels_test(name, build_script, kernels):
     """Compiles the code of every kernel of a build script, which otherwise a program does as it runs.

@@ -14,7 +14,7 @@
 //! Directions are in the shading frame: the normal is +z and alpha.x is along +x.
 
 use orr_math::DVec3;
-use shader_math::stats::Rng;
+use test_util::rng::Rng;
 
 use crate::walk::fresnel;
 

@@ -21,12 +21,9 @@ NGX for x86-64 Windows and Linux.
 
 Without `DLSS_SDK` the crate builds without NGX and reports DLSS unavailable at run time. For
 targets where orr_gpu has no Vulkan backend the crate is empty.
-Features:
 
-- `mock`: no SDK needed. Every feature reports unsupported, and ray reconstruction and super
-  resolution copy their color input to the output with a bilinear upscale.
-- `debug-overlay`: loads the SDK's `dev` libraries, which draw the DLSS debug overlay. Never ship
-  these.
+The `debug-overlay` feature loads the SDK's `dev` libraries, which draw the DLSS debug overlay. Never
+ship these.
 
 ## Use
 

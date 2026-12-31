@@ -6,7 +6,7 @@ use gpui::{
 use orr_gpu::{Hazards, QueueKind, Stages, TextureRegion};
 use orr_gpui::Painter;
 use orr_output::UiLayer;
-use orr_scene::testing::{assert_clean, device, read_texture, wait};
+use tests::gpu::{assert_clean, device, read_texture, wait};
 
 #[test]
 fn gpui_layer_preserves_order_clip_and_atlas_pixels() {

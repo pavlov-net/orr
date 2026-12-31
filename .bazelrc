@@ -29,6 +29,7 @@ common:windows --features=-fastbuild
 # Short names for the settings in bazel/BUILD.bazel.
 common --flag_alias=anr=//bazel:anr
 common --flag_alias=dlss=//bazel:dlss
+common --flag_alias=ntc=//bazel:ntc
 
 # Only orr's own MODULE.bazel and the module that defines a language's toolchains register any for it.
 # Without this Bazel fetches those of every language its tools' modules know, and inspects the

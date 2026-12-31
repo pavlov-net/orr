@@ -9,7 +9,7 @@ use orr_output::{
     ev100_from_exposure, ev100_from_luminance, exposure_from_ev100, luminance_from_ev100,
 };
 use orr_scene::SkyStats;
-use orr_scene::testing::assert_clean;
+use tests::gpu::assert_clean;
 use tests::output::{Harness, adapt_step, keyed, natural_image, window_mean_ev100};
 
 const SIDE: u32 = 128;
@@ -820,7 +820,7 @@ mod local_exposure {
         DisplayRequest, Exposure, LocalExposure, OutputDebug, ViewOutput, exposure_from_ev100,
         keyed_ev100, luminance_from_ev100,
     };
-    use orr_scene::testing::assert_clean;
+    use tests::gpu::assert_clean;
     use tests::output::Harness;
 
     use super::settle;

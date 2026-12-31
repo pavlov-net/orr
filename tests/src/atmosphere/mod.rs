@@ -3,6 +3,8 @@
 
 use std::sync::{Arc, OnceLock};
 
+use crate::gpu::{device, read_buffer, wait};
+use crate::renderer::renderer_desc;
 use orr::gpu::{
     ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages,
     Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
@@ -17,7 +19,6 @@ use orr_atmosphere::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE};
 use orr_atmosphere::{Atmosphere, AtmosphereGpu, AtmosphereState, HeightFog, MAX_EXTRA_VIEWS};
 use orr_lighting::{LightingStats, SceneKernels, SceneLighting, SceneLightingSettings, ScenePass};
 use orr_math::{DVec3, Vec3};
-use orr_scene::testing::{device, read_buffer, renderer_desc, wait};
 
 /// Generated kernel modules and types of the area's Slang.
 pub mod shaders {

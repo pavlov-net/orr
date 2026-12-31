@@ -2,6 +2,7 @@
 // stores. LibNTC's entry points come in as function pointers from the library the cook
 // loaded; the interfaces they return are called through their vtables.
 
+#include <JsonFileFormat.h>
 #include <libntc/ntc.h>
 
 #include <cstdio>
@@ -75,6 +76,11 @@ typedef void (*OrrNtcSink)(void* user, int kind, int index, void const* data, si
 
 int orr_ntc_compress(OrrNtcApi const* api, OrrNtcInput const* in, OrrNtcResult* out,
                      OrrNtcSink sink, void* user, char* error, size_t error_len);
+
+// The versions of the headers this is built against: of LibNTC's interfaces, and of the schema of the
+// files it writes.
+unsigned orr_ntc_interface() { return ntc::InterfaceVersion; }
+unsigned orr_ntc_schema() { return ntc::json::Document::SchemaVersion; }
 }
 
 namespace {

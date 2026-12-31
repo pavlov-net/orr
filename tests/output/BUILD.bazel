@@ -31,10 +31,7 @@ area_test(
     }),
     deps = [
         "//crates/orr_gpu",
-        "//crates/orr_math",
         "//crates/orr_output",
-        "//crates/orr_scene",
-        "@crates//half",
         "@crates//log",
     ],
 )
@@ -51,6 +48,28 @@ area_test(
         "//crates/orr_gpu",
         "//crates/orr_output",
         "//crates/orr_scene",
+        "@crates//log",
+    ],
+)
+
+area_test(
+    name = "dlss_test",
+    srcs = glob(["dlss/**/*.rs"]),
+    areas = [
+        "output",
+        "gpu",
+    ],
+    crate_root = "dlss/main.rs",
+    # It fails without DLSS, so a build that leaves DLSS out skips it.
+    target_compatible_with = select({
+        "//bazel:dlss_linux": [],
+        "//bazel:dlss_windows": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//crates/orr_gpu",
+        "//crates/orr_output",
+        "@crates//half",
         "@crates//log",
     ],
 )

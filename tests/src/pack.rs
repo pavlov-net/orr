@@ -1,36 +1,16 @@
-//! The pack area's kernels over orr_pack's Slang modules, and helpers that run them on
-//! `orr_scene::testing`'s device and read the cook's pages.
+//! The pack area's kernels over orr_pack's Slang modules, and helpers that run them and read the
+//! cook's pages.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use orr_gpu::{
-    GpuPtr, Hazards, MemoryKind, QueueKind, ShaderModule, ShaderStage, SpecData, Stages,
-};
+use crate::gpu::device;
+use orr_gpu::{Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages};
 use orr_pack::mesh::{self, Cluster, MeshInfo, PageHeader, StoredPage};
 use orr_pack::{Archive, Blob, Class, Entry};
-use orr_scene::testing::{device, wait};
 
 pub mod shaders {
     include!(concat!(env!("OUT_DIR"), "/pack/orr_shaders.rs"));
-}
-
-/// Runs `module`'s `main` once over `groups` workgroups with `root` and waits for it.
-pub fn dispatch<R>(module: &'static ShaderModule, root: GpuPtr<R>, groups: u32) {
-    dispatch_entry(module, "main", root, groups);
-}
-
-/// Runs `module`'s `entry` once over `groups` workgroups with `root` and waits for it.
-pub fn dispatch_entry<R>(module: &'static ShaderModule, entry: &str, root: GpuPtr<R>, groups: u32) {
-    let stage = ShaderStage::new(device(), module, entry, SpecData::default()).unwrap();
-    let p = device()
-        .create_compute_pipeline(&stage, module.name)
-        .unwrap();
-    let render = device().queue(QueueKind::Render).unwrap();
-    let mut cmd = render.command_list().unwrap();
-    cmd.dispatch(&p, root, [groups, 1, 1]);
-    cmd.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    wait(render.submit(vec![cmd], &[]).unwrap());
 }
 
 /// The decoded bytes of blob `b`.

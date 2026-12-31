@@ -4,13 +4,13 @@
 //! moved between them, and a query finds the surface above its point.
 
 use orr_math::{DVec2, DVec3, Vec2, Vec3};
-use orr_scene::testing::{assert_clean, device, read_buffer};
 use orr_scene::{
     GroupKind, GroupWriter, MaterialGpu, ProducerBatch, ProducerId, TransformGroupDesc,
     TransformGroupId, material_flags,
 };
 use orr_shaders::bytemuck::Zeroable;
 use orr_terrain::ocean::{Cascade, Chart, Ocean, OceanPatches, OceanQueries, Placement, Spectrum};
+use tests::gpu::{assert_clean, device, read_buffer};
 use tests::ocean::{Rig, linked, read};
 
 const WATER: ProducerId = ProducerId(0);
