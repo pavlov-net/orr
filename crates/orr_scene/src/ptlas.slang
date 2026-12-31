@@ -171,17 +171,18 @@ static const uint COUNTER_MOVERS = 21;     // copies that would sit in the globa
 [Host] static const uint COUNTER_BOX_HI = 25;
 [Host] static const uint COUNTER_ZONE_CELL = 28;
 [Host] static const uint COUNTER_ZONE_ORIGIN = 31;
-static const uint COUNTERS_CLEARED = 34;
-[Host] static const uint COUNTER_GLOBAL = 34;     // movers in the global partition
-[Host] static const uint COUNTER_PARTS = 35;      // instances the held runs trace
-static const uint COUNTER_PRODUCERS = 36;  // producer instances, all in the global partition
-[Host] static const uint COUNTER_POOL_HELD = 37;  // pool instances the held runs take, by their classes' sizes
-[Host] static const uint COUNTER_ZONED = 38;      // copies whose instance is in a zone partition or the spill partition
-static const uint COUNTER_ZONE_SPILLED_LAST = 39; // COUNTER_ZONE_SPILLED of the frame before
+[Host] static const uint COUNTER_SMALL = 34;
+static const uint COUNTERS_CLEARED = 35;
+[Host] static const uint COUNTER_GLOBAL = 35;     // movers in the global partition
+[Host] static const uint COUNTER_PARTS = 36;      // instances the held runs trace
+static const uint COUNTER_PRODUCERS = 37;  // producer instances, all in the global partition
+[Host] static const uint COUNTER_POOL_HELD = 38;  // pool instances the held runs take, by their classes' sizes
+[Host] static const uint COUNTER_ZONED = 39;      // copies whose instance is in a zone partition or the spill partition
+static const uint COUNTER_ZONE_SPILLED_LAST = 40; // COUNTER_ZONE_SPILLED of the frame before
 // COUNTER_MOVERS of the frame before; of a new PTLAS more than its global partition takes.
-static const uint COUNTER_MOVERS_LAST = 40;
-[Host] static const uint COUNTER_STATES = 41;     // run states the copies hold
-[Host] static const uint COUNTERS = 42;
+static const uint COUNTER_MOVERS_LAST = 41;
+[Host] static const uint COUNTER_STATES = 42;     // run states the copies hold
+[Host] static const uint COUNTERS = 43;
 
 // `PtlasRoot.flags`.
 [Host] static const uint PTLAS_REBASE = 1;        // the render origin moved: mandatory work only
@@ -1165,6 +1166,7 @@ void want(uint3 id: SV_DispatchThreadID)
 
     uint stable = MOVER_FRAMES;
     bool in_range = false;
+    bool small = false;
     uint64_t body = 0;
     bool parted_built = false;
     if (active)
@@ -1177,7 +1179,11 @@ void want(uint3 id: SV_DispatchThreadID)
         float3 center = place(pl, 0.5 * (model.bounds_min + model.bounds_max));
         float radius = 0.5 * length(model.bounds_max - model.bounds_min) * pl.scale;
         float range = instance_rt_range(inst) * ((st.rt_flags & RT_IN_RANGE) != 0 ? RT_HYSTERESIS : 1.0);
-        in_range = !has_focus || focus_distances(s, center, radius).x <= range;
+        float2 distances = focus_distances(s, center, radius);
+        in_range = !has_focus || distances.x <= range;
+        small = rt_small(s, inst, radius, distances.y, (st.rt_flags & RT_IN_RANGE) != 0);
+        in_range = in_range && !small;
+        InterlockedAdd(t.counters[COUNTER_SMALL], small ? 1 : 0);
     }
     if (active && skinned)
     {
@@ -1202,7 +1208,7 @@ void want(uint3 id: SV_DispatchThreadID)
         active = ready && (op.rest != 0 || parted_built || (holder && run_elements(mesh, cut) != 0));
         op.blas = op.rest;
     }
-    active = active && copy_traced(mesh, inst.flags, in_range);
+    active = active && copy_traced(mesh, inst.flags, in_range) && !(small && s.rt_min_pixels < 0.0);
     st.stable_frames = uint8_t(stable);
     st.rt_flags = (st.rt_flags & ~RT_IN_RANGE) | RT_SEEN | (in_range ? RT_IN_RANGE : 0);
 

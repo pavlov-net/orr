@@ -1213,7 +1213,10 @@ public struct SceneRoot
     /// where the PTLAS has no zone tree.
     float* zone_frames;
     uint* blocks;             ///< BLOCK_*
-    uint64_t _pad1;           ///< zero
+    /// The bounding radius, px, below which rays other than the camera's miss a copy; negative: the
+    /// camera's too. 0: none.
+    float rt_min_pixels;
+    uint _pad1;               ///< zero
 }
 
 /// A focus of the scene's set: a point the scene chooses geometry for, and the detail of the

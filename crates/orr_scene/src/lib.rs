@@ -167,7 +167,7 @@ pub use scene::{
 };
 pub use scenes::{
     Budgets, ConsumerMarker, DetailStats, FocusPoint, Frame, FrameDesc, FrameStats, HitTableWriter,
-    PixelSwitch, PoolSize, RendererDesc, SceneCompute, Scenes,
+    PixelSwitch, PoolSize, RT_MIN_PIXELS, RendererDesc, SceneCompute, Scenes,
 };
 pub use shaders::pixel_probe::{ProbeGpu, ProbeTexture};
 pub use shaders::types::*;

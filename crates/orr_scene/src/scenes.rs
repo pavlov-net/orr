@@ -304,6 +304,9 @@ impl Default for PixelSwitch {
     }
 }
 
+/// Trial: `SceneRoot::rt_min_pixels`, f32 bits.
+pub static RT_MIN_PIXELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// How [`Scenes::new`] sets up the renderer: budgets, frames in flight, the kernels it links and
 /// the detail geometry is chosen at.
 #[derive(Clone, Copy, Debug)]
@@ -3229,6 +3232,9 @@ impl<'a> Frame<'a> {
                 run_state_capacity,
                 spins: cpu.spins.into(),
                 blocks: t.blocks.gpu(),
+                rt_min_pixels: f32::from_bits(
+                    RT_MIN_PIXELS.load(std::sync::atomic::Ordering::Relaxed),
+                ),
                 _pad1: 0,
             };
             let src = window.put(device, &root)?;

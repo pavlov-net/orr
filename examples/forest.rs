@@ -83,6 +83,10 @@ const TREE: &str = "tree";
 const FOREST: &str = "forest";
 const GROUND: &str = "ground";
 /// The ground's color, which the atmosphere's ground carries on to the horizon.
+const PROPS: [&str; 4] = ["prop rock", "prop chip", "prop stick", "prop can"];
+/// m along a tile of props.
+const PROP_TILE: f64 = 16.0;
+
 const SOIL: [f32; 3] = [0.32, 0.28, 0.22];
 /// The frame id the scene is created in, after the packs have mounted.
 const FIRST_FRAME: u64 = 500;
@@ -135,6 +139,12 @@ fn example() {
         .unwrap_or_else(|| report_dir().join(format!("forest-{}", git_rev())));
     let mut report = Map::new();
     report.insert("settings".into(), args.report(&bench));
+    if !args.cutoffs.is_empty() {
+        bench.trial(&args, &stem);
+        drop(bench);
+        assert_clean();
+        return;
+    }
     match args.compare {
         Some(frames) => {
             let stills = bench.compare(frames, &stem);
@@ -233,6 +243,13 @@ struct Args {
     extent: [u32; 2],
     compare: Option<u32>,
     window: bool,
+    /// Props per square meter, and how far from the middle they lie, m.
+    props: f64,
+    props_half: f64,
+    /// `RT_MIN_PIXELS` to compare; the first is the baseline.
+    cutoffs: Vec<f32>,
+    rounds: usize,
+    refs: u32,
 }
 
 impl Args {
@@ -254,6 +271,11 @@ impl Args {
             extent: options.extent(EXTENT),
             compare: None,
             window: false,
+            props: 0.0,
+            props_half: 160.0,
+            cutoffs: Vec::new(),
+            rounds: 3,
+            refs: 0,
         };
         let mut it = options.rest.iter();
         while let Some(flag) = it.next() {
@@ -282,6 +304,11 @@ impl Args {
                 "--script-frames" => a.script_frames = number(value()) as u64,
                 "--compare" => a.compare = Some(number(value()) as u32),
                 "--window" => a.window = true,
+                "--props" => a.props = number(value()),
+                "--props-half" => a.props_half = number(value()),
+                "--cutoffs" => a.cutoffs = value().split(',').map(|v| number(v) as f32).collect(),
+                "--rounds" => a.rounds = number(value()) as usize,
+                "--refs" => a.refs = number(value()) as u32,
                 "--extent" => {
                     value();
                 }
@@ -478,17 +505,44 @@ fn cook_ground(half: f32) -> Arc<[u8]> {
         ],
         64,
     );
+    let mesh = |name: &str, mesh: MeshBuilder, material: Material| AssetSpec {
+        name: name.into(),
+        source: Source::Mesh {
+            mesh: mesh.finish(),
+            materials: vec![material],
+            settings: MeshSettings::default(),
+        },
+    };
+    let made = |color: [f32; 3], roughness: f32, metal: f32| Material {
+        base_color: orr_examples::rec2020(color).to_array(),
+        specular_roughness: roughness,
+        metalness: metal,
+        ..Material::default()
+    };
+    // Each about 1 m in radius around its origin.
+    let mut rock = MeshBuilder::default();
+    rock.sphere(0, Vec3::ZERO, 1.0, 12);
+    let mut chip = MeshBuilder::default();
+    chip.cuboid(
+        0,
+        Vec3::new(-0.8, -0.25, -0.5),
+        Vec3::new(0.8, 0.25, 0.5),
+        2,
+    );
+    let mut stick = MeshBuilder::default();
+    stick.tube(0, Vec3::NEG_X, Vec3::X, 0.09, 0.06, 8, 6);
+    let mut can = MeshBuilder::default();
+    can.sphere(0, Vec3::ZERO, 1.0, 16);
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
             Target::Memory,
-            vec![AssetSpec {
-                name: GROUND.into(),
-                source: Source::Mesh {
-                    mesh: floor.finish(),
-                    materials: vec![soil],
-                    settings: MeshSettings::default(),
-                },
-            }],
+            vec![
+                mesh(GROUND, floor, soil),
+                mesh(PROPS[0], rock, made([0.42, 0.4, 0.37], 0.8, 0.0)),
+                mesh(PROPS[1], chip, made([0.6, 0.56, 0.5], 0.7, 0.0)),
+                mesh(PROPS[2], stick, made([0.2, 0.13, 0.08], 0.8, 0.0)),
+                mesh(PROPS[3], can, made([0.75, 0.6, 0.35], 0.25, 1.0)),
+            ],
         )],
     };
     orr_cook::cook(&manifest, &CookOptions::default())
@@ -505,6 +559,72 @@ fn parts(archive: &Archive, name: &str) -> u32 {
         .expect("mesh")
         .parts
         .len() as u32
+}
+
+/// Scatters props of 1 to 15 cm in radius, smaller ones more often, on tiles.
+fn scatter(w: &mut orr::SceneWriter<'_>, args: &Args, models: [ModelId; 4]) {
+    let n = (args.props_half / PROP_TILE).ceil() as i32;
+    let per_tile = (args.props * PROP_TILE * PROP_TILE).round() as u32;
+    let mut rng = Rng::new(11);
+    let (small, large) = (0.01f32, 0.15f32);
+    let mut total = 0u64;
+    for tz in -n..n {
+        for tx in -n..n {
+            let anchor = DVec3::new(f64::from(tx), 0.0, f64::from(tz)) * PROP_TILE;
+            let group = w
+                .create_transform_group(&TransformGroupDesc {
+                    count: per_tile,
+                    writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
+                    anchor,
+                })
+                .expect("prop group");
+            let rows = w.transforms(group, 0, per_tile).expect("prop transforms");
+            for row in rows.iter_mut() {
+                let u = rng.unit();
+                let r = 1.0 / ((1.0 - u) / small + u / large);
+                let at = Vec3::new(
+                    rng.unit() * PROP_TILE as f32,
+                    0.25 * r,
+                    rng.unit() * PROP_TILE as f32,
+                );
+                let turn = Quat::from_rotation_y(rng.unit() * std::f32::consts::TAU);
+                let squash = Vec3::new(1.0, 0.6 + 0.4 * rng.unit(), 0.7 + 0.3 * rng.unit());
+                *row = Affine3::from_scale_rotation_translation(squash * r, turn, at).into();
+            }
+            let mut first = 0;
+            // Nine in ten are rocks, chips and sticks, one in ten shiny.
+            for (k, model) in models.into_iter().enumerate() {
+                let copies = if k == 3 {
+                    per_tile - first
+                } else {
+                    per_tile * 3 / 10
+                };
+                w.add_instances(&InstancesDesc {
+                    model,
+                    copies,
+                    transforms: group,
+                    first,
+                    pose: None,
+                    material_set: None,
+                    flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                    rt_range: f32::INFINITY,
+                    animation_range: 0.0,
+                    user_tag: 0,
+                })
+                .expect("props");
+                first += copies;
+                total += u64::from(copies);
+            }
+        }
+    }
+    println!("{total} props");
+}
+
+/// The middle, and the most any one is from it.
+fn middle(v: &[f64]) -> (f64, f64) {
+    let m = percentile(v, 0.5);
+    (m, v.iter().map(|x| (x - m).abs()).fold(0.0, f64::max))
 }
 
 /// The renderer, the forest's scene and what each frame needs.
@@ -626,6 +746,11 @@ impl Bench {
                     .expect("instance page")
             })
             .collect();
+        let renderer_models: std::collections::HashMap<AssetId, ModelId> = PROPS
+            .iter()
+            .map(|n| AssetId::from_name(n))
+            .map(|id| (id, renderer.model(mounts[1], id).expect("prop model")))
+            .collect();
         let frame = frame + 1;
         let listed = [scene];
         let f = renderer
@@ -658,6 +783,13 @@ impl Bench {
             user_tag: 0,
         })
         .expect("ground");
+        if args.props > 0.0 {
+            let models = PROPS.map(|n| {
+                let id = AssetId::from_name(n);
+                renderer_models[&id]
+            });
+            scatter(&mut w, args, models);
+        }
         let poses = (posed_records > 0).then(|| {
             w.create_transform_group(&TransformGroupDesc {
                 count: posed_records * block,
@@ -937,6 +1069,154 @@ impl Bench {
         out
     }
 
+    /// Frames from `script`'s still until the PTLAS has written what the new cutoff changes.
+    fn settle(&mut self, script: Script, reference: bool) -> FrameStats {
+        let (eye, at) = script.camera(STILL_AT, self.half);
+        let mut quiet = 0;
+        for i in 0..600 {
+            self.frame(eye, look(eye, at), None, false, reference, false);
+            let s = self.renderer.stats();
+            quiet = if s.rt.deferred == 0 { quiet + 1 } else { 0 };
+            if i >= 24 && quiet >= 16 {
+                break;
+            }
+        }
+        self.renderer.stats().clone()
+    }
+
+    /// Times and pictures of each cutoff against the first.
+    fn trial(&mut self, args: &Args, stem: &std::path::Path) {
+        use std::collections::BTreeMap;
+        use std::sync::atomic::Ordering;
+        let set = |px: f32| orr::scene::RT_MIN_PIXELS.store(px.to_bits(), Ordering::Relaxed);
+        for &script in &args.scripts {
+            let name = script.name();
+            set(args.cutoffs[0]);
+            for _ in 0..3 {
+                self.settle(script, false);
+            }
+            let n = args.cutoffs.len();
+            // Per cutoff, per round: ms of a whole frame still and moving, and of each pass alone.
+            let mut still = vec![Vec::new(); n];
+            let mut moving = vec![Vec::new(); n];
+            let mut passes: Vec<BTreeMap<&'static str, Vec<f64>>> = vec![BTreeMap::new(); n];
+            let mut counts = vec![(0, 0, 0, 0); n];
+            for round in 0..args.rounds {
+                for j in 0..n {
+                    let k = if round % 2 == 0 { j } else { n - 1 - j };
+                    set(args.cutoffs[k]);
+                    let s = self.settle(script, false);
+                    counts[k] = (s.rt.small, s.rt.writes, s.rt.rebuilt, s.rt.deferred);
+                    let run = |b: &mut Self, frames: u64, span: f64, exact: bool| {
+                        b.renderer.set_exact_timing(exact);
+                        let mut out: Vec<FrameStats> = Vec::new();
+                        // The first figures read are of frames before these.
+                        for i in 0..frames + 6 {
+                            let at = STILL_AT + span * i as f64 / frames as f64;
+                            let (eye, to) = script.camera(at, b.half);
+                            b.frame(eye, look(eye, to), None, false, false, false);
+                            let s = b.renderer.stats();
+                            if i >= 6 && out.last().is_none_or(|p| p.frame != s.frame) {
+                                out.push(s.clone());
+                            }
+                        }
+                        b.renderer.set_exact_timing(false);
+                        out
+                    };
+                    let live = run(self, 40, 0.0, false);
+                    still[k].push(percentile(&frame_gpu_ms(live.iter()), 0.5));
+                    let exact = run(self, 12, 0.0, true);
+                    for (p, ms) in pass_times(exact.iter()) {
+                        passes[k].entry(p).or_default().push(percentile(&ms, 0.5));
+                    }
+                    let live = run(self, 48, 0.05, false);
+                    moving[k].push(percentile(&frame_gpu_ms(live.iter()), 0.5));
+                }
+            }
+            for (k, &px) in args.cutoffs.iter().enumerate() {
+                let less = |v: &[Vec<f64>]| {
+                    let d: Vec<f64> = v[0].iter().zip(&v[k]).map(|(a, b)| a - b).collect();
+                    middle(&d)
+                };
+                let (s, m) = (less(&still), less(&moving));
+                println!(
+                    "TIME {name} cutoff {px}: still {:.3} saves {:.3} +-{:.3}, moving {:.3} saves {:.3} +-{:.3} ms; small {} writes {} rebuilt {} deferred {}",
+                    middle(&still[k]).0,
+                    s.0,
+                    s.1,
+                    middle(&moving[k]).0,
+                    m.0,
+                    m.1,
+                    counts[k].0,
+                    counts[k].1,
+                    counts[k].2,
+                    counts[k].3,
+                );
+            }
+            let mut names: Vec<_> = passes[0].iter().map(|(p, v)| (*p, middle(v).0)).collect();
+            names.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for (p, _) in names.into_iter().take(12) {
+                let row: Vec<String> = passes
+                    .iter()
+                    .map(|m| {
+                        m.get(p)
+                            .map_or("-".into(), |v| format!("{:.3}", middle(v).0))
+                    })
+                    .collect();
+                println!("PASS {name} {p}: {}", row.join(" "));
+            }
+            if args.refs == 0 {
+                continue;
+            }
+            // The first cutoff again at the end is the noise of the pictures.
+            let mut arms = args.cutoffs.clone();
+            arms.push(args.cutoffs[0]);
+            let mut base: Option<(Screenshot, f64, Image)> = None;
+            for (k, &px) in arms.iter().enumerate() {
+                set(px);
+                self.settle(script, true);
+                let shot = self.still(script, args.refs);
+                let gain = base
+                    .as_ref()
+                    .map_or_else(|| STILL_GRAY / mean_luminance(&shot).max(1e-9), |b| b.1);
+                let image = encode(&shot, gain);
+                let tag = if k + 1 == arms.len() {
+                    "again".into()
+                } else {
+                    format!("{px}")
+                };
+                let path = PathBuf::from(format!("{}-{name}-{tag}.png", stem.display()));
+                let Pixels::Rgba8(rgba) = &image.pixels else {
+                    unreachable!()
+                };
+                orr_examples::save_png(
+                    &Srgb8Image {
+                        size: [image.width, image.height],
+                        rgba: rgba.clone(),
+                    },
+                    &path,
+                );
+                if let Some((b, _, bi)) = &base {
+                    let error = flip(bi, &image);
+                    let tiles = tile_changes(b, &shot, 40);
+                    let abs: Vec<f64> = tiles.iter().map(|t| t.abs()).collect();
+                    println!(
+                        "PICTURE {name} {tag}: light {:+.3}%, FLIP {:.4} mean {:.4} p99, tiles of 40 px {:+.2}% to {:+.2}%, half over {:.2}%, 1 in 20 over {:.2}%",
+                        100.0 * (mean_luminance(&shot) / mean_luminance(b) - 1.0),
+                        error.mean,
+                        error.p99,
+                        percentile(&tiles, 0.0),
+                        percentile(&tiles, 1.0),
+                        percentile(&abs, 0.5),
+                        percentile(&abs, 0.95),
+                    );
+                } else {
+                    base = Some((shot, gain, image));
+                }
+            }
+        }
+    }
+
     /// Flies through the forest in the window until it closes.
     fn fly(&mut self) {
         let start = |script: Script, half: f64| {
@@ -1158,4 +1438,24 @@ fn script_report(script: Script, samples: &[FrameStats]) -> Value {
         "passes_ms_median": passes,
         "ptlas": rt,
     })
+}
+
+/// How much brighter `b` is than `a`, %, by square tiles of `n` pixels.
+fn tile_changes(a: &Screenshot, b: &Screenshot, n: usize) -> Vec<f64> {
+    let [w, h] = a.size.map(|v| v as usize);
+    let [ya, yb] = [a, b].map(|s| orr_examples::quality::luminance(&s.rgba));
+    let mut out = Vec::new();
+    for ty in 0..h / n {
+        for tx in 0..w / n {
+            let mut sums = [0.0f64; 2];
+            for y in ty * n..(ty + 1) * n {
+                for x in tx * n..(tx + 1) * n {
+                    sums[0] += f64::from(ya[y * w + x]);
+                    sums[1] += f64::from(yb[y * w + x]);
+                }
+            }
+            out.push(100.0 * (sums[1] / sums[0].max(1e-12) - 1.0));
+        }
+    }
+    out
 }

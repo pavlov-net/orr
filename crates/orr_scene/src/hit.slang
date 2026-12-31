@@ -382,6 +382,15 @@ public float2 focus_distances(SceneRoot* s, float3 center, float radius)
     return o;
 }
 
+/// Whether a copy of bounding radius `radius` m at detail distance `distance` is below
+/// `SceneRoot.rt_min_pixels`; `was` whether rays met it so far.
+public bool rt_small(SceneRoot* s, InstanceGpu inst, float radius, float distance, bool was)
+{
+    float least = abs(s.rt_min_pixels) / (was ? 1.15 : 1.0);
+    return s.focus_count != 0 && inst.emissive_count == 0 && (inst.flags & INSTANCE_SKINNED) == 0
+        && radius * s.focus_pixels < least * max(distance, 0.01);
+}
+
 /// Whether a cluster of entry `p` with material `m` takes the alpha test.
 public bool producer_tested(ProducerGpu p, MaterialGpu* m)
 {

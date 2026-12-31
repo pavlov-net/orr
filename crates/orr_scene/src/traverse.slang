@@ -621,7 +621,8 @@ void init(uint3 id: SV_DispatchThreadID)
     float2 distances = focus_distances(s, place(p, sphere.xyz), radius);
     float distance = distances.y;
     float range = instance_rt_range(traced) * ((st.rt_flags & RT_IN_RANGE) != 0 ? RT_HYSTERESIS : 1.0);
-    bool ray = mesh.rt_cut_count > 0 && copy_traced(mesh, traced.flags, !has_focus() || distances.x <= range);
+    bool small = rt_small(s, traced, radius, distance, (st.rt_flags & RT_IN_RANGE) != 0);
+    bool ray = mesh.rt_cut_count > 0 && copy_traced(mesh, traced.flags, !small && (!has_focus() || distances.x <= range)) && !(small && s.rt_min_pixels < 0.0);
     c.rt_distance = distances.x;
     c.rt_detail = distance;
     c.rt_scale = p.scale * l.scale;

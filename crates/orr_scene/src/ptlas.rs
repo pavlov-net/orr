@@ -112,6 +112,8 @@ pub struct RtStats {
     pub run_states: u32,
     /// Copies that found no room for that state, which trace as those the pool refused a run.
     pub run_states_refused: u32,
+    /// Trial: copies below `RT_MIN_PIXELS`.
+    pub small: u32,
 }
 
 /// One scene's PTLAS figures of a completed frame.
@@ -151,6 +153,7 @@ impl RtStats {
         self.run_states += f.counter(kernels::COUNTER_STATES);
         self.run_states_refused += f.counter(kernels::COUNTER_STATES_REFUSED);
         self.partitions += f.partitions;
+        self.small += f.counter(kernels::COUNTER_SMALL);
         self.zone_partitions += f.counter(kernels::COUNTER_ZONE_PARTITIONS);
         self.zone_spilled += f.counter(kernels::COUNTER_ZONE_SPILLED);
         self.bytes += f.bytes;
