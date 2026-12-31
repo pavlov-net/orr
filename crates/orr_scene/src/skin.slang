@@ -1,15 +1,14 @@
-// A scene's skinned copies for one frame, after scene compute. `begin` clears the frame's
-// counters; `select` takes each copy's cut by its distance from the foci (15% hysteresis), coarser
-// where no view's last render saw the copy, and asks for the clusters of the cut its section mask
-// shows, in the copy's distance bucket;
-// `cutoff` finds the nearest bucket whose asks no longer fit the frame's room, and `admit`
-// lists the clusters of every copy nearer than that as work items, and of the cutoff bucket's
-// as they fit, and writes the cluster BLAS record over their CLAS; `args` sizes `skin`, which
-// skins one cluster per workgroup with this frame's and last frame's palettes (positions,
-// previous positions, normals, tangents, the cluster's box and the copy's bounds; an edit's
-// copies take last frame's rest positions for its previous positions) and writes the
-// instantiation of its cluster template; after the builds `finish` keeps each copy's BLAS. A
-// copy skins its clusters whether or not a view shows it; one inside `rt_range`, or that the camera
+// A scene's skinned copies for one frame, after scene compute. `begin` clears the frame's counters;
+// `select` takes each copy's cut by its distance from the foci (15% hysteresis), coarser where no
+// view's last render saw the copy, and asks for the clusters of the cut its section mask shows, in
+// the copy's distance bucket; `cutoff` finds the nearest bucket whose asks no longer fit the
+// frame's room, and `admit` lists the clusters of every copy nearer than that as work items, and of
+// the cutoff bucket's as they fit, and writes the cluster BLAS record over their CLAS; `args` sizes
+// `skin`, which skins one cluster per workgroup with this frame's and last frame's palettes
+// (positions, previous positions, normals, tangents, the cluster's box and the copy's bounds; an
+// edit's copies take last frame's rest positions for its previous positions) and writes the
+// instantiation of its cluster template; after the builds `finish` keeps each copy's BLAS. A copy
+// skins its clusters whether or not a view shows it; one inside `rt_range`, or that the camera
 // sees, is traced.
 #include "orr_root.h"
 import orr_shaders.abi;
@@ -115,29 +114,21 @@ uint shown_clusters(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, SkinMeshGpu* 
 // Whether no view's last render saw the copy of record `inst`, whose state last frame was `last`:
 // the box around the clusters it skinned then, `slack` times as large, lies outside every frustum or
 // behind the depth drawn. A copy that skinned none, or had no placement then, counts as seen.
-bool copy_unseen(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, SkinStateGpu last, float slack)
+bool copy_hidden(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, SkinStateGpu last, float slack)
 {
     if (root.view_count == 0 || last.clusters == 0)
         return false;
-    float3 lo = float3(unordered(last.lo.x), unordered(last.lo.y), unordered(last.lo.z));
-    float3 hi = float3(unordered(last.hi.x), unordered(last.hi.y), unordered(last.hi.z));
+    float3 lo = unordered(last.lo);
+    float3 hi = unordered(last.hi);
     float3 middle = 0.5 * (lo + hi);
     float3 reach = 0.5 * slack * (hi - lo);
     bool layer = mesh_has_layers(mesh) && layer_traced(inst.flags);
     for (uint i = 0; i < root.view_count; i++)
     {
         SeenView* seen = root.views + i;
-        ViewConstants* v = seen.view;
         Placement p;
-        if (!placement(s.groups + inst.group, seen.current == 0, inst.group_index, v, p))
-            return false;
-        float3 center = place(p, middle);
-        float radius = length(reach) * p.scale;
-        if (layer && near_eye(v, center, radius))
-            return false;
-        if (!sphere_visible(v, center, radius))
-            continue;
-        if (seen.hzb.depths.index == IMAGE_NONE || !box_occluded(v, seen.hzb, p, middle - reach, middle + reach, false))
+        if (!placement(s.groups + inst.group, seen.current == 0, inst.group_index, seen.view, p)
+            || !box_unseen(seen, layer, exact_place(p, middle), length(reach) * p.scale, p, middle - reach, middle + reach))
             return false;
     }
     return true;
@@ -188,11 +179,12 @@ void select(uint3 id: SV_DispatchThreadID)
     if (focus)
     {
         in_view = coarsest(sm, p.scale, distance, root.error_pixels);
-        // The box is that of the cut the copy took, so one at the detail of a seen copy has to be
-        // farther from every view: the coarser cut's own box can't then bring it back.
-        unseen = copy_unseen(s, inst, mesh, last, last.cut <= in_view ? SKIN_HYSTERESIS : 1.0);
+        uint culled = coarsest(sm, p.scale, distance, root.error_pixels * root.culled_scale);
+        // The box is of the cut the copy took, so it changes with the answer. One at its cut in view
+        // is hidden only with room to spare, so the coarser cut's box doesn't bring it back.
+        unseen = culled > in_view && copy_hidden(s, inst, mesh, last, last.cut <= in_view ? SKIN_HYSTERESIS : 1.0);
+        cut = unseen ? culled : in_view;
         float limit = root.error_pixels * (unseen ? root.culled_scale : 1.0);
-        cut = coarsest(sm, p.scale, distance, limit);
         if (last.cut < sm.cut_count)
         {
             uint coarser = coarsest(sm, p.scale, distance, limit / SKIN_HYSTERESIS);
@@ -204,20 +196,23 @@ void select(uint3 id: SV_DispatchThreadID)
     }
 
     uint n = shown_clusters(s, inst, mesh, sm, cut);
-    // The coarser cut may have left nothing of the sections the copy shows.
-    if (n == 0 && in_view < cut)
+    // The room holds what the copy asks for once a view turns to it, so none is refused then.
+    uint asked = n;
+    if (unseen && in_view < cut)
     {
-        cut = in_view;
-        n = shown_clusters(s, inst, mesh, sm, cut);
+        bool count = n == 0 || hidden_sections(inst) != 0;
+        asked = max(n, count ? shown_clusters(s, inst, mesh, sm, in_view) : sm.cut_first[in_view + 1] - sm.cut_first[in_view]);
+        // The coarser cut may have left nothing of the sections the copy shows.
+        if (n == 0)
+        {
+            cut = in_view;
+            n = asked;
+        }
     }
     if (n == 0)
         return;
     uint bucket = min(uint(SKIN_BUCKETS_PER_OCTAVE * log2(1.0 + distance)), SKIN_BUCKETS - 1);
     InterlockedAdd(f.buckets[bucket], n);
-    // The room holds what the copy asks for once a view turns to it, so none is refused then.
-    uint asked = n;
-    if (unseen && in_view < cut)
-        asked = max(n, hidden_sections(inst) != 0 ? shown_clusters(s, inst, mesh, sm, in_view) : sm.cut_first[in_view + 1] - sm.cut_first[in_view]);
     InterlockedAdd(f.counters[SKIN_ASKED], asked);
     float range = instance_rt_range(inst) * ((s.slot_state[k.slot].rt_flags & RT_IN_RANGE) != 0 ? SKIN_HYSTERESIS : 1.0);
     bool traced = f.traced != 0 && copy_traced(mesh, inst.flags, !focus || distances.x <= range);

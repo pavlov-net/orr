@@ -451,19 +451,24 @@ public struct SeenView
 /// their arithmetic is exact (`exact_place`), so every site that tests a sphere finds the same.
 public bool sphere_unseen(SeenView* seen, bool layer, float3 center, float radius)
 {
-    ViewConstants* v = seen.view;
-    if (layer && near_eye(v, center, radius))
-        return false;
-    if (!sphere_visible(v, center, radius))
-        return true;
-    if (seen.hzb.depths.index == IMAGE_NONE)
-        return false;
     Placement here = Placement();
     here.linear = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
     here.scale = 1.0;
     precise float3 lo = center - radius;
     precise float3 hi = center + radius;
-    return box_occluded(v, seen.hzb, here, lo, hi, false);
+    return box_unseen(seen, layer, center, radius, here, lo, hi);
+}
+
+/// `sphere_unseen` of the box `lo..hi` placed by `p`, in the sphere at eye-relative `center` of
+/// `radius` m: the frustum is tested with the sphere and the depth with the box.
+public bool box_unseen(SeenView* seen, bool layer, float3 center, float radius, Placement p, float3 lo, float3 hi)
+{
+    ViewConstants* v = seen.view;
+    if (layer && near_eye(v, center, radius))
+        return false;
+    if (!sphere_visible(v, center, radius))
+        return true;
+    return seen.hzb.depths.index != IMAGE_NONE && box_occluded(v, seen.hzb, p, lo, hi, false);
 }
 
 /// Pixel coordinates of clip-space `clip`, as the viewport places them.
