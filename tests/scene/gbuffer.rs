@@ -16,7 +16,9 @@
 use std::assert_matches;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Barrier, OnceLock};
+#[cfg(not(target_vendor = "apple"))]
+use std::sync::Barrier;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use orr_color::RgbPrimaries;

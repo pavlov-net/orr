@@ -4,10 +4,9 @@
 use std::assert_matches;
 use std::time::{Duration, Instant};
 
-use orr_gpu::{
-    Device, DeviceDesc, Error, Format, GpuPtr, Hazards, Stages, TextureDesc, TextureMemory,
-    TextureUsage,
-};
+#[cfg(not(target_vendor = "apple"))]
+use orr_gpu::{Device, DeviceDesc, Format, TextureDesc, TextureMemory, TextureUsage};
+use orr_gpu::{Error, GpuPtr, Hazards, Stages};
 use tests::gpu::shaders::{counters, pattern};
 use tests::gpu::{assert_clean, device, on_cpu, pipeline, readback, render, upload};
 
