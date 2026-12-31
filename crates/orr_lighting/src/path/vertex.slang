@@ -638,6 +638,12 @@ interface IVertexKind
     {
         return 0.0;
     }
+    // Whether a layer of BSDF `b` is glass alone, with nothing over it that reflects: going straight
+    // on then leaves none of its light out.
+    bool all_glass(Shading b)
+    {
+        return false;
+    }
     BsdfDraw straight_on(Shading b, float3 dir, inout float stray)
     {
         return BsdfDraw();
@@ -765,6 +771,11 @@ struct OnLayer : IVertexKind
     override float glass(Bsdf b)
     {
         return b.glass;
+    }
+
+    override bool all_glass(Bsdf b)
+    {
+        return b.glass >= 0.99 && all(b.layer >= 0.99);
     }
 
     override BsdfDraw straight_on(Bsdf b, float3 dir, inout float stray)
@@ -1394,7 +1405,13 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             uint layers = met_layers(cold) + 1;
             store_met_layers(cold, layers);
-            if (layers > r.dielectric_depth && !first)
+            uint depth = r.dielectric_depth;
+            // A ray that went straight on within a walk's reach does so at the next face too, whatever
+            // the face is made of: the walk takes the lights past it.
+            if (scattered > 0 && cone.y >= BLURRED_SPREAD && !thin_walled(g) && !photon && !path_reference(r)
+                && (on.all_glass(b) || walked_ray(asfloat(load_coherent(at + 3)).w)))
+                depth = min(depth, BLURRED_DIELECTRIC_DEPTH);
+            if (layers > depth && !first)
             {
                 straight_on = !photon && on.glass(b) > 0.0;
                 split = split && !straight_on;
@@ -1897,8 +1914,17 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             bool through = LAYER && on.on_face() && (s.lobe & LOBE_TRANSMISSION) != 0;
             if (strays || gathered.w == PDF_STRAY)
                 ray_pdf = PDF_STRAY;
-            else if (through && (gathered.w == PDF_WALKED || (straight_on && walks_took(r, slot, at, gathered.w))))
-                ray_pdf = PDF_WALKED;
+            else if (through)
+            {
+                // Past a walk's reach the ray meets the lights itself, as one tracked so far does.
+                uint faces = MANIFOLD_CROSSINGS;
+                if (walked_ray(gathered.w))
+                    faces = uint((PDF_WALKED - gathered.w) / PDF_WALKED_FACE);
+                else if (straight_on && walks_took(r, slot, at, gathered.w))
+                    faces = faces_crossed(r, slot, at);
+                if (faces < MANIFOLD_CROSSINGS)
+                    ray_pdf = PDF_WALKED - float(faces + 1) * PDF_WALKED_FACE;
+            }
         }
         // An ideal window passes the ray on as it reached it, weighed against next-event
         // estimation as the vertex before it left it, which took the lights past the window
@@ -2840,21 +2866,28 @@ float2 face_slope(PathVertex x, Bsdf b, float3 wi)
     return facet_slope(x.surface.normal, normalize(x.view + b.eta_refraction * wi)) / b.alpha_iso;
 }
 
+// The surfaces a manifold walk crosses that the ray of `slot`'s path in hot words `at` is tracked
+// past: none where a vertex's scatter drew it, and MANIFOLD_CROSSINGS where nothing tracks it.
+uint faces_crossed(PathRoot r, uint slot, PathWords at)
+{
+    if (mode_counts(r).one_technique)
+        return MANIFOLD_CROSSINGS;
+    float pdf = asfloat(load_coherent(at + 3)).w;
+    if (pdf > 0.0)
+        return 0;
+    if (!(pdf <= PDF_TRACKED))
+        return MANIFOLD_CROSSINGS;
+    if (path_manifolds(r))
+        return track_crossed(load_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 1));
+    return apart_crossed(apart_track(r, slot));
+}
+
 // Whether the ray of `slot`'s path in hot words `at` that reached a surface a manifold walk
 // crosses goes on tracked where the surface passes it on by transmission (`manifold_track`): a
 // vertex's scatter drew it, or it is tracked past fewer than MANIFOLD_CROSSINGS surfaces.
 bool face_tracks(PathRoot r, uint slot, PathWords at)
 {
-    if (mode_counts(r).one_technique)
-        return false;
-    float pdf = asfloat(load_coherent(at + 3)).w;
-    if (pdf > 0.0)
-        return true;
-    if (!(pdf <= PDF_TRACKED))
-        return false;
-    if (path_manifolds(r))
-        return track_crossed(load_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 1)) < MANIFOLD_CROSSINGS;
-    return apart_crossed(apart_track(r, slot)) < MANIFOLD_CROSSINGS;
+    return faces_crossed(r, slot, at) < MANIFOLD_CROSSINGS;
 }
 
 // Whether an estimate takes the directional, sphere and rect lights past the solid glass that the
