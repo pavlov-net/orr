@@ -397,7 +397,9 @@ impl CloudState {
         Ok(state)
     }
 
-    /// Changes the clouds. A new droplet diameter needs a new state.
+    /// Changes the clouds. A new droplet diameter needs a new state. Over a [`Ground`] the air flows
+    /// on and takes the new weather and wind up as the clock runs, over hours of it. A new
+    /// [`top`](Clouds::top) has it start again, as [`set_ground`](Self::set_ground) does.
     pub fn set(&mut self, desc: &Clouds) {
         desc.check();
         assert_eq!(
@@ -462,12 +464,6 @@ impl CloudState {
     /// [`trim_air_store`](crate::trim_air_store) does.
     pub fn set_air_store(&mut self, dir: &Path) {
         self.air_store = Some(dir.to_path_buf());
-    }
-
-    /// Whether the kernels march the clouds themselves wherever they otherwise read the shadow maps
-    /// and the slab tables, for the accumulation reference.
-    pub fn set_exact(&mut self, on: bool) {
-        self.record.exact = u32::from(on);
     }
 
     /// Sets the clouds' clock, s from the moment [`Clouds`] describes, before or after it. It stands

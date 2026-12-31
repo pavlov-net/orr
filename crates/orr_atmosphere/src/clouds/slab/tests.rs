@@ -2,7 +2,6 @@ use std::sync::LazyLock;
 
 use super::*;
 
-static SLAB: LazyLock<Slab> = LazyLock::new(|| Slab::new(Droplets::new(DIAMETER, 1.0)));
 const DIAMETER: f64 = 20.0;
 
 /// The radiance seen along a ray of zenith cosine `mu` through a slab whose source per unit of
@@ -40,37 +39,77 @@ fn sunlit_march(
     })
 }
 
-/// The march with the table's source.
-fn radiance(slab: &Slab, total: f64, mu_sun: f64, mu_view: f64, azimuth: f64) -> f64 {
-    let view = (mu_view, azimuth);
-    sunlit_march(slab.droplets(), total, mu_sun, view, |above| {
-        slab.sun(total, above, mu_sun, mu_view, azimuth)
-    })
+/// The solver at one depth: solving the whole table takes more than a CPU test's time limit.
+struct Solved<'a> {
+    droplets: &'a Droplets,
+    total: f64,
+    suns: &'a [f64],
+    views: &'a [(f64, f64)],
+    solution: Solution,
 }
 
+impl<'a> Solved<'a> {
+    fn new(droplets: &'a Droplets, total: f64, suns: &'a [f64], views: &'a [(f64, f64)]) -> Self {
+        let mu_view: Vec<f64> = views.iter().map(|v| v.0).collect();
+        Self {
+            droplets,
+            total,
+            suns,
+            views,
+            solution: solve(
+                droplets,
+                &spaced_depths(total, SUN_SIZE[1]),
+                suns,
+                &mu_view,
+                MODES,
+            ),
+        }
+    }
+
+    /// The march with the solution's source, for sun `s` and view `v`.
+    fn radiance(&self, s: usize, v: usize) -> f64 {
+        let azimuth = self.views[v].1;
+        let at_level = |level: usize| -> f64 {
+            let modes = &self.solution.sun[(level * self.suns.len() + s) * self.views.len() + v];
+            cosine_series(modes, azimuth)
+        };
+        sunlit_march(
+            self.droplets,
+            self.total,
+            self.suns[s],
+            self.views[v],
+            |above| {
+                let level = axis(level_coordinate(above, self.total), SUN_SIZE[1]);
+                linear([level], |[i]| [at_level(i)])[0]
+            },
+        )
+    }
+}
+
+const TOTALS: [f64; 4] = [0.05, 2.0, 30.0, MAX_DEPTH];
+
 /// Droplets that absorb nothing keep every flux: the sun's, and at every point the light of a sky
-/// and a ground of the same radiance.
+/// and a ground of the same radiance, which is a sky seen from the other side.
 #[test]
 fn a_slab_that_absorbs_nothing_keeps_the_light() {
-    for total in [0.05, 2.0, 30.0, MAX_DEPTH] {
-        let above: Vec<f64> = (0..=8)
-            .map(|i| level_depth(f64::from(i) / 8.0, total))
-            .collect();
+    let droplets = Droplets::new(DIAMETER, 1.0);
+    let views = [-1.0, -0.7, -0.1, 0.1, 0.7, 1.0];
+    for total in TOTALS {
         let solution = solve(
-            SLAB.droplets(),
-            &above,
+            &droplets,
+            &spaced_depths(total, 9),
             &[0.02, 0.5, 1.0],
-            &[-0.7, 0.1, 1.0],
+            &views,
             1,
         );
         for [back, on] in solution.flux {
             assert!((back + on - 1.0).abs() < 1e-5, "{total}: {back} and {on}");
         }
-        for depth in above {
-            for mu in [-0.7, 0.1, 1.0] {
-                let sum = SLAB.sky(total, depth, mu) + SLAB.ground(total, depth, mu);
-                assert!((sum - 1.0).abs() < 2e-3, "{total}, {depth}, {mu}: {sum}");
-            }
+        for (sky, ground) in solution.sky.iter().zip(solution.sky.iter().rev()) {
+            assert!(
+                (sky + ground - 1.0).abs() < 1e-4,
+                "{total}: {sky} and {ground}"
+            );
         }
     }
 }
@@ -79,15 +118,19 @@ fn a_slab_that_absorbs_nothing_keeps_the_light() {
 /// cosines.
 #[test]
 fn reflection_is_reciprocal() {
-    for total in [0.3, 3.0, 40.0] {
-        for (a, b, azimuth) in [(0.9, 0.2, 0.4), (0.6, 0.35, 2.0), (0.15, 0.45, 3.0)] {
-            let forward = radiance(&SLAB, total, a, -b, azimuth) / a;
-            let back = radiance(&SLAB, total, b, -a, azimuth) / b;
-            assert!(
-                (forward / back - 1.0).abs() < 0.03,
-                "{total}, {a}, {b}: {forward} and {back}"
-            );
-        }
+    let droplets = Droplets::new(DIAMETER, 1.0);
+    for (total, a, b, azimuth) in [
+        (0.3, 0.9, 0.2, 0.4),
+        (3.0, 0.6, 0.35, 2.0),
+        (40.0, 0.15, 0.45, 3.0),
+    ] {
+        let (suns, views) = ([a, b], [(-b, azimuth), (-a, azimuth)]);
+        let solved = Solved::new(&droplets, total, &suns, &views);
+        let [forward, back] = [0, 1].map(|i| solved.radiance(i, i) / suns[i]);
+        assert!(
+            (forward / back - 1.0).abs() < 0.03,
+            "{total}, {a}, {b}: {forward} and {back}"
+        );
     }
 }
 
@@ -232,34 +275,55 @@ fn assert_matches_photons(albedo: f64, total: f64, march: impl Fn(usize, usize) 
     }
 }
 
-/// The solver alone, at one depth: solving the whole table takes most of a CPU test's time limit.
 #[test]
 fn a_solved_slab_matches_photons() {
-    const LEVELS: usize = SUN_SIZE[1];
     let droplets = Droplets::new(DIAMETER, 1.0);
     let depth = 6.0;
-    let total = depth * droplets.broad_share;
-    let above: Vec<f64> = (0..LEVELS)
-        .map(|i| level_depth(i as f64 / (LEVELS - 1) as f64, total))
-        .collect();
-    let solution = solve(&droplets, &above, &SUNS, &VIEWS.map(|(mu, _)| mu), MODES);
-    assert_matches_photons(1.0, depth, |s, v| {
-        let azimuth = VIEWS[v].1;
-        let at_level = |level: usize| -> f64 {
-            let modes = &solution.sun[(level * SUNS.len() + s) * VIEWS.len() + v];
-            (0..MODES)
-                .map(|m| modes[m] * (m as f64 * azimuth).cos())
-                .sum()
-        };
-        sunlit_march(&droplets, total, SUNS[s], VIEWS[v], |above| {
-            let level = axis(level_coordinate(above, total), LEVELS);
-            linear([level], |[i]| [at_level(i)])[0]
-        })
-    });
+    let solved = Solved::new(&droplets, depth * droplets.broad_share, &SUNS, &VIEWS);
+    assert_matches_photons(1.0, depth, |s, v| solved.radiance(s, v));
 }
 
+/// The tables.
 mod slow {
     use super::*;
+
+    static SLAB: LazyLock<Slab> = LazyLock::new(|| Slab::new(Droplets::new(DIAMETER, 1.0)));
+
+    /// The march with the table's source.
+    fn radiance(slab: &Slab, total: f64, mu_sun: f64, mu_view: f64, azimuth: f64) -> f64 {
+        let view = (mu_view, azimuth);
+        sunlit_march(slab.droplets(), total, mu_sun, view, |above| {
+            slab.sun(total, above, mu_sun, mu_view, azimuth)
+        })
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_sky_and_the_ground_light_every_point_alike() {
+        for total in TOTALS {
+            for depth in spaced_depths(total, 9) {
+                for mu in [-0.7, 0.1, 1.0] {
+                    let sum = SLAB.sky(total, depth, mu) + SLAB.ground(total, depth, mu);
+                    assert!((sum - 1.0).abs() < 2e-3, "{total}, {depth}, {mu}: {sum}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "slow"]
+    fn the_tables_reflection_is_reciprocal() {
+        for total in [0.3, 3.0, 40.0] {
+            for (a, b, azimuth) in [(0.9, 0.2, 0.4), (0.6, 0.35, 2.0), (0.15, 0.45, 3.0)] {
+                let forward = radiance(&SLAB, total, a, -b, azimuth) / a;
+                let back = radiance(&SLAB, total, b, -a, azimuth) / b;
+                assert!(
+                    (forward / back - 1.0).abs() < 0.03,
+                    "{total}, {a}, {b}: {forward} and {back}"
+                );
+            }
+        }
+    }
 
     fn assert_march_matches(slab: &Slab, albedo: f64, total: f64) {
         let broad = total * slab.droplets().broad_share;

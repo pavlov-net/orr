@@ -87,8 +87,9 @@ pub struct Ground<'a> {
 ///
 /// Droplets scatter by Jendersie and d'Eon's fit of Mie scattering, but for its narrow forward lobe:
 /// light turned less than a degree or so counts as let through ([`slab::Droplets`]), so the sun's glow
-/// through thin cloud is too tight. The accumulation reference ([`CloudState::set_exact`]) path traces
-/// the rest with the air. Real time marches each view ray once and approximates:
+/// through thin cloud is too tight. A view in lighting's reference mode path traces the rest with the
+/// air, but where geometry blocks light that had scattered before on its way into the sky, it takes out
+/// as much as clear air would have scattered. Real time marches each view ray once and approximates:
 ///
 /// - Light scattered before comes from a solution for a uniform slab ([`slab::Slab`]) as deep as the cloud
 ///   is toward the sun. It holds inside wide sheets. A cloud that stands alone leans its slab toward

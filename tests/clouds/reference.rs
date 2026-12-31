@@ -1,9 +1,11 @@
 //! The clouds as real time marches them against the path-traced reference, and the parts the march
 //! reads against marches of their own.
 
+use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, Clouds, Ground, Wind};
 use orr_math::{DMat3, DVec2, DVec3, Vec3};
-use tests::clouds::{Rig, airless, dir, earth};
+use orr_scene::DirectionalLight;
+use tests::clouds::{Rig, Setup, airless, dir, earth};
 use tests::gpu::assert_clean;
 
 const RADIUS: f64 = 6_360_000.0;
@@ -554,8 +556,8 @@ fn shadow_maps_hold_the_column_over_a_point() {
     assert_clean();
 }
 
-/// The flights of the renderer's reference paths through clouds and air pass a distance as often as
-/// light does, from points under, in and over the clouds, and scatter by sound densities.
+/// The flights and shadow rays of the renderer's reference paths through clouds and air pass a distance
+/// as often as light does, from points under, in and over the clouds, and scatter by sound densities.
 #[test]
 fn reference_flights_follow_the_transmittance() {
     let to_sun = dir(30.0, 0.0);
@@ -563,7 +565,7 @@ fn reference_flights_follow_the_transmittance() {
         cover: 1.5,
         ..Clouds::default()
     };
-    let rig = Rig::exact(&earth(), &clouds, to_sun);
+    let rig = Rig::new(&earth(), &clouds, to_sun, DVec3::ZERO);
     let lengths = [30.0, 300.0, 3_000.0, 30_000.0];
     let input: Vec<[f32; 4]> = (0..4096)
         .map(|i| {
@@ -576,28 +578,30 @@ fn reference_flights_follow_the_transmittance() {
                 .to_array()
         })
         .collect();
-    let draws = 32;
-    let mut sums = [[0.0; 2]; 4];
+    let draws = 128;
+    let mut sums = [[0.0; 3]; 4];
     for batch in 0..draws {
         let out = rig.probe("flights", &input, to_sun.as_vec3(), 0.0, batch);
-        for (i, [passed, share, light, weight]) in out.into_iter().enumerate() {
+        for (i, [passed, lit, share, weight]) in out.into_iter().enumerate() {
             assert!(
-                light.is_finite() && light >= 0.0 && (0.0..2.0).contains(&weight),
-                "ray {i} over {} m: light {light}, weight {weight}",
+                (0.0..2.0).contains(&weight),
+                "ray {i} over {} m: weight {weight}",
                 input[i][3]
             );
-            let s = &mut sums[i / 5 % 4];
-            s[0] += f64::from(passed);
-            s[1] += f64::from(share);
+            for (s, v) in sums[i / 5 % 4].iter_mut().zip([passed, lit, share]) {
+                *s += f64::from(v);
+            }
         }
     }
-    for (length, [passed, share]) in lengths.iter().zip(sums) {
-        let n = f64::from(draws) * input.len() as f64 / 4.0;
+    for (length, s) in lengths.iter().zip(sums) {
+        // The first batch alone marches for the share.
+        let rays = input.len() as f64 / 4.0;
+        let [passed, lit] = [s[0], s[1]].map(|s| s / (f64::from(draws) * rays));
+        let share = s[2] / rays;
         assert!(
-            (passed - share).abs() / n < 0.01,
-            "over {length} m {:.4} of the flights pass, {:.4} of the light",
-            passed / n,
-            share / n
+            (passed - share).abs() < 0.005 && (lit - share).abs() < 0.005,
+            "over {length} m {passed:.4} of the flights pass, {lit:.4} of the shadow rays and \
+             {share:.4} of the light"
         );
     }
     assert_clean();
@@ -786,6 +790,95 @@ fn kept_air_goes_on_as_it_was() {
     orr_atmosphere::trim_air_store(&dir, std::time::Duration::ZERO, 0).unwrap();
     assert_eq!(files(), [unrelated]);
     std::fs::remove_dir_all(&dir).unwrap();
+    assert_clean();
+}
+
+/// Air that already flows takes a new wind up from there, where air from rest would have settled in it.
+#[test]
+fn air_flows_on_into_new_weather() {
+    let heights = relief(ranges);
+    let ground = ground(&heights);
+    let blowing = |speed: f32| Clouds {
+        wind: Wind::over(Vec3::Y, Vec3::X * speed, Vec3::X * speed),
+        ..Clouds::default()
+    };
+    let input: Vec<[f32; 4]> = (0..10_000)
+        .map(|i| {
+            let at = DVec2::new(f64::from(i % 100), f64::from(i / 100)) * 2000.0 - 99_000.0;
+            over(at, 3500.0)
+        })
+        .collect();
+    let risen = |frames: &[(f64, Clouds)]| -> Vec<f64> {
+        let rig = Rig::with(&Setup {
+            atmosphere: &airless(),
+            lights: &[solar_disc(Vec3::Y)],
+            focus: DVec3::ZERO,
+            ground: Some((&ground, None)),
+            frames,
+        });
+        let out = rig.probe("relief", &input, Vec3::ZERO, 0.0, 0);
+        out.iter().map(|o| o[0].into()).collect()
+    };
+    let before = risen(&[(5.0, blowing(14.0))]);
+    let changed = risen(&[(5.0, blowing(14.0)), (15.0, blowing(-14.0))]);
+    let settled = risen(&[(15.0, blowing(-14.0))]);
+    let apart = |a: &[f64], b: &[f64]| -> f64 {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    let (step, whole) = (apart(&changed, &before), apart(&settled, &before));
+    assert!(
+        whole > 0.0 && step < 0.2 * whole,
+        "a step after the wind turned the air had gone {:.2} of the way",
+        step / whole
+    );
+    assert_clean();
+}
+
+/// The shadow maps are the brightest light's, whichever light the sky lists first.
+#[test]
+fn the_brightest_light_has_the_shadow_maps() {
+    let heights = relief(ranges);
+    let ground = ground(&heights);
+    let sun = solar_disc(dir(3.0, 10.0).as_vec3());
+    let moon = DirectionalLight {
+        illuminance: sun.illuminance * 1e-5,
+        ..solar_disc(dir(50.0, 200.0).as_vec3())
+    };
+    let input: Vec<[f32; 4]> = (0..10_000)
+        .map(|i| {
+            let at = DVec2::new(f64::from(i % 100), f64::from(i / 100)) * 1400.0 - 70_000.0;
+            over(at, ranges(at) + 200.0)
+        })
+        .collect();
+    let shades = |lights: &[DirectionalLight]| -> Vec<f32> {
+        let rig = Rig::with(&Setup {
+            atmosphere: &airless(),
+            lights,
+            focus: DVec3::ZERO,
+            ground: Some((&ground, None)),
+            frames: &[(0.0, Clouds::default())],
+        });
+        let out = rig.probe("relief", &input, Vec3::ZERO, 0.0, 0);
+        out.iter().map(|o| o[2]).collect()
+    };
+    let alone = shades(&[sun]);
+    assert!(alone.iter().any(|&s| s < 0.1) && alone.iter().any(|&s| s > 0.9));
+    assert!(shades(&[moon, sun]) == alone, "the moon has the maps");
+    // The sun that has set at the focus still lights clouds toward it, and one far under does not.
+    let moonlit = shades(&[moon]);
+    let set = |elevation| solar_disc(dir(elevation, 10.0).as_vec3());
+    assert!(
+        shades(&[moon, set(-4.0)]) != moonlit,
+        "the moon has the maps at dusk"
+    );
+    assert!(
+        shades(&[set(-12.0), moon]) == moonlit,
+        "the sun has the maps at night"
+    );
     assert_clean();
 }
 

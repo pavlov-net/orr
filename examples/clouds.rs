@@ -196,7 +196,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let clear = ClearAir::new(gpu, &sky).expect("clear air");
     let weather = weather::clouds();
     let mut clouds = (!options.has("--clear")).then(|| {
-        let mut state = CloudState::new(
+        CloudState::new(
             &renderer.pipeline_jobs(),
             &Clouds {
                 seed: options.value("--seed").map_or(weather.seed, |s| {
@@ -213,9 +213,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
                 ..weather
             },
         )
-        .expect("clouds");
-        state.set_exact(reference);
-        state
+        .expect("clouds")
     });
 
     let (mount, mut frame) = mount_at(

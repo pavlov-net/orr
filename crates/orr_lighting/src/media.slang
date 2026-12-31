@@ -54,14 +54,14 @@ public interface IMedium
     /// before the medium that `p_render` scatters toward a view along unit `dir`; 0 when the
     /// medium has none.
     static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir);
-    /// Transmittance over `t` meters from `origin` along unit `dir`; `t` is +inf toward
-    /// directional lights.
+    /// Transmittance over `t` meters, possibly +inf, from `origin` along unit `dir`, without the
+    /// medium's `layer`.
     static float3 transmittance(uint64_t data, float3 origin, float3 dir, float t);
     /// What point `p_render`, sampled as `m`, scatters once toward a view along unit `dir` of a
     /// directional light toward unit `to_light`, per unit `sigma_s` and per unit illuminance of the
-    /// light before the medium: `phase` times `transmittance` toward the light, where a medium
-    /// whose phase function is too peaked for a march to resolve may add the light that keeps on
-    /// its way to `p_render` and from it back along the view, which runs from `view_origin`. A
+    /// light before the medium: `phase` times the `transmittance` toward it and `light_through`,
+    /// where a medium whose phase function is too peaked for a march to resolve may add the light
+    /// that keeps on its way to `p_render` and from it back along the view, which runs from `view_origin`. A
     /// reader takes the view's transmittance from `view_origin` itself.
     static float3 light_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin);
     /// Where step `i` of `n` of a march over the `t` finite meters from `origin` along unit `dir`
@@ -81,12 +81,45 @@ public interface IMedium
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta);
     /// The part of the medium too sharp for froxels, such as clouds, over the `t` meters, possibly
     /// +inf, a view ray runs from `origin` along unit `dir`: `spread` is the ray's width in radians
-    /// and `jitter` a uniform number in [0, 1). The other functions leave it out but for
-    /// `transmittance` toward lights at +inf, which holds it, and `light_scattering`, whose light
-    /// has crossed it. Read only in scenes whose data is
-    /// [`LAYERED`](orr_scene::MediumData::LAYERED), and not by the accumulation reference, whose
-    /// paths fly through the medium by `distance`.
+    /// and `jitter` a uniform number in [0, 1). `light_scattering` and the functions below hold it
+    /// too, and the others leave it out. A medium with a layer overrides those below, whose defaults
+    /// are for one without. Read only in scenes whose data is `orr_scene::MediumData::LAYERED`.
     static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter);
+    /// The share of a directional light toward unit `to_light` that the medium's `layer` lets through
+    /// to `origin`.
+    static float3 light_through(uint64_t data, float3 origin, float3 to_light)
+    {
+        return float3(1.0);
+    }
+    /// A free flight of the accumulation reference along unit `dir` from `origin` through the whole
+    /// medium, its `layer` too: the distance, or +inf where nothing stops it within the finite
+    /// `t_max` meters, by channel `channel`'s extinction from the uniform number `u` in [0, 1) and
+    /// more seeded by `seed`. `passed` is what each channel lets through to the flight's end, up to a
+    /// factor they share. The flight ends at a distance with density `passed` times the `sigma_t` of
+    /// its `flight_point` there, both `channel`'s, and that same factor.
+    static float flight(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float u, uint seed, out float3 passed)
+    {
+        float s = This.distance(data, origin, dir, t_max, channel, -log(1.0 - u));
+        passed = This.transmittance(data, origin, dir, min(s, t_max));
+        return s;
+    }
+    /// `sample` of the whole medium, for a flight that ends at `p_render`.
+    static MediumPoint flight_point(uint64_t data, float3 p_render)
+    {
+        return This.sample(data, p_render);
+    }
+    /// `light_scattering` where a flight scatters, `m` being its `flight_point`: by all that the
+    /// reference's own sky takes of the light and no more, or a draw whose mean over frames it is.
+    static float3 flight_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
+    {
+        return This.light_scattering(data, m, p_render, to_light, dir, view_origin);
+    }
+    /// The share that the `layer` lets a flight through over `t` meters, possibly +inf, from `origin`
+    /// along unit `dir`, or a draw whose mean over frames it is.
+    static float3 flight_through(uint64_t data, float3 origin, float3 dir, float t)
+    {
+        return float3(1.0);
+    }
 }
 
 /// No medium: transmittance 1, nothing scatters or emits.
@@ -161,13 +194,34 @@ public float2 even_step(float t, uint i, uint n, float jitter)
     return float2((float(i) + jitter) * dt, dt);
 }
 
-/// Transmittance of the linked medium `M` over a segment; `t` is +inf toward directional
-/// lights.
-public float3 medium_transmittance<M : IMedium>(uint64_t data, float3 origin, float3 dir, float t)
+/// What the linked medium `M` lets through over `t` m, without its layer unless the path `flies`
+/// through it (`IMedium.flight`).
+public float3 clear_transmittance<M : IMedium>(uint64_t data, float3 origin, float3 dir, float t, bool flies = false)
 {
     if (!(t > 0.0))
         return float3(1.0);
-    return M.transmittance(data, origin, dir, t);
+    float3 through = M.transmittance(data, origin, dir, t);
+    if (flies && any(through > 0.0))
+        through *= M.flight_through(data, origin, dir, t);
+    return through;
+}
+
+/// `clear_transmittance` toward a light; `t` is +inf toward directional lights, whose light has
+/// crossed the medium's layer too.
+public float3 medium_transmittance<M : IMedium>(uint64_t data, float3 origin, float3 dir, float t, bool flies = false)
+{
+    float3 through = clear_transmittance<M>(data, origin, dir, t, flies);
+    if (!flies && isinf(t) && any(through > 0.0))
+        through *= M.light_through(data, origin, dir);
+    return through;
+}
+
+/// The linked medium `M` at `p_render`, for a path that `flies` through it its `flight_point`.
+public MediumPoint medium_point<M : IMedium>(uint64_t data, float3 p_render, bool flies)
+{
+    if (flies)
+        return M.flight_point(data, p_render);
+    return M.sample(data, p_render);
 }
 
 /// +inf as a float.

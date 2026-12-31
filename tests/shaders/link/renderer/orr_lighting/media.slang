@@ -35,6 +35,28 @@ public interface IMedium
     static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf);
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta);
     static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter);
+    static float3 light_through(uint64_t data, float3 origin, float3 to_light)
+    {
+        return float3(1.0);
+    }
+    static float flight(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float u, uint seed, out float3 passed)
+    {
+        float s = This.distance(data, origin, dir, t_max, channel, -log(1.0 - u));
+        passed = This.transmittance(data, origin, dir, min(s, t_max));
+        return s;
+    }
+    static MediumPoint flight_point(uint64_t data, float3 p_render)
+    {
+        return This.sample(data, p_render);
+    }
+    static float3 flight_scattering(uint64_t data, MediumPoint m, float3 p_render, float3 to_light, float3 dir, float3 view_origin)
+    {
+        return This.light_scattering(data, m, p_render, to_light, dir, view_origin);
+    }
+    static float3 flight_through(uint64_t data, float3 origin, float3 dir, float t)
+    {
+        return float3(1.0);
+    }
 }
 
 public struct NoMedium : IMedium

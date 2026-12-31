@@ -9,7 +9,9 @@ use crate::renderer::renderer_desc;
 use orr::gpu::{
     ComputePipeline, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages,
 };
-use orr::scene::{FocusPoint, FrameTime, Light, RendererDesc, SceneDesc, SceneId};
+use orr::scene::{
+    DirectionalLight, FocusPoint, FrameTime, Light, RendererDesc, SceneDesc, SceneId,
+};
 use orr::{FrameDesc, Renderer};
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{Atmosphere, AtmosphereState, CloudState, Clouds, CloudsGpu, Ground};
@@ -60,40 +62,42 @@ pub struct Rig {
     origin: DVec3,
 }
 
+/// What a [`Rig`] renders its frames of.
+pub struct Setup<'a> {
+    pub atmosphere: &'a Atmosphere,
+    pub lights: &'a [DirectionalLight],
+    pub focus: DVec3,
+    /// The relief, and the directory that keeps the air settled over it.
+    pub ground: Option<(&'a Ground<'a>, Option<&'a Path>)>,
+    /// Each frame's clock, s, and clouds.
+    pub frames: &'a [(f64, Clouds)],
+}
+
 impl Rig {
     pub fn new(atmosphere: &Atmosphere, clouds: &Clouds, to_sun: DVec3, focus: DVec3) -> Self {
-        Self::with(atmosphere, clouds, to_sun, focus, false, None, &[0.0])
-    }
-
-    /// [`new`](Self::new), whose kernels march the clouds exactly.
-    pub fn exact(atmosphere: &Atmosphere, clouds: &Clouds, to_sun: DVec3) -> Self {
-        Self::with(atmosphere, clouds, to_sun, DVec3::ZERO, true, None, &[0.0])
+        Self::with(&Setup {
+            atmosphere,
+            lights: &[solar_disc(to_sun.as_vec3())],
+            focus,
+            ground: None,
+            frames: &[(0.0, *clouds)],
+        })
     }
 
     /// [`new`](Self::new) under the zenith's sun, with the clouds' clock at `clock` s.
     pub fn at_clock(atmosphere: &Atmosphere, clouds: &Clouds, clock: f64) -> Self {
-        Self::with(
-            atmosphere,
-            clouds,
-            DVec3::Y,
-            DVec3::ZERO,
-            false,
-            None,
-            &[clock],
-        )
+        Self::at_clocks(atmosphere, clouds, &[clock])
     }
 
     /// [`at_clock`](Self::at_clock) after a frame at each of `clocks` in turn.
     pub fn at_clocks(atmosphere: &Atmosphere, clouds: &Clouds, clocks: &[f64]) -> Self {
-        Self::with(
+        Self::with(&Setup {
             atmosphere,
-            clouds,
-            DVec3::Y,
-            DVec3::ZERO,
-            false,
-            None,
-            clocks,
-        )
+            lights: &[solar_disc(Vec3::Y)],
+            focus: DVec3::ZERO,
+            ground: None,
+            frames: &still(clouds, clocks),
+        })
     }
 
     /// [`new`](Self::new) over `ground`, with a frame at each of `clocks` in turn.
@@ -116,27 +120,17 @@ impl Rig {
         store: Option<&Path>,
         clocks: &[f64],
     ) -> Self {
-        let ground = Some((ground, store));
-        Self::with(
+        Self::with(&Setup {
             atmosphere,
-            clouds,
-            to_sun,
-            DVec3::ZERO,
-            false,
-            ground,
-            clocks,
-        )
+            lights: &[solar_disc(to_sun.as_vec3())],
+            focus: DVec3::ZERO,
+            ground: Some((ground, store)),
+            frames: &still(clouds, clocks),
+        })
     }
 
-    fn with(
-        atmosphere: &Atmosphere,
-        clouds: &Clouds,
-        to_sun: DVec3,
-        focus: DVec3,
-        exact: bool,
-        ground: Option<(&Ground<'_>, Option<&Path>)>,
-        clocks: &[f64],
-    ) -> Self {
+    /// Renders `setup`'s frames.
+    pub fn with(setup: &Setup<'_>) -> Self {
         let desc = RendererDesc {
             kernels: &linked::KERNELS,
             ..renderer_desc()
@@ -145,10 +139,10 @@ impl Rig {
         let scene = renderer
             .create_scene(&SceneDesc::default(), &Default::default())
             .unwrap();
-        let mut sky = AtmosphereState::new(&renderer.pipeline_jobs(), atmosphere, 0).unwrap();
-        let mut state = CloudState::new(&renderer.pipeline_jobs(), clouds).unwrap();
-        state.set_exact(exact);
-        if let Some((ground, store)) = ground {
+        let jobs = renderer.pipeline_jobs();
+        let mut sky = AtmosphereState::new(&jobs, setup.atmosphere, 0).unwrap();
+        let mut state = CloudState::new(&jobs, &setup.frames[0].1).unwrap();
+        if let Some((ground, store)) = setup.ground {
             state.set_ground(ground).unwrap();
             if let Some(dir) = store {
                 state.set_air_store(dir);
@@ -156,7 +150,8 @@ impl Rig {
         }
         let listed = [scene];
         let mut root = None;
-        for (i, clock) in clocks.iter().enumerate() {
+        for (i, (clock, clouds)) in setup.frames.iter().enumerate() {
+            state.set(clouds);
             state.set_clock(*clock);
             let mut f = renderer
                 .begin_frame(FrameDesc {
@@ -168,13 +163,16 @@ impl Rig {
                     display: None,
                 })
                 .unwrap();
-            f.add_focus(scene, FocusPoint::new(focus, 1000.0)).unwrap();
+            f.add_focus(scene, FocusPoint::new(setup.focus, 1000.0))
+                .unwrap();
             if i == 0 {
                 let mut w = f.scene(scene).unwrap();
-                let sun = w
-                    .add_light(&Light::Directional(solar_disc(to_sun.as_vec3())))
-                    .unwrap();
-                sky.set_lights(&[sun]);
+                let lights: Vec<_> = setup
+                    .lights
+                    .iter()
+                    .map(|l| w.add_light(&Light::Directional(*l)).unwrap())
+                    .collect();
+                sky.set_lights(&lights);
                 sky.skip_fades();
                 w.set_environment(state.data());
                 w.set_medium(state.data());
@@ -239,6 +237,11 @@ impl Rig {
         wait(render.submit(vec![list], &[]).unwrap());
         read_buffer(output.gpu(), n)
     }
+}
+
+/// `clouds` at each of `clocks`.
+fn still(clouds: &Clouds, clocks: &[f64]) -> Vec<(f64, Clouds)> {
+    clocks.iter().map(|c| (*c, *clouds)).collect()
 }
 
 fn pipeline(entry: &str) -> &'static ComputePipeline {

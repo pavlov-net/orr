@@ -134,10 +134,13 @@ impl Slab {
         let mu_view: Vec<f64> = (0..views).map(|i| (PI * at(i, views)).cos()).collect();
         let solutions = parallel(depths - 1, |i| {
             let total = depth_at(at(i + 1, depths));
-            let above: Vec<f64> = (0..levels)
-                .map(|l| level_depth(at(l, levels), total))
-                .collect();
-            solve(&droplets, &above, &mu_sun, &mu_view, MODES)
+            solve(
+                &droplets,
+                &spaced_depths(total, levels),
+                &mu_sun,
+                &mu_view,
+                MODES,
+            )
         });
 
         let mut slab = Self {
@@ -224,9 +227,7 @@ impl Slab {
             ],
             |[a, b, c, d]| self.sun[((a * levels + b) * suns + c) * views + d].map(f64::from),
         );
-        let series: f64 = (0..MODES)
-            .map(|m| modes[m] * (m as f64 * azimuth).cos())
-            .sum();
+        let series: f64 = cosine_series(&modes, azimuth);
         mu_sun.max(0.0) * series
     }
 
@@ -305,6 +306,22 @@ fn level_depth(coordinate: f64, total: f64) -> f64 {
     let q = ((2.0 * coordinate - 1.0) * knee_log(total)).exp();
     let x = (q * (1.0 + total / DEPTH_KNEE) - 1.0) / (1.0 + q);
     (x * DEPTH_KNEE).clamp(0.0, total)
+}
+
+/// `n` depths through a slab of optical depth `total`, spaced as the tables hold them.
+fn spaced_depths(total: f64, n: usize) -> Vec<f64> {
+    (0..n)
+        .map(|l| level_depth(l as f64 / (n - 1) as f64, total))
+        .collect()
+}
+
+/// The sum of the azimuth's cosine series with coefficients `modes`.
+fn cosine_series(modes: &[f64], azimuth: f64) -> f64 {
+    modes
+        .iter()
+        .enumerate()
+        .map(|(m, c)| c * (m as f64 * azimuth).cos())
+        .sum()
 }
 
 fn sun_coordinate(mu: f64) -> f64 {

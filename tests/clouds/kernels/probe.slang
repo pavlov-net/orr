@@ -144,9 +144,9 @@ void shadow(uint3 id: SV_DispatchThreadID)
                                mapped.z, cloud_depth(c, base, at.up, positive_infinity(), 400));
 }
 
-// From render-space point `input` along a direction drawn by index and batch, what a reference path
-// asks of the medium: whether a flight in green passes w m, the share that should, the light at the
-// flight's end, and how far the scattered direction and its density are from sound ones.
+// From render-space point `input` along a direction drawn by index, what a reference path asks of the
+// medium: whether a flight in green passes w m, the green light its shadow ray finds let through, the
+// share a fine march lets through, and what the path weighs by where the flight scatters.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void flights(uint3 id: SV_DispatchThreadID)
@@ -160,12 +160,18 @@ void flights(uint3 id: SV_DispatchThreadID)
     float3 d = direction_about(float3(0.0, 1.0, 0.0), 2.0 * unit_float(h.x) - 1.0, TWO_PI * unit_float(h.y));
     uint3 g = pcg3d(uint3(id.x, root.batch, 17));
     uint3 k = pcg3d(g);
-    float s = CloudyAir.distance(data, p, d, t, 1, -log(1.0 - unit_float(g.x)));
+    float3 passed;
+    float s = CloudyAir.flight(data, p, d, t, 1, unit_float(g.x), k.x ^ g.y, passed);
     float3 end = p + d * min(s, t);
-    MediumPoint m = CloudyAir.sample(data, end);
+    MediumPoint m = CloudyAir.flight_point(data, end);
     float pdf;
     float3 to = CloudyAir.sample_phase(data, m, d, float3(unit_float(k.x), unit_float(k.y), unit_float(k.z)), pdf);
     float3 weight = CloudyAir.phase(data, m, dot(to, d)) * m.sigma_s / (pdf * m.sigma_t);
-    float3 light = CloudyAir.light_scattering(data, m, end, root.eye.xyz, d, p);
-    root.output[id.x] = float4(s >= t ? 1.0 : 0.0, CloudyAir.transmittance(data, p, d, t).y, max_component(light), max_component(weight));
+    // Offset by batch, or every frame's shadow ray would draw the same.
+    float3 from = p + d * (1e-2 * unit_float(g.z));
+    // Every batch marches the same, so the first does it for all.
+    float share = 0.0;
+    if (root.batch == 0)
+        share = CloudyAir.transmittance(data, p, d, t).y * exp(-root.clouds.broad_share * cloud_depth(root.clouds, p, d, t, 2048));
+    root.output[id.x] = float4(s >= t ? 1.0 : 0.0, clear_transmittance<CloudyAir>(data, from, d, t, true).y, share, max_component(weight));
 }

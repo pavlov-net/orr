@@ -532,7 +532,7 @@ public void path_manifold_face<M : IMedium>(PathRoot r, uint slot, inout FaceCal
             bool froxel = (state & WALK_FROXEL) != 0;
             float3 linked = float3(1.0);
             if ((inner == MATERIAL_NONE || settles) && !froxel)
-                linked = medium_transmittance<M>(r.scene.medium, settles ? x : point, settles ? bent : dir, settles ? reach : length(x - point));
+                linked = medium_transmittance<M>(r.scene.medium, settles ? x : point, settles ? bent : dir, settles ? reach : length(x - point), path_flies(r));
             if (inner == MATERIAL_NONE)
                 passed = linked;
             else if (!((state & WALK_OWN_LEG) != 0 && crossed == 0))
@@ -741,7 +741,7 @@ public void path_manifold_end<M : IMedium>(PathRoot r, uint slot, inout uint4 an
             if (point && inner != MATERIAL_NONE)
                 through.xyz *= beer(interior_medium(r.scene, inner, list.point(inner)).sigma_t, g.reach);
             else if ((state & WALK_FROXEL) == 0)
-                through.xyz *= medium_transmittance<M>(r.scene.medium, last, dir, point ? g.reach : positive_infinity());
+                through.xyz *= medium_transmittance<M>(r.scene.medium, last, dir, point ? g.reach : positive_infinity(), path_flies(r));
             store_coherent(at + MANIFOLD_THROUGH_WORD, asuint(float4(through.xyz, g.density * float(roulette_weight(state)))));
             answer.x = STEP_LIT;
             return;

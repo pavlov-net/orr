@@ -2,11 +2,12 @@
 // optical depth from space reaches `cloud_shadow_depth`, its whole optical depth, and that of the column
 // whose top it passes; and the altitude at which the line meets the ground, past which it adds nothing.
 //
-// `frame` places the maps: planes through the planet's center facing the first folded light, each
+// `frame` places the maps: planes through the planet's center facing the brightest folded light, each
 // level centered on the clouds nearest the focus and snapped to its texels. `map` marches the lines.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.math;
+import orr_color.luminance;
 import orr_scene.tables;
 import orr_atmosphere.atmosphere;
 import orr_atmosphere.clouds;
@@ -32,9 +33,25 @@ void frame(uint3 id: SV_DispatchThreadID)
 {
     AtmosphereGpu* a = root.clouds.atmosphere;
     ShadowFrame f = {};
-    if (a.fold.folded_count > 0)
+    // The light that is brightest on the shell's top as far around the planet as the focus sees it,
+    // which the sun still lights after it has set at the focus.
+    float beyond = horizon_zenith_angle(a, a.sky_view_eye[0].w) + horizon_zenith_angle(a, root.clouds.top) - PI;
+    float brightest = 0.0;
+    float3 s = float3(0.0);
+    for (uint l = 0; l < a.fold.folded_count; ++l)
     {
-        float3 s = a.fold.folded_direction[0].xyz;
+        float3 to_light = a.fold.folded_direction[l].xyz;
+        float nearest = max(acos(clamp(dot(to_light, root.focus.xyz), -1.0, 1.0)) - beyond, 0.0);
+        float3 clear = atmosphere_transmittance_to_space(a, root.clouds.top, cos(nearest));
+        float light = luminance_rec2020(clear * atmosphere_folded_illuminance(a, l));
+        if (light > brightest)
+        {
+            brightest = light;
+            s = to_light;
+        }
+    }
+    if (brightest > 0.0)
+    {
         float3 x, y;
         orthonormal_basis(s, x, y);
         f.to_sun = float4(s, 1.0);

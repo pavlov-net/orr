@@ -5,7 +5,7 @@ use std::any::Any;
 use orr_atmosphere::presets::solar_disc;
 use orr_atmosphere::{AtmosphereState, ClearAir, CloudState, Clouds};
 use orr_lighting::path_may::{MAY_MEDIUM, MAY_VIEW};
-use orr_lighting::{GuideKind, LightingDebugView, ViewLighting};
+use orr_lighting::{GuideKind, LightingDebugView, ReferenceSettings, ViewLighting};
 use orr_math::{Mat3, Vec3};
 use orr_scene::path_may3::MAY3_MEDIUM_LAYER;
 use orr_scene::{Light, RendererDesc};
@@ -14,7 +14,7 @@ use tests::clouds::{dir, earth};
 use tests::gpu::assert_clean;
 use tests::gpu::at_first_use;
 use tests::lighting::bed::{
-    Bed, Gate, Item, Paths, Spec, WHITE_FLOOR, assert_gate, line_up, render_paths,
+    Bed, Gate, Item, Paths, Spec, WHITE_FLOOR, assert_gate, image_mean, line_up, render_paths,
 };
 use tests::lighting::device;
 
@@ -23,6 +23,19 @@ const LAYER: u128 = (MAY3_MEDIUM_LAYER as u128) << 64;
 
 /// A white floor under the sun and broken clouds, or under clear air of the same kernels.
 fn bed(cloudy: bool) -> Bed {
+    let clouds = Clouds {
+        cover: 1.5,
+        ..Clouds::default()
+    };
+    facing(cloudy.then_some(clouds), Vec3::new(0.0, 0.2, -1.0), 1.0)
+}
+
+fn to_sun() -> Vec3 {
+    dir(40.0, 30.0).as_vec3()
+}
+
+/// The same under `clouds`, in a view toward `forward` of `fov_y` radians.
+fn facing(clouds: Option<Clouds>, forward: Vec3, fov_y: f32) -> Bed {
     let eye = Vec3::new(0.0, 2.0, 0.0);
     let spec = Spec {
         copies: vec![Item {
@@ -30,11 +43,11 @@ fn bed(cloudy: bool) -> Bed {
             linear: Mat3::IDENTITY,
             at: Vec3::ZERO,
         }],
-        lights: vec![Light::Directional(solar_disc(dir(40.0, 30.0).as_vec3()))],
+        lights: vec![Light::Directional(solar_disc(to_sun()))],
         environment: None,
         eye,
-        target: eye + Vec3::new(0.0, 0.2, -1.0),
-        fov_y: 1.0,
+        target: eye + forward,
+        fov_y,
         focus: Some((eye, 1000.0)),
     };
     let renderer = RendererDesc {
@@ -43,11 +56,7 @@ fn bed(cloudy: bool) -> Bed {
     };
     let atmosphere = earth();
     let mut sky = AtmosphereState::new(&at_first_use(device()), &atmosphere, 0).unwrap();
-    let clouds = Clouds {
-        cover: 1.5,
-        ..Clouds::default()
-    };
-    let mut state = cloudy.then(|| CloudState::new(&at_first_use(device()), &clouds).unwrap());
+    let mut state = clouds.map(|c| CloudState::new(&at_first_use(device()), &c).unwrap());
     let clear = ClearAir::new(device(), &sky).unwrap();
     let mut bed = Bed::with_linked(spec, &renderer, 200_000.0, |w| {
         if let Some(state) = &state {
@@ -137,5 +146,34 @@ fn guide_view_holds_the_clouds_over_the_sky() {
     let debug = depths(guide, LightingDebugView::Guide(GuideKind::DiffuseAlbedo));
     assert!(actual.iter().any(|d| d[0] > 0.0));
     assert!(actual == debug);
+    assert_clean();
+}
+
+/// The sun's disc behind thin cloud is as bright in real time as in the reference: the cloud dims it
+/// once, in both.
+#[test]
+fn the_sun_shines_through_thin_cloud_as_in_the_reference() {
+    let veil = Clouds {
+        cover: -30.0,
+        ice: 1.0,
+        ..Clouds::default()
+    };
+    let disc = |clouds, reference: bool| {
+        // Inside the disc.
+        let mut bed = facing(clouds, to_sun(), 0.004);
+        bed.set_pre_exposure(1e-6);
+        let settings = ViewLighting {
+            reference: reference.then(ReferenceSettings::default),
+            ..ViewLighting::default()
+        };
+        let paths = Paths::new(&KERNELS, settings);
+        image_mean(&render_paths(&mut bed, &paths, 32, 1))[1]
+    };
+    // Each over its own clear sun, which the modes' air dims a little differently.
+    let [seen, traced] = [false, true].map(|r| disc(Some(veil), r) / disc(None, r));
+    assert!(
+        (0.05..0.9).contains(&traced) && (seen / traced - 1.0).abs() < 0.05,
+        "the cloud leaves {seen:.4} of the sun in real time and {traced:.4} in the reference"
+    );
     assert_clean();
 }

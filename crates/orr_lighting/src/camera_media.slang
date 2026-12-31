@@ -617,13 +617,13 @@ Fog reference_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, u
                     RayCone cone = { 0.0, 0.0 };
                     // A light surfaces cast no shadow from takes the media alone.
                     bool media_only = may2(MAY2_UNSHADOWED_LIGHTS) && (c.kind & LIGHT_SAMPLE_UNSHADOWED) != 0;
-                    float3 vis = visibility<S, M, SHADOW_UNBENT>(s, f.view, origin, c.dir, t_max, RAY_FLAG_NONE, hit_context(HIT_SECONDARY, 1, cone, 0.0), c.kind == LIGHT_SAMPLE_ENVIRONMENT, Interior(), set.shadow_overflows, media_only);
+                    float3 vis = visibility<S, M, SHADOW_UNBENT>(s, f.view, origin, c.dir, t_max, RAY_FLAG_NONE, hit_context(HIT_SECONDARY, 1, cone, 0.0), c.kind == LIGHT_SAMPLE_ENVIRONMENT, Interior(), set.shadow_overflows, media_only, !marches);
                     if (c.view && any(vis > 0.0))
                         vis *= emitter_view_layer<S>(set, c, AMBIENT_IOR);
                     source += scatter * l * vis / c.pdf;
                 }
             }
-            source *= medium_transmittance<M>(data, eye, dir, at_sheet ? d : min(d, linked_end));
+            source *= clear_transmittance<M>(data, eye, dir, at_sheet ? d : min(d, linked_end), !marches);
             if (at_sheet)
             {
                 inscatter += through * source;
@@ -642,7 +642,7 @@ Fog reference_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, u
     }
     Fog out;
     out.inscatter = inscatter * f.view.exposure[f.view.exposure_slot].pre_exposure;
-    out.transmittance = through * (marches ? medium_transmittance<M>(data, eye, dir, linked_end) : float3(1.0));
+    out.transmittance = through * (marches ? clear_transmittance<M>(data, eye, dir, linked_end) : float3(1.0));
     return out;
 }
 

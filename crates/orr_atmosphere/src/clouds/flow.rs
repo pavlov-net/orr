@@ -77,6 +77,9 @@ pub(crate) struct Flow {
     pub(crate) shown: Image,
     /// The hash of `staged`.
     heights: blake3::Hash,
+    /// The height of the cells' top and the planet's radius, m, which place the cells.
+    grid: Option<(f32, f64)>,
+    /// The hash of everything the steps depend on.
     inputs: Option<blake3::Hash>,
     started: bool,
     /// The steps' count from clock 0 that the last one led to, and which of `airs` holds it.
@@ -232,6 +235,7 @@ impl Flow {
             ],
             shown: volume(Format::Rgba16Float, "airflow displacement")?,
             heights: blake3::hash(cast_slice(&heights)),
+            grid: None,
             inputs: None,
             started: false,
             step: None,
@@ -336,37 +340,37 @@ impl Flow {
         self.step
     }
 
-    /// Only changes to what the solver reads restart the air. The store uses the same inputs.
+    /// Takes what the next steps read. Air whose cells stay where they are flows on into new weather;
+    /// other cells start from rest.
     pub(crate) fn update(&mut self, clouds: &CloudsGpu, seed: u32, planet: &Planet) {
+        let Planet { wind, pole, radius } = *planet;
+        let grid = (clouds.flow_top, radius);
+        if self.grid.replace(grid) != Some(grid) {
+            self.step = None;
+        }
         let mut h = blake3::Hasher::new();
         h.update(&VERSION.to_le_bytes())
-            .update(&seed.to_le_bytes())
             .update(self.heights.as_bytes())
+            .update(bytes_of(&clouds.ground_axes))
+            .update(&clouds.flow_top.to_le_bytes())
+            .update(bytes_of(&self.axes.map(|a| a.to_array())))
+            .update(bytes_of(&[radius, self.width]))
+            .update(&seed.to_le_bytes())
             .update(bytes_of(&clouds.scales))
-            .update(bytes_of(&clouds.weather_axes))
-            .update(bytes_of(&clouds.ground_axes));
+            .update(bytes_of(&clouds.weather_axes));
         for v in [
             clouds.bottom,
             clouds.top,
-            clouds.flow_top,
             clouds.cover,
             clouds.convection,
             self.land_drag,
         ] {
             h.update(&v.to_le_bytes());
         }
-        let Planet { wind, pole, radius } = *planet;
-        for v in self.axes.into_iter().chain([wind.low, wind.high, pole]) {
+        for v in [wind.low, wind.high, pole] {
             h.update(bytes_of(&v.to_array()));
         }
-        for v in [radius, self.width] {
-            h.update(&v.to_le_bytes());
-        }
-        let inputs = h.finalize();
-        if self.inputs != Some(inputs) {
-            self.inputs = Some(inputs);
-            self.step = None;
-        }
+        self.inputs = Some(h.finalize());
     }
 
     /// Identifies the simulation, its first step and the kernels and device that run it.

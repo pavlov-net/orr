@@ -128,13 +128,13 @@ public struct DirectionalState
 {
     // Multiplies the disc profile's shape to give its radiance.
     float3 radiance_scale;
-    // Luminance of the illuminance at the scene's first focus after the medium: the light's selection
-    // weight before n.l.
+    // Luminance of the illuminance at the scene's first focus after the medium but for its layer,
+    // which shades the focus and may not what lies around it: the light's selection weight before n.l.
     float weight;
     // `DISC_TEXTURED`: `textured_disc_integral`; 0 otherwise.
     float3 integral;
     float _pad0;
-    // The medium's transmittance from the focus toward the light.
+    // The medium's transmittance from the focus toward the light, without its layer.
     float3 transmittance;
     float _pad1;
 }
@@ -529,16 +529,16 @@ float3 emitted_illuminance(LightGpu l, float3 integral)
     return l.disc == DISC_TEXTURED && all(l.color == 0.0) ? integral : l.color;
 }
 
-// The state of directional light `index` at the focus, with `transmittance` the medium's
-// toward it, and in `focus_illuminance` its illuminance there.
-DirectionalState directional_state(SceneRoot* scene, uint index, float3 transmittance, out float3 focus_illuminance)
+// The state of directional light `index` at the focus, with `transmittance` the medium's toward it
+// without its layer, and in `illuminance` the light's before the medium.
+DirectionalState directional_state(SceneRoot* scene, uint index, float3 transmittance, out float3 illuminance)
 {
     LightGpu l = scene.lights[index];
     DirectionalState s = {};
     s.integral = l.disc == DISC_TEXTURED ? textured_disc_integral(scene, index) : float3(0.0);
     s.radiance_scale = radiance_scale(l, s.integral);
-    focus_illuminance = emitted_illuminance(l, s.integral) * transmittance;
-    s.weight = luminance_rec2020(focus_illuminance);
+    illuminance = emitted_illuminance(l, s.integral);
+    s.weight = luminance_rec2020(illuminance * transmittance);
     s.transmittance = transmittance;
     return s;
 }
@@ -560,10 +560,12 @@ public void directional_pass<M : IMedium>(DirectionalRoot r, uint lane)
         if (directional)
         {
             float3 dir = s.lights[i].direction;
-            float3 t = medium_transmittance<M>(s.medium, r.focus.xyz, dir, positive_infinity());
             float3 e;
-            r.states[i] = directional_state(s, i, t, e);
-            sum += e;
+            float3 clear = M.transmittance(s.medium, r.focus.xyz, dir, positive_infinity());
+            r.states[i] = directional_state(s, i, clear, e);
+            e *= clear;
+            if (any(e > 0.0))
+                sum += e * M.light_through(s.medium, r.focus.xyz, dir);
         }
         directional_flags[lane] = directional ? 1 : 0;
         GroupMemoryBarrierWithGroupSync();
@@ -624,13 +626,18 @@ public float3 disc_radiance(LightSetGpu* set, uint id, float3 dir)
 }
 
 // Radiance of directional light `id`'s disc in direction `dir` reaching `position` through the
-// linked medium `M`. Next-event estimation and BSDF hits both call this.
-public float3 directional_disc<M : IMedium>(LightSetGpu* set, uint id, float3 position, float3 dir)
+// linked medium `M`. Next-event estimation and BSDF hits both call this. With `behind` the medium's
+// layer is left out: media apply lays it over what a view's own ray sees. A path that `flies` through
+// the medium says so.
+public float3 directional_disc<M : IMedium>(LightSetGpu* set, uint id, float3 position, float3 dir, bool behind = false, bool flies = false)
 {
     float3 l = disc_radiance(set, id, dir);
     if (all(l == 0.0))
         return l;
-    return l * medium_transmittance<M>(set.scene.medium, position, dir, positive_infinity());
+    l *= clear_transmittance<M>(set.scene.medium, position, dir, positive_infinity(), flies);
+    if (!behind && !flies && any(l > 0.0))
+        l *= M.light_through(set.scene.medium, position, dir);
+    return l;
 }
 
 // How far f32 rounding moves a drawn direction across its cone's axis, and the cross product that
@@ -662,7 +669,7 @@ public float3 sky_radiance<E : IEnvironment, M : IMedium>(LightSetGpu* set, floa
     float3 l = E.radiance(set.scene.environment, dir, eye, jitter) + scene_domes(set.scene, dir);
     float3 from = eye + dir * set.scene.near_range;
     for (uint k = 0; k < set.directional_count; k++)
-        l += directional_disc<M>(set, set.directional_ids[k], from, dir);
+        l += directional_disc<M>(set, set.directional_ids[k], from, dir, true);
     return l;
 }
 
@@ -1875,13 +1882,16 @@ public float3 directional_illuminance(LightSetGpu* set, uint id)
 
 // Light of directional light `id`, unshadowed, that point `x` of the linked medium `M`, sampled as
 // `m`, scatters back along unit `dir` per m, toward a view that runs from `view_origin`: what comes
-// straight from the light, and in `multiple` what the medium scattered before.
-public float3 directional_source<M : IMedium>(LightSetGpu* set, MediumPoint m, float3 x, float3 dir, float3 view_origin, uint id, out float3 multiple)
+// straight from the light, and in `multiple` what the medium scattered before. For a path that `flies`
+// through the medium `m` is its `flight_point`.
+public float3 directional_source<M : IMedium>(LightSetGpu* set, MediumPoint m, float3 x, float3 dir, float3 view_origin, uint id, out float3 multiple, bool flies = false)
 {
     uint64_t data = set.scene.medium;
     float3 to_light = set.scene.lights[id].direction;
     float3 e = m.sigma_s * directional_illuminance(set, id);
     multiple = e * M.multiple_scattering(data, x, to_light, dir);
+    if (flies)
+        return e * M.flight_scattering(data, m, x, to_light, dir, view_origin);
     return e * M.light_scattering(data, m, x, to_light, dir, view_origin);
 }
 
@@ -1940,7 +1950,7 @@ public float3 segment_inscatter<M : IMedium>(LightSetGpu* set, float3 origin, fl
         float3 source = medium_source<M>(set, m, x, dir, origin) * cover.passed(s.x);
         march_step(m.sigma_t, source, s.y, inscatter, transmittance);
     }
-    transmittance = medium_transmittance<M>(data, origin, dir, t);
+    transmittance = clear_transmittance<M>(data, origin, dir, t);
     return inscatter;
 }
 
