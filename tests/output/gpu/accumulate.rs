@@ -8,8 +8,8 @@ use orr_gpu::{
     TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
 use orr_output::{Accumulated, AccumulatedImage, Accumulator, HookPass, Primaries};
-use orr_scene::testing::{assert_clean, device, wait};
 use orr_scene::{ExposureState, ViewConstants};
+use tests::gpu::{assert_clean, device, wait};
 
 const EXTENT: [u32; 2] = [64, 32];
 const PIXELS: usize = (EXTENT[0] * EXTENT[1]) as usize;

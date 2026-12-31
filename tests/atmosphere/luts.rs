@@ -7,8 +7,8 @@ use orr_atmosphere::spectrum::{SOLAR_ILLUMINANCE, SPECTRAL_GROUPS};
 use orr_atmosphere::{Atmosphere, SKY_VIEW_SIZE, TRANSMITTANCE_SIZE};
 use orr_color::luminance;
 use orr_math::DVec3;
-use orr_scene::testing::assert_clean;
 use tests::atmosphere::{Probe, Rig, dir, earth, foggy, probe, solar_rec2020};
+use tests::gpu::assert_clean;
 
 const EYE: DVec3 = DVec3::new(0.0, 2.0, 0.0);
 /// `SceneRoot::near_range` by default: the sky-view LUTs start there.
@@ -168,20 +168,20 @@ fn multiple_scattering_error(atmosphere: Atmosphere) {
 }
 
 #[test]
-#[ignore = "measurement, about 4 minutes: run with --ignored --nocapture"]
+#[ignore = "measurement: `bazelisk test //tests:multiple_scattering_error_test`"]
 fn sky_view_multiple_scattering_error() {
     multiple_scattering_error(earth());
 }
 
 #[test]
-#[ignore = "measurement, about 5 minutes: run with --ignored --nocapture"]
+#[ignore = "measurement: `bazelisk test //tests:multiple_scattering_error_test`"]
 fn sky_view_multiple_scattering_error_in_fog() {
     multiple_scattering_error(foggy());
 }
 
 /// The test's fog ten times as dense.
 #[test]
-#[ignore = "measurement, about 8 minutes: run with --ignored --nocapture"]
+#[ignore = "measurement: `bazelisk test //tests:multiple_scattering_error_test`"]
 fn sky_view_multiple_scattering_error_in_dense_fog() {
     let mut dense = foggy();
     if let Some(f) = dense.height_fog.as_mut() {

@@ -9,8 +9,9 @@ use orr::scene::FrameTime;
 use orr::{FrameDesc, Renderer};
 use orr_egui::Painter;
 use orr_gpu::OutputFormat;
-use orr_scene::testing::{assert_clean, device, renderer_desc, wait};
 use tests::gpu::window::Window;
+use tests::gpu::{assert_clean, device, wait};
+use tests::renderer::renderer_desc;
 
 const FRAMES: u64 = 120;
 

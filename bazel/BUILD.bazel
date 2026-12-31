@@ -85,3 +85,14 @@ config_setting(
     constraint_values = ["@platforms//os:windows"],
     flag_values = {":dlss": "True"},
 )
+
+# `--ntc` downloads LibNTC's headers and builds orr_cook with its `ntc` feature.
+bool_flag(
+    name = "ntc",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "ntc_on",
+    flag_values = {":ntc": "True"},
+)

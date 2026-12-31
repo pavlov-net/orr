@@ -1,4 +1,4 @@
-load("//bazel:orr.bzl", "data_env")
+load("//bazel:orr.bzl", "data_env", "ignored_test")
 load("//tests:area.bzl", "area_package", "area_test")
 
 area_package(
@@ -20,7 +20,10 @@ area_test(
         "prague.rs",
         "prague_dataset.rs",
     ],
-    areas = ["atmosphere"],
+    areas = [
+        "atmosphere",
+        "gpu",
+    ],
     crate_root = "prague.rs",
     data = [
         "@prague_ground//file",
@@ -38,4 +41,13 @@ area_test(
         "//crates/orr_scene",
         "@crates//half",
     ],
+)
+
+# It prints how far orr's reference is from the dataset.
+ignored_test(
+    name = "prague_reference_test",
+    timeout = "eternal",
+    gpu = True,
+    test = ":prague_test",
+    tests = ["reference_against_prague"],
 )

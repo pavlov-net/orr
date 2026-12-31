@@ -5,15 +5,16 @@ use std::assert_matches;
 use orr_gpu::{GpuPtr, Hazards, MemoryKind, Stages};
 use orr_math::{DQuat, DVec3, Quat, UVec2, Vec2, Vec3, Vec4};
 use orr_pack::AffineRows;
-use orr_scene::testing::{assert_clean, device, read_buffer, renderer_desc, wait};
 use orr_scene::{
     CopyVariant, DebugLod, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
     InstanceGpu, InstanceRange, InstancesDesc, Lens, Light, LightGpu, MaterialGpu, MaterialId,
     Pose, Projection, SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu,
     TextureFilter, TransformGroupDesc, TransformGroupId, ViewConstants, ViewDesc, WorldPos,
 };
+use tests::gpu::{assert_clean, device, dispatch, read_buffer, wait};
+use tests::renderer::renderer_desc;
 use tests::scene::shaders::{placement, reconstruct};
-use tests::scene::{dispatch_once, focus, mount_quad, slot_records};
+use tests::scene::{focus, mount_quad, slot_records};
 
 fn frame<'a>(scenes: &'a [SceneId]) -> FrameDesc<'a> {
     FrameDesc {
@@ -1015,7 +1016,7 @@ fn view_constants_project_and_reconstruct_render_positions() {
         _pad: 0,
     };
     // The constants stay in the frame's upload window until a later frame reuses it.
-    dispatch_once(&reconstruct::MODULE, root_buf.gpu(), 4);
+    dispatch(&reconstruct::MODULE, "main", root_buf.gpu(), 4);
     for (got, want) in out.as_slice().unwrap().iter().zip(&points) {
         let got = Vec3::from_slice(&got[..3]);
         let err = (got - *want).length() / (*want - eye).length();
@@ -1149,7 +1150,7 @@ fn copies_are_placed_relative_to_the_eye_from_cells() {
         count: N,
         _pad: 0,
     };
-    dispatch_once(&placement::MODULE, root.gpu(), 1);
+    dispatch(&placement::MODULE, "main", root.gpu(), 1);
     let eye = WorldPos::new(camera, 8);
     let base = WorldPos::new(anchor, 8).relative_to(eye, 8);
     for (i, got) in out.as_slice().unwrap().chunks(2).enumerate() {

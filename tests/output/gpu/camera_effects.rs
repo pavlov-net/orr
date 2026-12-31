@@ -13,8 +13,8 @@ use orr_output::{
     ChainImages, MotionBlurPass, OutputKernels, OutputView, OverlayFront, ViewOutput,
 };
 use orr_scene::ViewConstants;
-use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use test_util::images::{FlipError, Image, Pixels, flip};
+use tests::gpu::{assert_clean, device, read_buffer, wait};
 use tests::output::read_rgba16f;
 use tests::output::shaders::blur_scene;
 
@@ -461,9 +461,9 @@ mod depth_of_field {
         ChainImages, DepthOfFieldPass, DofPath, OutputKernels, OutputView, OverlayFront,
         ViewOutput, ev100_from_exposure,
     };
-    use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, wait};
     use orr_scene::{DepthOfField, ExposureState, Focus, Lens, Projection, ViewConstants};
     use test_util::images::{FlipError, Image, Pixels, flip, flip_mean_where};
+    use tests::gpu::{assert_clean, device, read_buffer, read_texture, wait};
     use tests::output::shaders::dof_scene;
 
     use super::{groups, read_rgba16f};
@@ -1383,8 +1383,8 @@ mod glare {
     use orr_gpu::OutputFormat;
     use orr_output::{Exposure, GlareMethod, OutputDebug, ResolvedDisplay, ViewOutput};
     use orr_scene::Glare;
-    use orr_scene::testing::assert_clean;
     use test_util::images::{Image, Pixels, flip};
+    use tests::gpu::assert_clean;
     use tests::output::glare_model::{
         F_NUMBERS, TABLES, encircled_rgb, fft, fft_kernel, psf, pyramid,
     };
@@ -2223,8 +2223,8 @@ mod lens_distortion {
         DistortionField, Exposure, ExposurePass, OutputDebug, OutputKernels, OutputView,
         ResolvedDisplay, TonemapImages, TonemapPass, ViewOutput,
     };
-    use orr_scene::testing::{assert_clean, device, read_texture, wait};
     use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewConstants};
+    use tests::gpu::{assert_clean, device, read_texture, wait};
     use tests::output::{LensModel, read_rgba16f};
 
     /// Not a multiple of the 8-pixel group, and odd high, so the field rounds up.

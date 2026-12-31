@@ -2,16 +2,17 @@
 //! layer, when the environment enables it, reports anything.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use orr_gpu::{
     Allocation, ClassicAs, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance,
-    ClassicKind, CommandList, CompileThreads, ComputePipeline, Device, DeviceDesc, Diagnostics,
-    Format, GpuPtr, InstanceFlags, LatencyMarker, LatencyTimings, LowLatency, MemoryKind,
-    OutputFormat, PipelineJobs, Queue, QueueKind, QueueRequest, RayPipeline, RayPipelineDesc,
-    RayPipelineFlags, RtasFlags, ShaderModule, ShaderRecord, ShaderStage, SpecData, SwapchainFrame,
-    TextureDesc, TextureKind, TextureMemory, TextureUsage, TimelinePoint,
+    ClassicKind, CommandList, CompileThreads, ComputePipeline, Device, DeviceDesc, DeviceHooks,
+    Diagnostics, Format, GpuPtr, Hazards, InstanceFlags, LatencyMarker, LatencyTimings, LowLatency,
+    MemoryKind, OutputFormat, PipelineJobs, Queue, QueueKind, QueueRequest, RayPipeline,
+    RayPipelineDesc, RayPipelineFlags, RtasFlags, ShaderModule, ShaderRecord, ShaderStage,
+    SpecData, Stages, SwapchainFrame, Texture, TextureDesc, TextureKind, TextureMemory,
+    TextureRegion, TextureUsage, TimelinePoint,
 };
 use orr_shaders::bytemuck::Pod;
 
@@ -61,14 +62,21 @@ static DEVICE: OnceLock<(Device, bool)> = OnceLock::new();
 /// The shared device: every queue kind, with the validation and diagnostics the environment asks
 /// for ([`DeviceDesc::from_env`]).
 pub fn device() -> &'static Device {
-    &DEVICE.get_or_init(|| (create_device(None, false), false)).0
+    &DEVICE
+        .get_or_init(|| (new_device(None, false, &[]).expect("device"), false))
+        .0
 }
 
 /// The shared device created with `diagnostics`, for test binaries that need them; the
 /// first call in a process decides.
 pub fn device_with(diagnostics: Diagnostics<'static>) -> &'static Device {
     &DEVICE
-        .get_or_init(|| (create_device(Some(diagnostics), false), false))
+        .get_or_init(|| {
+            (
+                new_device(Some(diagnostics), false, &[]).expect("device"),
+                false,
+            )
+        })
         .0
 }
 
@@ -80,7 +88,8 @@ pub fn at_first_use(device: &Device) -> PipelineJobs {
 /// [`device`] with [`DeviceDesc::static_ray_linking`] set, for a test binary that runs the
 /// ray pipeline tests that way. Panics if the process created its device without it.
 pub fn device_static_ray_linking() -> &'static Device {
-    let (device, linked) = DEVICE.get_or_init(|| (create_device(None, true), true));
+    let (device, linked) =
+        DEVICE.get_or_init(|| (new_device(None, true, &[]).expect("device"), true));
     assert!(
         *linked,
         "the shared device was created before the first call to device_static_ray_linking"
@@ -88,8 +97,17 @@ pub fn device_static_ray_linking() -> &'static Device {
     device
 }
 
+/// A device like [`device`] with `hooks`, which an SDK needs, for the caller alone.
+pub fn device_with_hooks(hooks: &[&dyn DeviceHooks]) -> Result<Device, String> {
+    new_device(None, false, hooks)
+}
+
 /// `diagnostics` stand in for the environment's.
-fn create_device(diagnostics: Option<Diagnostics<'static>>, static_ray_linking: bool) -> Device {
+fn new_device(
+    diagnostics: Option<Diagnostics<'static>>,
+    static_ray_linking: bool,
+    hooks: &[&dyn DeviceHooks],
+) -> Result<Device, String> {
     log_to_stderr();
     // `bazel test` names the stores test executables share, of pipelines on Metal alone, and
     // `xtask compiles` reads what each one compiled.
@@ -107,7 +125,7 @@ fn create_device(diagnostics: Option<Diagnostics<'static>>, static_ray_linking: 
         log::warn!("{} not trimmed: {e}", dir.display());
     }
     let records = test_util::dirs::compile_records();
-    let asked = DeviceDesc::from_env().expect("device settings");
+    let asked = DeviceDesc::from_env().map_err(|e| e.to_string())?;
     let desc = DeviceDesc {
         name: "tests",
         diagnostics: diagnostics.unwrap_or(asked.diagnostics),
@@ -120,24 +138,43 @@ fn create_device(diagnostics: Option<Diagnostics<'static>>, static_ray_linking: 
             present: true,
         },
         static_ray_linking,
+        hooks,
         ..asked
     };
-    Device::new(&desc).expect("device")
+    Device::new(&desc).map_err(|e| format!("device: {e}"))
+}
+
+/// One test of a program at a time, for tests that measure what the whole process holds or does.
+pub fn serial() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Submits `list` on the render queue and waits for it.
 pub fn run(list: CommandList<'_>) -> TimelinePoint {
-    let queue = device().queue(QueueKind::Render).unwrap();
-    let point = queue.submit(vec![list], &[]).expect("submit");
-    queue
-        .wait_while_completing(point, patience())
-        .expect("wait");
+    let point = render().submit(vec![list], &[]).expect("submit");
+    wait(point);
     point
+}
+
+/// Waits for `point` of the render queue.
+#[track_caller]
+pub fn wait(point: TimelinePoint) {
+    wait_on(device(), point);
+}
+
+/// [`wait`] on device `d`.
+#[track_caller]
+pub fn wait_on(d: &Device, point: TimelinePoint) {
+    d.queue(QueueKind::Render)
+        .unwrap()
+        .wait_while_completing(point, d.caps().patience())
+        .expect("wait");
 }
 
 /// How long to wait for work the shared device should finish.
 pub fn patience() -> Duration {
-    Duration::from_secs(if device().caps().cpu { 3600 } else { 10 })
+    device().caps().patience()
 }
 
 /// How long to wait for a scene's loads, which on a software device wait for its shaders' compiles.
@@ -195,9 +232,16 @@ pub fn fault_allowed() -> bool {
 }
 
 /// Fails the calling test if the validation layer has reported anything.
+#[track_caller]
 pub fn assert_clean() {
+    assert_clean_on(device());
+}
+
+/// [`assert_clean`] on device `d`.
+#[track_caller]
+pub fn assert_clean_on(d: &Device) {
     assert_eq!(
-        device().validation_messages(),
+        d.validation_messages(),
         0,
         "validation messages (see the log)"
     );
@@ -212,22 +256,54 @@ pub fn upload<T: Pod>(values: &[T], name: &str) -> Allocation<T> {
     a
 }
 
-/// A deterministic stream of floats in [0, 1) seeded by `seed`.
-pub fn noise(seed: u32) -> impl FnMut() -> f32 {
-    let mut s = seed | 1;
-    move || {
-        s ^= s << 13;
-        s ^= s >> 17;
-        s ^= s << 5;
-        (s >> 8) as f32 / (1u32 << 24) as f32
-    }
-}
-
 /// Readback memory for `count` values.
 pub fn readback<T: Pod>(count: u64, name: &str) -> Allocation<T> {
     device()
         .gpu_malloc::<T>(MemoryKind::Readback, count, name)
         .unwrap()
+}
+
+/// Copies `count` values at `src` back to the CPU, after all work submitted so far.
+pub fn read_buffer<T: Pod>(src: GpuPtr<T>, count: u64) -> Vec<T> {
+    read_buffer_on(device(), src, count)
+}
+
+/// [`read_buffer`] on device `d`.
+pub fn read_buffer_on<T: Pod>(d: &Device, src: GpuPtr<T>, count: u64) -> Vec<T> {
+    assert!(src != GpuPtr::NULL, "nothing is resident at address 0");
+    read_on(d, count, |list, out| {
+        list.copy(out.gpu().cast(), src.cast(), out.size());
+    })
+}
+
+/// Copies `region` of `t` back to the CPU, tightly packed, after all work submitted so far.
+pub fn read_texture(t: &Texture, region: &TextureRegion) -> Vec<u8> {
+    read_texture_on(device(), t, region)
+}
+
+/// [`read_texture`] on device `d`.
+pub fn read_texture_on(d: &Device, t: &Texture, region: &TextureRegion) -> Vec<u8> {
+    read_on(d, region.bytes(t.desc().format), |list, out| {
+        list.copy_from_texture(out.gpu(), t, region);
+    })
+}
+
+/// The `count` values `copy` records a copy of, on device `d`.
+fn read_on<T: Pod>(
+    d: &Device,
+    count: u64,
+    copy: impl FnOnce(&mut CommandList<'_>, &Allocation<T>),
+) -> Vec<T> {
+    let out = d
+        .gpu_malloc::<T>(MemoryKind::Readback, count, "test readback")
+        .unwrap();
+    let render = d.queue(QueueKind::Render).unwrap();
+    let mut list = render.command_list().unwrap();
+    list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
+    copy(&mut list, &out);
+    list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
+    wait_on(d, render.submit(vec![list], &[]).unwrap());
+    out.as_slice().unwrap().to_vec()
 }
 
 /// The compute pipeline of `module`'s `entry`.
@@ -236,6 +312,17 @@ pub fn pipeline(module: &'static ShaderModule, entry: &str) -> ComputePipeline {
     device()
         .create_compute_pipeline(&stage, module.name)
         .unwrap()
+}
+
+/// Runs `groups` workgroups of `module`'s `entry` after all work submitted so far, and waits for
+/// them.
+pub fn dispatch<R>(module: &'static ShaderModule, entry: &str, root: GpuPtr<R>, groups: u32) {
+    let kernel = pipeline(module, entry);
+    let mut list = render().command_list().unwrap();
+    list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
+    list.dispatch(&kernel, root, [groups, 1, 1]);
+    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+    run(list);
 }
 
 /// A ray tracing pipeline of the raygen `stage` alone, compiled on the calling thread.

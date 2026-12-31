@@ -33,7 +33,10 @@ area_test(
 area_test(
     name = "quick_test",
     srcs = glob(["gpu/**/*.rs"]),
-    areas = ["render"],
+    areas = [
+        "render",
+        "gpu",
+    ],
     crate_root = "gpu/main.rs",
     data = [
         "//crates/orr_cook",

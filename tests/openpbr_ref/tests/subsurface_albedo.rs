@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 
 use openpbr_ref::walk::{hg_cosine, rng};
 use openpbr_ref::{Bsdf, Inputs, Reference, in_parallel};
-use shader_math::stats::Rng;
+use test_util::rng::Rng;
 
 const COLORS: usize = 32;
 const ANISOTROPIES: usize = 9;

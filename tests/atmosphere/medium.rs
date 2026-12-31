@@ -6,8 +6,8 @@ use orr_atmosphere::Atmosphere;
 use orr_atmosphere::reference::{Channels, Geometry, Light, Precision, Reference};
 use orr_atmosphere::spectrum::SOLAR_ILLUMINANCE;
 use orr_math::DVec3;
-use orr_scene::testing::assert_clean;
 use tests::atmosphere::{Probe, Rig, dir, earth, foggy, probe, sky_radiance, solar_rec2020};
+use tests::gpu::assert_clean;
 
 const EYE: DVec3 = DVec3::new(0.0, 2.0, 0.0);
 /// `SceneRoot::near_range` by default.

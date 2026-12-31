@@ -16,6 +16,7 @@ use orr_scene::{
     GroupKind, GroupWriter, HitGroups, InstanceFlags, InstanceRange, InstancesDesc, MediumProxy,
     MediumProxyId, ModelId, Opacity, ProxyDensity, SceneWriter, TransformGroupDesc,
 };
+use test_util::rng::Rng;
 use tests::lighting::bed::{
     BARE_LEAF, Bed, FLOOR, Item, LEAF, MASKED_PANE, MIXED_SLAB, PRESENCE_VEIL, Particle,
     ParticleLook, SUN, Spec, StrandRow, TINTED_SLAB,
@@ -25,6 +26,7 @@ use tests::lighting::shaders::orr_scene::candidates::{
     COVER_ALPHA, COVER_LAYERS, COVER_STACK, SHADOW_CROSSES, SHADOW_PATH, SHADOW_PHOTON,
     SHADOW_SOLID, SHADOW_UNBENT,
 };
+use tests::lighting::shaders::orr_scene::runs::HIT_DATA_BYTES;
 use tests::lighting::shaders::orr_shaders::trace::{
     CLASS_DIELECTRIC, MASK_DIELECTRIC, MASK_MEDIUM, MASK_OPAQUE, MASK_PARTICLE,
     RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE,
@@ -97,74 +99,48 @@ fn create_pipeline() -> (RayPipeline, HitGroups) {
     (p, groups)
 }
 
-/// A small generator, so the rays repeat run to run.
-struct Draw(u64);
-
-impl Draw {
-    fn next(&mut self) -> u32 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 33) as u32
-    }
-
-    fn unit(&mut self) -> f32 {
-        (self.next() >> 8) as f32 / (1u32 << 24) as f32
-    }
-
-    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
-        of[self.next() as usize % of.len()]
-    }
-
-    fn direction(&mut self) -> Vec3 {
-        let z = 2.0 * self.unit() - 1.0;
-        let a = std::f32::consts::TAU * self.unit();
-        let r = (1.0 - z * z).sqrt();
-        Vec3::new(r * a.cos(), z, r * a.sin())
-    }
+fn pick<T: Copy>(rng: &mut Rng, of: &[T]) -> T {
+    of[rng.below(of.len())]
 }
 
 /// Rays from points around `center` within `extent` in random directions, each a path ray
 /// under a random policy and mask or a shadow ray in a random mode, with micromaps forced to two
 /// states or not.
-fn rays_around(d: &mut Draw, center: Vec3, extent: Vec3, n: usize, out: &mut Vec<RayIn>) {
+fn rays_around(d: &mut Rng, center: Vec3, extent: Vec3, n: usize, out: &mut Vec<RayIn>) {
     for _ in 0..n {
-        let o = center
-            + extent
-                * Vec3::new(
-                    2.0 * d.unit() - 1.0,
-                    2.0 * d.unit() - 1.0,
-                    2.0 * d.unit() - 1.0,
-                );
-        let dir = d.direction();
+        let o =
+            center + extent * Vec3::new(d.range(-1.0, 1.0), d.range(-1.0, 1.0), d.range(-1.0, 1.0));
+        let dir = Vec3::from(d.unit());
         out.push(ray(d, o, dir, 8.0));
     }
 }
 
-fn ray(d: &mut Draw, origin: Vec3, dir: Vec3, t_max: f32) -> RayIn {
-    let policy = d.pick(&[COVER_ALPHA, COVER_LAYERS, COVER_STACK]);
+fn ray(d: &mut Rng, origin: Vec3, dir: Vec3, t_max: f32) -> RayIn {
+    let policy = pick(d, &[COVER_ALPHA, COVER_LAYERS, COVER_STACK]);
     let path_mask = if policy == COVER_ALPHA {
-        d.pick(&[MASK_OPAQUE, MASK_DIELECTRIC, MASK_OPAQUE | MASK_DIELECTRIC])
+        pick(
+            d,
+            &[MASK_OPAQUE, MASK_DIELECTRIC, MASK_OPAQUE | MASK_DIELECTRIC],
+        )
     } else {
         MASK_OPAQUE | MASK_DIELECTRIC
     };
-    let mode = d.pick(&[SHADOW_PATH, SHADOW_PHOTON, SHADOW_UNBENT]);
+    let mode = pick(d, &[SHADOW_PATH, SHADOW_PHOTON, SHADOW_UNBENT]);
     // The two traces `surface_visibility` makes in the unbent mode, and the other modes' one.
-    let (shadow_mask, shadow_flags) = if mode == SHADOW_UNBENT && d.unit() < 0.5 {
+    let (shadow_mask, shadow_flags) = if mode == SHADOW_UNBENT && d.f32() < 0.5 {
         (MASK_DIELECTRIC, RAY_FLAG_FORCE_NON_OPAQUE)
     } else if mode == SHADOW_UNBENT {
         (SHADOW_MASK & !MASK_DIELECTRIC, 0)
     } else {
         (SHADOW_MASK, 0)
     };
-    let two_state = if d.unit() < 0.5 {
+    let two_state = if d.f32() < 0.5 {
         RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE
     } else {
         0
     };
     // A path's shadow ray forced non-opaque meets solid glass as a fading copy shows it.
-    let shadow_flags = if mode == SHADOW_PATH && d.unit() < 0.25 {
+    let shadow_flags = if mode == SHADOW_PATH && d.f32() < 0.25 {
         RAY_FLAG_FORCE_NON_OPAQUE
     } else {
         shadow_flags
@@ -175,8 +151,8 @@ fn ray(d: &mut Draw, origin: Vec3, dir: Vec3, t_max: f32) -> RayIn {
         dir: dir.normalize().to_array(),
         mask: path_mask | shadow_mask << 8,
         policy,
-        presence: d.pick(&[0, 1, 2]),
-        seed: d.next(),
+        presence: pick(d, &[0, 1, 2]),
+        seed: d.next_u32(),
         mode,
         flags: two_state | shadow_flags,
         _pad0: 0,
@@ -206,13 +182,23 @@ fn trace_both(
     let paths = pipeline(&hit_inline::MODULE, "inline_paths");
     let shadows = pipeline(&hit_inline::MODULE, "inline_shadows");
     bed.set_hit_pipeline(Some((p, groups)));
+    // Each set of groups has a table of its own, which stays for a while without use. The scenes
+    // hold no splats, so these groups give the runs the records of `groups`, in a table that the
+    // frames just before this one had no use for.
+    let turn = (bed.last_frame() % 9) as u32;
+    let fresh_groups = HitGroups {
+        splat_path: Some(turn % 3),
+        splat_shadow: Some(turn / 3),
+        ..*groups
+    };
     let mut records = None;
     bed.accumulate(1, 0, &mut |list, f| {
         let pass = f.pass();
         let hits = f.hits.expect("the bed's hit table");
         let reused = f.scene_hits.table(list, p, groups).unwrap();
         assert_eq!(hits.address, reused.address);
-        let fresh = f.scene_hits.fresh_table(list, p, groups).unwrap();
+        let fresh = f.scene_hits.table(list, p, &fresh_groups).unwrap();
+        assert_ne!(hits.address, fresh.address);
         let bytes = hits.count * hits.stride;
         let copy = readback::<u8>(2 * bytes, "hit table comparison");
         list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
@@ -256,8 +242,7 @@ fn trace_both(
     let (records, stride) = records.unwrap();
     let bytes = records.as_slice().unwrap();
     let (cached, fresh) = bytes.split_at(bytes.len() / 2);
-    let used =
-        (device().caps().limits.ray_handle_bytes + orr_scene::testing::HIT_DATA_BYTES) as usize;
+    let used = (device().caps().limits.ray_handle_bytes + HIT_DATA_BYTES) as usize;
     for (i, (a, b)) in cached
         .chunks_exact(stride)
         .zip(fresh.chunks_exact(stride))
@@ -442,7 +427,7 @@ fn rays_through_the_hit_records_meet_what_inline_traces_meet() {
             anisotropy: 0.0,
         }),
     );
-    let mut d = Draw(0x5eed);
+    let mut d = Rng::new(0x5eed);
     let mut rays = Vec::new();
     for x in [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 21.0, 24.0] {
         rays_around(
@@ -455,8 +440,8 @@ fn rays_through_the_hit_records_meet_what_inline_traces_meet() {
     }
     // Down through the stack of layers.
     for k in 0..2000 {
-        let o = Vec3::new(17.2 + 1.6 * d.unit(), 4.0, -0.8 + 1.6 * d.unit());
-        let lean = 0.02 * d.unit();
+        let o = Vec3::new(17.2 + 1.6 * d.f32(), 4.0, -0.8 + 1.6 * d.f32());
+        let lean = 0.02 * d.f32();
         let mut r = ray(&mut d, o, Vec3::new(lean, -1.0, 0.0), 8.0);
         if k % 2 == 0 {
             r.mode = SHADOW_PATH;
@@ -507,7 +492,7 @@ fn strands_through_the_hit_records_match_inline_traces() {
         radius: 0.02,
         albedo: [0.5; 3],
     });
-    let mut d = Draw(0x57a2d);
+    let mut d = Rng::new(0x57a2d);
     let mut rays = Vec::new();
     rays_around(
         &mut d,
@@ -607,7 +592,7 @@ fn hit_tables_hold_their_runs_as_they_grow_and_change() {
         focus: None,
     };
     let mut bed = Bed::with(spec);
-    let mut d = Draw(0x7ab1e);
+    let mut d = Rng::new(0x7ab1e);
     let mut rays = Vec::new();
     for x in [0.0, 6.0, 9.0, 12.0] {
         rays_around(

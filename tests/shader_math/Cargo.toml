@@ -18,6 +18,7 @@ half.workspace = true
 orr_color.workspace = true
 orr_gpu = { workspace = true, features = ["compile-kernels"] }
 orr_pack.workspace = true
+test_util.workspace = true
 
 [build-dependencies]
 orr_shaders = { workspace = true, features = ["build"] }

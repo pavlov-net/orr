@@ -14,8 +14,8 @@ use orr_atmosphere::{Atmosphere, FoldGpu, MAX_FOLDED_LIGHTS, SKY_VIEW_SIZE};
 use orr_color::luminance;
 use orr_lighting::ENVIRONMENT_SIZE;
 use orr_math::{DVec3, Vec3};
-use orr_scene::testing::{assert_clean, read_buffer};
 use tests::atmosphere::{Probe, Rig, SUN, dir, earth, foggy, probe, sky_radiance};
+use tests::gpu::{assert_clean, read_buffer};
 
 const EYE: DVec3 = DVec3::new(0.0, 2.0, 0.0);
 /// `SceneRoot::near_range` by default.
@@ -277,7 +277,7 @@ fn near_range_composition() {
 
 /// The same with multiple scattering: carries the multiple-scattering LUT's model error.
 #[test]
-#[ignore = "measurement, about 20 s: run with --ignored --nocapture"]
+#[ignore = "measurement: `bazelisk test //tests:multiple_scattering_error_test`"]
 fn near_range_composition_full_sky() {
     let precision = Precision {
         relative_error: 0.01,

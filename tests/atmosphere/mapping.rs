@@ -5,8 +5,8 @@
 
 use orr_atmosphere::{Atmosphere, MULTIPLE_SCATTERING_SIZE, SKY_VIEW_SIZE, TRANSMITTANCE_SIZE};
 use orr_math::{DVec3, Vec3};
-use orr_scene::testing::{assert_clean, read_buffer};
 use tests::atmosphere::{Probe, Rig, dir, foggy, probe};
+use tests::gpu::{assert_clean, read_buffer};
 
 fn texels(size: [u32; 2]) -> u32 {
     size[0] * size[1]

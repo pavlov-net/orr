@@ -12,14 +12,14 @@ use openpbr_ref::harness::{Errors, Estimate};
 use openpbr_ref::materials::{VIEW_COSINES, grid, view};
 use openpbr_ref::report::{Counts, SAME_MODEL};
 use openpbr_ref::{Bsdf, Inputs, Lobe, Sample};
-use shader_math::stats::Rng;
+use test_util::rng::Rng;
 
 /// Directional albedo accuracy the approximation must reach, absolute.
 const ALBEDO: f64 = 0.02;
 
 fn assert_clean() {
     assert_eq!(
-        RealTimeGpu::device().validation_messages(),
+        openpbr_ref::device().validation_messages(),
         0,
         "validation messages (see the log)"
     );

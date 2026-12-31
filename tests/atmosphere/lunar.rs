@@ -11,8 +11,8 @@ use orr_atmosphere::reference::{Channels, Geometry, Light, Precision, Reference}
 use orr_atmosphere::spectrum::SPECTRAL;
 use orr_color::{RgbPrimaries, delta_uv_1976, luminance};
 use orr_math::{DQuat, DVec3, Vec3};
-use orr_scene::testing::{assert_clean, read_buffer};
 use tests::atmosphere::{Probe, Rig, SUN, dir, earth, probe, sky_radiance, uniform_texture};
+use tests::gpu::{assert_clean, read_buffer};
 
 const EYE: DVec3 = DVec3::new(0.0, 2.0, 0.0);
 const MOON: LightId = LightId(1);

@@ -2419,6 +2419,7 @@ dependencies = [
  "orr_pack",
  "orr_shaders",
  "shader_math",
+ "test_util",
 ]
 
 [[package]]
@@ -3468,7 +3469,6 @@ name = "orr_dlss"
 version = "0.0.3"
 dependencies = [
  "bindgen",
- "half",
  "log",
  "lye",
  "orr_gpu",
@@ -4587,6 +4587,7 @@ dependencies = [
  "orr_math",
  "orr_pack",
  "orr_shaders",
+ "test_util",
 ]
 
 [[package]]
@@ -4883,7 +4884,6 @@ dependencies = [
 name = "tests"
 version = "0.0.3"
 dependencies = [
- "blake3",
  "bytemuck",
  "cc",
  "egui",

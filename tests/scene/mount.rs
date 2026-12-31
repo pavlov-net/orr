@@ -5,9 +5,10 @@
 
 use std::assert_matches;
 use std::mem::DropGuard;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -16,8 +17,9 @@ use orr_cook::{
     MeshSettings, Placement, PrototypeSpec, Source, TextureSettings, Usage,
 };
 use orr_gpu::{
-    Device, DeviceDesc, GpuAddress, GpuPtr, Hazards, QueueKind, QueueRequest, Stages, Texture,
-    TextureIndex, TextureRegion,
+    ComponentType, Device, DeviceDesc, Format, GpuAddress, GpuPtr, Hazards, MemoryKind, QueueKind,
+    QueueRequest, ShaderStage, SpecData, Stages, TextureDesc, TextureIndex, TextureKind,
+    TextureMemory, TextureRegion, TextureUsage, ViewDesc as HeapViewDesc,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_pack::instance::InstancePageInfo;
@@ -25,16 +27,11 @@ use orr_pack::material::{Material, TextureBinding, filter, slot, wrap};
 use orr_pack::mesh::{MeshInfo, decode_page, in_cut};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::ModelName;
-use orr_pack::texture::TextureInfo;
+use orr_pack::texture::{TextureHeader, TextureInfo, vk};
 use orr_pack::{
     Archive, ArchiveWriter, AssetId, BlobIn, Class, Codec, Entry, Filter, Span, Target,
 };
 use orr_scene::PageId;
-use orr_scene::testing::{
-    assert_clean, assert_clean_on, device, global_tables, load_meshes, mesh_page_tables,
-    mount_pending, mounted_texture, read_buffer_on, read_texture_on, renderer_desc, table_entries,
-    wait_on,
-};
 use orr_scene::{
     BoundTexture, Budgets, DirectionalLight, DiscProfile, EmissiveGpu, Error, FrameDesc, FrameTime,
     GroupKind, GroupWriter, InstanceFlags, InstanceRange, InstancesDesc, Lens, Light, LightId,
@@ -43,18 +40,18 @@ use orr_scene::{
     ProxyDensity, RendererDesc, ResidencyClass, SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes,
     TextureFilter, TransformGroupDesc, TransformGroupId, ViewDesc, ViewHistoryId, material_flags,
 };
-use tests::scene::{Workers, focus, linked, pinned_page_bytes, streamed_page_bytes};
+use test_util::rng::Rng;
+use tests::gpu::{
+    assert_clean, assert_clean_on, device, read_buffer_on, read_texture_on, serial, wait_on,
+};
+use tests::renderer::{Workers, empty_frame, load_meshes, ready, renderer_desc, settle, time};
+use tests::scene::{
+    empty_root, focus, linked, pinned_page_bytes, streamed_page_bytes, table_entries,
+};
 
 mod paged;
 
 const ALBEDO: &str = "kit/albedo";
-
-/// One test at a time, so the memory report sees only the running test's allocations.
-fn serial() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("orr_scene_mount_{}", std::process::id()));
@@ -251,39 +248,11 @@ fn frame_with_on(
     root
 }
 
-fn frame(scenes: &mut Scenes) {
-    let f = scenes
-        .begin_frame(&FrameDesc {
-            time: FrameTime::default(),
-            scenes: &[],
-            low_latency: None,
-        })
-        .unwrap();
-    f.end(&[]).unwrap();
-}
-
-/// Runs frames until `m` is no longer pending.
-fn settle(scenes: &mut Scenes, m: MountId) -> LoadState {
-    loop {
-        frame(scenes);
-        if !mount_pending(scenes, m) {
-            return scenes.mount_state(m);
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-fn ready(scenes: &mut Scenes, m: MountId) {
-    if let LoadState::Failed(e) = settle(scenes, m) {
-        panic!("{m:?} failed: {e}");
-    }
-}
-
 /// Runs frames until `m` is ready and every page of its meshes and tile of its streamed
 /// textures (those of `a`) is resident.
 fn ready_whole(scenes: &mut Scenes, m: MountId, a: &Archive) {
     ready(scenes, m);
-    load_meshes(scenes, m, frame);
+    load_meshes(scenes, m, a, empty_frame);
     let textures: Vec<TextureIndex> = a
         .entries()
         .iter()
@@ -308,7 +277,7 @@ fn ready_whole(scenes: &mut Scenes, m: MountId, a: &Archive) {
         for &p in &pages {
             scenes.prefetch_page(p, 0);
         }
-        frame(scenes);
+        empty_frame(scenes);
         let r = *scenes.residency();
         let landed = pages.iter().all(|&p| {
             let page = scenes.page(p).unwrap();
@@ -345,9 +314,118 @@ impl Gpu<'_> {
     fn value<T: Pod>(&self, ptr: GpuPtr<T>) -> T {
         self.values(ptr, 1)[0]
     }
+}
 
-    fn texture(&self, t: &Texture, region: &TextureRegion) -> Vec<u8> {
-        read_texture_on(self.0, t, region)
+/// The texture a cooked texture's header describes.
+fn texture_desc(h: &TextureHeader) -> TextureDesc {
+    TextureDesc {
+        kind: TextureKind::D2,
+        format: match h.vk_format {
+            vk::BC4_UNORM => Format::Bc4Unorm,
+            vk::BC5_UNORM => Format::Bc5Unorm,
+            vk::BC7_SRGB => Format::Bc7Srgb,
+            vk::R8G8B8A8_UNORM => Format::Rgba8Unorm,
+            other => panic!("Vulkan format {other}"),
+        },
+        extent: [h.width, h.height, 1],
+        mips: u32::from(h.mip_count),
+        layers: u32::from(h.layers),
+        usage: TextureUsage::SAMPLED,
+    }
+}
+
+/// Checks that the mips `mips` of every layer of the texture at `index`, one of `desc`, read as
+/// `texels` of a mip and a layer, tightly packed, does.
+fn assert_texels(
+    gpu: &Gpu<'_>,
+    index: TextureIndex,
+    desc: &TextureDesc,
+    mips: Range<u32>,
+    texels: impl Fn(u32, u32) -> Vec<u8>,
+) {
+    use orr_gpu::{AddressMode, Filter, SamplerDesc};
+    use tests::scene::shaders::same_texels::{MODULE, Root, SHAPE_2D, SHAPE_ARRAY};
+    let d = gpu.0;
+    let want = d
+        .create_texture(desc, TextureMemory::Dedicated, "cooked texels")
+        .unwrap();
+    let slot = d.alloc_image_slot().unwrap();
+    let want_index = d.write_sampled(slot, &want, &HeapViewDesc::default());
+    let nearest = d
+        .sampler(&SamplerDesc {
+            mag: Filter::Nearest,
+            min: Filter::Nearest,
+            mip: Filter::Nearest,
+            address: [AddressMode::ClampToEdge; 3],
+            ..SamplerDesc::default()
+        })
+        .unwrap();
+    let parts: Vec<[u32; 2]> = mips
+        .flat_map(|mip| (0..desc.layers).map(move |layer| [mip, layer]))
+        .collect();
+    let mut differs = d
+        .gpu_malloc::<u32>(
+            MemoryKind::Readback,
+            parts.len() as u64,
+            "texels that differ",
+        )
+        .unwrap();
+    differs.as_mut_slice().unwrap().fill(0);
+    let mut roots = d
+        .gpu_malloc::<Root>(MemoryKind::Upload, parts.len() as u64, "same texels roots")
+        .unwrap();
+    let stage = ShaderStage::new(d, &MODULE, "main", SpecData::default()).unwrap();
+    let kernel = d.create_compute_pipeline(&stage, "same texels").unwrap();
+
+    let render = d.queue(QueueKind::Render).unwrap();
+    let mut list = render.command_list().unwrap();
+    list.discard(&want);
+    let mut staging = Vec::new();
+    for (i, &[mip, layer]) in parts.iter().enumerate() {
+        let bytes = texels(mip, layer);
+        let mut from = d
+            .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, "cooked texels")
+            .unwrap();
+        from.as_mut_slice().unwrap().copy_from_slice(&bytes);
+        let region = TextureRegion {
+            base_layer: layer,
+            layers: 1,
+            ..TextureRegion::whole_mip(desc, mip)
+        };
+        list.copy_to_texture(&want, &region, from.gpu());
+        staging.push(from);
+        roots.as_mut_slice().unwrap()[i] = Root {
+            differs: differs.gpu().offset(i as u64),
+            texture: index,
+            want: want_index,
+            nearest,
+            shape: match desc.kind {
+                TextureKind::D2 if desc.layers == 1 => SHAPE_2D,
+                TextureKind::D2 => SHAPE_ARRAY,
+                _ => SHAPE_ARRAY + 1,
+            },
+            mip,
+            layer,
+            width: region.extent[0],
+            height: region.extent[1],
+            _pad0: 0,
+            _pad1: 0,
+        };
+    }
+    list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
+    for (i, &[mip, _]) in parts.iter().enumerate() {
+        let [w, h, _] = TextureRegion::whole_mip(desc, mip).extent;
+        let groups = [w.div_ceil(8), h.div_ceil(8), 1];
+        list.dispatch(&kernel, roots.gpu().offset(i as u64), groups);
+    }
+    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+    wait_on(d, render.submit(vec![list], &[]).unwrap());
+    d.free_image_slot_after_submitted(slot);
+    for ([mip, layer], &differs) in parts.iter().zip(differs.as_slice().unwrap()) {
+        assert_eq!(
+            differs, 0,
+            "mip {mip} of layer {layer} differs from the cooked texels"
+        );
     }
 }
 
@@ -366,9 +444,8 @@ fn entry(a: &Archive, id: AssetId) -> &Entry {
 /// decode of `a`. Mount-specific ids and addresses are left out, and texture indices are
 /// replaced by the texture's position in `a`, so two mounts of the same bytes compare equal,
 /// also across renderers.
-fn snapshot(scenes: &Scenes, gpu: &Gpu<'_>, m: MountId, a: &Archive) -> Vec<Vec<u8>> {
-    let (models, meshes, materials) = global_tables(scenes);
-    let lists = orr_scene::testing::model_materials(scenes);
+fn snapshot(scenes: &mut Scenes, gpu: &Gpu<'_>, m: MountId, a: &Archive) -> Vec<Vec<u8>> {
+    let root = empty_root(scenes);
     let class_of = |c: Class| move |e: &&Entry| e.class == c as u16;
     let textures: Vec<(AssetId, TextureIndex)> = a
         .entries()
@@ -378,7 +455,7 @@ fn snapshot(scenes: &Scenes, gpu: &Gpu<'_>, m: MountId, a: &Archive) -> Vec<Vec<
         .collect();
     let material = |id: AssetId| -> Vec<u8> {
         let mid = scenes.material(m, id).unwrap();
-        let mut got = gpu.value(materials.offset(u64::from(mid.0)));
+        let mut got = gpu.value(root.materials.offset(u64::from(mid.0)));
         let cooked = Material::from_bytes(&blob(a, entry(a, id), 0)).unwrap();
         let bound = std::array::from_fn(|s| {
             let b = cooked.textures[s];
@@ -421,7 +498,7 @@ fn snapshot(scenes: &Scenes, gpu: &Gpu<'_>, m: MountId, a: &Archive) -> Vec<Vec<
         match Class::from_u16(e.class) {
             Some(Class::Model) => {
                 let id = scenes.model(m, e.id).unwrap();
-                let model: ModelGpu = gpu.value(models.offset(u64::from(id.0)));
+                let model: ModelGpu = gpu.value(root.models.offset(u64::from(id.0)));
                 let info = ModelInfo::parse(&blob(a, e, 0)).unwrap();
                 assert_eq!(model.section_count as usize, info.materials.len());
                 assert_eq!(
@@ -429,14 +506,14 @@ fn snapshot(scenes: &Scenes, gpu: &Gpu<'_>, m: MountId, a: &Archive) -> Vec<Vec<
                     (info.header.bounds.min, info.header.bounds.max)
                 );
                 let section_materials = gpu.values(
-                    lists.offset(u64::from(model.materials)),
+                    root.model_materials.offset(u64::from(model.materials)),
                     model.section_count,
                 );
                 for (&got, &asset) in section_materials.iter().zip(&info.materials) {
                     assert_eq!(got, scenes.material(m, asset).unwrap().0);
                     out.push(material(asset));
                 }
-                let mesh: MeshGpu = gpu.value(meshes.offset(u64::from(model.mesh)));
+                let mesh: MeshGpu = gpu.value(root.meshes.offset(u64::from(model.mesh)));
                 let me = entry(a, info.header.mesh);
                 let blob0 = blob(a, me, 0);
                 let mi = MeshInfo::parse(&blob0).unwrap();
@@ -471,7 +548,7 @@ fn snapshot(scenes: &Scenes, gpu: &Gpu<'_>, m: MountId, a: &Archive) -> Vec<Vec<
                 assert_eq!(gpu.bytes(base, blob0.len()), blob0);
                 assert_eq!(mesh.page_count as usize, mi.pages.len());
                 assert_eq!(mesh.node_page_count as usize, mi.node_pages.len());
-                let (table, ..) = mesh_page_tables(scenes);
+                let table = root.mesh_pages;
                 let pages = gpu.values(table.offset(u64::from(mesh.pages)), mesh.page_count);
                 for (p, &address) in mi.pages.iter().zip(&pages) {
                     let mut want = vec![0; p.resident_len as usize];
@@ -495,26 +572,16 @@ fn snapshot(scenes: &Scenes, gpu: &Gpu<'_>, m: MountId, a: &Archive) -> Vec<Vec<
             Some(Class::Texture) => {
                 let info = TextureInfo::parse(&blob(a, e, 0)).unwrap();
                 let h = info.header;
-                let t = mounted_texture(scenes, m, e.id).unwrap();
-                for mip in 0..u32::from(h.mip_count) {
-                    let mip_blob = blob(a, e, h.mip_blob(mip));
-                    let [w, hh] = h.mip_size(mip);
-                    for layer in 0..u32::from(h.layers) {
-                        let region = TextureRegion {
-                            mip,
-                            base_layer: layer,
-                            layers: 1,
-                            offset: [0; 3],
-                            extent: [w, hh, 1],
-                        };
-                        let got = gpu.texture(&t, &region);
-                        assert!(
-                            got == info.mip_texels(&mip_blob, mip, layer).unwrap(),
-                            "mip {mip}"
-                        );
-                        out.push(got);
-                    }
-                }
+                assert_texels(
+                    gpu,
+                    scenes.texture(m, e.id).unwrap(),
+                    &texture_desc(&h),
+                    0..u32::from(h.mip_count),
+                    |mip, layer| {
+                        let cooked = blob(a, e, h.mip_blob(mip));
+                        info.mip_texels(&cooked, mip, layer).unwrap().to_vec()
+                    },
+                );
             }
             Some(Class::Material) => out.push(material(e.id)),
             Some(Class::InstancePage) => {
@@ -550,13 +617,13 @@ fn file_and_memory_mounts_place_the_same_assets() {
         ready_whole(&mut scenes, file, &a);
         ready_whole(&mut scenes, memory, &a);
         let gpu = Gpu(device());
-        let from_file = snapshot(&scenes, &gpu, file, &a);
+        let from_file = snapshot(&mut scenes, &gpu, file, &a);
         assert!(
-            from_file == snapshot(&scenes, &gpu, memory, &a),
+            from_file == snapshot(&mut scenes, &gpu, memory, &a),
             "file and memory differ"
         );
 
-        let (_, _, materials) = global_tables(&scenes);
+        let materials = empty_root(&mut scenes).materials;
         let panel =
             ModelInfo::parse(&blob(&a, entry(&a, AssetId::from_name("kit/panel")), 0)).unwrap();
         let section = |i: usize| -> MaterialGpu {
@@ -592,7 +659,7 @@ fn mounts_wait_for_workers() {
     let file = scenes.mount(PackSource::File(path));
     let memory = scenes.mount(PackSource::Memory(Arc::clone(pack())));
     for _ in 0..50 {
-        frame(&mut scenes);
+        empty_frame(&mut scenes);
         std::thread::sleep(Duration::from_millis(2));
     }
     for m in [file, memory] {
@@ -626,7 +693,7 @@ fn truncated_archives_fail() {
         let file = scenes.mount(PackSource::File(path.clone()));
         let memory = scenes.mount(PackSource::Memory(Arc::clone(&short)));
         for m in [file, memory] {
-            let LoadState::Failed(e) = settle(&mut scenes, m) else {
+            let LoadState::Failed(e) = settle(&mut scenes, m, empty_frame) else {
                 panic!("{m:?} mounted a truncated archive");
             };
             assert_matches!(*e, Error::Pack(orr_pack::Error::Truncated { .. }), "{e}");
@@ -651,7 +718,7 @@ fn a_pack_of_other_world_cells_fails() {
     let mut scenes = Scenes::new(device(), &desc).unwrap();
     let _workers = Workers::start(&scenes, 1);
     let m = scenes.mount(PackSource::Memory(Arc::clone(pack())));
-    let LoadState::Failed(e) = settle(&mut scenes, m) else {
+    let LoadState::Failed(e) = settle(&mut scenes, m, empty_frame) else {
         panic!("{m:?} mounted cells of another size");
     };
     assert_matches!(
@@ -734,7 +801,7 @@ fn a_file_renamed_over_a_mount_is_not_read() {
         let mut scenes = Scenes::new(device(), &desc).unwrap();
         let m = scenes.mount(PackSource::File(path.clone()));
         for _ in 0..25 {
-            frame(&mut scenes);
+            empty_frame(&mut scenes);
             std::thread::sleep(Duration::from_millis(2));
         }
         let next = path.with_extension("next");
@@ -743,10 +810,10 @@ fn a_file_renamed_over_a_mount_is_not_read() {
         let _workers = Workers::start(&scenes, 2);
         ready_whole(&mut scenes, m, &a_old);
         let gpu = Gpu(device());
-        snapshot(&scenes, &gpu, m, &a_old);
+        snapshot(&mut scenes, &gpu, m, &a_old);
         let again = scenes.mount(PackSource::File(path));
         ready_whole(&mut scenes, again, &a_new);
-        snapshot(&scenes, &gpu, again, &a_new);
+        snapshot(&mut scenes, &gpu, again, &a_new);
     }
     assert_clean();
 }
@@ -1265,7 +1332,7 @@ fn staged_mounts_past_the_in_flight_limit_copy_in_batches_and_place_the_same_ass
         let _workers = Workers::start(&scenes, 2);
         let upload = || staged.memory_report().kind(MemoryKind::Upload).bytes;
         for _ in 0..4 {
-            frame(&mut scenes);
+            empty_frame(&mut scenes);
         }
         let base = upload();
         let m = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
@@ -1282,7 +1349,7 @@ fn staged_mounts_past_the_in_flight_limit_copy_in_batches_and_place_the_same_ass
                 start.elapsed() < tests::gpu::load_patience(),
                 "mounts pending"
             );
-            frame(&mut scenes);
+            empty_frame(&mut scenes);
             peak = peak.max(upload().saturating_sub(base));
         }
         assert!(
@@ -1290,21 +1357,17 @@ fn staged_mounts_past_the_in_flight_limit_copy_in_batches_and_place_the_same_ass
             "{peak} bytes of upload memory at once while staging {texel_bytes}"
         );
         ready(&mut scenes, n);
-        snapshot(&scenes, &Gpu(&staged), n, &b);
+        snapshot(&mut scenes, &Gpu(&staged), n, &b);
         ready_whole(&mut scenes, m, &a);
-        let on_staged = snapshot(&scenes, &Gpu(&staged), m, &a);
+        let on_staged = snapshot(&mut scenes, &Gpu(&staged), m, &a);
 
         let mut direct = Scenes::new(device(), &renderer_desc()).unwrap();
         let _w = Workers::start(&direct, 2);
         let d = direct.mount(PackSource::Memory(Arc::clone(bytes)));
         ready_whole(&mut direct, d, &a);
-        assert!(on_staged == snapshot(&direct, &Gpu(device()), d, &a));
+        assert!(on_staged == snapshot(&mut direct, &Gpu(device()), d, &a));
     }
-    assert_eq!(
-        staged.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
+    assert_clean_on(&staged);
     assert_clean();
 }
 
@@ -1338,15 +1401,11 @@ fn gdeflate_blobs_place_the_same_on_the_cpu_as_on_the_loading_queue() {
         let _workers = Workers::start(&scenes, 2);
         let m = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
         ready_whole(&mut scenes, m, &a);
-        snapshot(&scenes, &Gpu(dev), m, &a)
+        snapshot(&mut scenes, &Gpu(dev), m, &a)
     };
     let on_cpu = mounted(&cpu);
     assert!(on_cpu == mounted(device()), "CPU and GPU decodes differ");
-    assert_eq!(
-        cpu.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
+    assert_clean_on(&cpu);
     assert_clean();
 }
 
@@ -1375,11 +1434,11 @@ fn the_resident_cluster_table_binds_what_mounts_hold_and_unbinds_it_after_they_g
             .find(|p| p.name == "resident clusters")
             .expect("the resident cluster table's memory")
     };
-    frame(&mut scenes);
+    empty_frame(&mut scenes);
     assert_eq!((table(&scenes).bytes, table(&scenes).used), (0, 0));
     let m = scenes.mount(PackSource::Memory(Arc::clone(pack())));
     ready(&mut scenes, m);
-    frame(&mut scenes);
+    empty_frame(&mut scenes);
     let held = table(&scenes);
     assert!(held.used > 0, "{held:?}");
     scenes.unmount(m);
@@ -1390,7 +1449,7 @@ fn the_resident_cluster_table_binds_what_mounts_hold_and_unbinds_it_after_they_g
             "the table kept {:?} after the mount went",
             table(&scenes)
         );
-        frame(&mut scenes);
+        empty_frame(&mut scenes);
     }
     assert_eq!(table(&scenes).used, 0);
     assert_clean();
@@ -1510,7 +1569,7 @@ fn models_emit_and_unmounted_packs_free_after_frames_in_flight() {
             start.elapsed() < Duration::from_secs(10),
             "an unmounted pack stays allocated"
         );
-        frame(&mut scenes);
+        empty_frame(&mut scenes);
     }
     // The model table no longer holds the model's record.
     let mut f = scenes
@@ -1653,7 +1712,7 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
         // The slot tables move when the scene takes more slots than they hold.
         let root: SceneRoot = gpu.value(root);
         let instances: Vec<orr_scene::CopyGpu> =
-            gpu.values(root.copies, table_entries(scenes, s).slots);
+            gpu.values(root.copies, table_entries(scenes, s, "instances"));
         let entries: Vec<EmissiveGpu> = gpu.values(root.emissive, root.emissive_capacity);
         let flags = instances.iter().map(|i| i.flags).collect();
         (flags, entries.iter().filter(|e| e.kind != 0).count())
@@ -1781,7 +1840,7 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
         }
         let mut root = GpuPtr::NULL;
         f.update_scenes(&mut |c| root = c.root).unwrap();
-        orr_scene::testing::wait(f.end(&[]).unwrap());
+        tests::gpu::wait(f.end(&[]).unwrap());
         let f = scenes
             .begin_frame(&FrameDesc {
                 time: FrameTime::default(),
@@ -1789,7 +1848,7 @@ fn copies_at_one_position_past_a_partition_take_one_partition_a_run() {
                 low_latency: None,
             })
             .unwrap();
-        orr_scene::testing::wait(f.end(&[]).unwrap());
+        tests::gpu::wait(f.end(&[]).unwrap());
         (root, scenes.stats().rt)
     };
     let mut own = 0;
@@ -1880,27 +1939,25 @@ fn dome_budget(info: &MeshInfo, nodes: &[Vec<u8>], dev: &Device) -> u64 {
     2 * (placed + nodes[1].len() as u64) + sheet_budget(info, dev, 2) - 2 * pinned_bytes
 }
 
-/// The node page table and the mesh page table of `model`'s mesh.
-fn tables(scenes: &Scenes, gpu: &Gpu<'_>, model: ModelId) -> (Vec<u64>, Vec<u64>) {
-    let (models, meshes, _) = global_tables(scenes);
-    let model: ModelGpu = gpu.value(models.offset(u64::from(model.0)));
-    let mesh: MeshGpu = gpu.value(meshes.offset(u64::from(model.mesh)));
-    let (table, ..) = mesh_page_tables(scenes);
-    (
-        gpu.values(
-            table.offset(u64::from(mesh.node_pages)),
-            mesh.node_page_count,
-        ),
-        gpu.values(table.offset(u64::from(mesh.pages)), mesh.page_count),
-    )
+/// The node page table and the mesh page table of `model`'s mesh, by the tables of `root`.
+fn tables(gpu: &Gpu<'_>, root: &SceneRoot, model: ModelId) -> (Vec<u64>, Vec<u64>) {
+    let (mesh, pages) = mesh_of(gpu, root, model);
+    let nodes = root.mesh_pages.offset(u64::from(mesh.node_pages));
+    (gpu.values(nodes, mesh.node_page_count), pages)
 }
 
 /// Panics unless the node page of every group of the paged dome `info` whose page is resident
 /// in `models`' tables is resident beside it, and the mesh page budget holds what is resident
 /// and loading.
-fn check_dome(scenes: &Scenes, gpu: &Gpu<'_>, models: &[ModelId], info: &MeshInfo, budget: u64) {
+fn check_dome(
+    scenes: &Scenes,
+    gpu: &Gpu<'_>,
+    root: &SceneRoot,
+    models: &[ModelId],
+    (info, budget): (&MeshInfo, u64),
+) {
     for &m in models {
-        let (nodes, pages) = tables(scenes, gpu, m);
+        let (nodes, pages) = tables(gpu, root, m);
         for g in &info.groups {
             assert!(
                 pages[g.page as usize] == 0 || nodes[g.node_page as usize] != 0,
@@ -1919,6 +1976,7 @@ fn check_dome(scenes: &Scenes, gpu: &Gpu<'_>, models: &[ModelId], info: &MeshInf
 fn stream_in(
     scenes: &mut Scenes,
     gpu: &Gpu<'_>,
+    root: &SceneRoot,
     model: ModelId,
     models: &[ModelId],
     (info, budget): (&MeshInfo, u64),
@@ -1926,7 +1984,7 @@ fn stream_in(
     let start = Instant::now();
     let mut frames = 0;
     loop {
-        let (nodes, pages) = tables(scenes, gpu, model);
+        let (nodes, pages) = tables(gpu, root, model);
         if !nodes.contains(&0) && !pages.contains(&0) {
             return frames;
         }
@@ -1935,9 +1993,9 @@ fn stream_in(
             "the dome's pages never streamed in"
         );
         scenes.prefetch(model, 0);
-        frame(scenes);
+        empty_frame(scenes);
         frames += 1;
-        check_dome(scenes, gpu, models, info, budget);
+        check_dome(scenes, gpu, root, models, (info, budget));
     }
 }
 
@@ -1972,9 +2030,10 @@ fn node_pages_move_out_of_draining_blocks_and_their_tables_follow() {
         ready(&mut scenes, m);
         scenes.model(m, AssetId::from_name("kit/dome")).unwrap()
     });
+    let root = empty_root(&mut scenes);
     let pinned = class(&scenes).resident_bytes;
     for &m in &models {
-        stream_in(&mut scenes, &gpu, m, &models, (&info, u64::MAX));
+        stream_in(&mut scenes, &gpu, &root, m, &models, (&info, u64::MAX));
     }
     let unit_pool = |scenes: &Scenes| {
         let memory = scenes.memory();
@@ -1991,7 +2050,7 @@ fn node_pages_move_out_of_draining_blocks_and_their_tables_follow() {
     }
     let before: Vec<u64> = models
         .iter()
-        .map(|&m| tables(&scenes, &gpu, m).0[1])
+        .map(|&m| tables(&gpu, &root, m).0[1])
         .collect();
     let streamed = (class(&scenes).resident_bytes - pinned) / 12;
     let budget = pinned + 3 * streamed + streamed / 2;
@@ -2008,9 +2067,9 @@ fn node_pages_move_out_of_draining_blocks_and_their_tables_follow() {
         for &m in &kept {
             scenes.prefetch(m, 0);
         }
-        frame(&mut scenes);
+        empty_frame(&mut scenes);
         for &m in &kept {
-            let (table, pages) = tables(&scenes, &gpu, m);
+            let (table, pages) = tables(&gpu, &root, m);
             assert!(!pages.contains(&0), "a page that was asked for left");
             assert_eq!(gpu.bytes(table[1], nodes[1].len()), nodes[1]);
         }
@@ -2028,7 +2087,7 @@ fn node_pages_move_out_of_draining_blocks_and_their_tables_follow() {
     assert!(fill.blocks < 3, "{fill:?}");
     let moved = [0, 4, 8]
         .iter()
-        .filter(|&&i| tables(&scenes, &gpu, models[i]).0[1] != before[i])
+        .filter(|&&i| tables(&gpu, &root, models[i]).0[1] != before[i])
         .count();
     assert!(moved > 0, "no node page moved");
     assert_eq!(scenes.residency().failed, 0);
@@ -2069,48 +2128,59 @@ fn hierarchy_pages_stream_with_the_pages_below_them_and_leave_after_them() {
             ready(&mut scenes, m);
             scenes.model(m, AssetId::from_name("kit/dome")).unwrap()
         });
+        let root = empty_root(&mut scenes);
         for &m in &models {
-            let (table, pages) = tables(&scenes, &gpu, m);
+            let (table, pages) = tables(&gpu, &root, m);
             assert_eq!(gpu.bytes(table[0], nodes[0].len()), nodes[0]);
             assert_eq!(table[1], 0, "streamed pages wait for a request");
             assert!(pages[pinned..].iter().all(|&p| p == 0));
         }
 
-        stream_in(&mut scenes, &gpu, models[0], &models, (&info, budget));
-        let first = tables(&scenes, &gpu, models[0]).0;
+        stream_in(
+            &mut scenes,
+            &gpu,
+            &root,
+            models[0],
+            &models,
+            (&info, budget),
+        );
+        let first = tables(&gpu, &root, models[0]).0;
         assert_eq!(gpu.bytes(first[1], nodes[1].len()), nodes[1]);
 
         // The second mount's pages fit once the first one's have left after their hold, each
         // node page after the pages below it.
-        let frames = stream_in(&mut scenes, &gpu, models[1], &models, (&info, budget));
+        let frames = stream_in(
+            &mut scenes,
+            &gpu,
+            &root,
+            models[1],
+            &models,
+            (&info, budget),
+        );
         assert!(frames > 30, "evicted after {frames} frames");
-        let (_, pages) = tables(&scenes, &gpu, models[0]);
+        let (_, pages) = tables(&gpu, &root, models[0]);
         assert!(pages[pinned..].contains(&0), "the first mount's pages left");
-        let second = tables(&scenes, &gpu, models[1]).0;
+        let second = tables(&gpu, &root, models[1]).0;
         assert_eq!(gpu.bytes(second[1], nodes[1].len()), nodes[1]);
         assert_eq!(scenes.residency().failed, 0);
     }
-    assert_eq!(
-        staged.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
+    assert_clean_on(&staged);
     assert_clean();
 }
 
 /// Panics unless the paged dome of `model` is whole in the mesh page table: its node pages and
 /// its mesh pages hold the cooked bytes, and each page's base names the page's clusters in the
 /// resident cluster table.
-fn check_whole_dome(scenes: &Scenes, gpu: &Gpu<'_>, root: &SceneRoot, model: ModelId) {
+fn check_whole_dome(gpu: &Gpu<'_>, root: &SceneRoot, model: ModelId) {
     let a = Archive::from_memory(Arc::clone(paged_hierarchy())).unwrap();
     let e = entry(&a, AssetId::from_name(DOME_MESH));
     let (info, node_bytes) = paged_dome();
-    let (nodes, pages) = tables(scenes, gpu, model);
+    let (nodes, pages) = tables(gpu, root, model);
     for (n, (&at, cooked)) in nodes.iter().zip(&node_bytes).enumerate() {
         assert!(at != 0, "node page {n} of {model:?} is not resident");
         assert!(gpu.bytes(at, cooked.len()) == *cooked, "node page {n}");
     }
-    let (mesh, _) = mesh_of(scenes, gpu, model);
+    let (mesh, _) = mesh_of(gpu, root, model);
     let firsts: Vec<u32> = gpu.values(mesh.page_clusters, mesh.page_count + 1);
     let bases: Vec<u32> = gpu.values(
         root.mesh_page_bases.offset(u64::from(mesh.pages)),
@@ -2160,7 +2230,7 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
     let _workers = Workers::start(&scenes, 2);
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     let history = scenes.create_view_history().unwrap();
-    let entries = |scenes: &Scenes| mesh_page_tables(scenes).2;
+    let entries = |scenes: &Scenes| table_entries(scenes, None, "mesh page table");
     assert_eq!(
         entries(&scenes),
         0,
@@ -2172,17 +2242,16 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
     let mut drawn = Vec::new();
     for _ in 0..MOUNTS {
         let m = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
-        while mount_pending(&scenes, m) {
+        let state = settle(&mut scenes, m, |scenes| {
             if let Some(&before) = models.last() {
                 scenes.prefetch(before, 0);
             }
-            let c = drawn_frame(&mut scenes, scene, history, |_| {});
+            let c = drawn_frame(scenes, scene, history, |_| {});
             if !models.is_empty() {
                 drawn.push(c.candidate_clusters);
             }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        if let LoadState::Failed(e) = scenes.mount_state(m) {
+        });
+        if let LoadState::Failed(e) = state {
             panic!("{m:?} failed: {e}");
         }
         let model = scenes.model(m, AssetId::from_name("kit/dome")).unwrap();
@@ -2201,24 +2270,25 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
         "the first dome drawn under every growth: {drawn:?}"
     );
 
+    let root = empty_root(&mut scenes);
     let (streamed, last) = models.split_at(MOUNTS - 1);
     for &m in streamed {
-        stream_in(&mut scenes, &gpu, m, &models, (&info, u64::MAX));
+        stream_in(&mut scenes, &gpu, &root, m, &models, (&info, u64::MAX));
     }
     let (root, _) = streamed_frame(&mut scenes, scene, |_| {});
     let root: SceneRoot = gpu.value(root);
     for &m in streamed {
-        check_whole_dome(&scenes, &gpu, &root, m);
+        check_whole_dome(&gpu, &root, m);
     }
 
     let last = last[0];
-    assert_eq!(tables(&scenes, &gpu, last).0[1], 0, "no request yet");
+    assert_eq!(tables(&gpu, &root, last).0[1], 0, "no request yet");
     streamed_frame(&mut scenes, scene, |s| {
         place_copies(s, &[last]);
     });
     let start = Instant::now();
     let mut requests = 0;
-    while tables(&scenes, &gpu, last).0[1] == 0 {
+    while tables(&gpu, &root, last).0[1] == 0 {
         assert!(
             start.elapsed() < tests::gpu::load_patience(),
             "the last mount's node page never streamed in"
@@ -2227,7 +2297,7 @@ fn the_mesh_page_table_grows_under_streamed_landings() {
     }
     assert!(requests > 0, "the traversal requested the page");
     assert_eq!(
-        gpu.bytes(tables(&scenes, &gpu, last).0[1], nodes[1].len()),
+        gpu.bytes(tables(&gpu, &root, last).0[1], nodes[1].len()),
         nodes[1]
     );
     assert_eq!(scenes.residency().failed, 0);
@@ -2261,6 +2331,7 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
         ready(&mut scenes, m);
         scenes.model(m, AssetId::from_name("kit/dome")).unwrap()
     });
+    let root = empty_root(&mut scenes);
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     let history = scenes.create_view_history().unwrap();
     drawn_frame(&mut scenes, scene, history, |s| {
@@ -2292,7 +2363,7 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
     // pages, then the finer groups below it as their pages land.
     let start = Instant::now();
     let (mut requests, mut drawn) = (0, Vec::new());
-    while tables(&scenes, &gpu, models[0]).0[1] == 0 {
+    while tables(&gpu, &root, models[0]).0[1] == 0 {
         assert!(
             start.elapsed() < tests::gpu::load_patience(),
             "the node page never streamed in"
@@ -2300,7 +2371,7 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
         let c = drawn_frame(&mut scenes, scene, history, |_| {});
         requests += c.page_requests;
         drawn.push(c.candidate_clusters);
-        check_dome(&scenes, &gpu, &models, &info, budget);
+        check_dome(&scenes, &gpu, &root, &models, (&info, budget));
     }
     assert!(requests > 0, "the traversal requested the page");
     assert!(
@@ -2310,7 +2381,7 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
     let before = drawn.len();
     for _ in 0..8 {
         drawn.push(drawn_frame(&mut scenes, scene, history, |_| {}).candidate_clusters);
-        check_dome(&scenes, &gpu, &models, &info, budget);
+        check_dome(&scenes, &gpu, &root, &models, (&info, budget));
     }
     assert!(
         drawn[before..].iter().max() > drawn[..before].iter().max(),
@@ -2321,9 +2392,9 @@ fn the_traversal_requests_the_node_pages_it_needs_and_keeps_reading_them() {
     for _ in 0..60 {
         scenes.prefetch(models[1], 0);
         drawn_frame(&mut scenes, scene, history, |_| {});
-        check_dome(&scenes, &gpu, &models, &info, budget);
+        check_dome(&scenes, &gpu, &root, &models, (&info, budget));
     }
-    assert_ne!(tables(&scenes, &gpu, models[0]).0[1], 0, "the page stayed");
+    assert_ne!(tables(&gpu, &root, models[0]).0[1], 0, "the page stayed");
     assert_eq!(scenes.residency().failed, 0);
     assert_clean();
 }
@@ -2538,11 +2609,9 @@ fn consumer_blobs() -> (Vec<u8>, Vec<u8>) {
     (texels, data)
 }
 
-/// Tiles above the tail and bytes of the mip tails of `TILED[t]` on `dev`.
-fn tiled_layout(dev: &Device, t: usize) -> (u64, u64) {
-    use orr_gpu::{Format, TextureDesc, TextureKind, TextureMemory, TextureUsage};
+fn tiled_desc(t: usize) -> TextureDesc {
     let (_, w, h, layers, cube) = TILED[t];
-    let desc = TextureDesc {
+    TextureDesc {
         kind: if cube {
             TextureKind::Cube
         } else {
@@ -2553,41 +2622,30 @@ fn tiled_layout(dev: &Device, t: usize) -> (u64, u64) {
         mips: orr_pack::texture::full_mip_count(w, h),
         layers,
         usage: TextureUsage::SAMPLED,
-    };
+    }
+}
+
+/// Tiles above the tail and bytes of the mip tails of a texture of `desc` on `dev`.
+fn tile_layout(dev: &Device, desc: &TextureDesc) -> (u64, u64) {
     let probe = dev
-        .create_texture(&desc, TextureMemory::Sparse, "tile layout probe")
+        .create_texture(desc, TextureMemory::Sparse, "tile layout probe")
         .unwrap();
     let l = *probe.sparse_layout().unwrap();
     let tiles: u32 = (0..l.tail_first_mip)
         .map(|m| {
-            let [x, y] = l.tiles(&desc, m);
-            x * y * layers
+            let [x, y] = l.tiles(desc, m);
+            x * y * desc.layers
         })
         .sum();
-    (u64::from(tiles), u64::from(l.tails(&desc)) * l.tail_bytes)
+    (u64::from(tiles), u64::from(l.tails(desc)) * l.tail_bytes)
 }
 
-/// The mips `mips` of every layer of `TILED[t]` as mount `m` holds them, against the
-/// cooked texels.
-fn assert_tiled(scenes: &Scenes, dev: &Device, m: MountId, t: usize, mips: std::ops::Range<u32>) {
-    let (name, w, h, layers, _) = TILED[t];
-    let texture = mounted_texture(scenes, m, AssetId::from_name(name)).unwrap();
-    for mip in mips {
-        let [mw, mh] = orr_pack::texture::mip_size(w, h, mip);
-        for layer in 0..layers {
-            let region = TextureRegion {
-                mip,
-                base_layer: layer,
-                layers: 1,
-                offset: [0; 3],
-                extent: [mw, mh, 1],
-            };
-            assert!(
-                read_texture_on(dev, &texture, &region) == tiled_texels(t, mip, layer),
-                "{name} mip {mip} layer {layer} differs from the cooked texels"
-            );
-        }
-    }
+/// Checks the mips `mips` of every layer of `TILED[t]`, as mount `m` holds them, against the cooked
+/// texels.
+fn assert_tiled(scenes: &Scenes, dev: &Device, m: MountId, t: usize, mips: Range<u32>) {
+    let index = scenes.texture(m, AssetId::from_name(TILED[t].0)).unwrap();
+    let texels = |mip, layer| tiled_texels(t, mip, layer);
+    assert_texels(&Gpu(dev), index, &tiled_desc(t), mips, texels);
 }
 
 /// Runs frames, prefetching every tile of the `TILED` textures in `wanted`, until none is
@@ -2606,7 +2664,7 @@ fn stream_tiles(scenes: &mut Scenes, m: MountId, wanted: &[usize], budget: u64) 
         for &i in &indices {
             scenes.prefetch_texture(m, i, 0);
         }
-        frame(scenes);
+        empty_frame(scenes);
         let r = *scenes.residency();
         let pool = *r.class(ResidencyClass::Textures);
         assert!(pool.resident_bytes + pool.loading_bytes <= budget);
@@ -2652,7 +2710,8 @@ fn streamed_texture_tiles_load_exact_and_evict_after_their_hold() {
         (&staged, false, &path),
         (device(), false, &gdeflate),
     ] {
-        let layouts: Vec<(u64, u64)> = Vec::from_fn(TILED.len(), |t| tiled_layout(dev, t));
+        let layouts: Vec<(u64, u64)> =
+            Vec::from_fn(TILED.len(), |t| tile_layout(dev, &tiled_desc(t)));
         let tile = orr_pack::texture::TILE_BYTES as u64;
         let tails: u64 = layouts.iter().map(|l| l.1).sum();
         // Room for the tails and the array's tiles, which the other two's tiles fit.
@@ -2705,14 +2764,10 @@ fn streamed_texture_tiles_load_exact_and_evict_after_their_hold() {
         assert_eq!(scenes.residency().failed, 0);
         scenes.unmount(m);
         for _ in 0..4 {
-            frame(&mut scenes);
+            empty_frame(&mut scenes);
         }
     }
-    assert_eq!(
-        staged.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
+    assert_clean_on(&staged);
     assert_clean();
 }
 
@@ -2792,18 +2847,12 @@ fn a_texture_without_a_mip_tail_places_whole() {
     let entry: orr_scene::TextureStreamEntry =
         gpu.value(scenes.texture_streams().offset(u64::from(index.0)));
     assert!(entry.record == GpuPtr::NULL, "the texture does not stream");
-    let texture = mounted_texture(&scenes, mount, AssetId::from_name(name)).unwrap();
-    let region = TextureRegion {
-        mip: 0,
-        base_layer: 0,
-        layers: 1,
-        offset: [0; 3],
-        extent: [width, height, 1],
-    };
-    assert!(gpu.texture(&texture, &region) == texels);
+    assert_texels(&gpu, index, &texture_desc(&header), 0..1, |_, _| {
+        texels.clone()
+    });
     scenes.unmount(mount);
     for _ in 0..4 {
-        frame(&mut scenes);
+        empty_frame(&mut scenes);
     }
     assert_clean();
 }
@@ -2813,7 +2862,7 @@ fn a_texture_without_a_mip_tail_places_whole() {
 #[test]
 fn taps_of_a_streamed_texture_read_its_resident_mips_and_load_the_tiles_they_want() {
     use orr_gpu::{AddressMode, Filter, MemoryKind, SamplerDesc};
-    use tests::scene::pipeline;
+    use tests::gpu::pipeline;
     use tests::scene::shaders::texture_filter::{self, Footprint, Root};
     let _serial = serial();
     if !tests::gpu::streams_textures() {
@@ -2927,9 +2976,11 @@ fn taps_of_a_streamed_texture_read_its_resident_mips_and_load_the_tiles_they_wan
         "the first records hold fewer raises than the taps make"
     );
     let tiles = orr_pack::texture::TILE_BYTES as u64 * 21;
-    let (_, tails) = tiled_layout(dev, 0);
+    let (_, tails) = tile_layout(dev, &tiled_desc(0));
     let pool = *scenes.residency().class(ResidencyClass::Textures);
-    let others: u64 = (1..TILED.len()).map(|t| tiled_layout(dev, t).1).sum();
+    let others: u64 = (1..TILED.len())
+        .map(|t| tile_layout(dev, &tiled_desc(t)).1)
+        .sum();
     assert_eq!(
         pool.resident_bytes,
         tails + others + tiles,
@@ -3035,22 +3086,13 @@ fn leaf_pack() -> &'static Arc<[u8]> {
     })
 }
 
-/// The bytes of streamed texture `id` of mount `m`: its mip tails, and every tile of the mips
+/// The bytes of streamed texture `name` of `pack` on `dev`: its mip tails, and every tile of the mips
 /// above them.
-fn streamed_bytes(scenes: &Scenes, m: MountId, id: AssetId) -> (u64, u64) {
-    let texture = mounted_texture(scenes, m, id).unwrap();
-    let desc = texture.desc();
-    let l = texture.sparse_layout().unwrap();
-    let tiles: u32 = (0..l.tail_first_mip)
-        .map(|mip| {
-            let [x, y] = l.tiles(desc, mip);
-            x * y * desc.layers
-        })
-        .sum();
-    (
-        u64::from(l.tails(desc)) * l.tail_bytes,
-        u64::from(tiles) * l.tile_bytes,
-    )
+fn streamed_bytes(dev: &Device, pack: &Arc<[u8]>, name: &str) -> (u64, u64) {
+    let a = Archive::from_memory(Arc::clone(pack)).unwrap();
+    let info = TextureInfo::parse(&blob(&a, entry(&a, AssetId::from_name(name)), 0)).unwrap();
+    let (tiles, tails) = tile_layout(dev, &texture_desc(&info.header));
+    (tails, tiles * orr_pack::texture::TILE_BYTES as u64)
 }
 
 /// The bytes the texture pool holds and is loading.
@@ -3096,7 +3138,7 @@ fn mirror_feedback(
 ) {
     use orr_gpu::MemoryKind;
     use orr_math::Mat3;
-    use tests::scene::pipeline;
+    use tests::gpu::pipeline;
     use tests::scene::shaders::trace;
 
     const EXTENT: u32 = 512;
@@ -3154,7 +3196,7 @@ fn mirror_feedback(
             .unwrap();
         }
         drop(s);
-        orr_scene::testing::wait(f.end(&[]).unwrap());
+        tests::gpu::wait(f.end(&[]).unwrap());
     }
     let n = u64::from(EXTENT * EXTENT);
     let cones = dev
@@ -3194,7 +3236,7 @@ fn mirror_feedback(
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::ACCEL_STRUCT);
         list.dispatch(&p, root.gpu(), [n.div_ceil(64) as u32, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-        orr_scene::testing::wait(f.end(&[]).unwrap());
+        tests::gpu::wait(f.end(&[]).unwrap());
         cones
             .as_slice()
             .unwrap()
@@ -3235,9 +3277,11 @@ fn a_streamed_texture_seen_only_in_a_mirror_loads_the_tiles_its_reflected_hits_w
     let wall_material = scenes
         .material(m, AssetId::from_name(&format!("{}/material", TILED[0].0)))
         .unwrap();
-    let (tails, tiles) = streamed_bytes(&scenes, m, AssetId::from_name(TILED[0].0));
-    let others: u64 = (1..TILED.len()).map(|t| tiled_layout(dev, t).1).sum();
-    let (leaf_tails, _) = streamed_bytes(&scenes, leaf, AssetId::from_name(LEAF_OPACITY));
+    let (tails, tiles) = streamed_bytes(dev, tiled_pack(), TILED[0].0);
+    let others: u64 = (1..TILED.len())
+        .map(|t| tile_layout(dev, &tiled_desc(t)).1)
+        .sum();
+    let (leaf_tails, _) = streamed_bytes(dev, leaf_pack(), LEAF_OPACITY);
     let before = tails + others + leaf_tails;
     mirror_feedback(
         &mut scenes,
@@ -3304,10 +3348,12 @@ fn a_streamed_emission_that_only_light_sampling_picks_loads_the_tiles_it_reads()
         w.set_picks(own, &[shown]).unwrap();
         own
     };
-    orr_scene::testing::wait(f.end(&[]).unwrap());
-    let (tails, tiles) = streamed_bytes(&scenes, m, map);
-    let others: u64 = (1..TILED.len()).map(|t| tiled_layout(dev, t).1).sum();
-    let (leaf_tails, _) = streamed_bytes(&scenes, leaf, AssetId::from_name(LEAF_OPACITY));
+    tests::gpu::wait(f.end(&[]).unwrap());
+    let (tails, tiles) = streamed_bytes(dev, tiled_pack(), TILED[0].0);
+    let others: u64 = (1..TILED.len())
+        .map(|t| tile_layout(dev, &tiled_desc(t)).1)
+        .sum();
+    let (leaf_tails, _) = streamed_bytes(dev, leaf_pack(), LEAF_OPACITY);
     let before = tails + others + leaf_tails;
     mirror_feedback(
         &mut scenes,
@@ -3337,7 +3383,7 @@ fn an_alpha_tested_wall_seen_only_in_a_mirror_loads_the_opacity_tiles_its_ray_al
     ready(&mut scenes, leaf);
     let quad = scenes.model(leaf, AssetId::from_name("quad")).unwrap();
     let wall = scenes.model(leaf, AssetId::from_name("leaf")).unwrap();
-    let (tails, tiles) = streamed_bytes(&scenes, leaf, AssetId::from_name(LEAF_OPACITY));
+    let (tails, tiles) = streamed_bytes(dev, leaf_pack(), LEAF_OPACITY);
     // A quarter of the wall's texels let the rays through.
     mirror_feedback(
         &mut scenes,
@@ -3359,8 +3405,8 @@ fn a_shadow_only_caster_reports_its_opacity_to_texture_streaming() {
     use orr::{LitView, Renderer, ViewHooks, ViewTarget};
     use orr_gpu::{Format, TextureDesc, TextureMemory, TextureUsage};
     use orr_math::Mat3;
-    use orr_scene::testing::wait;
-    use tests::scene::{mount_pack, time};
+    use tests::gpu::wait;
+    use tests::scene::mount_pack;
 
     let _serial = serial();
     if !tests::gpu::streams_textures() {
@@ -3508,7 +3554,7 @@ fn a_presence_layer_seen_only_in_a_mirror_loads_the_opacity_tiles_its_ray_candid
     ready(&mut scenes, leaf);
     let quad = scenes.model(leaf, AssetId::from_name("quad")).unwrap();
     let veil = scenes.model(leaf, AssetId::from_name("veil")).unwrap();
-    let (tails, tiles) = streamed_bytes(&scenes, leaf, AssetId::from_name(LEAF_OPACITY));
+    let (tails, tiles) = streamed_bytes(dev, leaf_pack(), LEAF_OPACITY);
     mirror_feedback(
         &mut scenes,
         quad,
@@ -3535,7 +3581,7 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
     let leaf = scenes.mount(PackSource::Memory(Arc::clone(leaf_pack())));
     ready(&mut scenes, leaf);
     let model = scenes.model(leaf, AssetId::from_name("leaf")).unwrap();
-    let (tails, tiles) = streamed_bytes(&scenes, leaf, AssetId::from_name(LEAF_OPACITY));
+    let (tails, tiles) = streamed_bytes(dev, leaf_pack(), LEAF_OPACITY);
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     let history = scenes.create_view_history().unwrap();
     let list = [scene];
@@ -3573,14 +3619,14 @@ fn an_alpha_tested_quad_in_view_loads_the_opacity_tiles_its_raster_alpha_test_re
         })
         .unwrap();
         drop(s);
-        orr_scene::testing::wait(f.end(&[]).unwrap());
+        tests::gpu::wait(f.end(&[]).unwrap());
     }
     let viewed = |scenes: &mut Scenes| {
         let mut f = scenes.begin_frame(&desc).unwrap();
         f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
         f.raster_view(&view_from(scene, history, DVec3::ZERO, Quat::IDENTITY, 512))
             .unwrap();
-        orr_scene::testing::wait(f.end(&[]).unwrap());
+        tests::gpu::wait(f.end(&[]).unwrap());
     };
     fill_textures(
         &mut scenes,
@@ -3652,7 +3698,7 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
         })
         .unwrap();
         drop(s);
-        orr_scene::testing::wait(f.end(&[]).unwrap());
+        tests::gpu::wait(f.end(&[]).unwrap());
     }
     let probed = |scenes: &mut Scenes| {
         let mut f = scenes.begin_frame(&desc).unwrap();
@@ -3662,7 +3708,7 @@ fn pixel_probes_report_the_mip_a_tap_wants_and_the_finest_resident_under_it() {
             .unwrap();
         f.probe(&view, [256, 256]).unwrap();
         let id = f.id();
-        orr_scene::testing::wait(f.end(&[]).unwrap());
+        tests::gpu::wait(f.end(&[]).unwrap());
         let mut probes = scenes.probes(history, id);
         assert_eq!(probes.len(), 1);
         let probe = probes.remove(0);
@@ -3717,7 +3763,7 @@ fn a_tile_set_mounts_as_a_table_of_streamed_textures() {
     use orr_gpu::MemoryKind;
     use orr_pack::texture::vk;
     use orr_pack::tiles::TextureTiles;
-    use tests::scene::pipeline;
+    use tests::gpu::pipeline;
     use tests::scene::shaders::texture_filter::{self, Footprint, Root};
     let _serial = serial();
     if !tests::gpu::streams_textures() {
@@ -3766,7 +3812,7 @@ fn a_tile_set_mounts_as_a_table_of_streamed_textures() {
     let m = scenes.mount(PackSource::Memory(pack));
     ready(&mut scenes, m);
     let gpu = Gpu(dev);
-    let (_, _, materials) = global_tables(&scenes);
+    let materials = empty_root(&mut scenes).materials;
     let id = scenes.material(m, AssetId::from_name("material")).unwrap();
     let got = gpu.value(materials.offset(u64::from(id.0)));
     let table = got.tiles[slot::BASE_COLOR];
@@ -3846,7 +3892,7 @@ fn cooked_tiles_read(
     cases: &[([f32; 2], [f32; 3])],
 ) {
     use orr_gpu::MemoryKind;
-    use tests::scene::pipeline;
+    use tests::gpu::pipeline;
     use tests::scene::shaders::texture_filter::{self, Footprint, Root};
     let _serial = serial();
     let dev = device();
@@ -3908,7 +3954,7 @@ fn cooked_tiles_read(
     let m = scenes.mount(PackSource::Memory(pack));
     ready(&mut scenes, m);
     let id = scenes.material(m, AssetId::from_name("u")).unwrap();
-    let (_, _, materials) = global_tables(&scenes);
+    let materials = empty_root(&mut scenes).materials;
     let footprints: Vec<Footprint> = cases
         .iter()
         .map(|([s, t], _)| Footprint {
@@ -4131,7 +4177,7 @@ fn taps_at_a_repeating_edge_load_the_tiles_across_the_seam() {
 fn settle_blob(scenes: &mut Scenes, id: orr_scene::BlobId) -> LoadState {
     let start = Instant::now();
     loop {
-        frame(scenes);
+        empty_frame(scenes);
         let state = scenes.blob_state(id);
         if !matches!(state, LoadState::Pending) {
             return state;
@@ -4216,7 +4262,7 @@ fn requested_blobs_land_in_consumer_buffers_and_images_under_their_budget() {
         assert_matches!(settle_blob(&mut scenes, into_buffer), LoadState::Ready);
         assert!(gpu.bytes(buffer.gpu().address().0, data.len()) == data);
         for _ in 0..5 {
-            frame(&mut scenes);
+            empty_frame(&mut scenes);
         }
         assert_matches!(
             scenes.blob_state(into_image),
@@ -4228,13 +4274,13 @@ fn requested_blobs_land_in_consumer_buffers_and_images_under_their_budget() {
 
         scenes.release_blob(into_buffer);
         assert_matches!(settle_blob(&mut scenes, into_image), LoadState::Ready);
-        assert!(gpu.texture(&image, &region) == texels);
+        assert!(read_texture_on(dev, &image, &region) == texels);
         assert_matches!(
             scenes.blob_state(into_buffer),
             LoadState::Failed(e) if matches!(*e, Error::UnknownBlob(_))
         );
         scenes.release_blob(into_image);
-        frame(&mut scenes);
+        empty_frame(&mut scenes);
         let blobs = *scenes.residency().class(ResidencyClass::UserBlobs);
         assert_eq!((blobs.resident_bytes, blobs.loading_bytes), (0, 0));
 
@@ -4263,11 +4309,7 @@ fn requested_blobs_land_in_consumer_buffers_and_images_under_their_budget() {
             Err(Error::Missing { .. })
         );
     }
-    assert_eq!(
-        staged.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
+    assert_clean_on(&staged);
     assert_clean();
 }
 
@@ -4313,7 +4355,7 @@ fn a_requested_blob_lands_while_a_mount_build_waits_on_the_loading_queue() {
     // Time for the mount's reads and decodes, so its build reaches the gate first.
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(500) {
-        frame(&mut scenes);
+        empty_frame(&mut scenes);
         std::thread::sleep(Duration::from_millis(1));
     }
     let buffer = dev
@@ -4367,14 +4409,12 @@ fn sheet_pack() -> &'static Arc<[u8]> {
     })
 }
 
-/// The mesh of `model`: its record, its page table and every streamed page's index.
-fn mesh_of(scenes: &Scenes, gpu: &Gpu<'_>, model: ModelId) -> (MeshGpu, Vec<u64>) {
-    let (models, meshes, _) = global_tables(scenes);
-    let model: ModelGpu = gpu.value(models.offset(u64::from(model.0)));
-    let mesh: MeshGpu = gpu.value(meshes.offset(u64::from(model.mesh)));
-    let (table, ..) = mesh_page_tables(scenes);
-    let pages = gpu.values(table.offset(u64::from(mesh.pages)), mesh.page_count);
-    (mesh, pages)
+/// The mesh of `model`, by the tables of `root`: its record and its page table.
+fn mesh_of(gpu: &Gpu<'_>, root: &SceneRoot, model: ModelId) -> (MeshGpu, Vec<u64>) {
+    let model: ModelGpu = gpu.value(root.models.offset(u64::from(model.0)));
+    let mesh: MeshGpu = gpu.value(root.meshes.offset(u64::from(model.mesh)));
+    let pages = root.mesh_pages.offset(u64::from(mesh.pages));
+    (mesh, gpu.values(pages, mesh.page_count))
 }
 
 /// Runs one frame of `scene` with its focus 3 m above the origin, after `write`; returns
@@ -4537,7 +4577,7 @@ fn a_pixel_probe_reports_the_page_its_cluster_waits_for() {
         .unwrap();
     f.probe(&view, [256, 256]).unwrap();
     let id = f.id();
-    orr_scene::testing::wait(f.end(&[]).unwrap());
+    tests::gpu::wait(f.end(&[]).unwrap());
     let probe = scenes.probes(history, id).remove(0);
     assert!(probe.hit(), "{probe}");
     assert_eq!(probe.gpu.from_address, 0, "the finer page waits:\n{probe}");
@@ -4563,11 +4603,7 @@ fn streamed_mesh_pages_stop_the_cut_at_resident_groups_and_evict_beside_traced_c
     for dev in [device(), &staged] {
         stream_sheets(dev);
     }
-    assert_eq!(
-        staged.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
+    assert_clean_on(&staged);
     assert_clean();
 }
 
@@ -4616,8 +4652,9 @@ fn stream_sheets(dev: &Device) {
         ready(&mut scenes, m);
         scenes.model(m, AssetId::from_name(SHEET)).unwrap()
     });
+    let root = empty_root(&mut scenes);
     for &m in &models {
-        let (mesh, pages) = mesh_of(&scenes, &gpu, m);
+        let (mesh, pages) = mesh_of(&gpu, &root, m);
         assert!(mesh.pinned_pages < mesh.page_count, "its pages stream");
         assert!(
             pages[..pinned].iter().all(|&p| p != 0),
@@ -4665,7 +4702,7 @@ fn stream_sheets(dev: &Device) {
         drawn.iter().skip(2).all(|&n| n > 0),
         "drawn while streaming: {drawn:?}"
     );
-    let (_, near) = mesh_of(&scenes, &gpu, models[0]);
+    let (_, near) = mesh_of(&gpu, &root, models[0]);
     let landed: Vec<usize> = (pinned..near.len()).filter(|&p| near[p] != 0).collect();
     assert!(!landed.is_empty(), "streamed pages landed");
     // Streamed pages decode on the loading queue into the bytes of the CPU decode.
@@ -4681,7 +4718,7 @@ fn stream_sheets(dev: &Device) {
     );
     // The rest of its pages on request.
     let start = Instant::now();
-    while mesh_of(&scenes, &gpu, models[0]).1.contains(&0) {
+    while mesh_of(&gpu, &root, models[0]).1.contains(&0) {
         assert!(
             start.elapsed() < tests::gpu::load_patience(),
             "prefetch pending"
@@ -4691,7 +4728,7 @@ fn stream_sheets(dev: &Device) {
     }
     let (root, _) = streamed_frame(&mut scenes, scene, |_| {});
     let root: SceneRoot = gpu.value(root);
-    let (mesh, _) = mesh_of(&scenes, &gpu, models[0]);
+    let (mesh, _) = mesh_of(&gpu, &root, models[0]);
     let first = landed[0];
     let firsts: Vec<u32> = gpu.values(mesh.page_clusters, mesh.page_count + 1);
     let bases: Vec<u32> = gpu.values(
@@ -4723,7 +4760,7 @@ fn stream_sheets(dev: &Device) {
     let streamed = models
         .iter()
         .map(|&m| {
-            mesh_of(&scenes, &gpu, m).1[pinned..]
+            mesh_of(&gpu, &root, m).1[pinned..]
                 .iter()
                 .filter(|&&p| p != 0)
                 .count()
@@ -4744,7 +4781,7 @@ fn stream_sheets(dev: &Device) {
         let c = drawn_frame(&mut scenes, scene, history, |_| {});
         let pool = *scenes.residency().class(ResidencyClass::MeshPages);
         assert!(pool.resident_bytes + pool.loading_bytes <= budget);
-        let evicted = mesh_of(&scenes, &gpu, models[0]).1[pinned..].contains(&0);
+        let evicted = mesh_of(&gpu, &root, models[0]).1[pinned..].contains(&0);
         if evicted && c.candidate_clusters >= finest {
             break;
         }
@@ -4790,7 +4827,7 @@ fn first_fit_rounds(page_count: u32, clas_count: usize, rounds: u32) {
         .iter()
         .find(|m| m.name == "clas_pool")
         .unwrap();
-    let pipeline = tests::scene::pipeline(module, "allocate");
+    let pipeline = tests::gpu::pipeline(module, "allocate");
     let up = MemoryKind::Upload;
     let bits = dev
         .gpu_malloc::<u32>(
@@ -4851,15 +4888,8 @@ fn first_fit_rounds(page_count: u32, clas_count: usize, rounds: u32) {
     // Per streamed page, the unit ranges its CLAS take, joined as the pool joins them, so a
     // free can reach across pool pages and allocator threads' blocks.
     let mut live: Vec<Vec<[u32; 2]>> = Vec::new();
-    let mut rand = {
-        let mut x = 0x2545_f491u32;
-        move || {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            x
-        }
-    };
+    let mut rng = Rng::new(1);
+    let mut rand = || rng.next_u32();
     let render = dev.queue(QueueKind::Render).unwrap();
     // The units the last round's holds marked used.
     let mut held: Vec<(u32, u32)> = Vec::new();
@@ -4983,7 +5013,7 @@ fn first_fit_rounds(page_count: u32, clas_count: usize, rounds: u32) {
         let mut list = render.command_list().unwrap();
         list.dispatch(&pipeline, root.gpu(), [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-        orr_scene::testing::wait(render.submit(vec![list], &[]).unwrap());
+        tests::gpu::wait(render.submit(vec![list], &[]).unwrap());
 
         assert_eq!(
             &taken.as_slice().unwrap()[..take_list.len()],
@@ -5023,7 +5053,7 @@ fn the_traversal_requests_kept_are_those_of_the_largest_errors() {
         .iter()
         .find(|m| m.name == "feedback")
         .unwrap();
-    let kernels = ["count", "select", "write"].map(|e| tests::scene::pipeline(module, e));
+    let kernels = ["count", "select", "write"].map(|e| tests::gpu::pipeline(module, e));
     let entries = 50_003u32;
     let words = entries.div_ceil(32);
     let up = MemoryKind::Upload;
@@ -5039,15 +5069,8 @@ fn the_traversal_requests_kept_are_those_of_the_largest_errors() {
     let mut root = dev
         .gpu_malloc::<orr_scene::FeedbackRoot>(up, 1, "root")
         .unwrap();
-    let mut rand = {
-        let mut x = 0x9e37_79b9u32;
-        move || {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            x
-        }
-    };
+    let mut rng = Rng::new(1);
+    let mut rand = || rng.next_u32();
     let render = dev.queue(QueueKind::Render).unwrap();
     // Errors from a few buckets, so that many tie in the one the capacity fills up in.
     let levels = [0.0f32, 0.3, 1.0, 1.01, 4.0, 250.0, f32::INFINITY];
@@ -5098,7 +5121,7 @@ fn the_traversal_requests_kept_are_those_of_the_largest_errors() {
                 Hazards::empty(),
             );
         }
-        orr_scene::testing::wait(render.submit(vec![list], &[]).unwrap());
+        tests::gpu::wait(render.submit(vec![list], &[]).unwrap());
 
         let c = counters.as_slice().unwrap();
         assert_eq!(
@@ -5162,10 +5185,11 @@ fn finer_cached_cuts_build_once_wanted_lock_their_pages_and_leave_after_their_ho
         group = Some(place_copies(s, &[model]));
     });
     let group = group.unwrap();
-    let (mesh, _) = mesh_of(&scenes, &gpu, model);
+    let root = empty_root(&mut scenes);
+    let (mesh, _) = mesh_of(&gpu, &root, model);
     assert!(mesh.fine_cuts > 0, "a streaming mesh has finer cuts");
-    let built = |scenes: &Scenes| -> Vec<orr_scene::RtCutGpu> {
-        let (mesh, _) = mesh_of(scenes, &gpu, model);
+    let built = || -> Vec<orr_scene::RtCutGpu> {
+        let (mesh, _) = mesh_of(&gpu, &root, model);
         let cuts: Vec<orr_scene::RtCutGpu> = gpu.values(mesh.rt_cuts, mesh.fine_cuts);
         cuts.into_iter().filter(|c| c.blas != 0).collect()
     };
@@ -5204,7 +5228,7 @@ fn finer_cached_cuts_build_once_wanted_lock_their_pages_and_leave_after_their_ho
     assert_eq!(first_cached.row, 0);
     check_rows(&cached);
     let start = Instant::now();
-    while built(&scenes).is_empty() {
+    while built().is_empty() {
         let r = scenes.residency();
         assert_eq!(
             (r.failed_cuts, r.out_of_memory),
@@ -5217,7 +5241,7 @@ fn finer_cached_cuts_build_once_wanted_lock_their_pages_and_leave_after_their_ho
         );
         streamed_frame(&mut scenes, scene, |_| {});
     }
-    let near = built(&scenes);
+    let near = built();
     for c in &near {
         assert!(c.clusters > 0, "a built cut holds clusters");
     }
@@ -5228,7 +5252,7 @@ fn finer_cached_cuts_build_once_wanted_lock_their_pages_and_leave_after_their_ho
     // coarse for it anywhere in its ray range.
     streamed_frame(&mut scenes, scene, |s| move_copy(s, group, 0, 800.0));
     let start = Instant::now();
-    while built(&scenes).iter().any(|c| near.contains(&c.row)) {
+    while built().iter().any(|c| near.contains(&c.row)) {
         assert!(
             start.elapsed() < tests::gpu::load_patience(),
             "the finer cut never left"
@@ -5273,9 +5297,10 @@ fn a_finer_cut_whose_pages_no_view_loaded_builds_once_they_land() {
     streamed_frame(&mut scenes, scene, |s| {
         place_copies_as(s, &[model], InstanceFlags::RAY);
     });
+    let root = empty_root(&mut scenes);
     let start = Instant::now();
     loop {
-        let (mesh, _) = mesh_of(&scenes, &gpu, model);
+        let (mesh, _) = mesh_of(&gpu, &root, model);
         let cuts: Vec<orr_scene::RtCutGpu> = gpu.values(mesh.rt_cuts, mesh.fine_cuts);
         if cuts.iter().any(|c| c.blas != 0) {
             break;
@@ -5343,17 +5368,18 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
             start.elapsed() < tests::gpu::load_patience(),
             "edit pending"
         );
-        frame(&mut scenes);
+        empty_frame(&mut scenes);
     }
     let model = scenes.edit(edit).unwrap().model;
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     streamed_frame(&mut scenes, scene, |s| {
         place_copies(s, &[model]);
     });
+    let root = empty_root(&mut scenes);
     // Per page of the edit: a copy of its own, or what the source holds.
-    let copies = |scenes: &Scenes| -> Vec<usize> {
-        let (_, src) = mesh_of(scenes, &gpu, source);
-        let (_, own) = mesh_of(scenes, &gpu, model);
+    let copies = || -> Vec<usize> {
+        let (_, src) = mesh_of(&gpu, &root, source);
+        let (_, own) = mesh_of(&gpu, &root, model);
         (0..src.len())
             .filter(|&p| {
                 if own[p] == src[p] {
@@ -5365,13 +5391,13 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
             .collect()
     };
     // The source's resident streamed pages, past `skip`.
-    let streamed = |scenes: &Scenes, skip: &[usize]| {
-        let (_, src) = mesh_of(scenes, &gpu, source);
+    let streamed = |skip: &[usize]| {
+        let (_, src) = mesh_of(&gpu, &root, source);
         (pinned..src.len())
             .filter(|p| !skip.contains(p) && src[*p] != 0)
             .count()
     };
-    let held = copies(&scenes);
+    let held = copies();
     assert!(!held.is_empty(), "the edit holds copies");
     assert!(
         held.len() < info.pages.len(),
@@ -5398,8 +5424,8 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
         "the copies depend on streamed pages"
     );
     // Every page of the edit's table is drawn with the coarser pages it depends on.
-    let whole = |scenes: &Scenes| {
-        let (_, own) = mesh_of(scenes, &gpu, model);
+    let whole = || {
+        let (_, own) = mesh_of(&gpu, &root, model);
         for p in (0..own.len()).filter(|&p| own[p] != 0) {
             assert!(
                 deps(p).iter().all(|&d| own[d as usize] != 0),
@@ -5407,7 +5433,7 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
             );
         }
     };
-    whole(&scenes);
+    whole();
     let skip: Vec<usize> = held.iter().chain(&needed).copied().collect();
     // What the source keeps for them: those pages and the pages they depend on.
     let mut kept = needed.clone();
@@ -5422,21 +5448,21 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
     }
     // The source's pages land: the edit's table follows them.
     let start = Instant::now();
-    while streamed(&scenes, &skip) == 0 {
+    while streamed(&skip) == 0 {
         assert!(
             start.elapsed() < tests::gpu::load_patience(),
             "the source's pages never landed"
         );
         scenes.prefetch(source, 0);
         streamed_frame(&mut scenes, scene, |_| {});
-        assert_eq!(copies(&scenes), held, "a landing reached the edit's table");
-        whole(&scenes);
+        assert_eq!(copies(), held, "a landing reached the edit's table");
+        whole();
     }
     // Two other meshes' pages, more than the budget holds, push the rest out after their
     // hold, those the edit reads its copies of in place of them too: the edit keeps its
     // copies and the pages they depend on, and its shared entries go null with the source's.
     let start = Instant::now();
-    while streamed(&scenes, &kept) > 0 {
+    while streamed(&kept) > 0 {
         assert!(
             start.elapsed() < tests::gpu::load_patience(),
             "the source's pages never left"
@@ -5445,12 +5471,8 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
             scenes.prefetch(other, 0);
         }
         streamed_frame(&mut scenes, scene, |_| {});
-        assert_eq!(
-            copies(&scenes),
-            held,
-            "an eviction reached the edit's table"
-        );
-        whole(&scenes);
+        assert_eq!(copies(), held, "an eviction reached the edit's table");
+        whole();
     }
     scenes.destroy_edit(edit);
     assert_eq!(scenes.residency().failed, 0);
@@ -5464,7 +5486,7 @@ fn tiles_apart_from_their_textures_others_move_beside_them_and_stay_exact() {
     }
     let bytes = tiled_pack();
     let dev = device();
-    let layouts: Vec<(u64, u64)> = Vec::from_fn(TILED.len(), |t| tiled_layout(dev, t));
+    let layouts: Vec<(u64, u64)> = Vec::from_fn(TILED.len(), |t| tile_layout(dev, &tiled_desc(t)));
     let tile = orr_pack::texture::TILE_BYTES as u64;
     let tails: u64 = layouts.iter().map(|l| l.1).sum();
     // Room for the flat texture's tiles, a few of the cube's and some others.
@@ -5494,7 +5516,7 @@ fn tiles_apart_from_their_textures_others_move_beside_them_and_stay_exact() {
             for &(t, finest) in wanted {
                 scenes.prefetch_texture(m, t, finest);
             }
-            frame(scenes);
+            empty_frame(scenes);
             let r = *scenes.residency();
             let pool = *r.class(ResidencyClass::Textures);
             if frames > 1 && r.loads == 0 && r.unserved() == 0 && pool.loading_bytes == 0 {
@@ -5516,7 +5538,7 @@ fn tiles_apart_from_their_textures_others_move_beside_them_and_stay_exact() {
             "no tile apart from its texture's others moved"
         );
         scenes.prefetch_texture(m, array, 1);
-        frame(&mut scenes);
+        empty_frame(&mut scenes);
         std::thread::sleep(Duration::from_millis(1));
     }
     stream_tiles(&mut scenes, m, &[0], budget);
@@ -5547,7 +5569,8 @@ impl Tiled {
     fn new(dev: &Device, kinds: &[usize]) -> Self {
         let bytes = tiled_pack();
         let tile = orr_pack::texture::TILE_BYTES as u64;
-        let layouts: Vec<(u64, u64)> = Vec::from_fn(TILED.len(), |t| tiled_layout(dev, t));
+        let layouts: Vec<(u64, u64)> =
+            Vec::from_fn(TILED.len(), |t| tile_layout(dev, &tiled_desc(t)));
         let tails = layouts.iter().map(|l| l.1).sum::<u64>();
         let tiles: u64 = kinds.iter().map(|&k| layouts[k].0).sum();
         let desc = RendererDesc {
@@ -5609,7 +5632,19 @@ impl Tiled {
             self.scenes
                 .prefetch_texture(self.mounts[i], self.textures[i], 1);
         }
-        frame(&mut self.scenes);
+        empty_frame(&mut self.scenes);
+    }
+
+    /// A frame that asks for the coarse tiles of the first cube and is never submitted.
+    fn drop_frame(&mut self) {
+        let (mount, texture) = (self.mounts[0], self.textures[0]);
+        self.scenes.prefetch_texture(mount, texture, 1);
+        let desc = FrameDesc {
+            time: FrameTime::default(),
+            scenes: &[],
+            low_latency: None,
+        };
+        drop(self.scenes.begin_frame(&desc).unwrap());
     }
 
     /// Frames of `mounts`' coarse tiles, each checked exact, until the pool has drained and
@@ -5691,11 +5726,7 @@ fn tiles_move_out_of_draining_blocks_bound_and_exact_at_every_frame() {
         "a tile was read again"
     );
     assert_eq!(c.scenes.residency().failed, 0);
-    assert_eq!(
-        dev.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
+    assert_clean_on(dev);
     assert_clean();
 }
 
@@ -5717,7 +5748,7 @@ fn a_pack_unmounted_while_tiles_move_leaves_the_other_packs_texels() {
     for i in 0..3 {
         c.scenes.prefetch_texture(c.mounts[i], c.textures[i], 0);
     }
-    frame(&mut c.scenes);
+    empty_frame(&mut c.scenes);
     c.keep_coarse();
     c.until_moving();
     c.scenes.unmount(c.mounts[0]);
@@ -5725,11 +5756,7 @@ fn a_pack_unmounted_while_tiles_move_leaves_the_other_packs_texels() {
     c.scenes.lower_budget(ResidencyClass::Textures, kept);
     c.drain(dev, &[1, 2]);
     assert_eq!(c.scenes.residency().failed, 0);
-    assert_eq!(
-        dev.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
+    assert_clean_on(dev);
     assert_clean();
 }
 
@@ -5749,33 +5776,21 @@ fn frames_dropped_while_tiles_move_leave_their_copies_to_the_next() {
     c.keep_coarse();
     c.until_moving();
     for _ in 0..3 {
-        c.scenes.prefetch_texture(c.mounts[0], c.textures[0], 1);
-        let dropped = c
-            .scenes
-            .begin_frame(&FrameDesc {
-                time: FrameTime::default(),
-                scenes: &[],
-                low_latency: None,
-            })
-            .unwrap();
-        drop(dropped);
+        c.drop_frame();
         c.frame(&[0]);
         assert_tiled(&c.scenes, dev, c.mounts[0], CUBE, 1..9);
     }
     c.drain(dev, &[0]);
     assert_eq!(c.scenes.residency().failed, 0);
-    assert_eq!(
-        dev.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
+    assert_clean_on(dev);
     assert_clean();
 }
 
-/// Moving tiles are evicted while their bind waits: they leave their move, stay bound where
-/// they were until their eviction unbinds them, and the slots they would have taken return.
+/// Moving tiles are evicted before a frame that would bind them is submitted: they leave their move,
+/// stay bound where they were until their eviction unbinds them, and the slots they would have taken
+/// return.
 #[test]
-fn moving_tiles_evicted_while_their_bind_waits_leave_their_move() {
+fn moving_tiles_evicted_before_their_bind_leave_their_move() {
     let _serial = serial();
     if !tests::gpu::streams_textures() {
         return;
@@ -5785,28 +5800,30 @@ fn moving_tiles_evicted_while_their_bind_waits_leave_their_move() {
         return;
     }
     let mut c = Tiled::new(dev, &[CUBE]);
-    c.keep_coarse();
-    c.until_moving();
-    c.scenes.hold_tile_binds(true);
-    c.scenes.lower_budget(ResidencyClass::Textures, c.tails);
+    let resident = |c: &Tiled| {
+        let textures = *c.scenes.residency().class(ResidencyClass::Textures);
+        textures.resident_bytes
+    };
     let start = Instant::now();
-    while c
-        .scenes
-        .residency()
-        .class(ResidencyClass::Textures)
-        .resident_bytes
-        > c.tails
-    {
-        assert!(
-            start.elapsed() < tests::gpu::load_patience(),
-            "the tiles stayed"
-        );
-        frame(&mut c.scenes);
-    }
-    c.scenes.hold_tile_binds(false);
+    let drop_until = |c: &mut Tiled, done: &dyn Fn(&Tiled) -> bool, what: &str| {
+        while !done(c) {
+            assert!(start.elapsed() < tests::gpu::load_patience(), "{what}");
+            c.drop_frame();
+        }
+    };
+    let kept = c.tails + COARSE_TILES * c.tile;
+    c.keep_coarse();
+    drop_until(&mut c, &|c| resident(c) <= kept, "the fine tiles stayed");
+    // A frame that is submitted lets go of the fine tiles' slots, after which the pool plans to
+    // empty blocks. The move starts in a frame that is dropped, which leaves its bind to the next.
+    c.frame(&[0]);
+    drop_until(&mut c, &|c| c.pool().draining > 0, "no block drained");
+    c.scenes.lower_budget(ResidencyClass::Textures, c.tails);
+    let tails = c.tails;
+    drop_until(&mut c, &|c| resident(c) <= tails, "the tiles stayed");
     let start = Instant::now();
     loop {
-        frame(&mut c.scenes);
+        empty_frame(&mut c.scenes);
         let fill = c.pool();
         if fill.blocks == 0 {
             break;
@@ -5818,44 +5835,6 @@ fn moving_tiles_evicted_while_their_bind_waits_leave_their_move() {
     }
     assert_tiled(&c.scenes, dev, c.mounts[0], CUBE, 2..9);
     assert_eq!(c.scenes.residency().failed, 0);
-    assert_eq!(
-        dev.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
-    assert_clean();
-}
-
-/// The scratch memory of tile moves runs out as a block drains: the frames go on with every
-/// tile exact and the budgets hear of it, and the block empties once memory returns.
-#[test]
-fn tile_moves_without_scratch_memory_wait_and_leave_the_frames_exact() {
-    let _serial = serial();
-    if !tests::gpu::streams_textures() {
-        return;
-    }
-    let dev = device();
-    if !dev.binds_sparse_on(QueueKind::Render) {
-        return;
-    }
-    let mut c = Tiled::new(dev, &[CUBE]);
-    let failures = c.scenes.residency().out_of_memory;
-    c.scenes.fail_tile_scratch(true);
-    c.keep_coarse();
-    c.until_moving();
-    for _ in 0..4 {
-        c.frame(&[0]);
-        assert_tiled(&c.scenes, dev, c.mounts[0], CUBE, 1..9);
-    }
-    assert!(c.scenes.residency().out_of_memory > failures);
-    c.scenes.fail_tile_scratch(false);
-    c.drain(dev, &[0]);
-    assert_eq!(c.scenes.residency().failed, 0);
-    assert_eq!(
-        dev.validation_messages(),
-        0,
-        "validation messages (see the log)"
-    );
     assert_clean();
 }
 
@@ -6346,7 +6325,7 @@ fn filter_taps(
     modes: u32,
 ) -> Vec<[f32; 4]> {
     use orr_gpu::MemoryKind;
-    use tests::scene::pipeline;
+    use tests::gpu::pipeline;
     use tests::scene::shaders::texture_filter::{self, Footprint, Root};
     let dev = device();
     let mut input = dev
@@ -6423,8 +6402,17 @@ fn differences(got: &[[f32; 4]], want: &[[f32; 4]]) -> (f32, f32) {
 
 /// Whether the device decodes neural sets.
 fn decodes_neural() -> bool {
+    let fp16 = device().caps().cooperative_vector.iter().any(|c| {
+        [
+            c.input,
+            c.input_interpretation,
+            c.matrix_interpretation,
+            c.bias_interpretation,
+            c.result,
+        ] == [ComponentType::F16; 5]
+    });
     tests::gpu::require(
-        orr_scene::testing::decodes_neural(device()),
+        device().caps().kernels.cooperative_vectors && fp16,
         "no FP16 cooperative vectors",
     )
 }
@@ -6453,7 +6441,7 @@ fn stream_latents(scenes: &mut Scenes, m: MountId, textures: &[TextureIndex]) {
         for &t in textures {
             scenes.prefetch_texture(m, t, 0);
         }
-        frame(scenes);
+        empty_frame(scenes);
         let r = *scenes.residency();
         if frames > 1 && r.loads == 0 && r.class(ResidencyClass::Textures).loading_bytes == 0 {
             return;
@@ -6626,7 +6614,7 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
         })
         .unwrap();
         drop(s);
-        orr_scene::testing::wait(f.end(&[]).unwrap());
+        tests::gpu::wait(f.end(&[]).unwrap());
     }
     // A pixel covers two mip 0 texels along u and one along v, so the view reads color mip 1.
     let half_tan = 0.45f32.tan();
@@ -6665,7 +6653,7 @@ fn the_resolve_writes_the_color_a_neural_set_decodes() {
                 )
             })
             .unwrap();
-        orr_scene::testing::wait(f.end(&[]).unwrap());
+        tests::gpu::wait(f.end(&[]).unwrap());
         let bytes = read_texture_on(
             device(),
             &view.gbuf_a,
@@ -7171,7 +7159,7 @@ def Scope "Night" (
     let state = |scenes: &Scenes| {
         let root: SceneRoot = gpu.value(root);
         let instances: Vec<orr_scene::CopyGpu> =
-            gpu.values(root.copies, table_entries(scenes, s).slots);
+            gpu.values(root.copies, table_entries(scenes, s, "instances"));
         let lights: Vec<LightGpu> = gpu.values(root.lights, root.light_capacity);
         let decals: [DecalGpu; 2] = gpu.values(root.decals, 2).try_into().unwrap();
         let copies = instances.iter().filter(|i| i.flags != 0).count();

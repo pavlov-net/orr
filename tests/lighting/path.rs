@@ -12,12 +12,12 @@ use orr_lighting::{
     SceneLightingSettings, ThinLens, ViewLighting,
 };
 use orr_math::{Affine3, DVec3, Mat3, Quat, Vec2, Vec3};
-use orr_scene::testing::renderer_desc;
 use orr_scene::{DirectionalLight, DiscProfile, Light, LightId};
 use orr_scene::{
     Dome, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, MediumProxy, MediumProxyId,
     Opacity, Projection, ProxyDensity, RendererDesc, SceneFeatures, TransformGroupDesc,
 };
+use test_util::rng::Rng;
 use tests::lighting::bed::{
     Accumulated, Analytic, BLACK_SPHERE, BUMPY_FLOOR, Bed, COATED_EMITTER, CONVERGES, EMITTER,
     EMITTER_FIELD, EMITTER_LUMINANCE, EXTENT, FLOOR, FURNACE_RADIANCE, FloorDecal, FrostGuide,
@@ -32,8 +32,9 @@ use tests::lighting::bed::{
 use tests::lighting::shaders::origins;
 use tests::lighting::welch::{assert_mean, assert_same_mean};
 use tests::lighting::{
-    assert_clean, device, pipeline, read, readback, render, run, texture, upload,
+    assert_clean, device, pipeline, read_buffer, readback, render, run, texture, upload,
 };
+use tests::renderer::renderer_desc;
 
 fn paths(settings: ViewLighting) -> Paths {
     Paths::new(&KernelSet::default(), settings)
@@ -719,13 +720,8 @@ fn the_radiance_target_rounds_to_nearest() {
 fn rays_leave_surfaces_from_the_origin_to_30_km() {
     let module = pipeline(&origins::MODULE, "main");
     let mut cases = Vec::new();
-    let mut seed = 0x9e37_79b9u32;
-    let mut next = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed as f32 / u32::MAX as f32 * 2.0 - 1.0
-    };
+    let mut rng = Rng::new(1);
+    let mut next = || rng.range(-1.0, 1.0);
     let mut push = |p: Vec3, plane: Vec3, n: Vec3, d: Vec3, policy: u32, error: f32, scale: f32| {
         cases.push(origins::OriginCase {
             position: p.to_array(),
@@ -1524,7 +1520,7 @@ fn reused_first_vertex_lights_that_drop_blocked_samples_stay_near() {
 /// The bed view's local samplers, one per screen tile.
 fn local_samplers(bed: &Bed) -> Vec<LocalLights> {
     let (local, [columns, rows]) = bed.view().local_lights();
-    read(local, u64::from(columns * rows))
+    read_buffer(local, u64::from(columns * rows))
 }
 
 /// Tiles of the bed view's local samplers that hold a slot for the light with feedback id `id`.
@@ -1540,7 +1536,7 @@ fn tiles_naming(bed: &Bed, id: u32) -> usize {
 /// tile's slots, and some tile holds an entry split into several slots.
 fn assert_lookups(bed: &Bed) {
     let tiles = local_samplers(bed);
-    let environment = read::<LightSetGpu>(bed.lighting.light_set(), 1)[0].candidate_count;
+    let environment = read_buffer::<LightSetGpu>(bed.lighting.light_set(), 1)[0].candidate_count;
     let mut runs = 0;
     for (i, tile) in tiles.iter().enumerate() {
         let mut host = *tile;
@@ -1584,7 +1580,7 @@ fn a_views_light_feedback_follows_its_lights_as_the_light_tables_grow() {
         ..ViewLighting::default()
     });
     let environment =
-        |bed: &Bed| read::<LightSetGpu>(bed.lighting.light_set(), 1)[0].candidate_count;
+        |bed: &Bed| read_buffer::<LightSetGpu>(bed.lighting.light_set(), 1)[0].candidate_count;
     bed.accumulate(4, 1, &mut |list, f| p.record(list, f));
     let held = environment(&bed);
     let before = [0, held].map(|id| tiles_naming(&bed, id));

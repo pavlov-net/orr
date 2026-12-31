@@ -4,8 +4,8 @@
 
 use std::f64::consts::TAU;
 
-use orr_scene::testing::assert_clean;
 use orr_terrain::ocean::{Cascade, Ocean, Spectrum};
+use tests::gpu::assert_clean;
 use tests::ocean::{Rig, read};
 
 /// The real field over the tile whose spectrum is `scale(k) H(k)`, `scale` complex, with

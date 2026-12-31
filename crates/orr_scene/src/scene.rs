@@ -23,7 +23,7 @@ use crate::groom::{self, GroomDesc, GroomPose};
 use crate::lights::{EMISSIVE_PRODUCER, GatheredList, Light, LightId, LightTables, light_gpu};
 use crate::material::{MaterialId, MaterialTable};
 use crate::medium_proxy::{MediumProxy, MediumProxyId, proxy_gpu};
-use crate::memory::{RangeAllocator, UploadWindow};
+use crate::memory::{RangeAllocator, TableFill, UploadWindow};
 use crate::mount::{InstancePage, ModelRow, MountId, Mounts, PageId, PagePrototype, RowRun};
 use crate::producer::{
     self, CopyForm, ModelCopy, ModelForms, Opacity, Palette, Producer, ProducerDesc, ProducerId,
@@ -502,6 +502,64 @@ pub(crate) struct Tables {
 }
 
 impl Tables {
+    /// What each holds.
+    pub(crate) fn fills(&self, scene: Option<SceneId>) -> [TableFill; 23] {
+        // Every field by name, so that this names each table.
+        let Self {
+            root: _,
+            copies,
+            placed,
+            slot_state,
+            slot_ptlas,
+            blocks,
+            groups,
+            material_sets,
+            page_sets,
+            choices,
+            runs,
+            model_runs,
+            lights,
+            emissive,
+            emissive_lists,
+            producers,
+            batches,
+            patches,
+            tess_state,
+            producer_state,
+            sky_stats: _,
+            interior: _,
+            skinned,
+            skin_state,
+            decals,
+            proxies,
+        } = self;
+        [
+            copies.fill(scene),
+            placed.fill(scene),
+            slot_state.fill(scene),
+            slot_ptlas.fill(scene),
+            blocks.fill(scene),
+            groups.fill(scene),
+            material_sets.fill(scene),
+            page_sets.fill(scene),
+            choices.fill(scene),
+            runs.fill(scene),
+            model_runs.fill(scene),
+            lights.fill(scene),
+            emissive.fill(scene),
+            emissive_lists.fill(scene),
+            producers.fill(scene),
+            batches.fill(scene),
+            patches.fill(scene),
+            tess_state.fill(scene),
+            producer_state.fill(scene),
+            skinned.fill(scene),
+            skin_state.fill(scene),
+            decals.fill(scene),
+            proxies.fill(scene),
+        ]
+    }
+
     /// The grid over the scene's awake blocks of slots, as this frame's animation pass sizes it.
     pub(crate) fn awake(&self) -> GpuPtr<DispatchArgs> {
         self.blocks.entry(BLOCK_ARGS).cast()
