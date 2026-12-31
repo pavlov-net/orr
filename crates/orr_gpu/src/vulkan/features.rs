@@ -317,11 +317,11 @@ impl FeatureChain {
         out
     }
 
-    /// Lets `hooks` set feature bits and add structs, which are chained after orr's. The
+    /// Lets each of `hooks` set feature bits and add structs, which are chained after orr's. The
     /// returned boxes hold the added structs and must outlive device creation.
     pub(super) fn hook(
         &mut self,
-        hooks: &dyn DeviceHooks,
+        hooks: &[&dyn DeviceHooks],
         adapter: vk::PhysicalDevice,
     ) -> Vec<Box<dyn Any>> {
         // SAFETY: `select` linked the chain.
@@ -340,7 +340,9 @@ impl FeatureChain {
             chained,
             extra: Vec::new(),
         };
-        hooks.device_features(adapter, &mut features);
+        for hooks in hooks {
+            hooks.device_features(adapter, &mut features);
+        }
         let mut extra = features.extra;
         // SAFETY: as above; hooks leave `p_next` alone (`DeviceHooks::device_features`).
         let mut tail = *unsafe { self.links() }.last().unwrap();
@@ -805,7 +807,12 @@ pub(super) fn select(
     e.ptlas.partitioned_acceleration_structure = 1;
     e.maintenance8.maintenance8 = 1;
     e.reconvergence.shader_maximal_reconvergence = 1;
-    e.atomic_float = e.atomic_float.shader_buffer_float32_atomic_add(true);
+    // The shared atomics are for hooks' libraries, whose own structs can't set them.
+    e.atomic_float = e
+        .atomic_float
+        .shader_buffer_float32_atomic_add(true)
+        .shader_shared_float32_atomics(q.atomic_float.shader_shared_float32_atomics != 0)
+        .shader_shared_float32_atomic_add(q.atomic_float.shader_shared_float32_atomic_add != 0);
     e.quad_control.shader_quad_control = 1;
     e.relaxed_extended.shader_relaxed_extended_instruction = 1;
     e.ray_pipeline.ray_tracing_pipeline = 1;
@@ -825,6 +832,8 @@ pub(super) fn select(
     e.replicated.shader_replicated_composites = 1;
     e.matrix.cooperative_matrix = 1;
     e.float8.shader_float8 = 1;
+    // For hooks' libraries, as above.
+    e.float8.shader_float8_cooperative_matrix = q.float8.shader_float8_cooperative_matrix;
     e.decompression.memory_decompression = 1;
     e.frame_boundary.frame_boundary = 1;
     e.occupancy.compute_occupancy_priority = 1;

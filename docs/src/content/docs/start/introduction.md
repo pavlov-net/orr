@@ -93,6 +93,7 @@ apps start with three or four:
   <li><a href="/rust/orr_lighting/"><code>orr_lighting</code></a></li>
   <li><a href="/rust/orr_output/"><code>orr_output</code></a></li>
   <li><a href="/rust/orr_math/"><code>orr_math</code></a></li>
+  <li><a href="/rust/orr_anr/"><code>orr_anr</code></a></li>
   <li><a href="/rust/orr_dlss/"><code>orr_dlss</code></a></li>
   <li><a href="/rust/orr_metalfx/"><code>orr_metalfx</code></a></li>
   <li><a href="/rust/orr_oidn/"><code>orr_oidn</code></a></li>

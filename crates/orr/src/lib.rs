@@ -80,6 +80,8 @@
 //!   interpolation on Apple targets (`orr_output/metalfx`).
 //! - `oidn` *(default)* — enables Open Image Denoise's ray reconstruction on Vulkan targets, for
 //!   GPUs without DLSS (`orr_output/oidn`).
+//! - `anr` — enables ANR's ray reconstruction, upscaling and frame generation on Vulkan targets
+//!   (`orr_output/anr`). It needs ANR's SDK.
 //! - `hot-reload` — watches and reloads modified Slang kernels between frames in dev builds.
 //! - `dlss-debug-overlay` — loads NVIDIA NGX development DLLs to draw the DLSS overlay.
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.

@@ -369,13 +369,13 @@ void sway(uint3 group: SV_GroupID, uint3 lane: SV_GroupThreadID)
     if (!focus_placement(s, s.groups + base.group, base.group_index, 0, pl))
         return;
     // Most copies of a range may lie past where the animation pass poses any.
-    if (s.focus_count != 0 && copy_distance(s, model, pl) > instance_animation_range(base) * ANIMATION_HYSTERESIS)
+    if (copy_distance(s, model, pl) > instance_animation_range(base) * ANIMATION_HYSTERESIS)
         return;
     // How far its joints pass their bounds, as `exceed_joints` found and the animation pass reads it.
     float distance;
     float reach = copy_reach(s, root.views, root.view_count, model, pl, joint_exceed(*st, s.frame_index), distance);
     // Where the animation pass may pose the copy.
-    if (s.focus_count != 0 && !pose_in_reach(base, model, distance, reach, ANIMATION_HYSTERESIS))
+    if (!pose_in_reach(base, model, distance, reach, ANIMATION_HYSTERESIS))
         return;
     // The step the animation pass gives the copy this frame, whose pose block this writes.
     SlotStateGpu now = *st;

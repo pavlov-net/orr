@@ -13,8 +13,9 @@ use crate::{DeviceHooks, Diagnostics, Error, QueueRequest};
 pub struct DeviceDesc<'a> {
     /// Application name: reported to the Vulkan driver, and labels Metal's objects.
     pub name: &'a str,
-    /// Extensions and features a library that records raw Vulkan commands needs. Vulkan only.
-    pub hooks: Option<&'a dyn DeviceHooks>,
+    /// Extensions and features that libraries which record raw Vulkan commands need, each library's
+    /// in turn. Vulkan only.
+    pub hooks: &'a [&'a dyn DeviceHooks],
     /// The queues besides Render.
     pub queues: QueueRequest,
     /// Device-lost reports and crash dumps.
@@ -90,7 +91,7 @@ impl Default for DeviceDesc<'_> {
     fn default() -> Self {
         Self {
             name: "orr",
-            hooks: None,
+            hooks: &[],
             queues: QueueRequest::default(),
             diagnostics: Diagnostics::Off,
             validation: Validation::Environment,

@@ -3363,6 +3363,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "orr_anr"
+version = "0.0.3"
+dependencies = [
+ "bindgen",
+ "libloading 0.9.1",
+ "log",
+ "lye",
+ "orr_gpu",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "orr_atmosphere"
 version = "0.0.3"
 dependencies = [
@@ -3650,6 +3662,7 @@ dependencies = [
  "half",
  "log",
  "moxcms 0.9.3",
+ "orr_anr",
  "orr_color",
  "orr_dlss",
  "orr_gpu",

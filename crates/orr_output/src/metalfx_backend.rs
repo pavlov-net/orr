@@ -6,21 +6,22 @@ use orr_gpu::{
     CommandList, Device, Format, Hazards, Stages, Texture, TextureDesc, TextureMemory,
     TextureRegion, TextureUsage,
 };
+use orr_math::DMat4;
 use orr_math::jitter::{jitter, jitter_phases, mip_bias};
-use orr_math::{DMat4, DVec3};
 use orr_metalfx::{
     DenoisedInputs, DenoisedScaler, Float4x4, FrameInterpolator, InterpolatorInputs, ScaleRange,
     TemporalInputs, TemporalScaler,
 };
 use orr_scene::{ExposureState, GlowRange};
 
+use crate::anchor::{HistoryAnchor, view_from_world};
 use crate::frame_generation::FAR_M;
 use crate::modes::{nearest_mode, quality_render};
 use crate::{
-    Error, FrameGenerationBackend, FrameGenerationCamera, FrameGenerationFeature,
-    FrameGenerationInputs, GuideReads, InterpolationCheck, ReconstructionBackend,
-    ReconstructionFeature, ReconstructionInputs, ReconstructionMode, ReconstructionSupport, Result,
-    UpscaleBackend, UpscaleFeature, UpscaleInputs, UpscaleQuality,
+    Error, FrameGenerationBackend, FrameGenerationFeature, FrameGenerationInputs, GuideReads,
+    InterpolationCheck, ReconstructionBackend, ReconstructionFeature, ReconstructionInputs,
+    ReconstructionMode, ReconstructionSupport, Result, UpscaleBackend, UpscaleFeature,
+    UpscaleInputs, UpscaleQuality,
 };
 
 /// What the denoiser divides the radiance by. It averages in a scale that flattens bright light, so
@@ -71,7 +72,7 @@ impl MetalFx {
             scaler,
             mode,
             phases: jitter_phases(render, output),
-            anchor: None,
+            anchor: HistoryAnchor::default(),
             level: self.device.create_texture(
                 &TextureDesc::d2(Format::R16Float, 1, 1, TextureUsage::SAMPLED),
                 TextureMemory::Dedicated,
@@ -141,8 +142,7 @@ struct Denoiser {
     scaler: DenoisedScaler,
     mode: ReconstructionMode,
     phases: u32,
-    /// The camera position the matrices' world is relative to, from the last history reset.
-    anchor: Option<DVec3>,
+    anchor: HistoryAnchor,
     /// [`ExposureState::level`] of the frame.
     level: Texture,
 }
@@ -174,14 +174,8 @@ impl ReconstructionFeature for Denoiser {
         inputs: &ReconstructionInputs<'_>,
     ) -> Result<()> {
         let view = inputs.view;
-        let anchor = match self.anchor {
-            Some(a) if !inputs.reset => a,
-            _ => *self.anchor.insert(view.position),
-        };
-        let world_from_view =
-            DMat4::from_rotation_translation(view.rotation.as_dquat(), view.position - anchor);
+        let view_from_world = self.anchor.view_from_world(view, inputs.reset);
         let clip_from_view = view.projection.clip_from_view(view.output_extent);
-        let cols = |m: DMat4| Float4x4::from_cols_array_2d(&m.as_mat4().to_cols_array_2d());
         let roughness = inputs
             .roughness
             .expect("MetalFX reads the roughness guide, which views then hold");
@@ -209,7 +203,7 @@ impl ReconstructionFeature for Denoiser {
                 output: inputs.output,
                 reset: inputs.reset,
                 jitter: view.jitter.to_array(),
-                world_to_view: cols(world_from_view.inverse()),
+                world_to_view: float4x4(view_from_world),
                 view_to_clip: Float4x4::from_cols_array_2d(&clip_from_view.to_cols_array_2d()),
             },
         )?;
@@ -313,11 +307,6 @@ fn float4x4(m: DMat4) -> Float4x4 {
     Float4x4::from_cols_array_2d(&m.as_mat4().to_cols_array_2d())
 }
 
-/// View from world, with world relative to `anchor`.
-fn view_from_world(camera: &FrameGenerationCamera, anchor: DVec3) -> DMat4 {
-    DMat4::from_rotation_translation(camera.rotation.as_dquat(), camera.position - anchor).inverse()
-}
-
 impl FrameGenerationBackend for MetalFx {
     /// One interpolated image per rendered frame, on a device with Metal 4 frame interpolation
     /// whose presents can be metered.
@@ -380,7 +369,11 @@ impl FrameGenerationFeature for Interpolator {
                 far: FAR_M,
                 fov_y,
                 aspect,
-                world_to_view: float4x4(view_from_world(camera, inputs.anchor)),
+                world_to_view: float4x4(view_from_world(
+                    camera.position,
+                    camera.rotation,
+                    inputs.anchor,
+                )),
                 view_to_clip: float4x4(camera.clip_from_view()),
             },
         )?;

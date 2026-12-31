@@ -10,7 +10,8 @@
 // Both distances are from the nearest focus of the scene's set. A CHAIN_PIXELS chain instead
 // measures a copy by how far off it is per pixel of the focus that sees it largest, 8 times that
 // out of view and less where its joints turn past the cook's bounds (`exceeded_reach`), and
-// switches as soon as a step's error is small enough there, without a fade.
+// switches as soon as a step's error is small enough there, without a fade. Without a focus every
+// such copy is past its last switch distance: a scene no view has seen yet spends nothing on plants.
 //
 // A copy with animated parts inside its `animation_range` of the focus takes its pose, every
 // such copy without a focus, skinned copies aside, while its nearer step is the model itself or
@@ -254,20 +255,15 @@ void aggregates(uint3 id: SV_DispatchThreadID)
         return;
     ModelGpu* model = s.models + inst.model;
     Placement pl;
-    bool stands = false;
-    if (s.focus_count != 0)
+    bool stands = true;
+    if (focus_placement(s, g, inst.group_index, 0, pl))
     {
-        if (focus_placement(s, g, inst.group_index, 0, pl))
-        {
-            float3 center, half;
-            placed_box(pl, model.bounds_min, model.bounds_max, center, half);
-            float d = foliage_measure(s, center, half) / s.part_throttle;
-            // The frustum test runs only where it can change the decision.
-            stands = d > g.aggregate_start
-                || (d * CHAIN_UNSEEN_SCALE > g.aggregate_start && !box_in_views(s, root.views, root.view_count, center, half));
-        }
-        else
-            stands = true;
+        float3 center, half;
+        placed_box(pl, model.bounds_min, model.bounds_max, center, half);
+        float d = foliage_measure(s, center, half) / s.part_throttle;
+        // The frustum test runs only where it can change the decision.
+        stands = d > g.aggregate_start
+            || (d * CHAIN_UNSEEN_SCALE > g.aggregate_start && !box_in_views(s, root.views, root.view_count, center, half));
     }
     SlotStateGpu* st = s.slot_state + slot;
     if (!stands && (st.rt_flags & RT_STOOD_IN) == 0)
@@ -291,7 +287,6 @@ void animate(uint3 id: SV_DispatchThreadID)
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
     GroupGpu* g = s.groups + inst.group;
-    bool focus = s.focus_count != 0;
     Placement pl = Placement();
     bool placed = inst.flags != 0 && (inst.flags & INSTANCE_SKINNED) == 0
         && focus_placement(s, g, inst.group_index, 0, pl);
@@ -325,7 +320,7 @@ void animate(uint3 id: SV_DispatchThreadID)
     bool posable = near == 0 || step_posed(s, model, model.chain[near - 1]);
     if (placed && !aside && inst.pose_group != 0 && mesh.animated_parts > 0 && posable)
     {
-        now = !focus || pose_in_reach(inst, model, distance, reach, was ? ANIMATION_HYSTERESIS : 1.0);
+        now = pose_in_reach(inst, model, distance, reach, was ? ANIMATION_HYSTERESIS : 1.0);
     }
     if (may2(MAY2_ZONES))
     {

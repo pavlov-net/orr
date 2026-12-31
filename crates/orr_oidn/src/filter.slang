@@ -3,7 +3,9 @@
 // from the coarsest level to the finest: each filters its color over 3 x 3 pixels and blends that
 // with the level below, brought up by a filter over 2 x 2.
 #include "orr_root.h"
+import orr_color.alpha;
 import orr_shaders.abi;
+import orr_shaders.math;
 import orr_shaders.packing;
 import orr_oidn.frame;
 import orr_oidn.tensor;
@@ -183,18 +185,8 @@ void filter(uint2 p: SV_DispatchThreadID)
     {
         // It is at input resolution, and jittered with it.
         Texture2D<float4> front = root.transparency.get<Texture2D<float4>>();
-        float2 at = input_position(b, root.jitter.xy, p) - 0.5;
-        float2 corner = floor(at);
-        float2 w = at - corner;
-        float4 over = 0.0;
-        [ForceUnroll]
-        for (uint i = 0; i < 4; ++i)
-        {
-            float2 o = float2(i & 1, i >> 1);
-            float2 share = lerp(1.0 - w, w, o);
-            over += front.Load(int3(clamped(int2(corner + o), b.input), 0)) * (share.x * share.y);
-        }
-        color = over.rgb + color * (1.0 - over.a);
+        float4 over = load_bilinear(front, b.input, input_position(b, root.jitter.xy, p));
+        color = over_premultiplied(over, float4(color, 1.0)).rgb;
     }
     root.target.store(p, float4(quantize_half(color, 0.5), 1.0));
 }

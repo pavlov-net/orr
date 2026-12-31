@@ -1222,7 +1222,8 @@ impl Scenes {
     /// where the swing the model loses standing still is within `switch.motion` pixels, 15% farther
     /// once swaying. With `switch.posed`, steps whose mesh has the model's parts take the copy's
     /// pose. Past the last step, an instance page's aggregate stands in for the page's copies past
-    /// its cooked start. Otherwise as [`Self::set_chain`].
+    /// its cooked start. Before a scene's first focus its copies count as past every distance.
+    /// Otherwise as [`Self::set_chain`].
     pub fn set_pixel_chain(
         &mut self,
         model: ModelId,
@@ -2905,11 +2906,11 @@ impl<'a> Frame<'a> {
             let work = cpu.work(&core.model_cpu, &core.chains);
             let run_copies = u32::try_from(work.run_copies).unwrap_or(u32::MAX);
             let period = response_period(core.fif);
+            cpu.ptlas.set_classes(&core.run_classes.1);
             match (cpu.ptlas).follow_copies(device, run_copies, self.id, period) {
                 Err(e) if e.is_out_of_memory() => short.push(e),
                 r => r?,
             }
-            cpu.ptlas.set_classes(&core.run_classes.1);
             let tlas = cpu.ptlas.tlas(device, core.fif, producers)?;
             let layout = cpu.ptlas.layout();
             let detail = DetailTarget {
@@ -2946,6 +2947,7 @@ impl<'a> Frame<'a> {
             }
             short.extend(cpu.wake_landed(device, self.id, period)?);
             let cuts = cpu.cuts.as_mut().expect("made above");
+            cpu.ptlas.fit_list(device, cuts.blocks())?;
             cuts.follow_models(device, table_size)?;
             cuts.follow_entries(device, core.mounts.mesh_pages.entries())?;
             match cuts.fit(device, self.id, period, floors) {

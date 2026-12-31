@@ -1847,8 +1847,11 @@ impl SceneCpu {
             return Ok(None);
         };
         let held = cuts.blocks();
-        self.awake
-            .fit(held, total, more, |blocks| cuts.fit_blocks(device, blocks))
+        let ptlas = &mut self.ptlas;
+        self.awake.fit(held, total, more, |blocks| {
+            ptlas.fit_list(device, blocks)?;
+            cuts.fit_blocks(device, blocks)
+        })
     }
 
     /// Gives the tables of the awake blocks the room that `frame` wants, and has the pages whose

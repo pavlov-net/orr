@@ -7,6 +7,7 @@ use orr_dlss::{
 use orr_gpu::{CommandList, Device, Texture};
 use orr_math::{DMat4, DVec3, Vec3};
 
+use crate::frame_generation::{FAR_M, previous_clip_from_clip};
 use crate::{
     Error, FrameGenerationBackend, FrameGenerationCamera, FrameGenerationFeature,
     FrameGenerationInputs, GuideReads, InterpolationCheck, ReconstructionBackend,
@@ -297,19 +298,12 @@ fn hardware_scheduling(gpu: &Device) -> Option<bool> {
 fn fg_camera(cur: &FrameGenerationCamera, prev: &FrameGenerationCamera, anchor: DVec3) -> FgCamera {
     let clip = cur.clip_from_view();
     let (fov_y, aspect) = cur.fov_y_and_aspect();
-    let view_from_clip = clip.inverse();
-    let world_from_view = DMat4::from_quat(cur.rotation.as_dquat());
-    let prev_view_from_world = DMat4::from_quat(prev.rotation.as_dquat().inverse());
-    // Positions relative to each camera: the current one sits at the previous one's
-    // position plus the motion.
-    let motion = DMat4::from_translation(cur.position - prev.position);
-    let clip_to_prev =
-        prev.clip_from_view() * prev_view_from_world * motion * world_from_view * view_from_clip;
+    let clip_to_prev = previous_clip_from_clip(cur, prev);
     let cols = |m: DMat4| m.as_mat4().to_cols_array_2d();
     let dir = |v: Vec3| (cur.rotation * v).to_array();
     FgCamera {
         view_to_clip: cols(clip),
-        clip_to_view: cols(view_from_clip),
+        clip_to_view: cols(clip.inverse()),
         clip_to_prev_clip: cols(clip_to_prev),
         prev_clip_to_clip: cols(clip_to_prev.inverse()),
         position: (cur.position - anchor).as_vec3().to_array(),
@@ -317,7 +311,7 @@ fn fg_camera(cur: &FrameGenerationCamera, prev: &FrameGenerationCamera, anchor: 
         right: dir(Vec3::X),
         forward: dir(Vec3::NEG_Z),
         near: cur.projection.near(),
-        far: crate::frame_generation::FAR_M,
+        far: FAR_M,
         fov_y,
         aspect,
     }
