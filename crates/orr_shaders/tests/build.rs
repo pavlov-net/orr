@@ -1,8 +1,10 @@
 //! The shader build on fixture modules: lints, layout checks and recompiling what an edit touches.
 
 use std::fs;
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
 
 use orr_shaders::build::{Build, Error, LinkPoint, Lint, LintError, Manifest, Output};
 use orr_shaders::{Code, DebugInfo, KernelError, StageCalls, Variant};
@@ -415,6 +417,54 @@ fn a_stored_module_gives_a_kernel_the_code_and_errors_its_source_does() {
     let store = out.manifest.with_file_name("interfaces");
     let error = manifest.code(&store, module, PLAIN).unwrap_err();
     assert!(error.to_string().contains("/common.slang:1:"), "{error}");
+}
+
+/// What a kernel's interface has from modules its imports import is the same whichever of them come
+/// from the store.
+#[test]
+fn a_stored_module_keeps_what_its_imports_declare_in_the_interface() {
+    let files = [
+        (
+            "src/k.slang",
+            &*format!(
+                "import fixture.outer;\n{}",
+                kernel("root.out[id.x] = scale(id.x);")
+            ),
+        ),
+        (
+            "src/outer.slang",
+            "import fixture.inner;\npublic float scale(float x) { return x * inner(x); }\n",
+        ),
+        (
+            "src/inner.slang",
+            "import orr_shaders.abi;\n[Host] public static const uint LIMIT = 7;\n\
+             public float inner(float x) { return x * LIMIT; }\n",
+        ),
+    ];
+    let dir = fixture("stored-imports", &files);
+    let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    let rust = fs::read_to_string(dir.join("out/orr_shaders.rs")).unwrap();
+    assert!(rust.contains("const LIMIT: u32 = 7;"), "{rust}");
+    let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
+    let module = &manifest.modules()[0];
+    let entries = entries(&dir.join("out/interfaces"));
+    // The store may have lost any of them.
+    for lost in iter::once(None).chain(entries.iter().map(Some)) {
+        let store = fixture("stored-imports-store", &[]);
+        for from in entries.iter().filter(|&e| Some(e) != lost) {
+            let to = store.join(from.strip_prefix(dir.join("out/interfaces")).unwrap());
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::copy(from, to).unwrap();
+        }
+        // The first compile writes the entry again and the second loads it, on a thread of its own
+        // because a thread keeps the modules it has.
+        for compile in ["first", "second"] {
+            let code = || manifest.code(&store, module, PLAIN).map(drop);
+            if let Err(e) = thread::scope(|s| s.spawn(code).join()).unwrap() {
+                panic!("the {compile} compile without {lost:?}: {e}");
+            }
+        }
+    }
 }
 
 #[test]
