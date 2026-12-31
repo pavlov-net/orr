@@ -396,7 +396,7 @@ impl ShaderModule {
 
     /// The key that names the module's code of `variant`, from its sources as they are now where
     /// the build left it out.
-    pub(crate) fn variant_key(&'static self, variant: Variant) -> Result<Key, KernelError> {
+    pub fn variant_key(&'static self, variant: Variant) -> Result<[u8; 32], KernelError> {
         match self.key {
             Some(key) => Ok(variant.key(key)),
             None => source_key(self, variant),

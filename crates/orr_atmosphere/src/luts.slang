@@ -34,7 +34,7 @@ struct Root
     float4* sum;
     // The LUT `transmittance` or a sky-view kernel writes, a layer per group pass or SKY_VIEW_*.
     WImage2DArray<float4> output;
-    // The sky-view LUT, for the sky-view kernels.
+    // The sky-view LUT, for the sky-view kernels: an entry of `AtmosphereGpu.sky_view_eye`.
     uint view;
     // The march table, for `ms_gather` and `ms_fog`.
     TextureIndex input;
@@ -52,15 +52,15 @@ ORR_ROOT(Root);
 
 static const uint COLUMN_STEPS = 64;
 static const uint GROUND_STEPS = 32;
-static const uint SKY_VIEW_STEPS = 40;
+static const uint SKY_VIEW_STEPS = 48;
 // Steps of the sky-view march from the eye to `near_range`.
 static const uint SKY_VIEW_NEAR_STEPS = 4;
 // Lanes of the workgroups that sum over themselves (`workgroup_sum`).
 static const uint WORKGROUP_LANES = 256;
 // Directions per ground irradiance texel, a lane each.
 static const uint DIRECTIONS = WORKGROUP_LANES;
-// Candidates more than 18 deg below the focus horizon add less than the night background.
-static const float FOLD_HORIZON = -0.309016994;
+// Radians below the horizon past which a candidate adds less than the night background.
+static const float FOLD_TWILIGHT = 0.314159265;
 // Seconds a fold weight takes to go between 0 and 1.
 static const float FOLD_FADE = 0.5;
 // A folded light ranks as if this much brighter, times its weight, so near-equal candidates
@@ -130,17 +130,6 @@ Medium medium_of(AtmosphereGroups g, float3 d, bool fog, float f)
     return m;
 }
 
-// Sky irradiance on the ground per unit spectral irradiance of a light at zenith cosine mu.
-float3 ground_sky_irradiance(AtmosphereGpu* a, uint pass, float mu)
-{
-    float x = atmosphere_ms_light_unit(mu) * float(GROUND_SIZE - 1);
-    uint i = min(uint(x), GROUND_SIZE - 2);
-    float f = x - float(i);
-    float3 e0 = a.ground_irradiance[i * GROUP_PASSES + pass].xyz;
-    float3 e1 = a.ground_irradiance[(i + 1) * GROUP_PASSES + pass].xyz;
-    return exp(lerp(e0, e1, f));
-}
-
 // The directional lights of a march.
 interface ILights
 {
@@ -170,7 +159,7 @@ struct FoldedLights : ILights
 }
 
 // Radiance of the three groups of each of `PASSES` group passes from `first` arriving at
-// distance t0 along unit `dir` from a LUT eye at altitude h0, from the medium over [t0, t1] and,
+// distance t0 along unit `dir` from a LUT eye of zenith `up` at altitude h0, from the medium over [t0, t1] and,
 // with `ground`, the ground at t1. Multiple scattering, and the sky's light on the ground, are
 // scaled by `multiple`. Without `FOG` the air holds none, and the code for it stays out. The fog
 // scatters the lights once by its Draine part, and with `LOBE`, which needs `FOG`, by its forward
@@ -180,7 +169,7 @@ struct FoldedLights : ILights
 // over [t0, t1]. With `before`, the view started before t0, over a lobe depth of `lobe_before` up
 // to it: `lobe_more` is what that adds at t0 to the lobe's light, which keeps on its way along the
 // view from where it started, seen through the full extinction before t0.
-void march<let PASSES : uint, let FOG : bool, let LOBE : bool, L : ILights>(AtmosphereGpu* a, float h0,
+void march<let PASSES : uint, let FOG : bool, let LOBE : bool, L : ILights>(AtmosphereGpu* a, float3 up, float h0,
                                            float3 dir, float t0, float t1, bool ground, uint steps,
                                            L lights, float multiple, uint first, bool before,
                                            float3 lobe_before[GROUP_PASSES],
@@ -189,7 +178,6 @@ void march<let PASSES : uint, let FOG : bool, let LOBE : bool, L : ILights>(Atmo
                                            out float3 lobe_depth[GROUP_PASSES],
                                            out float3 lobe_more[GROUP_PASSES])
 {
-    float3 up = a.up.xyz;
     float mu = dot(dir, up);
     float r0 = a.planet_radius + h0;
     bool fog = FOG && a.fog_density > 0.0;
@@ -224,7 +212,7 @@ void march<let PASSES : uint, let FOG : bool, let LOBE : bool, L : ILights>(Atmo
     float fog_along = 0.0;
     for (uint i = 0; i < steps; ++i)
     {
-        float2 s = step_at(t0, t1, i, steps);
+        float2 s = atmosphere_step(a, h0, mu, t0, t1, i, steps, 0.5);
         float h = atmosphere_altitude_along(a, h0, mu, s.x);
         float r = a.planet_radius + h;
         float3 densities = atmosphere_densities(a, h);
@@ -317,7 +305,7 @@ void march<let PASSES : uint, let FOG : bool, let LOBE : bool, L : ILights>(Atmo
                 float3 e = fog ? atmosphere_light_transmittance(a, 0.0, mu_l, first + p) : atmosphere_lut_transmittance(a, 0.0, mu_l, first + p);
                 e *= max(mu_l, 0.0);
                 if (multiple > 0.0)
-                    e += multiple * ground_sky_irradiance(a, first + p, mu_l);
+                    e += multiple * atmosphere_ground_sky_irradiance(a, first + p, mu_l);
                 radiance[p] += transmittance[p] * g.ground_albedo.xyz * INV_PI * lights.groups(l, first + p) * e;
             }
         }
@@ -1018,7 +1006,7 @@ void ground_irradiance(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     float3 passed[GROUP_PASSES];
     float3 lobe_depth[GROUP_PASSES];
     float3 lobe_more[GROUP_PASSES];
-    march<1, true, false>(a, 0.0, dir, 0.0, atmosphere_distance_to_top(a, 0.0, dot(dir, up)), false, GROUND_STEPS,
+    march<1, true, false>(a, up, 0.0, dir, 0.0, atmosphere_distance_to_top(a, 0.0, dot(dir, up)), false, GROUND_STEPS,
                           light, 1.0, group.y, false, none, l, passed, lobe_depth, lobe_more);
     float3 e = workgroup_sum(l[0] * dot(dir, up), lane, 0) * (TWO_PI / float(DIRECTIONS));
     float depth = ms_fog_depth(a, 0.0, mu_light);
@@ -1031,7 +1019,7 @@ void ground_irradiance(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
 // Fold membership and weights. Members are the `sky_lights` brightest eligible candidates,
 // ranked by luminance times 1 + FOLD_HOLD x the candidate's weight, ties to the earlier one;
 // a candidate is eligible when it names a directional light with some illuminance no more
-// than 18 deg below the focus horizon. Each candidate's weight, kept per light across
+// than 18 deg below the horizon of any ground the focus sees. Each candidate's weight, kept per light across
 // frames, moves toward 1 for a member and 0 otherwise by `delta_time / FOLD_FADE`, or jumps
 // there when `fold_reset` is set. Members fold first, then the rest by weight; a light that does
 // not fit in `MAX_FOLDED_LIGHTS` drops to 0.
@@ -1043,6 +1031,9 @@ void fold(uint3 id: SV_DispatchThreadID)
     SceneRoot* scene = atmosphere_scene(a);
     FoldGpu* f = a.fold;
     bool reset = a.fold_reset != 0;
+    // The zenith cosine at the focus of a light FOLD_TWILIGHT below the horizon of the farthest
+    // ground the focus sees, which is as far around the planet as the focus horizon dips.
+    float horizon = cos(min(horizon_zenith_angle(a, a.sky_view_eye[0].w) + FOLD_TWILIGHT, PI));
     float3 illuminance[MAX_SKY_LIGHTS];
     float luminance[MAX_SKY_LIGHTS];
     float held[MAX_SKY_LIGHTS];
@@ -1066,7 +1057,7 @@ void fold(uint3 id: SV_DispatchThreadID)
         illuminance[i] = e;
         float y = luminance_rec2020(e);
         lit[i] = y > 0.0;
-        if (lit[i] && dot(normalize(l.direction), a.up.xyz) >= FOLD_HORIZON)
+        if (lit[i] && dot(normalize(l.direction), a.sky_view_eye[0].xyz) >= horizon)
             luminance[i] = y;
         for (uint j = 0; j < MAX_SKY_LIGHTS && !reset; ++j)
             if (f.light[j] == index)
@@ -1125,12 +1116,12 @@ void write_sky_view<let FOG : bool>(uint3 id)
     if (any(id.xy >= SKY_VIEW_SIZE))
         return;
     AtmosphereGpu* a = root.atmosphere;
-    float h0 = a.sky_view_altitude[root.view];
-    float3 dir = atmosphere_sky_view_direction(a, h0, (float2(id.xy) + 0.5) / float2(SKY_VIEW_SIZE));
-    float mu = dot(dir, a.up.xyz);
+    float4 eye_at = a.sky_view_eye[root.view];
+    float h0 = eye_at.w;
+    float3 dir = atmosphere_sky_view_direction(a, eye_at, (float2(id.xy) + 0.5) / float2(SKY_VIEW_SIZE));
+    float mu = dot(dir, eye_at.xyz);
     bool ground = atmosphere_ray_hits_ground(a, h0, mu);
-    float end = ground ? atmosphere_distance_to_ground(a, h0, mu)
-                       : atmosphere_distance_to_top(a, h0, mu);
+    float end = ground ? atmosphere_distance_to_ground(a, h0, mu) : atmosphere_span(a, h0, mu).y;
     float start = min(atmosphere_scene(a).near_range, end);
 
     FoldedLights lights = { a.fold };
@@ -1141,13 +1132,13 @@ void write_sky_view<let FOG : bool>(uint3 id)
     float3 near_passed[GROUP_PASSES];
     float3 near_lobe[GROUP_PASSES];
     float3 unused[GROUP_PASSES];
-    march<GROUP_PASSES, FOG, FOG>(a, h0, dir, 0.0, start, false, SKY_VIEW_NEAR_STEPS, lights,
+    march<GROUP_PASSES, FOG, FOG>(a, eye_at.xyz, h0, dir, 0.0, start, false, SKY_VIEW_NEAR_STEPS, lights,
                                   a.multiple_scattering_scale, 0, false, none, near, near_passed, near_lobe, unused);
     float3 far[GROUP_PASSES];
     float3 passed[GROUP_PASSES];
     float3 far_lobe[GROUP_PASSES];
     float3 more[GROUP_PASSES];
-    march<GROUP_PASSES, FOG, FOG>(a, h0, dir, start, end, ground, SKY_VIEW_STEPS, lights,
+    march<GROUP_PASSES, FOG, FOG>(a, eye_at.xyz, h0, dir, start, end, ground, SKY_VIEW_STEPS, lights,
                                   a.multiple_scattering_scale, 0, true, near_lobe, far, passed, far_lobe, more);
     float3 rgb = float3(0.0);
     float3 eye = float3(0.0);
