@@ -9,15 +9,14 @@ use orr::gpu::{Device, QueueKind, TimelinePoint};
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ThinLens, ViewLighting};
 use orr::math::{Affine3, DVec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Exposure, HookPass, Reconstruction, ScreenshotRequest,
-    ViewOutput, ev100_from_luminance,
+    Accumulator, Exposure, Reconstruction, ScreenshotRequest, ViewOutput, ev100_from_luminance,
 };
 use orr::pack::layout::{CameraFrame, CameraSource};
 use orr::pack::{AssetId, Target, names};
 use orr::scene::{
-    FrameTime, GroomDesc, GroupKind, GroupWriter, InstanceFlags, Lens, LoadState, ModelId, MountId,
-    PackSource, PartitionId, PartitionRef, ProducerId, Projection, ResidencyStats, SceneDesc,
-    SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId,
+    DepthOfField, Focus, FrameTime, GroomDesc, GroupKind, GroupWriter, InstanceFlags, Lens,
+    LoadState, ModelId, MountId, PackSource, PartitionId, PartitionRef, ProducerId, Projection,
+    ResidencyStats, SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewHistoryId,
 };
 use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_cook::{
@@ -124,6 +123,8 @@ pub(crate) struct ModeRuns {
     pub(crate) settle_frames: u32,
     /// Wall time per frame over both runs.
     pub(crate) ms_per_frame: f64,
+    /// Depth of field blurred the frames; reference mode traces the lens instead.
+    pub(crate) blurred: bool,
 }
 
 impl ModeRuns {
@@ -266,18 +267,6 @@ impl Stage {
         let camera = only_camera(&layout)?;
         let extent = scene.header.extent;
         check_aspect(&camera, extent)?;
-        let thin_lens = match camera.frame {
-            CameraFrame::Film {
-                focal_length,
-                f_stop,
-                focus_distance,
-                ..
-            } if f_stop > 0.0 => Some(ThinLens {
-                aperture_radius: focal_length / (2.0 * f_stop),
-                focus_distance,
-            }),
-            _ => None,
-        };
         self.place(&layout, placed, |_, _| Ok(()))?;
         let id = placed.scene.expect("placed");
 
@@ -294,14 +283,10 @@ impl Stage {
         };
         let reference = if budget.reference {
             let budget = budget.of_reference(scene);
-            Some(self.run_mode(&view, Mode::Reference, budget, thin_lens, baseline)?)
+            Some(self.run_mode(&view, Mode::Reference, budget, baseline)?)
         } else {
             None
         };
-        if thin_lens.is_some() {
-            let none = "depth of field has no real-time gate yet".to_owned();
-            return Ok((reference, Err(none)));
-        }
         let own = || Some(mean_luminance(&reference.as_ref()?.mean()));
         let Some(luminance) = luminance.or_else(own) else {
             return Ok((
@@ -310,7 +295,7 @@ impl Stage {
             ));
         };
         view.output = output(ev100_of(luminance));
-        let real_time = self.run_mode(&view, Mode::RealTime, budget, None, baseline)?;
+        let real_time = self.run_mode(&view, Mode::RealTime, budget, baseline)?;
         Ok((reference, Ok(real_time)))
     }
 
@@ -479,9 +464,10 @@ impl Stage {
         view: &View<'_>,
         mode: Mode,
         budget: Budget,
-        lens: Option<ThinLens>,
         baseline: &ResidencyStats,
     ) -> Result<ModeRuns, String> {
+        let thin = thin_lens(view.camera);
+        let lens = thin.filter(|_| mode == Mode::Reference);
         let (settle_frames, mask) =
             self.settle(view, mode, budget, lens, baseline, &mut |_| Ok(()))?;
         let (skip, singles_wanted) = match mode {
@@ -525,6 +511,7 @@ impl Stage {
             frames: budget.frames,
             settle_frames,
             ms_per_frame,
+            blurred: mode == Mode::RealTime && thin.is_some(),
         })
     }
 
@@ -548,13 +535,13 @@ impl Stage {
         // Each with its memory for the frames it reads back, so that they allocate none.
         let (gpu, frames_in_flight) = (self.gpu, self.frames_in_flight);
         let new_accumulator = |captures: u32| {
-            let mut a = Accumulator::new(gpu, frames_in_flight, skip, AccumulatedImage::Frame)
-                .map_err(fail("accumulator"))?;
+            let mut a =
+                Accumulator::new(gpu, frames_in_flight, skip).map_err(fail("accumulator"))?;
             a.reserve(view.extent, captures)
                 .map_err(fail("accumulator memory"))?;
             Ok::<_, String>(a)
         };
-        let mut accumulator = new_accumulator(1)?;
+        let mut accumulator = Some(new_accumulator(1)?);
         // Made once the mean has its frames, so that its memory isn't held through them, and
         // restarted on each frame it reads back, so that its sum is that frame alone.
         let mut single: Result<Option<Accumulator>, String> = Ok(None);
@@ -572,9 +559,7 @@ impl Stage {
                 view,
                 history,
                 lighting,
-                // The mean's hook runs on, past its capture, so that every frame runs a hook
-                // and the view's targets stay the same.
-                Some((&mut accumulator, n + 1 == mean_end)),
+                accumulator.as_mut().map(|a| (a, n + 1 == mean_end)),
                 single
                     .as_mut()
                     .ok()
@@ -611,8 +596,8 @@ impl Stage {
                     return Err("a load landed while the mean summed".into());
                 }
                 let shot = accumulator
-                    .take(last)
-                    .pop()
+                    .take()
+                    .and_then(|mut a| a.take(last).pop())
                     .ok_or("the mean's last frame captured nothing")?;
                 if shot.frames != frames {
                     return Err(format!(
@@ -712,39 +697,23 @@ impl Stage {
         } else {
             None
         };
-        let mut hook = match accumulate {
-            Some((a, capture)) => Some(
-                a.hook(id, view.extent, capture)
-                    .map_err(fail("accumulate hook"))?,
-            ),
-            None => None,
-        };
-        let mut single = match single {
-            Some(a) => {
-                a.restart(0);
-                Some(
-                    a.hook(id, view.extent, true)
-                        .map_err(fail("single frame hook"))?,
-                )
-            }
-            None => None,
-        };
-        let any = hook.is_some() || single.is_some();
-        let mut both = |pass: &mut HookPass<'_, '_>| {
-            if let Some(h) = hook.as_mut() {
-                h(pass);
-            }
-            if let Some(h) = single.as_mut() {
-                h(pass);
-            }
-        };
-        let mut hooks = ViewHooks {
-            scene_referred: any.then_some(&mut both as &mut dyn FnMut(&mut HookPass<'_, '_>)),
-            ..ViewHooks::default()
-        };
         let rendered = f
-            .render_view(&lit, lighting, &view.output, &mut hooks)
+            .render_view(&lit, lighting, &view.output, &mut ViewHooks::default())
             .map_err(fail("render view"))?;
+        // What the view ends with, so that depth of field is in it.
+        let mut add = |a: &mut Accumulator, capture| {
+            let list = f.output_list().map_err(fail("output list"))?;
+            let (radiance, constants) = (rendered.radiance, rendered.raster.view);
+            a.add(list, id, radiance, constants, view.extent, capture)
+                .map_err(fail("accumulating"))
+        };
+        if let Some((a, capture)) = accumulate {
+            add(a, capture)?;
+        }
+        if let Some(a) = single {
+            a.restart(0);
+            add(a, true)?;
+        }
         self.last = Some(f.end().map_err(fail("end frame"))?);
         Ok(FrameOut {
             id,
@@ -813,15 +782,10 @@ impl View<'_> {
             history,
             position: self.camera.position,
             rotation: self.camera.rotation,
-            projection: Projection::Centered {
-                fov_y: self.camera.frame.fov_y(),
-                near: self.camera.near,
-            },
-            // Glare runs after the hook that takes the mean; nothing else in the lens is on.
+            projection: projection(self.camera),
             lens: Lens {
-                glare: None,
                 shutter: self.shutter,
-                ..Lens::default()
+                ..lens(self.camera)
             },
             camera_cut: self.cut,
             not_rendering_scene: false,
@@ -833,6 +797,56 @@ impl View<'_> {
                 extent: self.extent,
             },
         }
+    }
+}
+
+/// `camera`'s lens, without glare: its film back's height, and its depth of field where it has an
+/// aperture.
+fn lens(camera: &CameraSource) -> Lens {
+    let plain = Lens {
+        glare: None,
+        ..Lens::default()
+    };
+    match camera.frame {
+        CameraFrame::Film {
+            aperture: [_, height],
+            f_stop,
+            focus_distance,
+            ..
+        } => Lens {
+            sensor_height_mm: height * 1e3,
+            depth_of_field: (f_stop > 0.0).then_some(DepthOfField {
+                f_number: f_stop,
+                focus: Focus::Manual {
+                    distance_m: focus_distance,
+                },
+                blades: 0,
+                round_at_f_number: 0.0,
+                // Limits no blur, as the reference's lens limits none.
+                max_coc: 1.0,
+            }),
+            ..plain
+        },
+        CameraFrame::Fov { .. } => plain,
+    }
+}
+
+/// The lens reference mode traces `camera`'s depth of field through, if it has any.
+fn thin_lens(camera: &CameraSource) -> Option<ThinLens> {
+    let lens = lens(camera);
+    let Focus::Manual { distance_m } = lens.depth_of_field?.focus else {
+        return None;
+    };
+    Some(ThinLens {
+        aperture_radius: lens.aperture_radius(projection(camera))?,
+        focus_distance: distance_m,
+    })
+}
+
+fn projection(camera: &CameraSource) -> Projection {
+    Projection::Centered {
+        fov_y: camera.frame.fov_y(),
+        near: camera.near,
     }
 }
 

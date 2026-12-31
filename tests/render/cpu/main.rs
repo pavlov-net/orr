@@ -13,8 +13,8 @@ use orr_color::luminance;
 use tests::libtest::Args;
 use tests::render::compare::Then;
 use tests::render::gates::{
-    Channel, Expected, FlipGate, Gate, GateState, Measured, REAL_TIME, REFERENCE, Region, Truth,
-    Verdict, cielab, mean_over, measure, noise,
+    Channel, Expected, FlipGate, Gate, GateState, Measured, Patch, REAL_TIME, REFERENCE, Region,
+    Truth, Verdict, cielab, mean_over, measure, noise,
 };
 use tests::render::image::Image;
 use tests::render::known;
@@ -32,7 +32,7 @@ type Check = fn() -> Outcome;
 
 fn main() -> ExitCode {
     let args = Args::from_env();
-    let checks: [(&str, Check); 13] = [
+    let checks: [(&str, Check); 15] = [
         ("playlists_load", playlists_load),
         ("coverage_names_real_scenes", coverage_names_real_scenes),
         (
@@ -46,6 +46,10 @@ fn main() -> ExitCode {
         (
             "region_noise_reads_a_known_variance_and_fails_a_biased_tile",
             region_noise_reads_a_known_variance_and_fails_a_biased_tile,
+        ),
+        (
+            "the_worst_patch_fails_a_dark_rim_the_tiles_pass",
+            the_worst_patch_fails_a_dark_rim_the_tiles_pass,
         ),
         (
             "flip_gate_passes_noise_and_fails_a_wrong_patch",
@@ -67,6 +71,10 @@ fn main() -> ExitCode {
         (
             "single_frame_noise_follows_a_tile_s_rare_bright_frames",
             single_frame_noise_follows_a_tile_s_rare_bright_frames,
+        ),
+        (
+            "masks_fail_a_bit_no_scene_sets_and_an_untrue_exemption",
+            masks_fail_a_bit_no_scene_sets_and_an_untrue_exemption,
         ),
         (
             "report_renders_cards_shots_and_coverage",
@@ -171,7 +179,7 @@ fn known_differences_name_real_scenes_and_gates() -> Outcome {
         if !matches!(h.oracle, tests::render::scene::Oracle::Rendered) {
             wrong.push(format!("{}: compares with a closed form", d.scene));
         }
-        let [t, _] = h.gates.thresholds();
+        let [t, _] = h.gates.thresholds(false);
         let regions = Region::all(&h.regions, h.extent);
         for (name, figure) in &d.expected {
             let plain = regions.iter().any(|r| &r.name == name && r.white.is_none());
@@ -224,6 +232,7 @@ fn a_known_difference_holds_at_its_figure_and_fails_off_it() -> Outcome {
         },
         regions: vec![g],
         colors: Vec::new(),
+        patch: None,
     };
     let t = REFERENCE.region_tolerance;
     // Near the threshold, where a vanished difference is within it of its figure.
@@ -276,6 +285,39 @@ fn normal(stream: u32, i: u32) -> f64 {
     let s = hash(stream);
     let u = |k: u32| (f64::from(hash(s ^ hash(2 * i + k))) + 0.5) / 4_294_967_296.0;
     (-2.0 * u(0).ln()).sqrt() * (std::f64::consts::TAU * u(1)).cos()
+}
+
+/// The quick scenes' masks must set every bit that isn't exempt, and may set none that is, but one
+/// that only some devices set.
+fn masks_fail_a_bit_no_scene_sets_and_an_untrue_exemption() -> Outcome {
+    let scenes = match scenes(false) {
+        Ok((s, _)) => s,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let quick: Vec<_> = scenes.iter().collect();
+    let check = |mask: u128| {
+        let masks: Vec<(String, u128)> = quick.iter().map(|s| (s.name(), mask)).collect();
+        masks::check(&quick, &masks)
+    };
+    let needed = masks::BITS
+        .iter()
+        .filter(|b| b.exempt.is_none())
+        .fold(0, |mask, b| mask | b.mask);
+    if !matches!(check(needed), Outcome::Ok) {
+        return Outcome::Failed(format!("{:?} with every bit needed", check(needed)));
+    }
+    for b in masks::BITS {
+        let outcome = check(needed ^ b.mask);
+        let right = match &outcome {
+            Outcome::Ok => b.by_device,
+            Outcome::Failed(why) => !b.by_device && why.contains(b.name),
+            _ => false,
+        };
+        if !right {
+            return Outcome::Failed(format!("{} flipped: {outcome:?}", b.name));
+        }
+    }
+    Outcome::Ok
 }
 
 /// A smooth image of a gray ramp across and a warm one down, about 1 cd/m2.
@@ -485,7 +527,7 @@ fn region_noise_reads_a_known_variance_and_fails_a_biased_tile() -> Outcome {
     };
     let t = REFERENCE.region_tolerance;
     let states = |a: &Image, b: &Image| -> Vec<(String, GateState)> {
-        let (m, _) = measure([a, b], &truth_only, &regions);
+        let (m, _) = measure([a, b], &truth_only, &regions, &[]);
         m.regions
             .iter()
             .map(|g| (g.name.clone(), g.state(t)))
@@ -510,6 +552,58 @@ fn region_noise_reads_a_known_variance_and_fails_a_biased_tile() -> Outcome {
         .collect();
     if failed != ["tile 3,4"] {
         return Outcome::Failed(format!("a 5% bias in tile 3,4 fails {failed:?}"));
+    }
+    Outcome::Ok
+}
+
+/// A disk that loses light toward its rim, as a glass sphere whose paths are cut short does, passes
+/// every tile, and its worst patch, on the rim, fails. Unbiased runs' worst patch passes at any
+/// noise, and so does the disk's under noise that hides it.
+fn the_worst_patch_fails_a_dark_rim_the_tiles_pass() -> Outcome {
+    const CENTER: [f64; 2] = [128.0, 128.0];
+    const RADIUS: f64 = 47.0;
+    let truth = smooth();
+    let mut dark = truth.clone();
+    for (i, px) in dark.rgb.iter_mut().enumerate() {
+        let i = i as u32;
+        let at = [i % EXTENT[0], i / EXTENT[0]].map(|v| f64::from(v) + 0.5);
+        let r = (at[0] - CENTER[0]).hypot(at[1] - CENTER[1]) / RADIUS;
+        if r < 1.0 {
+            *px = px.map(|v| v * (1.0 - 0.07 * r.powi(4)) as f32);
+        }
+    }
+    let regions = Region::all(&BTreeMap::new(), EXTENT);
+    let reference = Truth {
+        image: &truth,
+        halves: None,
+    };
+    let t = REAL_TIME;
+    for (image, sigma, want) in [
+        (&truth, 0.05, GateState::Pass),
+        (&truth, 1.0, GateState::Pass),
+        (&dark, 0.05, GateState::Fail),
+        (&dark, 1.0, GateState::Pass),
+    ] {
+        let runs = [noisy(image, sigma, 1), noisy(image, sigma, 2)];
+        let (m, _) = measure([&runs[0], &runs[1]], &reference, &regions, &[]);
+        let failed = |g: &&Gate| g.state(t.region_tolerance) == GateState::Fail;
+        if let Some(g) = m.regions.iter().find(failed) {
+            return Outcome::Failed(format!("at noise {sigma}, a tile fails: {g:?}"));
+        }
+        let Some(patch) = &m.patch else {
+            return Outcome::Failed("no patch".into());
+        };
+        let state = Patch::state(&patch.gate, t.patch_tolerance);
+        if state != want {
+            return Outcome::Failed(format!(
+                "at noise {sigma}, {state:?}, not {want:?}: {patch:?}"
+            ));
+        }
+        let verdict = tests::render::gates::judge(&m, &t);
+        let named = matches!(&verdict, Verdict::Fail(why) if why.contains(&patch.gate.name));
+        if named != (want == GateState::Fail) {
+            return Outcome::Failed(format!("at noise {sigma}, the verdict is {verdict:?}"));
+        }
     }
     Outcome::Ok
 }
@@ -696,7 +790,7 @@ fn flip_gate_passes_noise_and_fails_a_wrong_patch() -> Outcome {
             image: &reference,
             halves: Some([&r0, &r1]),
         };
-        let g = measure([&a, &b], &truth, &regions).0.flip;
+        let g = measure([&a, &b], &truth, &regions, &[]).0.flip;
         let state = g.state(t);
         if state != want {
             return Outcome::Failed(format!(
@@ -779,6 +873,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     channels: None,
                     expected: None,
                 }],
+                patch: None,
             }),
             settle_frames: Some(9),
             ms_per_frame: Some(1.1),
@@ -903,6 +998,7 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     },
                 ],
                 colors: Vec::new(),
+                patch: None,
             }),
             settle_frames: Some(9),
             ms_per_frame: Some(1.4),
@@ -977,6 +1073,17 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
                     expected: None,
                 }],
                 colors: Vec::new(),
+                patch: Some(Patch {
+                    rect: [400, 32, 416, 48],
+                    gate: Gate {
+                        name: "patch 400,32".into(),
+                        error: 0.043,
+                        bias: Some(-0.043),
+                        noise: 0.002,
+                        channels: None,
+                        expected: None,
+                    },
+                }),
             }),
             settle_frames: Some(9),
             ms_per_frame: Some(2.3),
@@ -1124,6 +1231,16 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
             return Err("provisional failure S07 is missing 'check the reference first'".into());
         }
 
+        // S01's worst patch is a problem that the overlay can place.
+        for needle in [
+            "data-target=\"patch 400,32\"",
+            "\"kind\":\"patch\",\"rect\":[400,32,416,48]",
+        ] {
+            if !s01_card.contains(needle) {
+                return Err(format!("S01 card is missing {needle:?}"));
+            }
+        }
+
         // 3. Image views with explicit labels, the problems, and the overlays' data on S07.
         for needle in [
             "S07: Cornell Box with published geometry and ceiling light.",
@@ -1256,6 +1373,18 @@ fn report_renders_cards_shots_and_coverage() -> Outcome {
         {
             return Err(format!(
                 "results.json misjudges S07's reference mode: {cornell}"
+            ));
+        }
+
+        let lobes = &results["scenes"][0]["reference"]["gates"];
+        let patch = lobes.as_array().into_iter().flatten();
+        let patch: Vec<_> = patch.filter(|g| g["kind"] == "patch").collect();
+        if patch.len() != 1
+            || patch[0]["status"] != "fail"
+            || patch[0]["rect"] != serde_json::json!([400, 32, 416, 48])
+        {
+            return Err(format!(
+                "results.json misjudges S01's worst patch: {patch:?}"
             ));
         }
 

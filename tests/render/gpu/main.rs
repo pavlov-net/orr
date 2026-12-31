@@ -814,7 +814,8 @@ impl Comparison<'_> {
         };
         let (measured, verdict, images) = match truth {
             Ok(truth) => {
-                let (mut measured, heatmap) = measure([a, b], &truth, self.regions);
+                let known = self.known.map_or_else(Vec::new, |d| d.rects(self.regions));
+                let (mut measured, heatmap) = measure([a, b], &truth, self.regions, &known);
                 let missing = self.known.map_or_else(Vec::new, |d| {
                     known::apply(&mut measured, d, self.reference_mode)
                 });
@@ -914,7 +915,8 @@ fn judge_scene(
         .ok()
         .and_then(|d| known::lookup(d, &scene.path));
     let oracle_label = oracle.as_ref().map_or(RENDERED, |o| &o.label);
-    let [reference_thresholds, real_time_thresholds] = h.gates.thresholds();
+    let blurred = real_time.is_ok_and(|r| r.blurred);
+    let [reference_thresholds, real_time_thresholds] = h.gates.thresholds(blurred);
     let truth = || match (oracle, &differences) {
         (Err(v), _) => Err(v.clone()),
         (Ok(_), Err(e)) => Err(Verdict::Fail(e.clone())),
