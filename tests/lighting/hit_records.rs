@@ -434,7 +434,7 @@ fn rays_through_the_hit_records_meet_what_inline_traces_meet() {
             &mut d,
             Vec3::new(x + 1.0, 1.3, 0.0),
             Vec3::new(2.0, 1.5, 1.5),
-            6000,
+            12_000,
             &mut rays,
         );
     }
@@ -599,7 +599,7 @@ fn hit_tables_hold_their_runs_as_they_grow_and_change() {
             &mut d,
             Vec3::new(x + 1.0, 1.3, 0.0),
             Vec3::new(2.0, 1.5, 1.5),
-            4000,
+            8000,
             &mut rays,
         );
     }

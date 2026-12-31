@@ -5635,10 +5635,12 @@ impl Tiled {
         empty_frame(&mut self.scenes);
     }
 
-    /// A frame that asks for the coarse tiles of the first cube and is never submitted.
-    fn drop_frame(&mut self) {
-        let (mount, texture) = (self.mounts[0], self.textures[0]);
-        self.scenes.prefetch_texture(mount, texture, 1);
+    /// A frame that is never submitted. It asks for the coarse tiles of the first cube if `wanted`.
+    fn drop_frame(&mut self, wanted: bool) {
+        if wanted {
+            let (mount, texture) = (self.mounts[0], self.textures[0]);
+            self.scenes.prefetch_texture(mount, texture, 1);
+        }
         let desc = FrameDesc {
             time: FrameTime::default(),
             scenes: &[],
@@ -5776,7 +5778,7 @@ fn frames_dropped_while_tiles_move_leave_their_copies_to_the_next() {
     c.keep_coarse();
     c.until_moving();
     for _ in 0..3 {
-        c.drop_frame();
+        c.drop_frame(true);
         c.frame(&[0]);
         assert_tiled(&c.scenes, dev, c.mounts[0], CUBE, 1..9);
     }
@@ -5805,22 +5807,27 @@ fn moving_tiles_evicted_before_their_bind_leave_their_move() {
         textures.resident_bytes
     };
     let start = Instant::now();
-    let drop_until = |c: &mut Tiled, done: &dyn Fn(&Tiled) -> bool, what: &str| {
+    let drop_until = |c: &mut Tiled, wanted, done: &dyn Fn(&Tiled) -> bool, what: &str| {
         while !done(c) {
             assert!(start.elapsed() < tests::gpu::load_patience(), "{what}");
-            c.drop_frame();
+            c.drop_frame(wanted);
         }
     };
     let kept = c.tails + COARSE_TILES * c.tile;
     c.keep_coarse();
-    drop_until(&mut c, &|c| resident(c) <= kept, "the fine tiles stayed");
+    drop_until(
+        &mut c,
+        true,
+        &|c| resident(c) <= kept,
+        "the fine tiles stayed",
+    );
     // A frame that is submitted lets go of the fine tiles' slots, after which the pool plans to
     // empty blocks. The move starts in a frame that is dropped, which leaves its bind to the next.
     c.frame(&[0]);
-    drop_until(&mut c, &|c| c.pool().draining > 0, "no block drained");
+    drop_until(&mut c, true, &|c| c.pool().draining > 0, "no block drained");
     c.scenes.lower_budget(ResidencyClass::Textures, c.tails);
     let tails = c.tails;
-    drop_until(&mut c, &|c| resident(c) <= tails, "the tiles stayed");
+    drop_until(&mut c, false, &|c| resident(c) <= tails, "the tiles stayed");
     let start = Instant::now();
     loop {
         empty_frame(&mut c.scenes);
