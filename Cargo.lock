@@ -3698,6 +3698,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "orr_phone_example"
+version = "0.0.3"
+dependencies = [
+ "egui",
+ "env_logger",
+ "libc",
+ "log",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "orr",
+ "orr_atmosphere",
+ "orr_egui",
+ "orr_shaders",
+ "winit",
+]
+
+[[package]]
 name = "orr_scene"
 version = "0.0.3"
 dependencies = [

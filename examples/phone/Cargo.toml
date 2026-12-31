@@ -1,0 +1,33 @@
+[package]
+name = "orr_phone_example"
+description = "orr's Sponza example as an iPhone app."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "orr-phone"
+path = "src/main.rs"
+
+[dependencies]
+orr = { workspace = true, features = ["metalfx"] }
+orr_atmosphere.workspace = true
+orr_egui.workspace = true
+orr_shaders.workspace = true
+egui.workspace = true
+env_logger.workspace = true
+libc.workspace = true
+log.workspace = true
+winit.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+
+[build-dependencies]
+orr_shaders = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true

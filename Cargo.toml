@@ -11,6 +11,7 @@ members = [
     "tests/test_util",
     "cli",
     "examples",
+    "examples/phone",
     "xtask",
 ]
 # Without the packages whose every test links adobe/openpbr-bsdf's C++, which only Bazel compiles.
