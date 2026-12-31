@@ -20,8 +20,7 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, HookPass, Screenshot, ScreenshotRequest,
-    ViewOutput,
+    Accumulator, DisplayRequest, HookPass, Screenshot, ScreenshotRequest, ViewOutput,
 };
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
@@ -249,13 +248,8 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     });
     let capture = options.headless || options.out.is_some();
     let still = options.headless || options.has("--still");
-    let mut average = Accumulator::new(
-        gpu,
-        desc.frames_in_flight,
-        ACCUMULATE_AFTER,
-        AccumulatedImage::Mean,
-    )
-    .expect("accumulator");
+    let mut average =
+        Accumulator::new(gpu, desc.frames_in_flight, ACCUMULATE_AFTER).expect("accumulator");
     let lighting = if options.has("--reference") {
         ViewLighting {
             max_bounces: REFERENCE_DEPTH,

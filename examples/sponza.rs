@@ -56,8 +56,8 @@ use orr::lighting::{
 };
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, Gt7Params, HookPass,
-    LocalExposure, MeterWeights, Reconstruction, Screenshot, ScreenshotRequest, UiPass, ViewOutput,
+    Accumulator, AutoExposure, DisplayRequest, Exposure, Gt7Params, HookPass, LocalExposure,
+    MeterWeights, Reconstruction, Screenshot, ScreenshotRequest, UiPass, ViewOutput,
 };
 use orr::pack::{AssetId, Target};
 use orr::scene::{
@@ -484,13 +484,8 @@ fn run(options: &Options) -> Option<Screenshot> {
         }
     };
     let capture = options.headless || options.out.is_some();
-    let mut average = Accumulator::new(
-        gpu,
-        desc.frames_in_flight,
-        ACCUMULATE_AFTER,
-        AccumulatedImage::Mean,
-    )
-    .expect("accumulator");
+    let mut average =
+        Accumulator::new(gpu, desc.frames_in_flight, ACCUMULATE_AFTER).expect("accumulator");
     let mut overlay = Overlay::for_run(options, desc.frames_in_flight);
     let mut perf = Perf::default();
     let frames = options

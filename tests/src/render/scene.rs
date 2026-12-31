@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::gates::{REAL_TIME, REFERENCE, Thresholds};
+use super::gates::{BLURRED, REAL_TIME, REFERENCE, Thresholds};
 use super::playlist::{Entry, Playlist};
 use super::shot::Shot;
 
@@ -221,19 +221,25 @@ pub struct Override {
 }
 
 impl Gates {
-    /// Reference mode's thresholds and real time's: orr's, with the scene's overrides.
-    pub fn thresholds(&self) -> [Thresholds; 2] {
+    /// Reference mode's thresholds and real time's: orr's, for real time that depth of field blurs or
+    /// not, with the scene's overrides.
+    pub fn thresholds(&self, blurred: bool) -> [Thresholds; 2] {
         let apply = |defaults: Thresholds, o: &Option<Override>| match o {
-            Some(o) => Thresholds {
-                flip_p99: o.flip_p99.unwrap_or(defaults.flip_p99),
-                region_tolerance: o.region_tolerance.unwrap_or(defaults.region_tolerance),
-                delta_e: o.delta_e.unwrap_or(defaults.delta_e),
-            },
+            Some(o) => {
+                let region_tolerance = o.region_tolerance.unwrap_or(defaults.region_tolerance);
+                Thresholds {
+                    flip_p99: o.flip_p99.unwrap_or(defaults.flip_p99),
+                    region_tolerance,
+                    // An error a tile may have, its patches may.
+                    patch_tolerance: defaults.patch_tolerance.max(region_tolerance),
+                    delta_e: o.delta_e.unwrap_or(defaults.delta_e),
+                }
+            }
             None => defaults,
         };
         [
             apply(REFERENCE, &self.reference),
-            apply(REAL_TIME, &self.real_time),
+            apply(if blurred { BLURRED } else { REAL_TIME }, &self.real_time),
         ]
     }
 }

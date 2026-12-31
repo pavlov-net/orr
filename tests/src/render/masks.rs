@@ -1,6 +1,8 @@
 //! Whether the quick scenes reach every kernel feature: the union of the path pipeline masks
 //! their views ask for, in real time, holds every `path_may`, `path_may2`, `path_may3` and
-//! `stage_may` bit not exempted here with a reason. A bit no scene sets is code no quick run tests.
+//! `stage_may` bit not exempted here with a reason, and none that is: an exemption that a scene
+//! makes untrue goes, so that the scene is held to the bit. A bit no scene sets is code no quick run
+//! tests.
 
 use orr::lighting::path_may;
 use orr::scene::{path_may2, path_may3, stage_may};
@@ -17,15 +19,19 @@ pub struct GateBit {
     pub name: &'static str,
     pub mask: u128,
     pub exempt: Option<&'static str>,
+    /// Whether a quick scene sets an exempt bit on some devices.
+    pub by_device: bool,
 }
 
-/// Each word's bits, with why the quick scenes need not set one, if they need not.
+/// Each word's bits, with why the quick scenes need not set one, if they need not: after
+/// `by_device`, why only some devices set it.
 macro_rules! bits {
-    ($($module:ident :: $bit:ident $(=> $why:literal)?),* $(,)?) => {
+    ($($module:ident :: $bit:ident $(=> $($by_device:ident)? $why:literal)?),* $(,)?) => {
         &[$(GateBit {
             name: stringify!($bit),
             mask: ($module::$bit as u128) << bits!(@word $module),
             exempt: bits!(@why $($why)?),
+            by_device: bits!(@by_device $($($by_device)?)?),
         }),*]
     };
     (@word path_may) => { 0 };
@@ -34,11 +40,13 @@ macro_rules! bits {
     (@word stage_may) => { 96 };
     (@why) => { None };
     (@why $why:literal) => { Some($why) };
+    (@by_device) => { false };
+    (@by_device by_device) => { true };
 }
 
 pub const BITS: &[GateBit] = bits![
     path_may::MAY_ANISOTROPY,
-    path_may::MAY_BACKGROUND => "background paths serve real-time depth of field, which has no real-time gate yet",
+    path_may::MAY_BACKGROUND => "no renderer view traces the layer behind its depth of field",
     path_may::MAY_CACHE,
     path_may::MAY_CAUSTICS,
     path_may::MAY_COAT,
@@ -47,11 +55,13 @@ pub const BITS: &[GateBit] = bits![
     path_may::MAY_DIRECTIONAL,
     path_may::MAY_DISPERSION,
     path_may::MAY_EMISSIVE,
+    path_may::MAY_FIRST_LIGHTS => "the harness reuses no lights",
     path_may::MAY_EMITTER => "only the emitter stage's own pipeline sets it, never a view's mask",
     path_may::MAY_FILM,
     path_may::MAY_FROST => "frosted glass needs reconstruction, which the harness turns off",
     path_may::MAY_FROXELS,
     path_may::MAY_FUZZ,
+    path_may::MAY_GO_ON => "only a pipeline's own hit stages set it, never a view's mask",
     path_may::MAY_INTERIORS,
     path_may::MAY_LAYERS,
     path_may::MAY_LOCAL,
@@ -61,7 +71,7 @@ pub const BITS: &[GateBit] = bits![
     path_may::MAY_PHOTON,
     path_may::MAY_PROXIES => "no quick scene has a medium",
     path_may::MAY_REFERENCE => "quick runs render real time alone",
-    path_may::MAY_SCATTERING => "no quick scene has a medium",
+    path_may::MAY_SCATTERING,
     path_may::MAY_SMOKE => "no quick scene has a medium",
     path_may::MAY_SUBSURFACE,
     path_may::MAY_UPDATE,
@@ -72,15 +82,18 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_STREAMS,
     path_may2::MAY2_DECALS => "no quick scene has a decal",
     path_may2::MAY2_MORE_TEXTURES,
-    path_may2::MAY2_PRODUCERS => "producers are the consumer's, not the stage's",
-    path_may2::MAY2_STRANDS => "producers are the consumer's, not the stage's",
+    path_may2::MAY2_PRODUCERS,
+    path_may2::MAY2_STRANDS,
     path_may2::MAY2_SKINNING => "the harness places no posed content",
     path_may2::MAY2_COATED_EMITTERS,
     path_may2::MAY2_THIN_DIELECTRICS,
     path_may2::MAY2_NEURAL_TEXTURES,
     path_may2::MAY2_LINKED => "linked surface types are the consumer's",
-    path_may2::MAY2_HAIR => "producers are the consumer's, not the stage's",
+    path_may2::MAY2_HAIR,
     path_may2::MAY2_SPLATS => "splats are the consumer's, not the stage's",
+    path_may2::MAY2_PICKS => "linked surface types are the consumer's",
+    path_may2::MAY2_PICKED_LIGHT => "linked surface types are the consumer's",
+    path_may2::MAY2_PICKING_GLASS => "linked surface types are the consumer's",
     path_may2::MAY2_UNSHADOWED_LIGHTS,
     path_may2::MAY2_SHAPED_LIGHTS,
     path_may2::MAY2_MANIFOLDS,
@@ -90,13 +103,13 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_MEDIUM_TEXTURES => "no quick scene textures an interior medium",
     path_may2::MAY2_OBJECT_NORMALS,
     path_may2::MAY2_SURFACE_TEXTURES,
-    path_may2::MAY2_STRAND_TUBES => "producers are the consumer's, not the stage's",
+    path_may2::MAY2_STRAND_TUBES => by_device "strands trace as tubes only without linear swept spheres",
     path_may2::MAY2_CARDS => "no quick scene cooks foliage",
     path_may2::MAY2_PIXEL_CHAINS => "no quick scene sets a pixel chain",
     path_may2::MAY2_ELEMENTS => "no quick scene cooks foliage",
     path_may2::MAY2_ZONES => "no quick scene has copies with runs or ones a kernel places",
     path_may2::MAY2_SPARSE_PATHS => "the harness renders every pixel's full path",
-    path_may3::MAY3_SECOND_UVS => "no quick scene's textures read a second uv set",
+    path_may3::MAY3_SECOND_UVS,
     path_may3::MAY3_LEARNED_LIGHT => "the harness renders every pixel's full path",
     stage_may::MAY_EMISSION_FACTORS,
     stage_may::MAY_LINKED_EMISSION_FACTORS => "linked surface types are the consumer's",
@@ -114,8 +127,8 @@ pub fn bit_names(mask: u128) -> Vec<&'static str> {
         .collect()
 }
 
-/// Fails when the union of `masks`, each quick scene's, misses a bit that isn't exempt; not
-/// assessed when there are no quick scenes or one has no mask.
+/// Fails when the union of `masks`, each quick scene's, misses a bit that isn't exempt, or holds one
+/// that is on every device; not assessed when there are no quick scenes or one has no mask.
 pub fn check(quick: &[&Scene], masks: &[(String, u128)]) -> Outcome {
     if quick.is_empty() {
         return Outcome::Ignored("the playlist has no quick scenes".into());
@@ -129,14 +142,26 @@ pub fn check(quick: &[&Scene], masks: &[(String, u128)]) -> Outcome {
         return Outcome::Ignored(format!("no mask from {}", missing.join(", ")));
     }
     let union = masks.iter().fold(0, |u, (_, m)| u | m);
-    let uncovered: Vec<&str> = BITS
-        .iter()
-        .filter(|b| b.exempt.is_none() && union & b.mask == 0)
-        .map(|b| b.name)
-        .collect();
-    if uncovered.is_empty() {
+    let named = |wrong: &dyn Fn(&GateBit) -> bool| {
+        let names: Vec<&str> = BITS.iter().filter(|b| wrong(b)).map(|b| b.name).collect();
+        names.join(", ")
+    };
+    let set = |b: &GateBit| union & b.mask != 0;
+    let uncovered = named(&|b| b.exempt.is_none() && !set(b));
+    let reached = named(&|b| b.exempt.is_some() && !b.by_device && set(b));
+    let mut wrong = Vec::new();
+    if !uncovered.is_empty() {
+        wrong.push(format!("no quick scene sets {uncovered}"));
+    }
+    if !reached.is_empty() {
+        wrong.push(format!(
+            "a quick scene sets {reached}, so the exemption in {} is untrue",
+            file!()
+        ));
+    }
+    if wrong.is_empty() {
         Outcome::Ok
     } else {
-        Outcome::Failed(format!("no quick scene sets {}", uncovered.join(", ")))
+        Outcome::Failed(wrong.join("; "))
     }
 }

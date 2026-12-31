@@ -25,6 +25,14 @@
 //! more than half that figure in reference mode, so a difference that vanishes fails however near the
 //! threshold it was.
 //!
+//! A tile averages an error confined to an object's edge or a small object away, so the worst
+//! patch is judged too: of the squares of `PATCH` pixels every `PATCH_STEP`, the one whose error,
+//! measured as a region's, is furthest past its noise. There are thousands, so a patch fails only
+//! `PATCH_SIGMAS` past its threshold, and its noise is at least the root mean square of its
+//! neighbors', which one difference of two runs reads too low by chance somewhere. One too noisy
+//! to tell passes: the tiles hold an image to its noise. Where a tile has a known difference, no patch
+//! that overlaps it is judged: the difference's figure is the whole tile's.
+//!
 //! HDR-FLIP's error is the p99 of the mean against the reference, over the reference's exposure
 //! range. Noise raises it far from linearly, so it is judged against a floor: the same p99 for a
 //! null pair of the mean's noise and no error, the reference plus `(a - b) / 2` against the
@@ -60,6 +68,17 @@ const DARK_FLOOR: f64 = 0.05;
 /// repeat every run.
 pub const SIGMAS: f64 = 3.5;
 
+/// The side of a patch in pixels: about the band along a glass sphere's rim where paths cut short
+/// lose light.
+const PATCH: u32 = 16;
+
+/// Pixels between patches, so that one lies over most of any error of its size.
+const PATCH_STEP: u32 = 8;
+
+/// Standard errors past its threshold at which a patch fails: a 5% chance of any false fail among
+/// the 4000 patches of a 512 by 512 image, with three channels each.
+pub const PATCH_SIGMAS: f64 = 4.5;
+
 /// The percentile of per-pixel error the HDR-FLIP gate reads.
 const FLIP_PERCENTILE: f64 = 0.99;
 
@@ -76,6 +95,8 @@ pub struct Thresholds {
     pub flip_p99: f64,
     /// A region's error may reach this share of its luminance.
     pub region_tolerance: f64,
+    /// A patch's error may reach this share of its luminance.
+    pub patch_tolerance: f64,
     /// A color region's CIE76 difference may reach this.
     pub delta_e: f64,
 }
@@ -85,6 +106,7 @@ pub struct Thresholds {
 pub const REFERENCE: Thresholds = Thresholds {
     flip_p99: 0.05,
     region_tolerance: 0.01,
+    patch_tolerance: 0.03,
     delta_e: 1.5,
 };
 
@@ -93,7 +115,16 @@ pub const REFERENCE: Thresholds = Thresholds {
 pub const REAL_TIME: Thresholds = Thresholds {
     flip_p99: 0.12,
     region_tolerance: 0.02,
+    patch_tolerance: 0.03,
     delta_e: 1.5,
+};
+
+/// Real time where orr's depth of field blurs it, which spreads each frame's light by the distance of
+/// the surface it left. Through a lens a reflection in a curved surface is as sharp as what it
+/// reflects, so a highlight on a ball out of focus spreads too far, some of it into the next tile.
+pub const BLURRED: Thresholds = Thresholds {
+    region_tolerance: 0.03,
+    ..REAL_TIME
 };
 
 /// A region the gates compare.
@@ -237,11 +268,15 @@ pub enum GateState {
 impl Gate {
     /// A region's gate from its channels, standing on the worst one.
     pub fn of_channels(name: String, channels: [Channel; 3]) -> Self {
+        Self::of_worst(name, channels, |c| c.bias.abs())
+    }
+
+    /// A gate from its channels, standing on the first with the most `badness`.
+    fn of_worst(name: String, channels: [Channel; 3], badness: impl Fn(&Channel) -> f64) -> Self {
         let worst = channels
-            .iter()
-            .reduce(|a, b| if b.bias.abs() > a.bias.abs() { b } else { a })
-            .copied()
-            .unwrap_or(channels[0]);
+            .into_iter()
+            .reduce(|a, b| if badness(&b) > badness(&a) { b } else { a })
+            .expect("three channels");
         Gate {
             name,
             error: worst.bias.abs(),
@@ -305,6 +340,26 @@ impl Gate {
     }
 }
 
+/// The patch furthest past its noise.
+#[derive(Clone, Debug, Serialize)]
+pub struct Patch {
+    /// `[x0, y0, x1, y1]`, half-open.
+    pub rect: [u32; 4],
+    #[serde(flatten)]
+    pub gate: Gate,
+}
+
+impl Patch {
+    /// The patch against threshold `t`: it fails, or passes for being too noisy to tell.
+    pub fn state(gate: &Gate, t: f64) -> GateState {
+        if gate.error > t + PATCH_SIGMAS * gate.noise {
+            GateState::Fail
+        } else {
+            GateState::Pass
+        }
+    }
+}
+
 /// The HDR-FLIP gate's figures: the p99 of the mean against the reference, and that of a null
 /// pair of the mean's noise and no error, with the null's percentile `SIGMAS` standard errors
 /// above.
@@ -353,7 +408,7 @@ impl FlipGate {
 }
 
 /// What a comparison measured: HDR-FLIP first, then every region's worst channel, then every
-/// color region's CIE76 difference.
+/// color region's CIE76 difference, then the worst patch.
 #[derive(Clone, Debug, Serialize)]
 pub struct Measured {
     pub flip_mean: f64,
@@ -361,6 +416,9 @@ pub struct Measured {
     pub regions: Vec<Gate>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub colors: Vec<Gate>,
+    /// Absent where patches aren't judged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch: Option<Patch>,
 }
 
 /// Linear Rec.2020 `rgb` as CIELAB, against D65 at luminance `white`.
@@ -420,6 +478,75 @@ fn noise_with(runs: [&Image; 2], regions: &[Region], truths: &[([f64; 3], f64)])
         .collect()
 }
 
+/// The patch of the mean of independent `runs` against `truth` furthest past its noise, of those that
+/// overlap none of `apart`; none in an image smaller than a patch.
+fn worst_patch(runs: [&Image; 2], truth: &Truth<'_>, apart: &[[u32; 4]]) -> Option<Patch> {
+    // Patches this many steps away, in either axis, share their noise.
+    const NEAR: usize = 2;
+    let [columns, rows] = truth
+        .image
+        .size
+        .map(|s| (s.checked_sub(PATCH).map_or(0, |s| s / PATCH_STEP + 1)) as usize);
+    let patches: Vec<Region> = (0..rows * columns)
+        .map(|i| {
+            let [x, y] = [i % columns, i / columns].map(|i| i as u32 * PATCH_STEP);
+            Region {
+                name: String::new(),
+                rect: [x, y, x + PATCH, y + PATCH],
+                expect: None,
+                white: None,
+            }
+        })
+        .collect();
+    let truths = truths(truth.image, &patches);
+    let pooled = |runs| {
+        let noise = noise_with(runs, &patches, &truths);
+        let near = |i: usize, n: usize| i.saturating_sub(NEAR)..(i + NEAR + 1).min(n);
+        (0..noise.len())
+            .map(|i| {
+                let (xs, ys) = (near(i % columns, columns), near(i / columns, rows));
+                let count = (xs.len() * ys.len()) as f64;
+                let mut squares = [0.0; 3];
+                for n in ys.flat_map(|y| &noise[y * columns..][xs.clone()]) {
+                    for c in 0..3 {
+                        squares[c] += n[c] * n[c];
+                    }
+                }
+                std::array::from_fn(|c| noise[i][c].max((squares[c] / count).sqrt()))
+            })
+            .collect::<Vec<[f64; 3]>>()
+    };
+    let own = pooled(runs);
+    let theirs = truth.halves.map(pooled);
+    let [a, b] = runs;
+    let past = |c: &Channel| c.bias.abs() - PATCH_SIGMAS * c.noise;
+    let overlap =
+        |p: [u32; 4], q: &[u32; 4]| p[0] < q[2] && q[0] < p[2] && p[1] < q[3] && q[1] < p[3];
+    let mut worst = patches
+        .iter()
+        .zip(&truths)
+        .enumerate()
+        .filter(|(_, (p, _))| !apart.iter().any(|q| overlap(p.rect, q)))
+        .map(|(i, (p, (truth, d)))| {
+            let (ma, mb) = (mean_over(a, p.rect), mean_over(b, p.rect));
+            let channels = std::array::from_fn(|c| Channel {
+                bias: ((ma[c] + mb[c]) / 2.0 - truth[c]) / d,
+                noise: own[i][c].hypot(theirs.as_ref().map_or(0.0, |n| n[i][c])),
+            });
+            Patch {
+                rect: p.rect,
+                gate: Gate::of_worst(String::new(), channels, past),
+            }
+        })
+        .max_by(|a, b| {
+            let past = |p: &Patch| p.gate.error - PATCH_SIGMAS * p.gate.noise;
+            past(a).total_cmp(&past(b))
+        })?;
+    let [x, y, ..] = worst.rect;
+    worst.gate.name = format!("patch {x},{y}");
+    Some(worst)
+}
+
 /// A pair of images whose difference is the noise of the runs' mean against `truth`, with no
 /// error: `truth`'s image plus half its halves' difference, against it plus half the runs'.
 /// Split between the sides, the differences leave each image less noise beyond its
@@ -438,8 +565,13 @@ fn null_pair(runs: [&Image; 2], truth: &Truth<'_>) -> [Image; 2] {
 
 /// Two independent runs of a mode against `truth`, none [`unusable`], together with the
 /// Magma-mapped RGB8 HDR-FLIP heatmap of the runs' mean against it. The truth's noise adds
-/// nowhere a closed form stands in.
-pub fn measure(runs: [&Image; 2], truth: &Truth<'_>, regions: &[Region]) -> (Measured, Vec<u8>) {
+/// nowhere a closed form stands in. No patch is judged that overlaps one of `apart`, `[x0, y0, x1, y1]`.
+pub fn measure(
+    runs: [&Image; 2],
+    truth: &Truth<'_>,
+    regions: &[Region],
+    apart: &[[u32; 4]],
+) -> (Measured, Vec<u8>) {
     let [a, b] = runs;
     let mean = Image::mean(&[a, b]);
     let reference = truth.image;
@@ -450,7 +582,7 @@ pub fn measure(runs: [&Image; 2], truth: &Truth<'_>, regions: &[Region]) -> (Mea
     let samples = f64::from(reference.size[0] * reference.size[1]) / FLIP_SAMPLE_AREA;
     let w = SIGMAS * (2.0 * FLIP_PERCENTILE * (1.0 - FLIP_PERCENTILE) / samples).sqrt();
     let band = [FLIP_PERCENTILE, FLIP_PERCENTILE + w].map(|p| p as f32);
-    let (((flip, heatmap), [floor, floor_high]), (own, theirs)) = std::thread::scope(|s| {
+    let ((flip, heatmap), [floor, floor_high], (own, theirs), patch) = std::thread::scope(|s| {
         let floor = s.spawn(|| {
             let [p, q] = null_pair(runs, truth);
             flip_hdr_percentiles(&p, &q, exposures, band)
@@ -461,8 +593,9 @@ pub fn measure(runs: [&Image; 2], truth: &Truth<'_>, regions: &[Region]) -> (Mea
                 .map(|halves| noise_with(halves, regions, &truths));
             (noise_with(runs, regions, &truths), theirs)
         });
+        let patch = s.spawn(|| worst_patch(runs, truth, apart));
         let flip = flip_hdr_heatmap(reference, &mean, exposures);
-        ((flip, joined(floor)), joined(noise))
+        (flip, joined(floor), joined(noise), joined(patch))
     });
     let colors = regions
         .iter()
@@ -511,6 +644,7 @@ pub fn measure(runs: [&Image; 2], truth: &Truth<'_>, regions: &[Region]) -> (Mea
         },
         regions,
         colors,
+        patch,
     };
     (measured, heatmap)
 }
@@ -597,6 +731,12 @@ pub fn judge(measured: &Measured, thresholds: &Thresholds) -> Verdict {
                 None => format!("{} {:.4}", g.name, g.error),
             }),
             GateState::Pass => {}
+        }
+    }
+    if let Some(Patch { gate, .. }) = &measured.patch {
+        let t = thresholds.patch_tolerance;
+        if Patch::state(gate, t) == GateState::Fail {
+            fails.push(format!("{}: {:.4} over {t}", gate.name, gate.error));
         }
     }
     if !fails.is_empty() {
