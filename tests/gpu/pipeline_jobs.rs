@@ -71,7 +71,7 @@ fn a_pipeline_that_cannot_be_made_fails_the_submit() {
     let root = upload(&[0u32], "root");
     let list = |draw: bool| {
         let mut list = render().command_list().unwrap();
-        list.discard(&target);
+        list.discard_after_use(&target);
         list.begin_rendering(&Rendering {
             extent: [8, 8],
             colors: &[ColorAttachment {

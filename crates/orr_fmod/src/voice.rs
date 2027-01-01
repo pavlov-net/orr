@@ -11,6 +11,11 @@ use crate::echo::{Delays, Known, LATEST, Rest, Tail, Weights};
 
 /// How long a sound counts as loud after it was, in seconds.
 const LINGER: f32 = 0.5;
+/// How near a sound is, in m, that plays before it is traced: nothing stands between, and it echoes
+/// much as one where the listener is.
+const NEAR: f32 = 2.0;
+/// How much later than what makes it is seen a sound may come unnoticed, in seconds (ITU-R BT.1359-1).
+const UNNOTICED: f32 = 0.125;
 
 /// The most channels a mix has.
 pub(crate) const CHANNELS: usize = fmod::MAX_CHANNEL_WIDTH as usize;
@@ -26,6 +31,10 @@ pub(crate) struct Place {
     pub(crate) size: f32,
     /// The distance the recording is as loud as, in m. Nearer, it gets no louder.
     pub(crate) reference: f32,
+    /// The energy of what comes straight, and that of what bends around what stands between times
+    /// the direction it comes from, as `relative` has it.
+    pub(crate) straight: f32,
+    pub(crate) bent: Vec3,
 }
 
 impl Default for Place {
@@ -35,6 +44,8 @@ impl Default for Place {
             relative: Vec3::Z,
             size: 0.2,
             reference: 1.0,
+            straight: 1.0,
+            bent: Vec3::ZERO,
         }
     }
 }
@@ -44,12 +55,23 @@ impl Place {
     pub(crate) fn gain(&self) -> f32 {
         self.reference / self.relative.length().max(self.reference)
     }
+
+    /// Where the sound seems to be: behind a corner, it is toward the corner.
+    pub(crate) fn seems(&self) -> Self {
+        let straight = self.relative.normalize_or_zero();
+        let toward = straight * self.straight + self.bent;
+        Self {
+            relative: toward.normalize_or(straight) * self.relative.length(),
+            ..*self
+        }
+    }
 }
 
 /// How sound carries from a voice to the listener.
 #[derive(Clone, Debug)]
 pub(crate) struct Carried {
     pub(crate) known: Known,
+    /// What comes straight and what bends around what stands between.
     pub(crate) direct: Filter,
     pub(crate) echoes: Weights,
     /// The amplitude of the echoes beside that of the sound itself at 1 m.
@@ -95,6 +117,8 @@ pub(crate) struct Shared {
     /// Whether it has been traced since it was last silent.
     pub(crate) traced: AtomicBool,
     pub(crate) place: Mutex<Place>,
+    /// The newest trace's [`Place::straight`] and [`Place::bent`], in world axes.
+    pub(crate) from: Mutex<(f32, Vec3)>,
     /// The newest trace, and whether the mixer has yet to take it.
     pub(crate) carried: Mutex<(Carried, bool)>,
     /// The recent loudest amplitude of the sound itself, as an `f32`.
@@ -131,6 +155,7 @@ impl Shared {
             id,
             traced: AtomicBool::new(false),
             place: Mutex::default(),
+            from: Mutex::new((1.0, Vec3::ZERO)),
             carried: Mutex::default(),
             level: AtomicU32::new(0),
             left: Mutex::new([1.0, 0.0]),
@@ -287,9 +312,6 @@ impl Voice {
         pan: impl FnOnce(&Place, &mut [f32; CHANNELS]),
     ) {
         out.fill(0.0);
-        if let Ok(place) = shared.place.try_lock() {
-            self.place = *place;
-        }
         if let Ok(mut new) = shared.carried.try_lock()
             && new.1
         {
@@ -297,13 +319,20 @@ impl Voice {
             // What it had goes back, for the frame's thread to write the next trace to.
             std::mem::swap(&mut self.carried, &mut new.0);
         }
-        if !self.hold(delays, input) {
-            return;
+        // After the trace, as the frame's thread writes where the sound seems to be before it.
+        if let Ok(place) = shared.place.try_lock() {
+            self.place = *place;
         }
+        let plays = self.hold(delays, input);
+        // One that still waits is as loud, or it would lose its turn to be traced to others.
+        let newest = &self.waiting[self.newest * delays.format.block..][..delays.format.block];
+        let peak = newest.iter().fold(0.0f32, |p, v| p.max(v.abs()));
         let decay = (-(delays.format.block as f32) / (LINGER * delays.format.rate)).exp();
-        let peak = self.sound.iter().fold(0.0f32, |p, v| p.max(v.abs()));
         self.level = (self.level * decay).max(peak);
         shared.level.store(self.level.to_bits(), Ordering::Relaxed);
+        if !plays {
+            return;
+        }
 
         (self.tail).play(
             delays,
@@ -313,14 +342,14 @@ impl Voice {
             out,
             channels,
         );
-        if peak == 0.0 && self.filter.rests() {
+        if self.sound.iter().all(|v| *v == 0.0) && self.filter.rests() {
             self.pan = None;
             self.leave(shared, delays);
             return;
         }
         (self.filter).run(&self.carried.direct, &mut self.sound);
         let mut to = [0.0; CHANNELS];
-        pan(&self.place, &mut to);
+        pan(&self.place.seems(), &mut to);
         let gain = self.place.gain();
         to.iter_mut().for_each(|g| *g *= gain);
         let from = self.pan.replace(to).unwrap_or(to);
@@ -334,9 +363,10 @@ impl Voice {
 
     /// Writes the sound to play now to `self.sound`. Returns false while it waits.
     ///
-    /// The first trace of a sound comes back a few frames after it starts. Sound from afar takes
-    /// its time through the air as well, so it waits for the trace for as long as that, and keeps
-    /// the delay it got. What starts nearby plays at once.
+    /// The first trace of a sound comes back a few frames after it starts, and until then nobody
+    /// knows whether a wall is in the way. So it waits for the trace for as long as sound takes
+    /// through the air, or as nobody notices, and keeps the delay it got. What starts next to the
+    /// listener plays at once.
     fn hold(&mut self, delays: &Delays, input: impl FnOnce(&mut [f32])) -> bool {
         let block = delays.format.block;
         let slots = self.waiting.len() / block;
@@ -349,9 +379,11 @@ impl Voice {
             self.held = self.held.saturating_sub(1);
         }
         if !self.plays {
-            let travels =
-                (self.place.relative.length() / Heard::SPEED * delays.format.rate) as usize / block;
-            if self.carried.known < Known::Traced && self.waited < travels.min(slots - 1) {
+            let distance = self.place.relative.length();
+            let least = if distance < NEAR { 0.0 } else { UNNOTICED };
+            let waits = (distance / Heard::SPEED).max(least);
+            let waits = (waits * delays.format.rate) as usize / block;
+            if self.carried.known < Known::Traced && self.waited < waits.min(slots - 1) {
                 self.waited += 1;
                 return false;
             }
@@ -411,18 +443,39 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_from_afar_waits_until_it_is_traced() {
+    fn a_sound_waits_until_it_is_traced() {
         let delays = stereo(FORMAT);
         let close = |a: f32, b: f32| (a / b - 1.0).abs() < 0.05;
-        // Nearby it plays at once, as in a clear view, and echoes as it is guessed to.
-        let (at, loud, early) = click(&delays, 2.0, 3);
-        assert!(at == 0 && close(loud, 1.0 / 2.0), "{at}: {loud}");
+        // Next to the listener it plays at once, as in a clear view, and echoes as it is guessed to.
+        let (at, loud, early) = click(&delays, 1.5, 3);
+        assert!(at == 0 && close(loud, 1.0 / 1.5), "{at}: {loud}");
         assert!(early > 0.0, "no echo before the trace");
+        // Across a room a wall may be between, which the trace after 3 blocks tells.
+        let (at, loud, early) = click(&delays, 5.0, 3);
+        assert!(at == 3 * 1024 && close(loud, 0.25 / 5.0), "{at}: {loud}");
+        assert!(early == 0.0, "{early} before the trace");
+        let (at, loud, _) = click(&delays, 5.0, 40);
+        assert!(at == 5 * 1024 && close(loud, 1.0 / 5.0), "{at}: {loud}");
         // 50 m away sound takes 146 ms, so the trace after 3 blocks is in time.
         let (at, loud, _) = click(&delays, 50.0, 3);
         assert!(at == 3 * 1024 && close(loud, 0.25 / 50.0), "{at}: {loud}");
         // It waits no longer than that.
         let (at, loud, _) = click(&delays, 50.0, 40);
         assert!(at == 6 * 1024 && close(loud, 1.0 / 50.0), "{at}: {loud}");
+    }
+
+    #[test]
+    fn a_sound_behind_a_corner_seems_to_be_toward_it() {
+        let mut place = Place {
+            relative: Vec3::Z * 4.0,
+            straight: 0.0,
+            bent: Vec3::X * 2.0,
+            ..Place::default()
+        };
+        assert_eq!(place.seems().relative, Vec3::X * 4.0);
+        // As much comes through the wall.
+        place.straight = 2.0;
+        let halfway = Vec3::new(1.0, 0.0, 1.0).normalize() * 4.0;
+        assert!(place.seems().relative.distance(halfway) < 1e-5);
     }
 }

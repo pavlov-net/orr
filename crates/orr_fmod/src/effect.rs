@@ -6,7 +6,7 @@
 
 use std::cell::UnsafeCell;
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
-use std::ptr::null_mut;
+use std::mem::MaybeUninit;
 use std::slice;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -237,13 +237,14 @@ unsafe fn instance<'a>(state: *mut FMOD_DSP_STATE) -> &'a Instance {
 unsafe fn registry<T>(
     state: *mut FMOD_DSP_STATE,
 ) -> Result<(&'static Registry<T>, Arc<Mix>), FMOD_RESULT> {
-    let mut registry = null_mut();
-    // SAFETY: FMOD fills the functions, and for the rest as the caller says.
+    let mut registry = MaybeUninit::uninit();
+    // SAFETY: FMOD fills the functions, and `registry` where it says OK. For the rest as the caller
+    // says.
     let registry: &'static Registry<T> = unsafe {
         let get = (*(*state).functions).getuserdata;
         let get = get.ok_or(FMOD_RESULT::FMOD_ERR_INTERNAL)?;
-        match get(state, &raw mut registry) {
-            FMOD_RESULT::FMOD_OK => &*registry.cast(),
+        match get(state, registry.as_mut_ptr()) {
+            FMOD_RESULT::FMOD_OK => &*registry.assume_init().cast(),
             e => return Err(e),
         }
     };
@@ -627,6 +628,8 @@ unsafe extern "C" fn get_float(
 
 #[cfg(test)]
 mod tests {
+    use std::ptr::null_mut;
+
     use super::*;
     use crate::echo::tests::{FORMAT, stereo};
 
@@ -735,21 +738,21 @@ mod tests {
                 ..Default::default()
             };
             let mut attributes = FMOD_DSP_PARAMETER_3DATTRIBUTES {
-                relative: at(-4.0, 0.0),
+                relative: at(-1.0, 0.0),
                 absolute: at(6.0, 7.0),
             };
             let size = size_of_val(&attributes) as c_uint;
             let set = effect.setparameterdata.unwrap();
             assert_eq!(set(state, 0, (&raw mut attributes).cast(), size), OK);
             let mut range = FMOD_DSP_PARAMETER_ATTENUATION_RANGE {
-                min: 2.0,
+                min: 0.5,
                 max: 50.0,
             };
             assert_eq!(set(state, 1, (&raw mut range).cast(), 8), OK);
             assert_eq!(effect.setparameterfloat.unwrap()(state, 3, 0.5), OK);
             let place = *shared.place.lock().unwrap();
             assert_eq!(place.world, Vec3::new(6.0, 0.0, -7.0));
-            assert_eq!((place.reference, place.size), (2.0, 0.5));
+            assert_eq!((place.reference, place.size), (0.5, 0.5));
 
             let (mut samples, mut heard) = ([0.5f32; 2048], [9.0f32; 2048]);
             let (mut wide, mut asked) = (2, 0);
@@ -794,7 +797,8 @@ mod tests {
                 (asked, asked_mask, (*output).speakermode),
                 (2, 0, FMOD_SPEAKERMODE_STEREO)
             );
-            // Half as loud 4 m away as at the 2 m that FMOD said, on the left.
+            // So near it doesn't wait to be traced. Half as loud 1 m away as at the 0.5 m that FMOD
+            // said, on the left.
             assert!(
                 heard
                     .as_chunks::<2>()
@@ -804,27 +808,19 @@ mod tests {
             );
             assert!(shared.sounds());
 
-            let (mut gain, mut length) = (null_mut(), 0);
-            let get = effect.getparameterdata.unwrap();
-            assert_eq!(
-                get(state, 2, &raw mut gain, &raw mut length, null_mut()),
-                OK
-            );
-            assert_eq!(length as usize, size_of::<FMOD_DSP_PARAMETER_OVERALLGAIN>());
-            assert_eq!(
-                (*gain.cast::<FMOD_DSP_PARAMETER_OVERALLGAIN>()).linear_gain,
-                0.5
-            );
+            let loudness = || {
+                let (mut gain, mut length) = (MaybeUninit::uninit(), 0);
+                let get = effect.getparameterdata.unwrap();
+                let asks = get(state, GAIN, gain.as_mut_ptr(), &raw mut length, null_mut());
+                assert_eq!(asks, OK);
+                assert_eq!(length as usize, size_of::<FMOD_DSP_PARAMETER_OVERALLGAIN>());
+                let gain = gain.assume_init().cast::<FMOD_DSP_PARAMETER_OVERALLGAIN>();
+                (*gain).linear_gain
+            };
+            assert_eq!(loudness(), 0.5);
             // FMOD asks for it also where it leaves the sound out of the mix.
             shared.place.lock().unwrap().reference /= 2.0;
-            assert_eq!(
-                get(state, 2, &raw mut gain, &raw mut length, null_mut()),
-                OK
-            );
-            assert_eq!(
-                (*gain.cast::<FMOD_DSP_PARAMETER_OVERALLGAIN>()).linear_gain,
-                0.25
-            );
+            assert_eq!(loudness(), 0.25);
 
             // It plays on for as long as echoes could, and then rests.
             let blocks = (0..1000).take_while(|_| {
@@ -838,8 +834,8 @@ mod tests {
             // One that FMOD left out is traced for as long as FMOD asks how loud it is.
             shared.asked.store(0, Ordering::Relaxed);
             assert!(!shared.heeded());
-            let asks = get(state, 2, &raw mut gain, &raw mut length, null_mut());
-            assert!(asks == OK && shared.heeded());
+            loudness();
+            assert!(shared.heeded());
 
             // FMOD says nothing of one that is stopped at once, and its echoes are gone when it plays
             // again.

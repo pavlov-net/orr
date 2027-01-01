@@ -132,11 +132,13 @@ impl Playing {
             return false;
         };
         let world = Vec3::new(at.x, at.y, at.z);
-        *self.shared.place.lock().unwrap() = Place {
+        let mut place = self.shared.place.lock().unwrap();
+        *place = Place {
             world,
             relative: ears.turn((origin + world.as_dvec3() - ears.position).as_vec3()),
             size: self.radius,
             reference: reference.max(0.01),
+            ..*place
         };
         true
     }
@@ -383,6 +385,10 @@ impl Audio {
     ///
     /// Where FMOD has more sounds than channels to mix, it plays those that are the loudest at the
     /// listener, of the ones with the best [priority](fmod::Channel::set_priority).
+    ///
+    /// Farther than 2 m from the listener, it starts once it is traced, which takes a few frames, as
+    /// a wall may be in the way. It waits at most 125 ms, or as long as sound takes to travel that far
+    /// if that is longer.
     ///
     /// The echoes play on after the sound has ended.
     pub fn play(&mut self, sound: Sound, desc: &PlayDesc) -> Result<Channel> {
@@ -674,12 +680,16 @@ impl Audio {
             if scene.is_none() {
                 *voice.carried.lock().unwrap() = (Carried::open(), true);
                 *voice.left.lock().unwrap() = [1.0, 0.0];
+                *voice.from.lock().unwrap() = (1.0, Vec3::ZERO);
                 // The next scene says anew how it carries.
                 voice.traced.store(false, Ordering::Relaxed);
                 voice.heard.store(0, Ordering::Relaxed);
             } else if !voice.traced.load(Ordering::Relaxed) {
                 self.guess(voice);
             }
+            let (straight, bent) = *voice.from.lock().unwrap();
+            let mut place = voice.place.lock().unwrap();
+            (place.straight, place.bent) = (straight, ears.turn(bent));
         }
         // A film's frames and live ones both go by the sound that FMOD mixed.
         let (mixed, _) = self.system.get_master_channel_group()?.get_dsp_clock()?;
@@ -727,6 +737,9 @@ impl Audio {
     /// Has `voice`, which is yet to be traced, echo as a sound from where the listener is: a room
     /// echoes much the same wherever in it a sound is. One that is left out waits for its trace.
     fn guess(&self, voice: &Shared) {
+        if voice.plays() {
+            *voice.from.lock().unwrap() = (1.0, Vec3::ZERO);
+        }
         if voice.plays()
             && let Some(here) = self.here.clone()
         {
@@ -764,8 +777,9 @@ impl Audio {
                 *new = false;
                 std::mem::take(carried)
             };
-            let direct = heard.direct.map(f32::sqrt);
-            let through = direct.into_iter().fold(0.0, f32::max);
+            let itself: [f32; echo::BANDS] =
+                std::array::from_fn(|b| (heard.direct[b] + heard.around.share[b]).sqrt());
+            let through = itself.into_iter().fold(0.0, f32::max);
             let loudness = delays.weigh(heard.echoes(), |d| ears.turn(d), &mut carried.echoes);
             {
                 let mut left = voice.left.lock().unwrap();
@@ -777,10 +791,17 @@ impl Audio {
                 let echoes = left[1].powi(2) + (loudness.powi(2) - left[1].powi(2)) * takes;
                 *left = [through, echoes.sqrt()];
             }
+            let (straight, bent) = (heard.direct.iter().sum(), heard.around.arrival);
+            *voice.from.lock().unwrap() = (straight, bent);
+            {
+                // Before the trace, which the sound may start with in the mixer's next block.
+                let mut place = voice.place.lock().unwrap();
+                (place.straight, place.bent) = (straight, ears.turn(bent));
+            }
             *voice.carried.lock().unwrap() = (
                 Carried {
                     known: Known::Traced,
-                    direct: Filter::new(direct, design),
+                    direct: Filter::new(itself, design),
                     echoes: carried.echoes,
                     loudness,
                 },

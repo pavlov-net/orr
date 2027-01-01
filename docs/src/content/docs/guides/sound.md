@@ -1,14 +1,15 @@
 ---
 title: Sound
-description: Trace how a scene carries sound to a listener, through walls and by echoes, play it with FMOD, and say what its materials are made of.
+description: Trace how a scene carries sound to a listener, through walls, around corners and by echoes, play it with FMOD, and say what its materials are made of.
 sidebar:
   order: 14
 ---
 
 orr traces how your scene carries sound on the GPU, against the same geometry its light is traced
 against. For each thing that sounds it finds how much comes straight through what stands in
-between, and the echoes. A closed door muffles, a church rings and a field doesn't, with no zones to
-place and nothing to bake.
+between, how much bends around that, and the echoes. A closed door muffles, a voice in the next room
+comes from the doorway, a church rings and a field doesn't, with no zones to place and nothing to
+bake.
 
 [`orr_fmod`](/rust/orr_fmod/) plays the result through [FMOD](https://www.fmod.com/). For any other
 audio engine, [trace it yourself](#use-another-audio-engine).
@@ -56,6 +57,10 @@ have to stand for it to be as loud as the recording. The
 [`Channel`](https://docs.rs/fmod-oxide/latest/fmod/struct.Channel.html) is FMOD's own, to change its
 volume and pitch, move it or stop it. To change something
 before the first sample plays, start it with `paused: true`, then unpause it.
+
+A sound farther than 2 m from the listener starts a few frames later, once it is traced, as a wall
+may be in the way. It waits at most 125 ms, or as long as sound takes to travel that far if that is
+longer.
 
 Once a frame, after you have written what moved, say where the ears are. This traces the sounds
 that play and updates FMOD. If you call `update_scenes` yourself, call it first:
@@ -125,19 +130,30 @@ The result comes back a few frames later. [`Renderer::heard`](/rust/orr/renderer
 if let Some(heard) = renderer.heard(listener).and_then(|heard| heard.source(radio)) {
     // By octave band from 62.5 Hz to 8 kHz, the share of the energy that comes straight through.
     let direct = heard.direct;
+    // What bends around what stands between, by the same bands, and the direction it comes from.
+    let around = heard.around;
     // The echoes, 10 ms after 10 ms from when the sound itself arrives: energy by band, and the
     // direction it comes from.
     let echoes = heard.echoes();
 }
 ```
 
-Echoes are energy beside that of the source's own sound 1 m away in the open. `direct` leaves out
-what distance takes, since audio engines work that out themselves. Both follow a listener or a
-source that moves within a fraction of a second.
+Echoes are energy beside that of the source's own sound 1 m away in the open. `direct` and `around`
+leave out what distance takes, since audio engines work that out themselves. All three follow a
+listener or a source that moves within a fraction of a second.
 
-Tracing costs more with each source up to 8. Past that it stays about the same: the sources share the
-rays of 8, so their echoes take longer to settle. Above 90 frames a second, orr doesn't trace in every
-frame, so a faster picture doesn't trace more sound.
+Behind a wall or a corner, sound takes the shortest way around, with up to eight bends, and gets
+duller the further it turns at each. Add the shares of `around` to those of `direct`,
+and play the sound from `around.arrival` where most of it comes that way. In a clear view `around`
+is silent.
+
+That way is found among the paths of the echoes, so it takes surfaces that send sound there: a wall
+alone in empty space, with no ground, has nothing go around it.
+
+Tracing costs more with each source, most for the first 8. Past that the sources share the echo rays
+of 8, so their echoes take longer to settle, and each source adds only the few rays for what comes
+straight and around. Above 90 frames a second, orr doesn't trace in every frame, so a faster
+picture doesn't trace more sound.
 
 A listener far from every camera needs [`Frame::add_focus`](/rust/orr/frame/) at its position, or
 the scene around it may be traced with less detail.

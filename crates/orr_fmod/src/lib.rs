@@ -1,8 +1,8 @@
 //! Plays sounds through [FMOD](https://www.fmod.com/) as an orr scene carries them. orr traces what
 //! stands between each sound and the listener and which echoes come back
 //! ([`Frame::listen`](orr::Frame::listen)), and an effect of this crate plays the sound so, in
-//! place of FMOD's own spatializer. Walls muffle by what they are made of, and every room has its
-//! own echoes, with no zones to place.
+//! place of FMOD's own spatializer. Walls muffle by what they are made of, sound bends around
+//! corners, and every room has its own echoes, with no zones to place.
 //!
 //! FMOD stays in reach: [`Audio::system`] is its own [`fmod::System`], [`Audio::with_system`] takes
 //! one that you made, and everything else in [`fmod`], which is

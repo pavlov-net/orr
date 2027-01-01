@@ -1,10 +1,13 @@
 //! What a listener hears through `orr::Renderer`: the echoes of a closed room against the
-//! statistics of room acoustics, and sound through walls against the mass law.
+//! statistics of room acoustics, sound through walls against the mass law, and sound around them
+//! against the shortest way.
+
+use std::f32::consts::{PI, TAU};
 
 use orr::scene::{Heard, InstanceFlags, ListenerDesc, ListenerId, SceneDesc, SceneId, SoundSource};
 use orr::{FrameDesc, Renderer};
 use orr_cook::MeshInput;
-use orr_math::{DVec3, Vec3};
+use orr_math::{DVec3, Vec3, Vec3Swizzles};
 use orr_pack::AssetId;
 use orr_pack::material::Material;
 use orr_pack::sound::{BANDS, SoundMaterial};
@@ -176,7 +179,7 @@ fn a_room_echoes_as_long_and_as_loud_as_its_walls_make_it() {
             }
         }
         let a = wall.values().absorption[band];
-        let energy = 16.0 * std::f32::consts::PI * (1.0 - a) / (a * surface);
+        let energy = 16.0 * PI * (1.0 - a) / (a * surface);
         let energy = mean.iter().sum::<f32>() / energy;
         let seconds = 0.1611 * volume / (-surface * (1.0 - a).ln());
         let seconds = decay_seconds(&mean) / seconds;
@@ -278,11 +281,173 @@ fn walls_hold_sound_back_by_their_mass() {
             );
         }
     }
+    // Nothing goes around what sound passes.
+    let around = heard.source(3).unwrap().around.share;
+    assert!(around.iter().all(|s| *s < 1e-3), "{around:?}");
     // What comes straight through the glass, heard 5 m away, is not among the echoes.
     let echoes = heard.source(1).unwrap().echoes();
     let early: f32 = echoes.take(2).map(|e| e.energy[0]).sum();
     let straight = passed(1, 0) / 25.0;
     assert!(early < 0.3 * straight, "{early} of {straight}");
     drop(stage);
+    assert_clean();
+}
+
+/// The share of the energy that an edge between two flat surfaces, which leave `open` rad around it,
+/// passes on at `wavelength`: Kouyoumjian and Pathak's for hard surfaces, 1974. `from` and `to` are the
+/// angles to the first surface that the sound comes and goes at, and `reach` is the product of the
+/// distances to the edge, at right angles to it, over the way's length.
+fn bent(open: f32, from: f32, to: f32, reach: f32, wavelength: f32) -> f32 {
+    let n = open / PI;
+    let mut sum = [0.0; 2];
+    for angle in [to - from, to + from] {
+        for side in [PI, -PI] {
+            let turns = ((angle + side) / (TAU * n)).round();
+            let off = ((TAU * n * turns - angle) / 2.0).cos().abs();
+            let x = (8.0 * reach / wavelength).sqrt() * off;
+            let by = off / ((PI + side.signum() * angle) / (2.0 * n)).tan();
+            // Fresnel's integrals: Abramowitz and Stegun, 7.3.32 and 7.3.33.
+            sum[0] += by * (1.0 + 0.926 * x) / (2.0 + 1.792 * x + 3.104 * x * x);
+            sum[1] += by / (2.0 + 4.142 * x + 3.492 * x * x + 6.67 * x * x * x);
+        }
+    }
+    (sum[0] * sum[0] + sum[1] * sum[1]) / (2.0 * n * n)
+}
+
+/// Sound behind a wall comes over its top, from where a string from the source would: in one bend or in
+/// two over a wall 2 m thick, each slid along its edge, as nothing stands straight across, and in one
+/// over a sheet of many triangles. Waves as long as the wall is thick take it for a sheet. Under a beam it
+/// comes around that as well.
+#[test]
+fn sound_goes_the_shortest_way_around_a_wall() {
+    // All is worked out with y up, and built with z up.
+    let block = |lo: [f32; 3], hi: [f32; 3], inward| {
+        block(Vec3::from(lo).zxy(), Vec3::from(hi).zxy(), inward)
+    };
+    let hall = || block([0.0; 3], [12.0, 6.0, 12.0], true);
+    let wall = block([5.0, -0.1, -0.1], [7.0, 4.0, 12.1], false);
+    let mut sheet = MeshInput::default();
+    for i in 0..5 {
+        let p = |y: f32, z: f32| Vec3::new(6.0, 0.8 * y, 0.8 * z - 0.1).zxy();
+        for j in 0..16 {
+            let (y, z) = (i as f32, j as f32);
+            let corners = [p(y, z), p(y, z + 1.0), p(y + 1.0, z + 1.0), p(y + 1.0, z)];
+            quad(&mut sheet, corners, Vec3::X.zxy());
+        }
+    }
+    let concrete = SoundMaterial::Concrete;
+    let beam = block([5.0, 5.0, -0.1], [7.0, 6.1, 12.1], false);
+    let away = || block([20.0; 3], [21.0; 3], false);
+    let mut stages = [(wall.clone(), away()), (sheet, away()), (wall, beam)].map(|(wall, beam)| {
+        let models = [
+            ("hall", hall(), concrete),
+            ("wall", wall, concrete),
+            ("beam", beam, concrete),
+        ];
+        Stage::new(DVec3::new(-900.0, 3.0, 400.0), models)
+    });
+    let [near, top, far] = [5.0, 6.0, 7.0].map(|x| Vec3::new(x, 4.0, 0.0));
+    for (stage, ear, source, edges) in [
+        (0, [7.5, 0.5, 8.0], [2.0, 5.0, 3.0], &[far][..]),
+        (0, [2.0, 1.5, 3.0], [10.0, 1.5, 8.0], &[near, far]),
+        (1, [2.0, 1.5, 3.0], [9.0, 0.5, 8.0], &[top]),
+        (2, [2.0, 3.4, 3.0], [10.0, 3.6, 8.0], &[near, far]),
+    ] {
+        let (ear, source) = (Vec3::from(ear), Vec3::from(source));
+        // Unfolded at the edges, the way is straight.
+        let across = |a: Vec3, b: Vec3| (a - b).truncate().length();
+        let last = edges[edges.len() - 1];
+        let first = across(ear, edges[0]);
+        let between = across(edges[0], last);
+        let after = across(last, source);
+        let wide = first + between + after;
+        let along = source.z - ear.z;
+        let slant = wide.hypot(along) / wide;
+        let bend = edges[0].with_z(ear.z + along * first / wide);
+        let spread = (ear.distance(source) / (wide * slant)).powi(2);
+        // From straight down at each edge.
+        let down = |p: Vec3, edge: Vec3| {
+            let to = p - edge;
+            to.x.abs().atan2(-to.y)
+        };
+        let [from, to] = [down(ear, edges[0]), down(source, last)];
+
+        let heard = stages[stage].hear(ear.zxy(), &[source.zxy()], 32);
+        let around = heard.source(0).unwrap().around;
+        let arrival = around.arrival.yzx();
+        let off = arrival.angle_between(bend - ear);
+        if stage == 2 {
+            let (up, edge) = (arrival.normalize().y, (bend - ear).normalize().y);
+            assert!(up > edge + 0.02, "{up} up, and the edge {edge}");
+        } else {
+            assert!(off < 0.02, "{off} rad off");
+        }
+        // Air takes more than 1 % of the higher bands over these 10 m.
+        for (band, share) in around.share.into_iter().enumerate().take(4) {
+            let wave = Heard::SPEED / BANDS[band];
+            let long = wide * slant;
+            // A sheet halfway through the wall, which the sound comes to straight from the ear.
+            let middle = top.with_z(ear.z + along * (first + between / 2.0) / wide);
+            let aslant = across(ear, middle) / ear.distance(middle);
+            let (before, beyond) = (first + between / 2.0, between / 2.0 + after);
+            let reach = before * beyond * slant / wide * aslant * aslant;
+            let sheet = bent(
+                TAU,
+                down(ear, middle),
+                TAU - down(source, middle),
+                reach,
+                wave,
+            );
+            let waves = 2.0 / wave;
+            let passed = match edges.len() {
+                1 if stage == 1 => bent(TAU, from, TAU - to, first * after / long, wave),
+                1 => {
+                    let edge = bent(1.5 * PI, from, TAU - to, first * after / long, wave);
+                    sheet + (edge - sheet) * (waves / 2.0).min(1.0)
+                }
+                // Along the top, once for both. The edge that takes less is as far from the other as the
+                // top is wide.
+                _ => {
+                    let edge = |angle: f32, reach: f32| {
+                        bent(1.5 * PI, angle, 1.5 * PI, reach / slant, wave)
+                    };
+                    let whole = [first * (between + after), after * (first + between)];
+                    let [a, b] = [from, to].map(|angle| PI / 2.0 - angle);
+                    let wall = if whole[0].sqrt() * a >= whole[1].sqrt() * b {
+                        let next = between * after / (between + after);
+                        0.25 * edge(from, whole[0] / wide) * edge(to, next)
+                    } else {
+                        let next = between * first / (between + first);
+                        0.25 * edge(from, next) * edge(to, whole[1] / wide)
+                    };
+                    // And the louder of the beam's edges, which both ends see.
+                    let under = [5.0, 7.0].map(|x| {
+                        let edge = Vec3::new(x, 5.0, 0.0);
+                        let [a, b] = [ear, source].map(|p| {
+                            let to = p - edge;
+                            (to.x * (x - 6.0)).atan2(to.y).rem_euclid(TAU)
+                        });
+                        let [first, after] = [ear, source].map(|p| across(p, edge));
+                        let past = (first + after).hypot(along);
+                        let more = bent(1.5 * PI, a.min(b), a.max(b), first * after / past, wave);
+                        more * (long / past).powi(2)
+                    });
+                    let share = (1.25 * waves - 0.25).clamp(0.0, 1.0);
+                    let under = if stage == 2 {
+                        share * under[0].max(under[1])
+                    } else {
+                        0.0
+                    };
+                    wall * sheet / wall.hypot(sheet) + under
+                }
+            };
+            let left = spread * passed;
+            assert!(
+                (share / left - 1.0).abs() < 0.03,
+                "band {band}: {share} of {left}"
+            );
+        }
+    }
+    drop(stages);
     assert_clean();
 }
