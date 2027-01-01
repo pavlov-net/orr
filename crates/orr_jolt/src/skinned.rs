@@ -319,10 +319,8 @@ fn near_awake(world: &mut World, soft_body: &BodyId) -> bool {
             sys::Body_GetWorldSpaceBounds(soft_body),
             around.as_mut_ptr(),
         );
-        let locks = sys::PhysicsSystem_GetBodyLockInterfaceNoLock(world.as_raw());
-        let locks = sys::BodyLockInterfaceNoLock_as_const_BodyLockInterface(locks);
         world.active_bodies().any(|body| {
-            let body = sys::BodyLockInterface_TryGetBody(locks, body.bits());
+            let body = soft::native_body(world, body.bits());
             sys::AABox_Overlaps_AABox_const(sys::Body_GetWorldSpaceBounds(body), around.as_ptr())
         })
     }

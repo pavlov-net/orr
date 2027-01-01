@@ -263,18 +263,25 @@ pub(super) fn quad(m: &mut MeshInput, corners: [Vec3; 4], normal: Vec3) {
     m.indices.extend(order.map(|i| first + i));
 }
 
-/// A 1 m cube centered on the origin.
-fn cube() -> MeshInput {
-    let mut cube = MeshInput::default();
+/// A box from `lo` to `hi` whose faces look out, or with `inward` in.
+pub(super) fn block(lo: Vec3, hi: Vec3, inward: bool) -> MeshInput {
+    let mut m = MeshInput::default();
+    let (center, half) = (0.5 * (lo + hi), 0.5 * (hi - lo));
     for axis in 0..3 {
         for sign in [-1.0f32, 1.0] {
             let n = Vec3::AXES[axis] * sign;
             let (u, v) = (Vec3::AXES[(axis + 1) % 3], Vec3::AXES[(axis + 2) % 3]);
-            let (c, u, v) = (0.5 * n, 0.5 * u, 0.5 * v);
-            quad(&mut cube, [c - u - v, c + u - v, c + u + v, c - u + v], n);
+            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .map(|(a, b)| center + (n + a * u + b * v) * half);
+            quad(&mut m, corners, if inward { -n } else { n });
         }
     }
-    cube
+    m
+}
+
+/// A 1 m cube centered on the origin.
+fn cube() -> MeshInput {
+    block(Vec3::splat(-0.5), Vec3::splat(0.5), false)
 }
 
 /// A pack of `models`, each a mesh with one material.

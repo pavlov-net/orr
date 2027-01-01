@@ -9,16 +9,19 @@ use orr_math::{DMat3, DMat4, DVec3, Mat3, Mat4, Quat, Vec3};
 use orr_pack::Aabb;
 use orr_pack::instance::{POSITION_BITS, morton};
 use orr_pack::material::{Material, slot};
-use orr_pack::names::{MaterialName, ModelName};
+use orr_pack::names::{MaterialBase, MaterialName, ModelName};
 use orr_pack::physics::PhysicsInfo;
 use orr_pack::skeleton::SkeletonInfo;
+use orr_pack::sound::SoundMaterial;
 use serde::Deserialize;
 
 use crate::groom::GroomData;
 use crate::instances::InstanceMotion;
 use crate::mesh::{self, MeshSettings, MeshSource};
+use crate::recording::Recordings;
 use crate::shading_model::ShadingModel;
 use crate::skin::{ClipSettings, ClipSource, Reach, RigSpace, spectral_norm};
+use crate::sound::Said;
 use crate::splats::SceneSplats;
 use crate::state::Input;
 use crate::subd::{CageData, SubdSettings};
@@ -69,6 +72,8 @@ pub(crate) struct Scene {
     pub(crate) partitions: Vec<ScenePartition>,
     /// Its fields of Gaussian splats, which the partitions place.
     pub(crate) splats: Vec<SceneSplats>,
+    /// The sound files the partitions' sounds play, by entry name.
+    pub(crate) sounds: Recordings,
     /// The physics of the source and of its models.
     pub(crate) physics: Vec<ScenePhysics>,
     /// The collision geometry `physics` names.
@@ -79,7 +84,7 @@ pub(crate) struct Scene {
 }
 
 /// A partition of a scene source: the groups that hold it, ascending, and its lights, cameras,
-/// domes and splats in scene space.
+/// domes, splats and sounds in scene space.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ScenePartition {
     pub(crate) groups: Vec<u32>,
@@ -88,6 +93,7 @@ pub(crate) struct ScenePartition {
     pub(crate) domes: Vec<SceneDome>,
     /// Copies of the source's splat fields, each with its index in [`Scene::splats`].
     pub(crate) splats: Vec<(usize, Placed)>,
+    pub(crate) sounds: Vec<orr_pack::layout::PlacedSound>,
 }
 
 /// Light from a distant environment, as [`orr_pack::layout::EnvironmentSource`] states it, of
@@ -429,11 +435,35 @@ pub(crate) struct ScenePhysics {
     /// Its records but for what names other entries: the models bodies carry, the joints that
     /// bodies and shapes follow and the rest sources.
     pub(crate) info: PhysicsInfo,
+    /// What tells how each of its materials sounds.
+    pub(crate) sounds: Vec<PhysicsSound>,
     /// Per body the models it carries, and its space from theirs.
     pub(crate) carries: Vec<Vec<(ModelName, DMat4)>>,
     /// Per body and per shape the joint it follows.
     pub(crate) body_follows: Vec<Option<SceneFollow>>,
     pub(crate) shape_follows: Vec<Option<SceneFollow>>,
+}
+
+/// What tells how a physics material sounds: its own tag, else how the shape looks, else its name.
+#[derive(Clone)]
+pub(crate) struct PhysicsSound {
+    pub(crate) own: Said,
+    /// The material that shades the shape, which the source may not draw.
+    pub(crate) look: Option<(MaterialBase, Said)>,
+}
+
+impl PhysicsSound {
+    /// The type, where the materials that the source draws are of the types `drawn`.
+    pub(crate) fn settle(&self, drawn: &HashMap<MaterialBase, SoundMaterial>) -> SoundMaterial {
+        if let Some(stated) = self.own.stated {
+            return stated;
+        }
+        let named = |said: &Said| said.settle(&Material::default(), None);
+        let look = self.look.as_ref();
+        look.map(|(base, said)| drawn.get(base).copied().unwrap_or_else(|| named(said)))
+            .filter(|&look| look != SoundMaterial::Unknown)
+            .unwrap_or_else(|| named(&self.own))
+    }
 }
 
 impl ScenePhysics {
@@ -528,6 +558,8 @@ pub(crate) struct SceneGroom {
 #[derive(Clone)]
 pub(crate) struct SceneMaterial {
     pub(crate) name: MaterialName,
+    /// What sound takes it to be made of.
+    pub(crate) sound: Said,
     pub(crate) material: Material,
     pub(crate) textures: MaterialTextures,
     /// What the source states `material` and `textures` in, which the cook converts to OpenPBR

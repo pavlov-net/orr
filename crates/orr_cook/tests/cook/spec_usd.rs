@@ -9,6 +9,7 @@
 use crate::common::splats;
 use crate::common::tagged;
 use crate::common::tangent_quads;
+use crate::common::{ramp, wav};
 
 use std::path::PathBuf;
 
@@ -29,9 +30,10 @@ use orr_pack::model::ModelInfo;
 use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelName};
 use orr_pack::physics::{
     Body, BodyKind, Collider, Drive, Follow, Geometry, Joint, JointKind, Limit, PhysicsInfo, Pose,
-    Shape,
+    Shape, Surface,
 };
 use orr_pack::skeleton::{SkeletonInfo, Trs};
+use orr_pack::sound::SoundMaterial;
 use orr_pack::texture::TextureInfo;
 use orr_pack::tiles::TextureTiles;
 use orr_pack::{Archive, AssetId, Blob, Class, Target};
@@ -4876,6 +4878,64 @@ def Mesh "Other"
     assert!(colors.contains(&red) && colors.contains(&green));
 }
 
+/// UsdSkel has no events, and the cook reads a clip's from the time samples of `orr:events` on its
+/// animation, each the names of the events at its time.
+#[test]
+fn clips_take_events_from_time_samples() {
+    let wave = |events: &str| {
+        skinned(
+            "",
+            &format!(
+                "def SkelAnimation \"Wave\" {{\n uniform token[] joints = [\"Root\"]\n {TRANSLATIONS}\n {ROTATIONS}\n {SCALES}\n {events}\n}}"
+            ),
+        )
+    };
+    for (kind, samples, want) in [
+        (
+            "token[]",
+            r#"0: [], 5: ["step", "dust"], 10: ["land"]"#,
+            &[("step", 0.5), ("dust", 0.5), ("land", 1.0)][..],
+        ),
+        ("string", r#"2.5: "step""#, &[("step", 0.25)]),
+    ] {
+        let events = format!("custom {kind} orr:events.timeSamples = {{ {samples} }}");
+        let a = cook("clip-events", &wave(&events));
+        let clip = posed(&a, &ModelName::source("Hero"), "Wave", 0.0).0;
+        let got: Vec<_> = clip.events.iter().map(|e| (&*e.name, e.time)).collect();
+        assert_eq!(got, want);
+    }
+
+    // Through an arc that moves and stretches time: the sample at 6 moves to 19.
+    let d = dir("clip-events-moved");
+    let layer = format!(
+        "#usda 1.0\n( timeCodesPerSecond = 10 )\ndef SkelAnimation \"Wave\" {{\n uniform token[] joints = [\"Root\"]\n {TRANSLATIONS}\n {ROTATIONS}\n {SCALES}\n custom token orr:events.timeSamples = {{ 3: \"left\", 6: \"right\" }}\n}}"
+    );
+    std::fs::write(d.join("wave.usda"), layer).unwrap();
+    let moved = r#"def "Wave" (references = @./wave.usda@</Wave> (offset = 10; scale = 1.5)) {}"#;
+    let a = cook_at(&d, &skinned("", moved), UsdSettings::default()).unwrap();
+    let clip = posed(&a, &ModelName::source("Hero"), "Wave", 0.0).0;
+    let got: Vec<_> = clip.events.iter().map(|e| (&*e.name, e.time)).collect();
+    assert_eq!(got, [("left", 0.45), ("right", 0.9)]);
+
+    for (events, why) in [
+        (r#"token[] orr:events = ["step"]"#, "no time samples"),
+        (
+            r#"token orr:events.timeSamples = { 11: "step" }"#,
+            "outside its clip",
+        ),
+        (
+            "float orr:events.timeSamples = { 5: 1 }",
+            "not tokens or strings",
+        ),
+    ] {
+        let body = wave(&format!("custom {events}"));
+        let Err(e) = cook_at(&dir("clip-events"), &body, UsdSettings::default()) else {
+            panic!("cooked {events}");
+        };
+        assert!(e.to_string().contains(why), "{e}");
+    }
+}
+
 /// A joint an animation does not list holds its rest transform.
 #[test]
 fn a_clip_animates_the_joints_it_names() {
@@ -8286,10 +8346,11 @@ fn a_mesh_collides_as_its_approximation_says() {
 
 /// `overview.dox`, Physics Materials: a collider takes the material bound for the `physics`
 /// purpose, else for all purposes, and "it is possible to have multiple materials on a single
-/// mesh" with a `GeomSubset` each.
+/// mesh" with a `GeomSubset` each. What a collider looks like says how it sounds, if its physics
+/// material doesn't.
 #[test]
 fn a_mesh_takes_a_physics_material_per_subset() {
-    let material = |name: &str, friction: f32| {
+    let material = |name: &str, friction: f32, more: &str| {
         format!(
             r#"def Material "{name}" (
     prepend apiSchemas = ["PhysicsMaterialAPI"]
@@ -8298,6 +8359,7 @@ fn a_mesh_takes_a_physics_material_per_subset() {
     float physics:staticFriction = {friction}
     float physics:dynamicFriction = 0.25
     float physics:restitution = 0.5
+    {more}
 }}
 "#
         )
@@ -8312,6 +8374,7 @@ fn a_mesh_takes_a_physics_material_per_subset() {
     def Shader "Surface"
     {{
         uniform token info:id = "UsdPreviewSurface"
+        float inputs:metallic = 1
         token outputs:surface
     }}
 }}
@@ -8342,6 +8405,25 @@ def Sphere "Bare" (
     rel material:binding = </Look>
 }}
 
+def Mesh "Hull" (
+    prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI", "MaterialBindingAPI"]
+)
+{{
+    rel material:binding = </Look>
+    uniform token physics:approximation = "convexHull"
+    {TRIANGLE}
+
+    def GeomSubset "All" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {{
+        uniform token elementType = "face"
+        uniform token familyName = "materialBind"
+        int[] indices = [0]
+        rel material:binding:physics = </Mud>
+    }}
+}}
+
 def Mesh "Rink" (
     prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
 )
@@ -8349,8 +8431,8 @@ def Mesh "Rink" (
     rel material:binding = </Ice>
     {TRIANGLE}
 }}"#,
-            material("Ice", -1.0),
-            material("Mud", 2.0),
+            material("Ice", -1.0, ""),
+            material("Mud", 2.0, "token orr:sound = \"soil\""),
             box_mesh([0.0; 3], [1.0; 3]),
         ),
         UsdSettings::default(),
@@ -8372,12 +8454,30 @@ def Mesh "Rink" (
         let top = t.iter().all(|&k| points[k as usize][1] == 1.0);
         let m = &p.materials[mesh.materials[usize::from(slot)].unwrap() as usize];
         assert_eq!(m.name, if top { "/Mud" } else { "/Ice" });
-        assert_eq!(m.static_friction, if top { 2.0 } else { 0.0 });
-        assert_eq!((m.dynamic_friction, m.restitution), (0.25, 0.5));
+        let surface = Surface {
+            static_friction: if top { 2.0 } else { 0.0 },
+            dynamic_friction: 0.25,
+            restitution: 0.5,
+        };
+        assert_eq!(m.surface, Some(surface));
+        let sound = if top {
+            SoundMaterial::Soil
+        } else {
+            SoundMaterial::Metal
+        };
+        assert_eq!(m.sound, sound);
     }
-    assert_eq!(shape_at(&p, "/Bare").materials, [None]);
-    let ice = p.materials.iter().position(|m| m.name == "/Ice").unwrap() as u32;
-    assert_eq!(shape_at(&p, "/Rink").materials, [Some(ice)]);
+    let only = |path| {
+        let [Some(m)] = shape_at(&p, path).materials[..] else {
+            panic!("{path}: no material");
+        };
+        let m = &p.materials[m as usize];
+        (m.name.as_str(), m.surface.is_some(), m.sound)
+    };
+    assert_eq!(only("/Bare"), ("/Look", false, SoundMaterial::Metal));
+    // A hull has one, of those that say how it rubs if any does.
+    assert_eq!(only("/Hull"), ("/Mud", true, SoundMaterial::Soil));
+    assert_eq!(only("/Rink"), ("/Ice", true, SoundMaterial::Ice));
 }
 
 /// A surface for a renderer that the cook doesn't read is not no surface: the material fails, with
@@ -10525,4 +10625,135 @@ def PointInstancer "I" {{
         &format!("{grows}\n{}", field("Still", 2.0, "")),
     );
     assert_eq!(placed(&a), [(id("/Still"), [2.0, 0.0, 0.0])]);
+}
+
+/// `SpatialAudio` (usdMedia's schema.usda): `playbackMode` says when a sound starts and stops and
+/// whether it repeats, "it is expected that the audio will instead be played from `endTime` to
+/// `startTime`" where the end is first, a `nonSpatial` one has no place, and `mediaOffset` and
+/// `gain` are "in seconds" and 0 or more. What is hidden doesn't sound, and every copy of an
+/// instancer does. Here 0 s is the stage's first time code, 10.
+#[test]
+fn spatial_audio_cooks_to_when_and_where_it_sounds() {
+    use orr_pack::layout::{LayoutInfo, PlacedSound};
+    let d = dir("spatial-audio");
+    std::fs::write(d.join("a.wav"), wav(16, 1, &ramp(4000), b"")).unwrap();
+    std::fs::write(d.join("b.m4a"), b"\0\0\0\x20ftypM4A ").unwrap();
+    let head = HEAD.replace("(\n", "(\n    startTimeCode = 10\n    endTimeCode = 70\n");
+    let sound = |name: &str, body: &str| {
+        format!(
+            "def SpatialAudio \"{name}\"\n{{\n    uniform asset filePath = @a.wav@\n    {body}\n}}\n"
+        )
+    };
+    let times = "uniform timecode startTime = 20\n    uniform timecode endTime = 50";
+    let mode = |m: &str| format!("uniform token playbackMode = \"{m}\"\n    {times}");
+    let body = [
+        format!("def Mesh \"Tri\"\n{{\n    {TRIANGLE}\n}}\n"),
+        sound("Once", times),
+        sound("OnceToEnd", &mode("onceFromStartToEnd")),
+        sound("Loop", &mode("loopFromStart")),
+        sound("LoopToEnd", &mode("loopFromStartToEnd")),
+        sound("LoopStage", &mode("loopFromStage")),
+        sound(
+            "Backward",
+            "uniform token playbackMode = \"onceFromStartToEnd\"\n    uniform timecode startTime = 50\n    uniform timecode endTime = 20",
+        ),
+        sound(
+            "Flat",
+            "uniform token auralMode = \"nonSpatial\"\n    double gain = 0.5\n    uniform double mediaOffset = 1.5",
+        ),
+        sound("Negative", "double gain = -1\n    uniform double mediaOffset = -2"),
+        sound("Hidden", "token visibility = \"invisible\""),
+        sound("Guide", "uniform token purpose = \"guide\""),
+        "def SpatialAudio \"Refused\"\n{\n    uniform asset filePath = @b.m4a@\n}\n".into(),
+        "def SpatialAudio \"Empty\"\n{\n}\n".into(),
+        sound(
+            "Moving",
+            "double3 xformOp:translate.timeSamples = { 10: (1, 0, 0), 20: (2, 0, 0) }\n    uniform token[] xformOpOrder = [\"xformOp:translate\"]",
+        ),
+        format!(
+            "def PointInstancer \"I\"\n{{\n    rel prototypes = </I/P>\n    int[] protoIndices = [0, 0]\n    point3f[] positions = [(5, 0, 0), (0, 6, 0)]\n\n    def Xform \"P\"\n    {{\n    {}    }}\n}}\n",
+            sound(
+                "Bee",
+                "double3 xformOp:translate = (0, 0, 1)\n    uniform token[] xformOpOrder = [\"xformOp:translate\"]"
+            )
+        ),
+        // A cart that rolls, with a mesh that its clip moves too.
+        format!(
+            "def Xform \"Cart\"\n{{\n    double3 xformOp:translate.timeSamples = {{ 10: (0, 0, 7), 20: (0, 0, 9) }}\n    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n\n    def PointInstancer \"I\"\n    {{\n    rel prototypes = </Cart/I/P>\n    int[] protoIndices = [0]\n    point3f[] positions = [(3, 0, 0)]\n\n    def Xform \"P\"\n    {{\n    def Mesh \"Tri\"\n    {{\n    {TRIANGLE}\n    }}\n\n    {}    }}\n    }}\n}}\n",
+            sound("Bell", "")
+        ),
+    ]
+    .join("\n");
+    let (a, warnings) = cook_and_warn(&d, &head, &body, UsdSettings::default()).unwrap();
+    let layout = LayoutInfo::parse(&blob(&a, &orr_pack::names::layout("u"), 0)).unwrap();
+    let sounds: Vec<&PlacedSound> = layout.partitions.iter().flat_map(|p| &p.sounds).collect();
+    let named = |name: &str| -> Vec<&PlacedSound> {
+        sounds.iter().filter(|s| s.name == name).copied().collect()
+    };
+    for (name, start, stop, looped) in [
+        ("/Once", 1.0, None, false),
+        ("/OnceToEnd", 1.0, Some(4.0), false),
+        ("/Loop", 1.0, Some(6.0), true),
+        ("/LoopToEnd", 1.0, Some(4.0), true),
+        ("/LoopStage", 0.0, Some(6.0), true),
+        ("/Backward", 1.0, Some(4.0), false),
+    ] {
+        let [s] = named(name)[..] else {
+            panic!("{name}: {sounds:?}")
+        };
+        assert_eq!((s.start, s.stop, s.looped), (start, stop, looped), "{name}");
+        assert_eq!((s.gain, s.skip), (1.0, 0.0), "{name}");
+        assert_eq!(s.position, Some(orr_math::DVec3::ZERO), "{name}");
+        let file = a.find(s.sound).expect("the sound's file");
+        assert_eq!(Class::from_u16(file.class), Some(Class::Sound), "{name}");
+    }
+    let flat = named("/Flat")[0];
+    assert_eq!((flat.position, flat.gain, flat.skip), (None, 0.5, 1.5));
+    let negative = named("/Negative")[0];
+    assert_eq!((negative.gain, negative.skip), (0.0, 0.0));
+    let mut bees: Vec<_> = named("/I/P/Bee")
+        .iter()
+        .filter_map(|s| s.position)
+        .collect();
+    bees.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let at = orr_math::DVec3::new;
+    assert_eq!(bees, [at(0.0, 6.0, 1.0), at(5.0, 0.0, 1.0)]);
+    assert_eq!(named("/Moving").len(), 1);
+    assert_eq!(named("/Cart/I/P/Bell")[0].position, Some(at(3.0, 0.0, 7.0)));
+    assert_eq!(sounds.len(), 12, "{sounds:?}");
+    for (prim, says) in [
+        ("/Refused", "M4A"),
+        ("/Empty", "without a file"),
+        ("/Moving", "moves over time"),
+        ("/Cart/I/P/Bell", "moves over time"),
+        ("/Negative mediaOffset", "negative"),
+    ] {
+        let found = warnings.iter().filter(|w| w.starts_with(prim));
+        assert!(
+            found.clone().count() == 1 && found.clone().all(|w| w.contains(says)),
+            "{warnings:?}"
+        );
+    }
+    assert_eq!(warnings.len(), 5, "{warnings:?}");
+
+    // A stage of sounds alone cooks, and a blocked `gain` is the schema's 1.
+    let d = dir("spatial-audio-alone");
+    std::fs::write(d.join("a.wav"), wav(16, 1, &ramp(4000), b"")).unwrap();
+    let a = cook_at(
+        &d,
+        &sound("S", "double gain = None"),
+        UsdSettings::default(),
+    )
+    .unwrap();
+    let layout = LayoutInfo::parse(&blob(&a, &orr_pack::names::layout("u"), 0)).unwrap();
+    assert_eq!(layout.partitions[0].sounds[0].gain, 1.0);
+
+    let missing = "def SpatialAudio \"S\"\n{\n    uniform asset filePath = @no.wav@\n}\n";
+    let e = cook_at(
+        &dir("spatial-audio-missing"),
+        missing,
+        UsdSettings::default(),
+    );
+    let e = e.err().expect("a missing file fails").to_string();
+    assert!(e.contains("/S") && e.contains("no.wav"), "{e}");
 }

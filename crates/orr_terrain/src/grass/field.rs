@@ -7,6 +7,7 @@ use orr::gpu::{
     MeshPipeline, SpecData, Stages, check_data,
 };
 use orr::pack::material::{Material, slot};
+use orr::pack::sound::SoundMaterial;
 use orr::scene::{
     BoundTexture, ClusterTopology, InstanceFlags, MaterialGpu, MaterialId, MaterialWriter,
     MeshPipelineId, MeshStages, OpaquePass, PipelineId, ProducerDesc, ProducerId, ProducerUpdate,
@@ -429,6 +430,7 @@ impl Grass {
                 double_sided: 1,
                 thin_walled,
                 surface,
+                sound: SoundMaterial::Foliage.into(),
                 ..Material::default()
             };
             MaterialGpu {

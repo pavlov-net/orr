@@ -17,7 +17,7 @@ use orr_gpu::{
 use orr_io::{AlignedBuf, Read, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
 use orr_pack::cards::CardSet;
-use orr_pack::clip::{Clip, ClipHeader};
+use orr_pack::clip::{self, Clip, ClipEvent};
 use orr_pack::groom::{GroomInfo, Strands};
 use orr_pack::instance::{InstancePageInfo, InstanceRecord, hides, section_bit};
 use orr_pack::layout::LayoutInfo;
@@ -271,7 +271,7 @@ pub(crate) struct MountedSkeleton {
 
 /// A resident clip ([`orr_pack::clip`]): its header and samples, which pose kernels read in
 /// place through `orr_pack.skeleton`, valid until its pack is unmounted.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ClipRef {
     /// The clip's header, an [`orr_pack::clip::ClipHeader`].
     pub header: GpuPtr<u8>,
@@ -287,6 +287,8 @@ pub struct ClipRef {
     pub sample_rate: f32,
     /// Seconds from the first frame to the last.
     pub duration: f32,
+    /// The clip's events, on the CPU, in order of time.
+    pub events: Arc<[ClipEvent]>,
 }
 
 /// A mounted instance page: its tables on the CPU, valid until its pack is unmounted. Its
@@ -1572,16 +1574,14 @@ fn place_skeleton(t: &Arc<MountTask>, id: AssetId, blob: &[u8]) -> Result<()> {
 
 /// A clip's header and samples (blobs 0 and 1) into one block.
 fn place_clip(t: &Arc<MountTask>, entry: usize, id: AssetId, head: &[u8]) -> Result<()> {
-    let h: ClipHeader = bytemuck::pod_read_unaligned(
-        head.get(..size_of::<ClipHeader>())
-            .ok_or(orr_pack::Error::Malformed("clip header"))?,
-    );
+    let (h, events) = clip::parse_head(head)?;
     let samples = u64::from(h.frame_count)
         * u64::from(h.joint_count)
         * size_of::<orr_pack::skeleton::Trs>() as u64;
-    let at = (head.len() as u64).next_multiple_of(256);
+    let header = bytemuck::bytes_of(&h);
+    let at = (header.len() as u64).next_multiple_of(256);
     let block = t.block(at + samples.max(16), "clip")?;
-    t.write(block, 0, head)?;
+    t.write(block, 0, header)?;
     // SAFETY: the blobs are resident in the mount's block.
     let ptr = |o: u64| unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu() + o)) };
     let r = ClipRef {
@@ -1592,10 +1592,12 @@ fn place_clip(t: &Arc<MountTask>, entry: usize, id: AssetId, head: &[u8]) -> Res
         frame_count: h.frame_count,
         sample_rate: h.sample_rate,
         duration: h.duration,
+        events: events.into(),
     };
     t.placed.lock().unwrap().clips.push((id, r));
+    let head = head.to_vec();
     fetch(t, entry, 1, t.staged, move |t, bytes| {
-        Clip::parse(bytemuck::bytes_of(&h), bytes)?;
+        Clip::parse(&head, bytes)?;
         t.write(block, at, bytes)
     });
     Ok(())

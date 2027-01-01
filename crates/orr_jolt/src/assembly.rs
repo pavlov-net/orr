@@ -7,10 +7,10 @@ use jolt::{
 };
 use orr::math::{Affine3, DAffine3, DVec3, Quat, Vec3, stretch_rotation};
 use orr::pack::AssetId;
-use orr::pack::physics::{self, BodyKind, Follow, Pose};
+use orr::pack::physics::{self, BodyKind, Follow, Pose, Surface};
 
 use crate::asset::{PhysicsAsset, breaks};
-use crate::contacts::{Passing, Skin, Surface};
+use crate::contacts::{Passing, Skin};
 use crate::joints::{Breakable, connect, set_strength};
 use crate::{Result, Simulation, Step, pose};
 
@@ -269,7 +269,7 @@ impl Simulation {
             if as_body.is_some_and(|body| body.follow.is_some()) {
                 self.tracks.watch(&self.world, &body);
             }
-            self.contacts.add_skin(&body, skin);
+            self.contacts.add(&body, &asset, skin);
             if piece.passes {
                 let passing = Passing {
                     asset: Arc::clone(&asset),

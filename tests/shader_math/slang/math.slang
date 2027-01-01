@@ -151,6 +151,8 @@ export __extern_cpp float orr_cosine_hemisphere_pdf(float cos_theta) { return co
 export __extern_cpp void orr_sample_uniform_hemisphere(float u0, float u1, float* out) { store3(out, sample_uniform_hemisphere(float2(u0, u1))); }
 export __extern_cpp void orr_sample_uniform_sphere(float u0, float u1, float* out) { store3(out, sample_uniform_sphere(float2(u0, u1))); }
 export __extern_cpp void orr_sample_cone(float u0, float u1, float one_minus_cos, float* out) { store3(out, sample_cone(float2(u0, u1), one_minus_cos)); }
+export __extern_cpp void orr_sample_vmf(float x, float y, float z, float kappa, float u0, float u1, float* out) { store3(out, sample_vmf(float3(x, y, z), kappa, float2(u0, u1))); }
+export __extern_cpp float orr_vmf_pdf(float kappa, float c) { return vmf_pdf(kappa, c); }
 export __extern_cpp float orr_cone_pdf(float one_minus_cos) { return cone_pdf(one_minus_cos); }
 
 export __extern_cpp void orr_sample_ggx_vndf_bounded(float* v, float ax, float ay, float u0, float u1, float* out)

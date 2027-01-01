@@ -191,6 +191,11 @@ impl Reads {
         self.tiles.get(resolved).map(Vec::as_slice)
     }
 
+    /// The hash of the file at `resolved` once it is read, `None` for an entry of a package.
+    pub(super) fn hash(&self, resolved: &str) -> Option<Hash32> {
+        self.files.get(Path::new(resolved)).copied()
+    }
+
     pub(super) fn inputs(&self) -> Vec<Input> {
         let read = self.files.iter().map(|(path, &hash)| Input {
             path: path.clone(),
@@ -296,6 +301,8 @@ pub(super) fn numbers(v: &vt::Value) -> Option<Vec<f64>> {
         V::Float(x) => one(f64::from(*x)),
         V::FloatVec(x) => Some(x.iter().map(|&x| f64::from(x)).collect()),
         V::Double(x) => one(*x),
+        V::TimeCode(x) => one(x.value()),
+        V::TimeCodeVec(x) => Some(x.iter().map(|x| x.value()).collect()),
         V::DoubleVec(x) => Some(x.clone()),
         V::Vec2f(x) => Some(cast::<_, f32>(std::slice::from_ref(x))),
         V::Vec3f(x) => Some(cast::<_, f32>(std::slice::from_ref(x))),
@@ -351,6 +358,17 @@ pub(super) fn integers(v: &vt::Value) -> Option<Vec<i64>> {
         V::Int64Vec(x) => x.clone(),
         V::Uint64(x) => vec![*x as i64],
         V::Uint64Vec(x) => x.iter().map(|&x| x as i64).collect(),
+        _ => return None,
+    })
+}
+
+/// The tokens or strings of `v`, an array or a single one.
+pub(super) fn names(v: &vt::Value) -> Option<Vec<String>> {
+    Some(match v {
+        vt::Value::Token(t) => vec![t.as_str().to_owned()],
+        vt::Value::String(s) => vec![s.clone()],
+        vt::Value::TokenVec(t) => t.iter().map(|t| t.as_str().to_owned()).collect(),
+        vt::Value::StringVec(s) => s.clone(),
         _ => return None,
     })
 }
@@ -447,6 +465,15 @@ impl PrimReader<'_> {
             Some(v) => numbers(&v)
                 .map(Some)
                 .ok_or_else(|| format!("{} {name}: not numbers", self.path())),
+        }
+    }
+
+    /// The file attribute `name` names, `None` where it names none.
+    pub(super) fn asset(&self, name: &str) -> Result<Option<sdf::AssetPath>, String> {
+        match self.value(name)? {
+            None => Ok(None),
+            Some(vt::Value::AssetPath(a)) => Ok((!a.asset_path().is_empty()).then_some(a)),
+            Some(_) => Err(format!("{} {name}: not an asset path", self.path())),
         }
     }
 

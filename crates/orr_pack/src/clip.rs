@@ -1,6 +1,7 @@
 //! Clip class: a skeleton's local joint transforms sampled at a fixed rate.
 //!
-//! - Blob 0 (mount): a [`ClipHeader`].
+//! - Blob 0 (mount): a [`ClipHeader`], a [`Span`] of the clip's events by byte offset and count,
+//!   and per event 12 B: its time (f32) and the [`Span`] of its UTF-8 name in the blob.
 //! - Blob 1: $\mathit{frame\_count} \times \mathit{joint\_count}$ [`Trs`] records, frame-major:
 //!   joint `j` at frame `f` is record $f \times \mathit{joint\_count} + j$, thirteen f32 (rotation
 //!   xyzw, translation, scale, shear) that a consumer kernel reads in place. Joints follow the
@@ -10,17 +11,21 @@
 //! end, so a looping clip wraps from [`duration`](ClipHeader::duration) to 0. Consecutive frames of
 //! a joint hold rotations with a non-negative dot product. [`Clip::sample`] is the reference
 //! sampler, for GPU samplers too.
+//!
+//! A [`ClipEvent`] names a moment of the clip, such as a foot touching the ground.
+
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::blob::read;
+use crate::blob::{append, put_table, read, table, text};
 use crate::skeleton::Trs;
-use crate::{AssetId, Error, Result};
+use crate::{AssetId, Error, Result, Span};
 
 /// The clip class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 1;
+pub const SCHEMA: u16 = 2;
 
-/// Blob 0, 32 B.
+/// The start of blob 0, 32 B.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct ClipHeader {
@@ -36,19 +41,59 @@ pub struct ClipHeader {
     pub duration: f32,
 }
 
-/// A decoded clip: the header and its samples.
+/// A named moment of a clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipEvent {
+    /// Seconds into the clip, from 0 to its [`duration`](ClipHeader::duration).
+    pub time: f32,
+    /// What happens then. Several events of a clip may share a name.
+    pub name: Arc<str>,
+}
+
+/// An event as blob 0 stores it.
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct EventRecord {
+    time: f32,
+    name: Span,
+}
+
+/// A decoded clip: the header, its samples and its events.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
     /// The header.
     pub header: ClipHeader,
     /// Blob 1's samples, frame-major.
     pub samples: Vec<Trs>,
+    /// In order of time.
+    pub events: Vec<ClipEvent>,
+}
+
+/// The header and the events of blob 0.
+pub fn parse_head(head: &[u8]) -> Result<(ClipHeader, Vec<ClipEvent>)> {
+    let header: ClipHeader = read(head, 0).ok_or(Error::Malformed("clip header"))?;
+    let events = read(head, size_of::<ClipHeader>()).ok_or(Error::Malformed("clip events"))?;
+    let events = table::<EventRecord>(head, events)?
+        .into_iter()
+        .map(|e| {
+            let name = text(head, e.name).ok_or(Error::Malformed("clip event name"))?;
+            Ok(ClipEvent {
+                time: e.time,
+                name: name.into(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let inside = |e: &ClipEvent| (0.0..=header.duration).contains(&e.time);
+    if !events.iter().all(inside) || !events.is_sorted_by(|a, b| a.time <= b.time) {
+        return Err(Error::Malformed("clip event times"));
+    }
+    Ok((header, events))
 }
 
 impl Clip {
     /// From blob 0 and blob 1.
     pub fn parse(head: &[u8], samples: &[u8]) -> Result<Self> {
-        let header: ClipHeader = read(head, 0).ok_or(Error::Malformed("clip header"))?;
+        let (header, events) = parse_head(head)?;
         let n = header.frame_count as usize * header.joint_count as usize;
         if header.frame_count == 0
             || !header.sample_rate.is_finite()
@@ -65,15 +110,23 @@ impl Clip {
                 .iter()
                 .map(|&b| bytemuck::cast(b))
                 .collect(),
+            events,
         })
     }
 
     /// Blob 0 and blob 1.
     pub fn to_bytes(&self) -> (Vec<u8>, Vec<u8>) {
-        (
-            bytemuck::bytes_of(&self.header).to_vec(),
-            bytemuck::cast_slice(&self.samples).to_vec(),
-        )
+        let span_at = size_of::<ClipHeader>();
+        let mut head = bytemuck::bytes_of(&self.header).to_vec();
+        head.resize(span_at + size_of::<Span>(), 0);
+        let record = |e: &ClipEvent| EventRecord {
+            time: e.time,
+            name: append(&mut head, e.name.bytes()),
+        };
+        let records: Vec<EventRecord> = self.events.iter().map(record).collect();
+        let events = put_table(&mut head, &records);
+        head[span_at..][..size_of::<Span>()].copy_from_slice(bytemuck::bytes_of(&events));
+        (head, bytemuck::cast_slice(&self.samples).to_vec())
     }
 
     /// The joints' local transforms at frame `f`.

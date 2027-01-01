@@ -21,6 +21,14 @@ public static const float F32_MIN_NORMAL = 1.17549435e-38;
 /// The offset per meter of render-space magnitude that clears f32 rounding: 4 to 8 ulps.
 public static const float F32_PRECISION = 1.0 / 1048576.0;
 
+/// The offset a ray leaves a hit by to clear f32 rounding of a point whose coordinates came from
+/// values up to `scale` m: $2^{-16}$ of it, 128 to 256 ulps, the margin Wächter and Binder (2019)
+/// give the hit point's rounding.
+public float ray_clearance(float scale)
+{
+    return scale / 65536.0;
+}
+
 /// `a + b` as its rounded sum, with what the rounding dropped in `e` (Knuth's two-sum), so the
 /// pair holds the sum exactly; `precise` keeps the compiler from reassociating the steps.
 float3 two_sum(float3 a, float3 b, out float3 e)

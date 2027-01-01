@@ -6,7 +6,6 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use orr_cook::{CookOptions, Manifest, MetalIoMethod, Outcome, Quality};
-use orr_pack::clip::ClipHeader;
 use orr_pack::instance::InstancePageInfo;
 use orr_pack::mesh::{Cluster, MeshHeader, MeshInfo, Node, PageHeader, cluster_resident_len};
 use orr_pack::neural::NeuralInfo;
@@ -239,7 +238,7 @@ fn inspect(args: &[String]) -> Result<bool> {
             } else if e.class == Class::Skeleton as u16 {
                 skeleton_line(&a, e, &mut out)?;
             } else if e.class == Class::Clip as u16 {
-                clip_line(&a, e, &mut out)?;
+                clip_lines(&a, e, &mut out)?;
             } else if e.class == Class::Mesh as u16 {
                 mesh_lines(&a, e, &mut out)?;
             } else if e.class == Class::NeuralTextureSet as u16 {
@@ -448,18 +447,17 @@ fn skeleton_line(a: &Archive, e: &Entry, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-/// Joints, frames, rate, duration and the skeleton.
-fn clip_line(a: &Archive, e: &Entry, out: &mut impl Write) -> Result<()> {
-    let head = mount_blob(a, e)?;
-    let h: ClipHeader = bytemuck::pod_read_unaligned(
-        head.get(..size_of::<ClipHeader>())
-            .ok_or("clip header is short")?,
-    );
+/// Joints, frames, rate, duration and the skeleton, then the events.
+fn clip_lines(a: &Archive, e: &Entry, out: &mut impl Write) -> Result<()> {
+    let (h, events) = orr_pack::clip::parse_head(&mount_blob(a, e)?)?;
     writeln!(
         out,
         "    {} joints, {} frames at {:.3} Hz ({:.3} s), skeleton {}",
         h.joint_count, h.frame_count, h.sample_rate, h.duration, h.skeleton
     )?;
+    for event in events {
+        writeln!(out, "    event {:?} at {:.3} s", event.name, event.time)?;
+    }
     Ok(())
 }
 

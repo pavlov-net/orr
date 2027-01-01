@@ -107,6 +107,16 @@ mod ffi {
         pub(crate) fn orr_sample_uniform_hemisphere(u0: f32, u1: f32, out: *mut f32);
         pub(crate) fn orr_sample_uniform_sphere(u0: f32, u1: f32, out: *mut f32);
         pub(crate) fn orr_sample_cone(u0: f32, u1: f32, one_minus_cos: f32, out: *mut f32);
+        pub(crate) fn orr_sample_vmf(
+            x: f32,
+            y: f32,
+            z: f32,
+            kappa: f32,
+            u0: f32,
+            u1: f32,
+            out: *mut f32,
+        );
+        pub(crate) fn orr_vmf_pdf(kappa: f32, c: f32) -> f32;
         pub(crate) fn orr_cone_pdf(one_minus_cos: f32) -> f32;
         pub(crate) fn orr_mis_balance(a: f32, b: f32) -> f32;
         pub(crate) fn orr_pack_unorm8(v: f32) -> u32;
@@ -437,6 +447,20 @@ pub fn sample_cone(u: [f32; 2], one_minus_cos: f32) -> V3 {
         one_minus_cos,
         o.as_mut_ptr()
     ))
+}
+pub fn sample_vmf(axis: V3, kappa: f32, u: [f32; 2]) -> V3 {
+    out!(V3, |o| ffi::orr_sample_vmf(
+        axis[0],
+        axis[1],
+        axis[2],
+        kappa,
+        u[0],
+        u[1],
+        o.as_mut_ptr()
+    ))
+}
+pub fn vmf_pdf(kappa: f32, c: f32) -> f32 {
+    call!(ffi::orr_vmf_pdf(kappa, c))
 }
 pub fn cone_pdf(one_minus_cos: f32) -> f32 {
     call!(ffi::orr_cone_pdf(one_minus_cos))

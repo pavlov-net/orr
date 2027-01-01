@@ -28,6 +28,9 @@ public static const uint MATERIAL_ANISOTROPY = 1 << 12; ///< the specular lobe i
 /// Ray origin policy (gbuffer ORIGIN_*), 2 bits.
 public static const uint MATERIAL_ORIGIN_SHIFT = 13;
 public static const uint MATERIAL_ORIGIN_MASK = 3 << 13;  ///< the ray origin policy's bits
+/// What it is made of as sound meets it (`orr_pack::sound::SoundMaterial`), 6 bits.
+public static const uint MATERIAL_SOUND_SHIFT = 16;
+public static const uint MATERIAL_SOUND_MASK = 63 << 16;  ///< the sound material's bits
 /// `MaterialGpu.lobes` (`orr_scene::material_lobes`): what the material's surface may show beyond
 /// the plain part, by the weights of its record and of those its surface may pick (`ISurface.pick`)
 /// where the standard surface shades it and by what its linked surface type declares.

@@ -48,7 +48,8 @@ use tests::renderer::{
     Workers, empty_frame, load_meshes, mounted_with, ready, renderer_desc, settle, time,
 };
 use tests::scene::{
-    empty_root, focus, linked, pinned_page_bytes, streamed_page_bytes, table_entries,
+    empty_root, focus, linked, pinned_page_bytes, place_copies_as, streamed_page_bytes,
+    table_entries,
 };
 
 mod paged;
@@ -1058,7 +1059,7 @@ fn copies_and_producers_have_indices_of_their_own_without_a_ptlas() {
         };
         let mut entry = 0;
         let root = frame_with_on(&untraced, &mut scenes, s, |w| {
-            place_copies_as(w, &[quad], InstanceFlags::RASTER);
+            place_copies_as(w, DVec3::ZERO, &[quad], InstanceFlags::RASTER);
             w.set_producer(ProducerId(5), Some(&producer)).unwrap();
             entry = w.producer_entry(ProducerId(5)).unwrap();
         });
@@ -4536,42 +4537,12 @@ fn viewed_frame(
 
 /// Places one copy of each of `models` at the origin, drawn and traced.
 fn place_copies(s: &mut SceneWriter<'_>, models: &[ModelId]) -> TransformGroupId {
-    place_copies_as(s, models, InstanceFlags::RASTER | InstanceFlags::RAY)
-}
-
-/// Places one copy of each of `models` at the origin with `flags`.
-fn place_copies_as(
-    s: &mut SceneWriter<'_>,
-    models: &[ModelId],
-    flags: InstanceFlags,
-) -> TransformGroupId {
-    let group = s
-        .create_transform_group(&TransformGroupDesc {
-            count: models.len() as u32,
-            writer: GroupWriter::Cpu,
-            kind: GroupKind::Placements,
-            anchor: DVec3::ZERO,
-        })
-        .unwrap();
-    s.transforms(group, 0, models.len() as u32)
-        .unwrap()
-        .fill(Affine3::IDENTITY.into());
-    for (i, &model) in models.iter().enumerate() {
-        s.add_instances(&InstancesDesc {
-            model,
-            copies: 1,
-            transforms: group,
-            first: i as u32,
-            pose: None,
-            material_set: None,
-            flags,
-            rt_range: 1000.0,
-            animation_range: 0.0,
-            user_tag: 0,
-        })
-        .unwrap();
-    }
-    group
+    place_copies_as(
+        s,
+        DVec3::ZERO,
+        models,
+        InstanceFlags::RASTER | InstanceFlags::RAY,
+    )
 }
 
 /// Moves copy `i` of `group` to `x` m along the x axis.
@@ -5326,7 +5297,7 @@ fn a_finer_cut_whose_pages_no_view_loaded_builds_once_they_land() {
     let model = scenes.model(m, AssetId::from_name(SHEET)).unwrap();
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     streamed_frame(&mut scenes, scene, |s| {
-        place_copies_as(s, &[model], InstanceFlags::RAY);
+        place_copies_as(s, DVec3::ZERO, &[model], InstanceFlags::RAY);
     });
     let root = empty_root(&mut scenes);
     let start = Instant::now();

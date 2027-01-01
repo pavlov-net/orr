@@ -4,13 +4,15 @@ use std::sync::Arc;
 
 use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source};
 use orr_gpu::{Device, GpuPtr, MemoryKind, Texture, TextureRegion};
-use orr_math::{DVec3, Vec2, Vec3};
+use orr_math::{Affine3, DVec3, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::mesh::PageInfo;
 use orr_pack::{AssetId, Span, Target};
 use orr_scene::{
-    FocusPoint, FrameDesc, FrameTime, GBufferGpu, InstanceGpu, LoadState, ModelId, PackSource,
-    Projection, RasterGpu, RasterView, SceneDesc, SceneId, SceneRoot, Scenes, VisibleClusterGpu,
+    FocusPoint, FrameDesc, FrameTime, GBufferGpu, GroupKind, GroupWriter, InstanceFlags,
+    InstanceGpu, InstancesDesc, LoadState, ModelId, PackSource, Projection, RasterGpu, RasterView,
+    SceneDesc, SceneId, SceneRoot, SceneWriter, Scenes, TransformGroupDesc, TransformGroupId,
+    VisibleClusterGpu,
 };
 
 use crate::gpu::{device, dispatch, read_buffer, read_buffer_on, read_texture, wait, wait_on};
@@ -290,4 +292,40 @@ pub fn table_entries(scenes: &Scenes, scene: impl Into<Option<SceneId>>, name: &
         .find(|t| t.scene == scene && t.name == name)
         .unwrap_or_else(|| panic!("no table {name}"))
         .entries
+}
+
+/// Places one copy of each of `models` at `anchor` with `flags`.
+pub fn place_copies_as(
+    s: &mut SceneWriter<'_>,
+    anchor: DVec3,
+    models: &[ModelId],
+    flags: InstanceFlags,
+) -> TransformGroupId {
+    let group = s
+        .create_transform_group(&TransformGroupDesc {
+            count: models.len() as u32,
+            writer: GroupWriter::Cpu,
+            kind: GroupKind::Placements,
+            anchor,
+        })
+        .unwrap();
+    s.transforms(group, 0, models.len() as u32)
+        .unwrap()
+        .fill(Affine3::IDENTITY.into());
+    for (i, &model) in models.iter().enumerate() {
+        s.add_instances(&InstancesDesc {
+            model,
+            copies: 1,
+            transforms: group,
+            first: i as u32,
+            pose: None,
+            material_set: None,
+            flags,
+            rt_range: 1000.0,
+            animation_range: 0.0,
+            user_tag: 0,
+        })
+        .unwrap();
+    }
+    group
 }

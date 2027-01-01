@@ -18,6 +18,7 @@ use rustc_hash::FxHashMap;
 
 use crate::shaders::soft_body::{self, Root};
 use crate::skinned::{self, Garment};
+use crate::touches::Velocity;
 use crate::tracks::Tracks;
 use crate::{Follower, Simulation, SoftBodySurface, pose};
 
@@ -217,13 +218,11 @@ impl SoftBodies {
     fn let_go(&mut self, world: &mut World, ended: impl Fn(&Hold) -> bool) {
         for hold in self.holds.extract_if(.., |hold| ended(hold)) {
             let [soft_body, to] = [&hold.soft_body, &hold.to].map(|body| pose::of(world, body));
-            let center = pose::from_jolt(world.center_of_mass_position(&hold.to));
-            let linear = world.linear_velocity(&hold.to);
-            let angular = world.angular_velocity(&hold.to);
+            let moving = Velocity::of(world, hold.to.bits());
             let vertices = vertices(world, &hold.soft_body);
             for held in hold.vertices {
-                let arm = (pose::to_world(to, held.at) - center).as_vec3();
-                let velocity = soft_body.rotation.inverse() * (linear + angular.cross(arm));
+                let velocity = moving.at(pose::to_world(to, held.at));
+                let velocity = soft_body.rotation.inverse() * velocity;
                 // Nothing would stop a pinned vertex.
                 let pinned = held.inverse_mass == 0.0;
                 let vertex = &mut vertices[held.vertex as usize];
@@ -467,12 +466,17 @@ pub(crate) fn native(
     body: &BodyId,
 ) -> (*mut sys::Body, *mut sys::SoftBodyMotionProperties) {
     assert!(world.is_soft_body(body), "{body:?} is a soft body");
-    // SAFETY: The assertion checked that the body is live, so the lookup finds it, and that it is a
-    // soft body, so it has such motion properties.
+    let body = native_body(world, body.bits());
+    // SAFETY: The assertion checked that the body is live and soft, so it has such motion properties.
+    (body, unsafe { sys::Body_soft_motion(body) })
+}
+
+/// A body as Jolt has it, or null if `world` has none with these [`BodyId::bits`].
+pub(crate) fn native_body(world: &World, bits: u32) -> *mut sys::Body {
+    // SAFETY: The system is live, and the lookup refuses IDs that it doesn't have.
     unsafe {
         let locks = sys::PhysicsSystem_GetBodyLockInterfaceNoLock(world.as_raw());
         let locks = sys::BodyLockInterfaceNoLock_as_const_BodyLockInterface(locks);
-        let body = sys::BodyLockInterface_TryGetBody(locks, body.bits());
-        (body, sys::Body_soft_motion(body))
+        sys::BodyLockInterface_TryGetBody(locks, bits)
     }
 }

@@ -9,6 +9,7 @@ area_package(
         "paged.rs",
         "producers.rs",
         "renderer.rs",
+        "sound.rs",
         "tables.rs",
     ],
 )

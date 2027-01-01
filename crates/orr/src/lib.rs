@@ -125,12 +125,12 @@ use orr_pack::groom::GroomSection;
 use orr_pack::skeleton::SkeletonInfo;
 use orr_scene::{
     ArenaReport, ArenaRequest, BlobId, BlobTarget, ClipRef, ConsumerMarker, EditDesc, EditId,
-    EditRef, Focus, FocusPoint, FrameStats, FrameTime, InstancePage, Layout, Lens, LoadState,
-    Loading, MaterialId, MaterialWriter, MeshPipelineId, MeshStages, ModelId, MountId, OpaqueHook,
-    PackSource, PageId, PipelineId, ProducerId, Projection, RasterView, ReloadReport, RendererDesc,
-    ResidencyClass, ResidencyStats, SceneCompute, SceneDesc, SceneId, SceneMemory, Scenes,
-    SkeletonRef, Span, TextureFilter, TextureStreamEntry, TransparencyPass, Urgency, ViewDesc,
-    ViewHistoryId, ViewStep,
+    EditRef, Focus, FocusPoint, FrameStats, FrameTime, Heard, InstancePage, Layout, Lens,
+    ListenerDesc, ListenerId, LoadState, Loading, MaterialId, MaterialWriter, MeshPipelineId,
+    MeshStages, ModelId, MountId, OpaqueHook, PackSource, PageId, PipelineId, ProducerId,
+    Projection, RasterView, ReloadReport, RendererDesc, ResidencyClass, ResidencyStats,
+    SceneCompute, SceneDesc, SceneId, SceneMemory, Scenes, SkeletonRef, Span, TextureFilter,
+    TextureStreamEntry, TransparencyPass, Urgency, ViewDesc, ViewHistoryId, ViewStep,
 };
 
 mod probe;
@@ -1100,6 +1100,22 @@ impl Renderer {
             .collect()
     }
 
+    /// A listener for [`Frame::listen`].
+    pub fn create_listener(&mut self) -> Result<ListenerId> {
+        Ok(self.scenes.create_listener()?)
+    }
+
+    /// Destroys a listener; a later [`Renderer::create_listener`] may reuse its id.
+    pub fn destroy_listener(&mut self, id: ListenerId) {
+        self.scenes.destroy_listener(id);
+    }
+
+    /// What a listener hears, from the newest frame that had completed when the last one began;
+    /// `None` before the first.
+    pub fn heard(&self, id: ListenerId) -> Option<Heard<'_>> {
+        self.scenes.heard(id)
+    }
+
     /// The loading side's job queue, for the threads the consumer lends to it.
     pub fn loading(&self) -> Arc<Loading> {
         self.scenes.loading()
@@ -1587,6 +1603,12 @@ impl<'a> Frame<'a> {
     pub fn probe(&mut self, history: ViewHistoryId, pixel: [u32; 2]) {
         self.probes.retain(|(h, _)| *h != history);
         self.probes.push((history, pixel));
+    }
+
+    /// Traces how the scene carries sound to listener `id`, once a frame, for [`Renderer::heard`]
+    /// ([`orr_scene::Frame::listen`]).
+    pub fn listen(&mut self, id: ListenerId, desc: &ListenerDesc<'_>) -> Result<()> {
+        Ok(self.scenes.listen(id, desc)?)
     }
 
     /// Whether [`Frame::render_view`] renders `view` lit this frame under `lighting`, or black
