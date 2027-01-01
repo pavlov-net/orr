@@ -9,9 +9,10 @@ use orr_math::{DMat3, DMat4, DVec3, Mat3, Mat4, Quat, Vec3};
 use orr_pack::Aabb;
 use orr_pack::instance::{POSITION_BITS, morton};
 use orr_pack::material::{Material, slot};
-use orr_pack::names::{MaterialName, ModelName};
+use orr_pack::names::{MaterialBase, MaterialName, ModelName};
 use orr_pack::physics::PhysicsInfo;
 use orr_pack::skeleton::SkeletonInfo;
+use orr_pack::sound::SoundMaterial;
 use serde::Deserialize;
 
 use crate::groom::GroomData;
@@ -430,11 +431,35 @@ pub(crate) struct ScenePhysics {
     /// Its records but for what names other entries: the models bodies carry, the joints that
     /// bodies and shapes follow and the rest sources.
     pub(crate) info: PhysicsInfo,
+    /// What tells how each of its materials sounds.
+    pub(crate) sounds: Vec<PhysicsSound>,
     /// Per body the models it carries, and its space from theirs.
     pub(crate) carries: Vec<Vec<(ModelName, DMat4)>>,
     /// Per body and per shape the joint it follows.
     pub(crate) body_follows: Vec<Option<SceneFollow>>,
     pub(crate) shape_follows: Vec<Option<SceneFollow>>,
+}
+
+/// What tells how a physics material sounds: its own tag, else how the shape looks, else its name.
+#[derive(Clone)]
+pub(crate) struct PhysicsSound {
+    pub(crate) own: Said,
+    /// The material that shades the shape, which the source may not draw.
+    pub(crate) look: Option<(MaterialBase, Said)>,
+}
+
+impl PhysicsSound {
+    /// The type, where the materials that the source draws are of the types `drawn`.
+    pub(crate) fn settle(&self, drawn: &HashMap<MaterialBase, SoundMaterial>) -> SoundMaterial {
+        if let Some(stated) = self.own.stated {
+            return stated;
+        }
+        let named = |said: &Said| said.settle(&Material::default(), None);
+        let look = self.look.as_ref();
+        look.map(|(base, said)| drawn.get(base).copied().unwrap_or_else(|| named(said)))
+            .filter(|&look| look != SoundMaterial::Unknown)
+            .unwrap_or_else(|| named(&self.own))
+    }
 }
 
 impl ScenePhysics {

@@ -76,10 +76,7 @@ impl Said {
 
 /// Whether `m` covers only a part of its surface.
 fn cut_out(m: &Material) -> bool {
-    let opacity = m.textures[slot::OPACITY];
-    let covers =
-        m.geometry_opacity >= 1.0 && opacity.texture == AssetId::NONE && opacity.vertex == 0;
-    m.alpha_mode != Material::OPAQUE && !covers
+    m.alpha_mode != Material::OPAQUE && m.has_opacity()
 }
 
 /// The type the values of `m` tell.

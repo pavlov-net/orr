@@ -446,15 +446,18 @@ impl Material {
         self.textures[slot].texture != AssetId::NONE
     }
 
+    /// Whether its opacity can be less than 1 anywhere.
+    pub fn has_opacity(&self) -> bool {
+        self.geometry_opacity < 1.0
+            || self.bound(slot::OPACITY)
+            || self.textures[slot::OPACITY].vertex != 0
+    }
+
     /// The class of a section drawn with the material; transmission wins over blending.
     pub fn class(&self) -> SurfaceClass {
         if self.transmission_weight > 0.0 {
             SurfaceClass::Dielectric
-        } else if self.alpha_mode == Self::BLEND
-            && (self.geometry_opacity < 1.0
-                || self.bound(slot::OPACITY)
-                || self.textures[slot::OPACITY].vertex != 0)
-        {
+        } else if self.alpha_mode == Self::BLEND && self.has_opacity() {
             SurfaceClass::Presence
         } else {
             SurfaceClass::Opaque

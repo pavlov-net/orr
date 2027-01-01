@@ -8,6 +8,7 @@ use jolt::{
     RemovedContact, ShapePart, World,
 };
 use orr::math::{DVec3, Vec3};
+use orr::pack::physics::Surface;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::asset::{PhysicsAsset, Piece};
@@ -17,18 +18,8 @@ use crate::pose;
 /// asleep below the same speed.
 const AT_REST: f32 = 0.03;
 
-/// How a cooked material rubs and bounces.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Surface {
-    pub static_friction: f32,
-    pub dynamic_friction: f32,
-    pub restitution: f32,
-}
-
-impl Surface {
-    fn sticks(self) -> bool {
-        self.static_friction != self.dynamic_friction
-    }
+fn sticks(surface: Surface) -> bool {
+    surface.static_friction != surface.dynamic_friction
 }
 
 /// The surfaces of a body, and what Jolt gets to know of them. Soft bodies, characters and wheels
@@ -56,7 +47,7 @@ impl Skin {
         let mut skin = Self {
             friction: first.static_friction.max(first.dynamic_friction),
             restitution: first.restitution,
-            sticks: first.sticks(),
+            sticks: sticks(first),
             plain: first,
             asset: None,
         };
@@ -64,7 +55,7 @@ impl Skin {
             let friction = next.static_friction.max(next.dynamic_friction);
             skin.friction = skin.friction.max(friction);
             skin.restitution = skin.restitution.min(next.restitution);
-            skin.sticks |= next.sticks();
+            skin.sticks |= sticks(next);
             skin.plain = plain;
             skin.asset = Some(Arc::clone(asset));
         }
@@ -236,7 +227,7 @@ impl Contacts {
         for (skin, material) in skins.into_iter().zip(materials) {
             let Some(skin) = skin else { continue };
             let surface = skin.surface(material);
-            let slides = !surface.sticks() || *slides.get_or_insert_with(|| self.slides(contact));
+            let slides = !sticks(surface) || *slides.get_or_insert_with(|| self.slides(contact));
             let held = match slides {
                 true => surface.dynamic_friction,
                 false => surface.static_friction,

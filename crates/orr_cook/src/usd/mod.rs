@@ -5034,7 +5034,7 @@ impl<'s> Importer<'s> {
         *name == default || *name == default.with(Variant::DoubleSided)
     }
 
-    /// What material prim `p` says of its sound.
+    /// What material prim `p` and its patches say of its sound.
     fn sound(&self, p: &sdf::Path) -> Result<Said, String> {
         let prim = self.stage.prim(p.clone()).map_err(|e| e.to_string())?;
         let reader = self.reader(&prim);
@@ -5045,7 +5045,8 @@ impl<'s> Importer<'s> {
         let mut said =
             Said::new(tag.as_deref(), p.name()).map_err(|e| format!("material {p}: {e}"))?;
         said.called.splice(0..0, reader.token(sound::SIMREADY)?);
-        Ok(said)
+        let name = p.name().unwrap_or_default();
+        Ok(said.patched(patch::matching(&self.settings.material_overrides, name)))
     }
 
     /// The scene material of a material prim (`None`: the default material) on mesh prim
@@ -5141,9 +5142,8 @@ impl<'s> Importer<'s> {
         let overrides = &self.settings.material_overrides;
         let sound = match &prim {
             Some(p) => self.sound(p)?,
-            None => Said::default(),
+            None => Said::default().patched(patch::matching(overrides, "")),
         };
-        let sound = sound.patched(patch::matching(overrides, &prim_name));
         for side in std::iter::once(&mut mapped).chain(&mut back) {
             patch::apply_matching(
                 overrides,
