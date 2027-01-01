@@ -4,10 +4,13 @@
 use std::assert_matches;
 use std::time::{Duration, Instant};
 
-use orr_gpu::{Device, DeviceDesc, Error, GpuPtr, Hazards, QueueKind, Stages};
+use orr_gpu::{
+    ClearColor, ColorAttachment, ColorLoad, Device, DeviceDesc, Error, Format, GpuPtr, Hazards,
+    QueueKind, Rendering, Stages, StoreOp, TextureDesc, TextureMemory, TextureUsage,
+};
 use tests::gpu::shaders::{counters, pattern};
 use tests::gpu::{
-    assert_clean, assert_clean_on, device, on_cpu, pipeline, readback, render, upload,
+    assert_clean, assert_clean_on, device, on_cpu, pipeline, readback, render, run, upload,
 };
 
 /// A wait that goes on while the queue completes work outlasts its stall time behind a
@@ -238,10 +241,7 @@ fn exact_passes_time_their_own_work() {
 #[cfg(not(target_vendor = "apple"))]
 #[test]
 fn full_validation_reports_a_missing_barrier() {
-    use orr_gpu::{
-        ClearColor, ColorAttachment, ColorLoad, Format, Rendering, StoreOp, TextureDesc,
-        TextureMemory, TextureUsage, Validation,
-    };
+    use orr_gpu::Validation;
     if !tests::gpu::require(
         !on_cpu(),
         "the driver crashes on the shaders the layer instruments",
@@ -297,4 +297,40 @@ fn full_validation_reports_a_missing_barrier() {
         "ordered discard (see the log)"
     );
     assert!(render_then_discard(false) > 0, "no hazard reported");
+}
+
+/// The next submit discards what a list that was dropped would have, also from another thread. It
+/// does so before an image is filled, never after.
+#[test]
+fn a_dropped_list_wipes_no_image_that_another_fills() {
+    let d = device();
+    let fill = || {
+        let desc = TextureDesc::d2(Format::Rgba8Unorm, 8, 8, TextureUsage::COLOR);
+        let target = d
+            .create_texture(&desc, TextureMemory::Dedicated, "target")
+            .unwrap();
+        let list = || {
+            let mut list = render().command_list().unwrap();
+            list.discard_after_use(&target);
+            list.begin_rendering(&Rendering {
+                extent: [8, 8],
+                colors: &[ColorAttachment {
+                    texture: &target,
+                    load: ColorLoad::Clear(ClearColor::Float([0.0; 4])),
+                    store: StoreOp::Store,
+                }],
+                depth: None,
+            });
+            list.end_rendering();
+            list
+        };
+        drop(list());
+        run(list());
+    };
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| (0..500).for_each(|_| fill()));
+        }
+    });
+    assert_clean();
 }
