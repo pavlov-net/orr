@@ -487,6 +487,10 @@ impl Shared {
         let mut bytes = sa.size as u64;
         if kind == MemoryKind::DeviceLocal {
             align = align.max(DEVICE_LOCAL_ALIGN);
+            // The rest of the last page is no use to another allocation. Left free, it makes the
+            // free range after it look larger than what fits there once aligned, and finding room
+            // tries every such range.
+            bytes = bytes.next_multiple_of(align);
         }
         if kind == MemoryKind::DeviceLocal && size >= PLACEMENT_MIN_BYTES {
             let page = self.sparse_page_bytes();
