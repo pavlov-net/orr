@@ -2935,13 +2935,14 @@ fn link_neural(r: &mut Resolved) -> Result<()> {
 }
 
 /// Takes resident cluster ids for every mesh of `r` and builds their acceleration
-/// structures after `wait`. Returns the point the build's last work signals.
+/// structures after `wait`. Returns the points that the bind of the ids' entries and the build's
+/// last work signal.
 async fn build_accel(
     device: &Device,
     shared: &AccelShared,
     r: &mut Resolved,
     wait: Option<TimelinePoint>,
-) -> Result<Option<TimelinePoint>> {
+) -> Result<Vec<TimelinePoint>> {
     // Sections whose linked coverage decides every triangle at run time, and thin dielectric and
     // presence sections, whose every candidate goes to the ray's candidate handler. Solid glass
     // traces opaque (`CLUSTER_SOLID`).
@@ -2975,13 +2976,11 @@ async fn build_accel(
     }
     for m in &mut r.meshes {
         let n = m.clusters.len() as u32;
-        let base = shared
-            .clusters
-            .alloc(device, n)?
-            .ok_or_else(|| capacity("resident cluster ids", shared.clusters.ids()))?;
+        let base = shared.clusters.take(device, n)?;
         r.cluster_ranges.push((base, n));
         m.cluster_base = base;
     }
+    let bound = shared.clusters.bind(device)?;
     let inputs: Vec<MeshInput<'_>> = r
         .meshes
         .iter()
@@ -3067,7 +3066,7 @@ async fn build_accel(
         m.animated = cuts.animated;
         m.rt = cuts.rt;
     }
-    Ok(built.point)
+    Ok(bound.into_iter().chain(built.point).collect())
 }
 
 /// Records staged copies and discards, in their order, in one list on the copy queue, else the
@@ -3437,7 +3436,7 @@ struct PrivateShape {
 
 /// An edit on the render thread.
 enum EditEntry {
-    Pending(EditPending),
+    Pending(Box<EditPending>),
     Live(Box<EditLive>),
     Failed(Arc<Error>),
 }
@@ -3475,13 +3474,10 @@ impl EntryOwner {
     }
 }
 
-/// The table ranges an edit holds: the cluster ids of its own pages' clusters, page after page,
-/// then its private shape meshes', then its placed element clusters; its mesh, mesh page table
-/// range and model; each private shape mesh and its mesh page table range; and its element rows.
+/// The table ranges an edit holds: its mesh, mesh page table range and model; each private shape
+/// mesh and its mesh page table range; and its element rows.
 #[derive(Clone)]
 struct EditIds {
-    cluster_base: u32,
-    clusters: u32,
     mesh: Option<u32>,
     pages_at: Option<u32>,
     page_count: u32,
@@ -3493,10 +3489,8 @@ struct EditIds {
 }
 
 impl EditIds {
-    fn none(cluster_base: u32, clusters: u32, page_count: u32) -> Self {
+    fn none(page_count: u32) -> Self {
         Self {
-            cluster_base,
-            clusters,
             mesh: None,
             pages_at: None,
             page_count,
@@ -3516,6 +3510,7 @@ struct EditPending {
     groups: Vec<EditGroupGpu>,
     /// The shape meshes it copies, whose pages follow its own.
     shapes: Vec<PrivateShape>,
+    elements: EditElements,
     spheres: Option<Vec<[f32; 4]>>,
     /// The box the edit's positions stay inside, mesh space.
     bounds: Aabb,
@@ -4185,10 +4180,6 @@ fn put_rows<T: bytemuck::Pod>(
     Ok(first)
 }
 
-fn capacity(what: &'static str, capacity: u32) -> Error {
-    Error::Capacity { what, capacity }
-}
-
 /// The shape meshes an edit of `m` copies: one per element `expanded` names, then one per shape
 /// mesh an element `shapes` names places, for the elements placing it that no expansion takes.
 fn private_shapes(
@@ -4386,6 +4377,14 @@ impl Mounts {
             max: src_model.bounds_max,
         });
         let shapes = private_shapes(m, &r.edit_sources, desc.shapes, desc.expanded);
+        let elements = EditElements::new(m, &r.edit_sources, &shapes);
+        let copied = |mesh: u32, own: &[u32]| -> u32 {
+            let pages = &r.edit_sources[mesh as usize].source.pages;
+            own.iter().map(|&q| pages[q as usize].clusters).sum()
+        };
+        let clusters = copied(mesh, &own)
+            + shapes.iter().map(|s| copied(s.mesh, &s.own)).sum::<u32>()
+            + elements.placed.len() as u32;
         let meshes = std::iter::once(TaskMesh {
             source: Arc::clone(&m.source),
             own: own.clone(),
@@ -4403,25 +4402,28 @@ impl Mounts {
             loading: Arc::downgrade(loading),
             source: Arc::clone(&r.source),
             meshes,
+            clusters,
             cancel: Arc::clone(&cancel),
-            micromaps_per_submit: self.accel.limits.micromaps,
+            accel: Arc::clone(&self.accel),
             done: Mutex::new(EditDone::default()),
             outstanding: AtomicUsize::new(1),
         };
         let id = task.id;
-        self.edits.push(Some(EditEntry::Pending(EditPending {
-            model,
-            mount,
-            mesh,
-            own,
-            groups,
-            shapes,
-            spheres: spheres.map(<[_]>::to_vec),
-            bounds,
-            cancel,
-            holds,
-            loaded: None,
-        })));
+        self.edits
+            .push(Some(EditEntry::Pending(Box::new(EditPending {
+                model,
+                mount,
+                mesh,
+                own,
+                groups,
+                shapes,
+                elements,
+                spheres: spheres.map(<[_]>::to_vec),
+                bounds,
+                cancel,
+                holds,
+                loaded: None,
+            }))));
         loading.send(Msg::Edit(Arc::new(task)));
         Ok(id)
     }
@@ -4489,7 +4491,7 @@ impl Mounts {
                     };
                     let loaded = *p.loaded.take().expect("landed");
                     let holds = p.holds.clone();
-                    match self.place_edit(p, loaded, w) {
+                    match self.place_edit(*p, loaded, w) {
                         Ok(live) => EditEntry::Live(Box::new(live)),
                         Err(e) => {
                             self.streaming.release(&holds);
@@ -4509,30 +4511,16 @@ impl Mounts {
         w: &mut Apply<'_>,
     ) -> Result<EditLive> {
         let sources = &self.resident(p.mount)?.edit_sources;
-        let source = &sources[p.mesh as usize];
-        let page_count = source.gpu.page_count;
-        let copied = |mesh: u32, own: &[u32]| -> u32 {
-            let pages = &sources[mesh as usize].source.pages;
-            own.iter().map(|&q| pages[q as usize].clusters).sum()
-        };
-        let elements = EditElements::new(source, sources, &p.shapes);
-        let clusters = copied(p.mesh, &p.own)
-            + p.shapes.iter().map(|s| copied(s.mesh, &s.own)).sum::<u32>()
-            + elements.placed.len() as u32;
+        let page_count = sources[p.mesh as usize].gpu.page_count;
         let shape_pages: Vec<u32> = (p.shapes.iter())
             .map(|s| sources[s.mesh as usize].gpu.page_count)
             .collect();
-        let rows = 2 * elements.private.iter().flatten().count() as u32;
-        let cluster_base = self
-            .accel
-            .clusters
-            .alloc(w.device, clusters)?
-            .ok_or_else(|| capacity("resident cluster ids", self.accel.clusters.ids()))?;
-        let mut ids = EditIds::none(cluster_base, clusters, page_count);
+        let rows = 2 * p.elements.private.iter().flatten().count() as u32;
+        let mut ids = EditIds::none(page_count);
         let placed = self
             .take_edit_ids(&mut ids, &shape_pages, rows, w.device)
             .and_then(|(mesh, start, model)| {
-                self.write_edit(&p, loaded, &ids, &elements, (mesh, start, model), w)
+                self.write_edit(&p, loaded, &ids, (mesh, start, model), w)
             });
         if placed.is_err() {
             self.free_edit_ids(&ids);
@@ -4572,7 +4560,6 @@ impl Mounts {
     }
 
     fn free_edit_ids(&mut self, ids: &EditIds) {
-        self.accel.clusters.free(ids.cluster_base, ids.clusters);
         for &(shape, at, pages) in &ids.shapes {
             self.meshes.free(shape, 1);
             self.mesh_features.remove(&shape);
@@ -4600,7 +4587,6 @@ impl Mounts {
         p: &EditPending,
         loaded: EditLoaded,
         ids: &EditIds,
-        elements: &EditElements,
         (mesh, start, model): (u32, u32, u32),
         w: &mut Apply<'_>,
     ) -> Result<EditLive> {
@@ -4612,7 +4598,8 @@ impl Mounts {
         let src_model = r.model_gpus[&p.model];
         let src_skin = source.skin;
         let page_count = ids.page_count;
-        let base = ids.cluster_base;
+        let base = loaded.ids.first;
+        let elements = &p.elements;
         let bounds = p.bounds;
         let parts: Vec<PartGpu> = source
             .joints
@@ -4637,7 +4624,7 @@ impl Mounts {
         );
         let mut page_bases = Vec::with_capacity(loaded.addresses.len());
         let mut page_firsts = Vec::with_capacity(loaded.addresses.len());
-        let mut refs: Vec<ClusterRef> = Vec::with_capacity(ids.clusters as usize);
+        let mut refs: Vec<ClusterRef> = Vec::with_capacity(loaded.ids.count as usize);
         for (own, s) in copied {
             for &q in own {
                 let address = loaded.addresses[page_bases.len()];
