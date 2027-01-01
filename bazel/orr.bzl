@@ -252,6 +252,7 @@ _GPU_ENV = [
     "XDG_CACHE_HOME",
     "XDG_RUNTIME_DIR",
     "__GL_SHADER_DISK_CACHE_PATH",
+    "__GL_SHADER_DISK_CACHE_SIZE",
 ]
 
 def _opt_level(crate):
