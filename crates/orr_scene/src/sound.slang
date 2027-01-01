@@ -118,14 +118,15 @@ struct SoundRoot
     SoundVertex* before;     ///< the frame before's
     float* bins;             ///< SOURCE_VALUES a source, of this frame
     SoundHeardGpu* kept;     ///< by slot
-    SoundHeardGpu* heard;    ///< by source
+    uint source_count;
+    uint blocks;             ///< the blocks whose paths have set out
     float4 listener;         ///< render space; w: its radius in m
     float4 shift;            ///< xyz: from the render space of `before` to this frame's
     float4 air[BANDS / 4];   ///< by band, what air takes of the energy, 1/m
-    uint source_count;
-    uint blocks;             ///< the blocks whose paths have set out
     uint seed;
-    uint _pad;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 }
 ORR_ROOT(SoundRoot);
 
@@ -580,16 +581,11 @@ void resolve(uint3 id: SV_DispatchThreadID)
     SoundSourceGpu s = root.sources[id.y];
     float* sums = root.bins + id.y * SOURCE_VALUES + id.x * BIN_VALUES;
     SoundHeardGpu* kept = root.kept + s.slot;
-    SoundHeardGpu* heard = root.heard + id.y;
     if (id.x == BINS)
     {
         [ForceUnroll]
         for (uint b = 0; b < BANDS; b++)
-        {
-            float v = blended(kept.direct[b], sums[b], s.alpha);
-            kept.direct[b] = v;
-            heard.direct[b] = v;
-        }
+            kept.direct[b] = blended(kept.direct[b], sums[b], s.alpha);
         return;
     }
     SoundEcho old = kept.echoes[id.x];
@@ -601,5 +597,4 @@ void resolve(uint3 id: SV_DispatchThreadID)
     for (uint k = 0; k < 3; k++)
         e.arrival[k] = blended(old.arrival[k], sums[BANDS + k], s.alpha);
     kept.echoes[id.x] = e;
-    heard.echoes[id.x] = e;
 }

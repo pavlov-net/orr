@@ -54,7 +54,9 @@ pub struct Heard<'a> {
     /// The frame.
     pub frame: u64,
     sources: &'a [u64],
-    heard: &'a [SoundHeardGpu],
+    /// By source, which of `kept` is its own.
+    slots: &'a [u32],
+    kept: &'a [SoundHeardGpu],
 }
 
 impl<'a> Heard<'a> {
@@ -68,7 +70,7 @@ impl<'a> Heard<'a> {
 
     fn of(&self, source: u64) -> Option<&'a SoundHeardGpu> {
         let i = self.sources.iter().position(|s| *s == source)?;
-        Some(&self.heard[i])
+        Some(&self.kept[self.slots[i] as usize])
     }
 
     /// The share of the energy of `source` that comes straight to the listener through the walls
@@ -100,7 +102,8 @@ pub(crate) struct SoundKernels {
 struct Pending {
     frame: u64,
     sources: Vec<u64>,
-    heard: Allocation<SoundHeardGpu>,
+    slots: Vec<u32>,
+    kept: Allocation<SoundHeardGpu>,
 }
 
 /// What carries a listener from one frame to the next.
@@ -217,14 +220,16 @@ impl Listener {
         })
     }
 
-    /// Where frame `frame` writes what it hears of `sources`.
+    /// Where frame `frame` copies [`Self::kept`] to, what it hears of `sources` at their slots in
+    /// `turn`.
     pub(crate) fn readback(
         &mut self,
         device: &Device,
         frame: u64,
         sources: &[SoundSource],
+        turn: &Turn,
     ) -> Result<orr_gpu::GpuPtr<SoundHeardGpu>> {
-        let heard = match self.spare.pop() {
+        let kept = match self.spare.pop() {
             Some(a) => a,
             None => device.gpu_malloc(
                 MemoryKind::Readback,
@@ -232,11 +237,12 @@ impl Listener {
                 "sound readback",
             )?,
         };
-        let at = heard.gpu();
+        let at = kept.gpu();
         self.pending.push_back(Pending {
             frame,
             sources: sources.iter().map(|s| s.id).collect(),
-            heard,
+            slots: turn.sources.iter().map(|s| s.slot).collect(),
+            kept,
         });
         Ok(at)
     }
@@ -265,7 +271,7 @@ impl Listener {
     /// Takes what the frames up to `completed` heard, for [`Self::heard`] to give the newest.
     pub(crate) fn completed(&mut self, completed: u64) {
         while let Some(p) = self.pending.pop_front_if(|p| p.frame <= completed) {
-            self.spare.extend(self.latest.replace(p).map(|p| p.heard));
+            self.spare.extend(self.latest.replace(p).map(|p| p.kept));
         }
     }
 
@@ -274,7 +280,8 @@ impl Listener {
         Some(Heard {
             frame: p.frame,
             sources: &p.sources,
-            heard: p.heard.as_slice().expect("readback memory"),
+            slots: &p.slots,
+            kept: p.kept.as_slice().expect("readback memory"),
         })
     }
 }

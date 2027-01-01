@@ -3,7 +3,9 @@
 use orr_gpu::{Hazards, MemoryKind, SpecData, Stages};
 
 use super::{Frame, Scenes, insert};
-use crate::shaders::sound::{CONNECTIONS, MODULE, PATHS, SOURCE_VALUES, STEPS, SoundRoot};
+use crate::shaders::sound::{
+    CONNECTIONS, MODULE, PATHS, SOURCE_VALUES, STEPS, SoundHeardGpu, SoundRoot,
+};
 use crate::sound::{
     Heard, Listener, ListenerDesc, ListenerId, SoundKernels, room_air, sound_values,
 };
@@ -88,7 +90,7 @@ impl Frame<'_> {
             .ok_or(Error::UnknownListener(id))?;
         let count = desc.sources.len() as u32;
         let turn = listener.turn(frame, seconds, desc, origin)?;
-        let heard = listener.readback(self.device, frame, desc.sources)?;
+        let heard = listener.readback(self.device, frame, desc.sources, &turn)?;
         let kernels = core.sound.as_ref().expect("made with the listener");
         let window = &core.windows[core.window];
         // A frame that goes on from paths directly follows the one that left them.
@@ -102,7 +104,6 @@ impl Frame<'_> {
             before: before.gpu(),
             bins: listener.bins.gpu(),
             kept: listener.kept.gpu(),
-            heard,
             listener: (desc.position - origin)
                 .as_vec3()
                 .extend(desc.radius)
@@ -112,7 +113,9 @@ impl Frame<'_> {
             source_count: count,
             blocks: turn.blocks,
             seed: frame as u32,
-            _pad: 0,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
         };
         let root = window.put_root(self.device, &root)?;
         let run = |p| self.pipelines.get(p);
@@ -130,7 +133,12 @@ impl Frame<'_> {
             list.dispatch(run(kernels.connect), root, [bounces, connections, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch(run(kernels.resolve), root, [3, count, 1]);
-            list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+            list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
+            // Shaders write readback memory slowly.
+            let slots = turn.sources.iter().map(|s| s.slot + 1).max().unwrap_or(0);
+            let bytes = u64::from(slots) * size_of::<SoundHeardGpu>() as u64;
+            list.copy(heard.cast(), listener.kept.gpu().cast(), bytes);
+            list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
         }
         list.end_pass();
         Ok(())
