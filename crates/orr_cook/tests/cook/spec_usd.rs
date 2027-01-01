@@ -4876,6 +4876,64 @@ def Mesh "Other"
     assert!(colors.contains(&red) && colors.contains(&green));
 }
 
+/// UsdSkel has no events, and the cook reads a clip's from the time samples of `orr:events` on its
+/// animation, each the names of the events at its time.
+#[test]
+fn clips_take_events_from_time_samples() {
+    let wave = |events: &str| {
+        skinned(
+            "",
+            &format!(
+                "def SkelAnimation \"Wave\" {{\n uniform token[] joints = [\"Root\"]\n {TRANSLATIONS}\n {ROTATIONS}\n {SCALES}\n {events}\n}}"
+            ),
+        )
+    };
+    for (kind, samples, want) in [
+        (
+            "token[]",
+            r#"0: [], 5: ["step", "dust"], 10: ["land"]"#,
+            &[("step", 0.5), ("dust", 0.5), ("land", 1.0)][..],
+        ),
+        ("string", r#"2.5: "step""#, &[("step", 0.25)]),
+    ] {
+        let events = format!("custom {kind} orr:events.timeSamples = {{ {samples} }}");
+        let a = cook("clip-events", &wave(&events));
+        let clip = posed(&a, &ModelName::source("Hero"), "Wave", 0.0).0;
+        let got: Vec<_> = clip.events.iter().map(|e| (&*e.name, e.time)).collect();
+        assert_eq!(got, want);
+    }
+
+    // Through an arc that moves and stretches time: the sample at 6 moves to 19.
+    let d = dir("clip-events-moved");
+    let layer = format!(
+        "#usda 1.0\n( timeCodesPerSecond = 10 )\ndef SkelAnimation \"Wave\" {{\n uniform token[] joints = [\"Root\"]\n {TRANSLATIONS}\n {ROTATIONS}\n {SCALES}\n custom token orr:events.timeSamples = {{ 3: \"left\", 6: \"right\" }}\n}}"
+    );
+    std::fs::write(d.join("wave.usda"), layer).unwrap();
+    let moved = r#"def "Wave" (references = @./wave.usda@</Wave> (offset = 10; scale = 1.5)) {}"#;
+    let a = cook_at(&d, &skinned("", moved), UsdSettings::default()).unwrap();
+    let clip = posed(&a, &ModelName::source("Hero"), "Wave", 0.0).0;
+    let got: Vec<_> = clip.events.iter().map(|e| (&*e.name, e.time)).collect();
+    assert_eq!(got, [("left", 0.45), ("right", 0.9)]);
+
+    for (events, why) in [
+        (r#"token[] orr:events = ["step"]"#, "no time samples"),
+        (
+            r#"token orr:events.timeSamples = { 11: "step" }"#,
+            "outside its clip",
+        ),
+        (
+            "float orr:events.timeSamples = { 5: 1 }",
+            "not tokens or strings",
+        ),
+    ] {
+        let body = wave(&format!("custom {events}"));
+        let Err(e) = cook_at(&dir("clip-events"), &body, UsdSettings::default()) else {
+            panic!("cooked {events}");
+        };
+        assert!(e.to_string().contains(why), "{e}");
+    }
+}
+
 /// A joint an animation does not list holds its rest transform.
 #[test]
 fn a_clip_animates_the_joints_it_names() {

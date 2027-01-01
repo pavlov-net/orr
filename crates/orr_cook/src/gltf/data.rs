@@ -354,6 +354,11 @@ fn field(v: &Value, k: &str) -> usize {
 }
 
 impl Document {
+    /// The `extras` of animation `index`, null without any.
+    pub(crate) fn animation_extras(&self, index: usize) -> &Value {
+        &self.json["animations"][index]["extras"]
+    }
+
     /// The morph targets of primitive `prim` of mesh `mesh`.
     pub(super) fn morph_targets(&self, mesh: usize, prim: usize) -> &[Value] {
         let targets = self.json["meshes"][mesh]["primitives"][prim]["targets"].as_array();

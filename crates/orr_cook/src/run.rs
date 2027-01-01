@@ -2939,6 +2939,12 @@ fn plan_scene(
     let mut rigs = Vec::with_capacity(src.skeletons.len());
     crate::group::group(&mut src, name, memo)?;
     src.snap_rigs();
+    let clips = src.skeletons.iter_mut().flat_map(|sk| &mut sk.clips);
+    let added = src.clips.add_events(clips);
+    added.map_err(|message| Error::Import {
+        asset: name.into(),
+        message,
+    })?;
     let reaches = src.reaches();
     // Models with a skeleton stand at its origin.
     let origins: HashMap<ModelName, DVec3> = src

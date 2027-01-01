@@ -1,5 +1,6 @@
 //! orr_animation's skinned pool on the GPU: the pose kernel's palette entries against the CPU's
-//! pose, and the pool's placements and their motion across a move of its anchor.
+//! pose, the joints read back, and the pool's placements and their motion across a move of its
+//! anchor.
 
 use std::f32::consts::TAU;
 use std::path::{Path, PathBuf};
@@ -12,8 +13,8 @@ use orr::pack::{AffineRows, Archive, AssetId, Target};
 use orr::scene::{InstanceFlags, SceneDesc, SceneRoot, TransformGroupId};
 use orr::{FrameDesc, Renderer};
 use orr_animation::{
-    ClipId, ClipSource, PieceDesc, PoolDesc, PoseArrays, PoseKernels, Rig, Sample, SkinnedPool,
-    joint_remap,
+    ClipId, ClipSource, JointReads, PieceDesc, PoolDesc, PoseArrays, PoseKernels, Rig, Sample,
+    SkinnedPool, joint_remap,
 };
 use orr_cook::{ArchiveSpec, AssetSpec, GltfSettings, Manifest, MeshSettings, NodeSelect, Source};
 use orr_gpu::GpuPtr;
@@ -46,7 +47,8 @@ const PLACEMENT_TOLERANCE: f64 = 1e-3;
 /// model through a reversed remap, and one is a model of fewer joints with a skeleton of its
 /// own. Each palette entry matches the CPU's pose. The next frame poses nothing, so every
 /// slot holds its pose, teleports one slot and then moves the pool's anchor kilometers away:
-/// every copy stays where it was placed, and none shows motion.
+/// every copy stays where it was placed, and none shows motion. Joints read back in both frames
+/// have the CPU's transforms and stand where the slots then did.
 #[test]
 fn the_pose_kernel_matches_the_cpu_pose_and_holds_it_across_an_anchor_move() {
     let pack = cook();
@@ -79,9 +81,12 @@ fn the_pose_kernel_matches_the_cpu_pose_and_holds_it_across_an_anchor_move() {
         let cpu = r.decode_clip(mount, id(&name)).unwrap();
         let cooked = [0, 1].map(|k| blob(&archive, &name, k));
         assert_eq!(cpu, Clip::parse(&cooked[0], &cooked[1]).unwrap());
+        let gpu = r.clip(mount, id(&name)).unwrap();
+        assert_eq!(gpu.events[..], cpu.events);
+        assert_eq!(&*gpu.events[0].name, clip, "the event write_glb gives it");
         rig.add_clip(ClipSource {
             cpu: Some(cpu),
-            gpu: Some(r.clip(mount, id(&name)).unwrap()),
+            gpu: Some(gpu),
         })
     });
     let kernels = PoseKernels::new(&mut r).unwrap();
@@ -176,10 +181,16 @@ fn the_pose_kernel_matches_the_cpu_pose_and_holds_it_across_an_anchor_move() {
     pool.pose_gpu(slots[2], &blends[2]);
     pool.write(&mut w).unwrap();
     drop(w);
+    let mut reads = JointReads::new();
+    let asked = [(slots[2], 3), (slots[0], 2), (slots[1], 0), (slots[1], 3)];
+    let posed_at = f.id();
     let mut root = GpuPtr::NULL;
     f.update_scenes(&mut |c| {
         root = c.root;
         pool.record(c, &kernels).unwrap();
+        reads
+            .record(device(), c, &pool, &kernels, posed_at, &asked)
+            .unwrap();
     })
     .unwrap();
     wait(f.end().unwrap());
@@ -229,9 +240,15 @@ fn the_pose_kernel_matches_the_cpu_pose_and_holds_it_across_an_anchor_move() {
     pool.write(&mut w).unwrap();
     pool.move_anchor(&mut w, far).unwrap();
     drop(w);
+    // Not for this frame, which the writer has left.
+    pool.set_transform(slots[0], DVec3::ZERO, Mat3::IDENTITY);
+    let held_at = f.id();
     f.update_scenes(&mut |c| {
         root = c.root;
         pool.record(c, &kernels).unwrap();
+        reads
+            .record(device(), c, &pool, &kernels, held_at, &asked)
+            .unwrap();
     })
     .unwrap();
     wait(f.end().unwrap());
@@ -253,6 +270,29 @@ fn the_pose_kernel_matches_the_cpu_pose_and_holds_it_across_an_anchor_move() {
             now.matrix3 == before.matrix3 && motion.length() < PLACEMENT_TOLERANCE,
             "slot {s} shows motion {motion} m"
         );
+    }
+
+    for (at, places) in [(posed_at, &places), (held_at, &placed)] {
+        let [read] = &reads.take(at)[..] else {
+            panic!("one read of frame {at}");
+        };
+        assert_eq!(read.frame, at);
+        let of = |j: &orr_animation::JointPose| (j.slot, j.joint);
+        assert!(read.joints.iter().map(of).eq(asked));
+        for j in &read.joints {
+            let want = poses.pose_mut(j.slot.index()).model()[j.joint];
+            assert!(
+                j.model.abs_diff_eq(want, PALETTE_TOLERANCE),
+                "{j:?} for {want}"
+            );
+            let (stands, linear) = world(places[j.slot.index()]);
+            let want = stands + (linear * want.translation).as_dvec3();
+            let off = j.position.distance(want);
+            assert!(
+                off < 2.0 * f64::from(PALETTE_TOLERANCE),
+                "{j:?} is {off} m off"
+            );
+        }
     }
 
     let mut f = r.begin_frame(frame_desc(frame + 1, &listed)).unwrap();
@@ -379,7 +419,7 @@ fn column(
 /// A chain of four joints with two skinned columns: the body up all four, and the arm, beside
 /// it, skinned to a chain of its own named after the top two. Joint 1's rest pose shears, joint 2's scales,
 /// and the clips move rotations, translations and scales: `a` turns joints 0, 2 and 3 and
-/// slides joint 2, `b` turns joints 0 and 3 and stretches joint 2.
+/// slides joint 2, `b` turns joints 0 and 3 and stretches joint 2. Each has an event of its name.
 fn write_glb(path: &Path) {
     let segment = HEIGHT / 3.0;
     let arm_shift = 0.3;
@@ -515,7 +555,7 @@ fn write_glb(path: &Path) {
             ));
         }
         animations.push(format!(
-            r#"{{"name":"{name}","samplers":[{}],"channels":[{}]}}"#,
+            r#"{{"name":"{name}","extras":{{"orr_events":{{"{name}":0.5}}}},"samplers":[{}],"channels":[{}]}}"#,
             samplers.join(","),
             targets.join(",")
         ));
