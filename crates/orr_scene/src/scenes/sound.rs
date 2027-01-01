@@ -2,7 +2,8 @@
 
 use orr_gpu::{Hazards, MemoryKind, SpecData, Stages};
 
-use super::{Frame, Scenes, insert};
+use super::{Frame, Scenes, insert, wait_for};
+use crate::loading::failure;
 use crate::shaders::sound::{
     CONNECTIONS, MODULE, PATHS, SOURCE_VALUES, STEPS, SoundHeardGpu, SoundRoot, SoundWay,
 };
@@ -53,6 +54,24 @@ impl Scenes {
     /// `None` before the first.
     pub fn heard(&self, id: ListenerId) -> Option<Heard<'_>> {
         self.core.listeners.get(id.0 as usize)?.as_ref()?.heard()
+    }
+
+    /// As [`Self::heard`], from the last frame that traced for it, which this waits for. That takes
+    /// most of a frame, so it is for films, whose sounds start with the picture however long it
+    /// renders.
+    pub fn wait_heard(&mut self, id: ListenerId) -> Result<Option<Heard<'_>>> {
+        let core = &mut self.core;
+        if let Some(Some(listener)) = core.listeners.get_mut(id.0 as usize)
+            && let Some(frame) = listener.pending()
+            && let Some(f) = core.in_flight.iter().find(|f| f.id == frame)
+        {
+            wait_for(&self.device, *f.points.last().expect("a frame submits"))?;
+            // `Self::begin_frame` tells of one that did not run whole.
+            if failure(&self.device, &f.points).is_none() {
+                listener.completed(frame);
+            }
+        }
+        Ok(self.heard(id))
     }
 }
 

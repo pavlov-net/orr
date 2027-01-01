@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 
 use orr_gpu::OutputFormat;
 
@@ -33,6 +33,13 @@ const SDR: &[Encoder] = &[
     ],
 ];
 const HDR: &[Encoder] = &[&["libx265", "-crf", "16"]];
+/// The encoder of sound, and the speakers it encodes for that players know. Others are mixed to the
+/// nearest of them.
+const SOUND: Encoder = &["aac", "-b:a", "320k"];
+const SPEAKERS: &str = "aformat=channel_layouts=mono|stereo|5.1|7.1";
+
+/// For players that start before they have the whole file.
+const FAST_START: &[&str] = &["-movflags", "+faststart"];
 
 /// The kinds of file a recording's extension names.
 #[derive(Clone, Copy, Debug)]
@@ -48,15 +55,17 @@ impl Kind {
     pub(super) fn of(desc: &RecordingDesc) -> Result<Self, String> {
         let extension = desc.path.extension().and_then(OsStr::to_str);
         match extension.map(str::to_ascii_lowercase).as_deref() {
-            Some("mp4" | "mov" | "mkv") => encoder(&desc.ffmpeg, desc.hdr).map(Self::Video),
+            Some("mp4" | "mov" | "mkv") => encoder(desc).map(Self::Video),
+            Some("png") if desc.sound.is_some() => Err("numbered images hold no sound".into()),
             Some("png") => Ok(Self::Images),
             _ => Err("a recording is an .mp4, .mov, .mkv or .png file".into()),
         }
     }
 }
 
-/// The best encoder that `ffmpeg` has.
-fn encoder(ffmpeg: &Path, hdr: bool) -> Result<Encoder, String> {
+/// The best encoder that `desc`'s `ffmpeg` has for its images. Fails if that has none for its sound.
+fn encoder(desc: &RecordingDesc) -> Result<Encoder, String> {
+    let ffmpeg = &desc.ffmpeg;
     let listed = Command::new(ffmpeg)
         .args(["-hide_banner", "-encoders"])
         .stdin(Stdio::null())
@@ -70,16 +79,21 @@ fn encoder(ffmpeg: &Path, hdr: bool) -> Result<Encoder, String> {
             _ => format!("running {}: {e}", ffmpeg.display()),
         })?;
     let listed = String::from_utf8_lossy(&listed.stdout);
-    let encoders = if hdr { HDR } else { SDR };
-    let found = (encoders.iter()).find(|e| listed.split_whitespace().any(|word| word == e[0]));
-    found.copied().ok_or_else(|| {
-        let names: Vec<&str> = encoders.iter().map(|e| e[0]).collect();
-        format!(
-            "{} was built without {}, which the video needs",
-            ffmpeg.display(),
-            names.join(" or ")
-        )
-    })
+    let best = |encoders: &[Encoder]| {
+        let found = (encoders.iter()).find(|e| listed.split_whitespace().any(|word| word == e[0]));
+        found.copied().ok_or_else(|| {
+            let names: Vec<&str> = encoders.iter().map(|e| e[0]).collect();
+            format!(
+                "{} was built without {}, which the video needs",
+                ffmpeg.display(),
+                names.join(" or ")
+            )
+        })
+    };
+    if desc.sound.is_some() {
+        best(&[SOUND])?;
+    }
+    best(if desc.hdr { HDR } else { SDR })
 }
 
 /// Where the images go, in order.
@@ -97,9 +111,15 @@ impl Writer {
         path: &Path,
         image: &DisplayImage,
     ) -> Result<Self, String> {
-        let mut ffmpeg = Command::new(&desc.ffmpeg)
-            .args(["-hide_banner", "-loglevel", "error", "-y"])
+        // A second pass over the whole file, which one that is to have sound goes through anyway.
+        let fast = if desc.sound.is_none() {
+            FAST_START
+        } else {
+            &[]
+        };
+        let mut ffmpeg = encode(desc)
             .args(arguments(encoder, image.size, desc.rate, &image.display))
+            .args(fast)
             .arg(path)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -149,12 +169,50 @@ impl Writer {
             return Ok(());
         };
         drop(frames);
-        match ffmpeg.wait() {
-            Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(format!("ffmpeg failed ({status})")),
-            Err(e) => Err(format!("waiting for ffmpeg: {e}")),
-        }
+        ended(ffmpeg.wait())
     }
+}
+
+/// An `ffmpeg` that writes a file and says only what goes wrong.
+fn encode(desc: &RecordingDesc) -> Command {
+    let mut ffmpeg = Command::new(&desc.ffmpeg);
+    ffmpeg.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    ffmpeg
+}
+
+fn ended(status: io::Result<ExitStatus>) -> Result<(), String> {
+    match status {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("ffmpeg failed ({status})")),
+        Err(e) => Err(format!("waiting for ffmpeg: {e}")),
+    }
+}
+
+/// Writes the film `desc` asks for to `to`, of the images in the video `silent` and its part of
+/// `sound`.
+pub(super) fn add_sound(
+    desc: &RecordingDesc,
+    silent: &Path,
+    sound: &Path,
+    to: &Path,
+) -> Result<(), String> {
+    let seconds = |frames: u64| (frames as f64 / f64::from(desc.rate)).to_string();
+    let status = encode(desc)
+        .arg("-i")
+        .arg(silent)
+        .args(["-ss", &seconds(desc.settle), "-t", &seconds(desc.frames)])
+        .arg("-i")
+        .arg(sound)
+        .args(["-map", "0:v", "-map", "1:a", "-c:v", "copy"])
+        .args(["-af", SPEAKERS, "-c:a"])
+        .args(SOUND)
+        // Or sound that ends before the film begins would leave it silent without a word.
+        .args(["-abort_on", "empty_output_stream"])
+        .args(FAST_START)
+        .arg(to)
+        .stdin(Stdio::null())
+        .status();
+    ended(status)
 }
 
 /// `film-00012.png` for `film.png` and 12.
@@ -217,9 +275,6 @@ fn arguments(
             transfer,
             "-colorspace",
             matrix,
-            // For players that start before they have the whole file.
-            "-movflags",
-            "+faststart",
         ]
         .map(String::from),
     );

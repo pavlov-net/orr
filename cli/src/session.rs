@@ -32,6 +32,7 @@ use crate::args::Look;
 use crate::look::Picture;
 use crate::play::{Cast, Clock, Player};
 use crate::scene::Scene;
+use crate::sound::Sound;
 use crate::{Result, cook, stop};
 
 /// The frame id the scene is created after, so that renders repeat.
@@ -53,6 +54,8 @@ pub(crate) struct Session {
     pub(crate) atmosphere: Atmosphere,
     pub(crate) suns: Vec<Sun>,
     pub(crate) mean: Accumulator,
+    /// What plays in each frame, where anything does.
+    pub(crate) sound: Option<Sound>,
     pub(crate) renderer: Renderer,
     _workers: Workers,
     pub(crate) gpu: &'static Device,
@@ -98,6 +101,8 @@ pub(crate) struct Shot<'a> {
     pub(crate) seconds: f64,
     /// Seconds since the last frame, by which exposure adapts.
     pub(crate) delta: f32,
+    /// How many seconds of the scene pass in one: 0 while it is paused.
+    pub(crate) speed: f32,
     /// Whether nothing carries over from the last frame.
     pub(crate) cut: bool,
     pub(crate) screenshot: Option<ScreenshotRequest>,
@@ -115,6 +120,7 @@ impl<'a> Shot<'a> {
             output: &picture.output,
             seconds,
             delta,
+            speed: 1.0,
             cut: false,
             screenshot: None,
             probe: None,
@@ -275,6 +281,7 @@ impl Session {
             atmosphere,
             suns,
             mean: Accumulator::new(gpu, frames_in_flight, 0)?,
+            sound: None,
             renderer,
             _workers: workers,
             gpu,
@@ -321,6 +328,9 @@ impl Session {
         edit(&mut w, &mut self.sky)?;
         self.player.play(&mut w, shot.seconds, self.clock)?;
         drop(w);
+        if let Some(sound) = &mut self.sound {
+            sound.update(&mut f, self.stage, &shot, self.clock)?;
+        }
         let (extent, target) = match (f.display(), &self.image) {
             (Some((_, extent)), _) => (extent, ViewTarget::Display),
             (None, Some(image)) if offscreen => {
@@ -377,6 +387,9 @@ impl Session {
         };
         f.render_view(&view, shot.lighting, &output, &mut hooks)?;
         self.last = Some(f.end()?);
+        if let Some(sound) = &mut self.sound {
+            sound.mix(&mut self.renderer)?;
+        }
         Ok(id)
     }
 

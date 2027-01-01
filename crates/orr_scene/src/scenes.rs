@@ -100,6 +100,16 @@ pub(crate) fn patience(d: &Device) -> Duration {
     d.caps().patience()
 }
 
+/// Waits for the frame whose last point is `last`. One that did not run whole is no error here:
+/// [`failure`] tells.
+pub(crate) fn wait_for(d: &Device, last: TimelinePoint) -> Result<()> {
+    let render = d.queue(QueueKind::Render).expect("render queue");
+    match render.wait_while_completing(last, patience(d)) {
+        Err(_) if d.is_complete(last) => Ok(()),
+        done => Ok(done?),
+    }
+}
+
 /// The size of a pool: bytes, or a share of the device-local heap its memory is on, which
 /// [`Scenes::new`] resolves once from the heap's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1817,7 +1827,6 @@ impl Scenes {
         }
         core.completed_stats.clear();
         let frame = core.next_frame;
-        let render = self.device.queue(QueueKind::Render).expect("render queue");
         let mut failed = None;
         while let Some(f) = core.in_flight.front() {
             let due = f.id + u64::from(core.fif) <= frame;
@@ -1827,11 +1836,7 @@ impl Scenes {
             }
             let wait = orr_gpu::zone!("wait for frame");
             let from = Instant::now();
-            match render.wait_while_completing(last, patience(&self.device)) {
-                // The frame did not run whole, which its points tell below.
-                Err(_) if self.device.is_complete(last) => {}
-                done => done?,
-            }
+            wait_for(&self.device, last)?;
             waited += from.elapsed();
             drop(wait);
             let _zone = orr_gpu::zone!("read frame results");
@@ -2098,6 +2103,7 @@ impl Scenes {
         #[cfg(not(feature = "hot-reload"))]
         let reloads = Vec::new();
         let moves = orr_gpu::zone!("record moves");
+        let render = self.device.queue(QueueKind::Render).expect("render queue");
         let mut list = frame_list(render, core.exact_timing)?;
         for (i, moves) in core.mounts.streaming.moves().iter().enumerate() {
             // A later step's copies may read what an earlier step's wrote.

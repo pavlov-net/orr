@@ -14,6 +14,7 @@ use crate::args::{Level, Render};
 use crate::look::{Picture, REFERENCE_SETTLE};
 use crate::scene::Scene;
 use crate::session::{Session, Shot, gpu};
+use crate::sound::Sound;
 use crate::{Result, print_json};
 
 /// Seconds of film of a scene that nothing says the length of.
@@ -162,7 +163,7 @@ pub(crate) fn render(args: &Render) -> Result<()> {
     check(args, &out)?;
     args.look.quality.check()?;
     gpu()?;
-    let film = |frames| {
+    let film = |frames, sound| {
         Recording::new(RecordingDesc {
             path: args.out.clone(),
             rate: args.fps,
@@ -172,10 +173,11 @@ pub(crate) fn render(args: &Render) -> Result<()> {
             hdr: args.hdr,
             times_file: false,
             ffmpeg: args.ffmpeg.clone(),
+            sound,
         })
     };
     if out == Out::Film {
-        film(1)?;
+        film(1, None)?;
     }
     let path = args.path.as_deref().map(CameraPath::read).transpose()?;
 
@@ -209,15 +211,19 @@ pub(crate) fn render(args: &Render) -> Result<()> {
     if count == 0 {
         log::info!("every image is there already");
     } else {
+        let sound = (out == Out::Film && Sound::any(&scene))
+            .then(|| Scratch(args.out.with_extension("partial.wav")));
+        let sound = sound.as_ref().map(|s| s.0.as_path());
         let job = Job {
             args,
+            sound,
             out: &out,
             picture: &picture,
             path: path.as_ref(),
             runs: &runs,
         };
         let recording = match out {
-            Out::Film => Some(film(count)?),
+            Out::Film => Some(film(count, sound.map(Path::to_owned))?),
             _ => None,
         };
         job.run(&scene, recording)?;
@@ -243,8 +249,20 @@ pub(crate) fn render(args: &Render) -> Result<()> {
     Ok(())
 }
 
+/// A file that is no longer needed when this goes.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // It may never have been written.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 struct Job<'a> {
     args: &'a Render,
+    /// Where the sound of a film goes until it is in it.
+    sound: Option<&'a Path>,
     out: &'a Out,
     picture: &'a Picture,
     path: Option<&'a CameraPath>,
@@ -269,7 +287,7 @@ impl Job<'_> {
                 writers: VecDeque::new(),
             },
         };
-        let rendered = self.frames(&mut session, &mut sink);
+        let rendered = self.frames(scene, &mut session, &mut sink);
         if rendered.is_err() && matches!(sink, Sink::Film(..)) {
             // Its display goes before the session.
             session.wait()?;
@@ -283,7 +301,7 @@ impl Job<'_> {
     }
 
     /// Renders the frames into `sink`.
-    fn frames(&self, session: &mut Session, sink: &mut Sink) -> Result<()> {
+    fn frames(&self, scene: &Scene, session: &mut Session, sink: &mut Sink) -> Result<()> {
         let reference = self.picture.lighting.reference.is_some();
         let settle = self.args.settle.unwrap_or(match () {
             () if reference => REFERENCE_SETTLE,
@@ -331,6 +349,9 @@ impl Job<'_> {
                     next = Some(run.end);
                     progress.go_on();
                 }
+                if let Some(path) = self.sound.filter(|_| session.sound.is_none()) {
+                    session.sound = Some(Sound::film(path, scene, &mut session.renderer)?);
+                }
                 session.mean.restart(0);
                 let began = Instant::now();
                 for i in 0..samples {
@@ -360,6 +381,7 @@ impl Job<'_> {
             seconds * f64::from(self.args.look.motion.speed),
             delta,
         );
+        shot.speed = self.args.look.motion.speed;
         if let Some(path) = self.path {
             shot.eye = path.at(seconds);
         }
@@ -459,6 +481,9 @@ impl Sink {
     fn finish<'a>(self, mut session: Session, after: impl Fn() -> Shot<'a>) -> Result<()> {
         match self {
             Self::Film(mut film, mut display) => {
+                if let Some(sound) = session.sound.take() {
+                    sound.end(&mut session.renderer);
+                }
                 while !film.done() {
                     session.frame(Some(&mut display), after())?;
                     film.update(session.renderer.completed_stats())?;

@@ -76,6 +76,7 @@ fn film(args: &Doctor, hdr: bool) -> Found {
         hdr,
         times_file: false,
         ffmpeg: args.ffmpeg.clone(),
+        sound: None,
     };
     match Recording::new(desc) {
         Ok(_) => Ok(format!("{} encodes them", args.ffmpeg.display())),

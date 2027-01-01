@@ -27,7 +27,7 @@ const NAME: &str = "scene";
 /// A cooked scene.
 pub(crate) struct Scene {
     pub(crate) source: PackSource,
-    pub(crate) archive: Archive,
+    pub(crate) archive: Arc<Archive>,
     /// Its name in the pack.
     pub(crate) name: String,
     pub(crate) layout: LayoutInfo,
@@ -71,7 +71,7 @@ impl Scene {
         let mut scene = Self {
             source,
             pages: pages(&archive, &layout).map_err(|e| failed(&e))?,
-            archive,
+            archive: Arc::new(archive),
             name,
             layout,
             headers: HashMap::new(),

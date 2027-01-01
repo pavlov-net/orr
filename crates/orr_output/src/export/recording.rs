@@ -11,7 +11,7 @@ use orr_gpu::{Device, GpuBusy, OutputFormat};
 use orr_scene::{FrameStats, FrameTime};
 
 use super::DisplayImage;
-use super::video::{Kind, Writer, numbered};
+use super::video::{Kind, Writer, add_sound, numbered};
 use crate::{Display, DisplayRequest, Error, Result};
 
 /// Images between the display and the writer, which take turns with the memory: enough that
@@ -37,6 +37,10 @@ pub struct RecordingDesc {
     pub times_file: bool,
     /// The `ffmpeg` that encodes a video: `ffmpeg` for the one on PATH, or its file.
     pub ffmpeg: PathBuf,
+    /// A video's sound: a WAV file, or another that `ffmpeg` reads, which begins with the first
+    /// frame rendered, those that settle included. [`Recording::finish`] reads it, so it has to be
+    /// whole by then, and need not be there before. Mixes for more speakers than 7.1 become 7.1.
+    pub sound: Option<PathBuf>,
 }
 
 /// What one frame of a film took to render.
@@ -67,7 +71,7 @@ pub struct FrameTimes {
 ///
 /// [`RecordingDesc::ffmpeg`], of version 7.1 or newer, encodes a video on the CPU: with x264, or
 /// OpenH264 where it was built without that, and with x265 for HDR10. SDR is the display's sRGB
-/// signal tagged as BT.709, as screen recorders do.
+/// signal tagged as BT.709, as screen recorders do. Sound becomes AAC.
 pub struct Recording {
     desc: RecordingDesc,
     kind: Kind,
@@ -195,14 +199,16 @@ impl Recording {
         self.frames.len() > count && self.newest >= self.frames[count - 1].0
     }
 
-    /// Waits until the film is written, and writes its frames' times beside it if
-    /// [`RecordingDesc::times_file`] asks for them. Fails if it isn't [`Self::done`], or if
-    /// [`Self::update`] missed a frame's figures.
+    /// Waits until the film is written, gives it its [`RecordingDesc::sound`], and writes its frames'
+    /// times beside it if [`RecordingDesc::times_file`] asks for them. Fails if it isn't
+    /// [`Self::done`], or if [`Self::update`] missed a frame's figures.
     pub fn finish(mut self) -> Result<Recorded> {
         if !self.done() {
             return Err(self.failed("its frames haven't all been rendered".into()));
         }
         self.join()?;
+        // Told once the times are safe.
+        let named = self.name_film();
         let missing = self.times.len() - self.completed;
         if missing > 0 {
             return Err(self.failed(format!(
@@ -222,12 +228,43 @@ impl Recording {
                 ))
             })?;
         }
+        named?;
         Ok(Recorded {
             path: self.desc.path,
             times_path,
             rate: self.desc.rate,
             times,
         })
+    }
+
+    /// Gives the film its sound, if it is to have any, and then its name.
+    fn name_film(&self) -> Result<()> {
+        let RecordingDesc {
+            path,
+            frames,
+            sound,
+            ..
+        } = &self.desc;
+        let partial_path = partial(path);
+        match (self.kind, sound) {
+            (Kind::Images, _) => (0..*frames)
+                .try_for_each(|n| rename(&numbered(&partial_path, n), &numbered(path, n))),
+            (Kind::Video(_), None) => rename(&partial_path, path),
+            (Kind::Video(_), Some(sound)) => {
+                let whole = partial(&partial_path);
+                add_sound(&self.desc, &partial_path, sound, &whole)
+                    .and_then(|()| rename(&whole, path))
+                    .map_err(|e| {
+                        let (sound, silent) = (sound.display(), partial_path.display());
+                        format!("adding {sound}: {e}; the film without its sound is {silent}")
+                    })
+                    .map(|()| {
+                        // The film is whole without this.
+                        let _ = std::fs::remove_file(&partial_path);
+                    })
+            }
+        }
+        .map_err(|problem| self.failed(problem))
     }
 
     fn join(&mut self) -> Result<()> {
@@ -259,8 +296,8 @@ pub struct Recorded {
     pub times: Vec<FrameTimes>,
 }
 
-/// Writes the film `desc` asks for, of `images` from the first frame rendered on. The file takes its
-/// name when it is whole.
+/// Writes the film `desc` asks for, of `images` from the first frame rendered on, under its
+/// [`partial`] name.
 fn write_film(
     images: &Receiver<DisplayImage>,
     desc: &RecordingDesc,
@@ -290,16 +327,11 @@ fn write_film(
     let Some(writer) = writer.filter(|_| written == *frames) else {
         return Err(in_part("rendering ended".into(), written));
     };
-    writer.finish().map_err(|e| in_part(e, written))?;
-    let named = |from: &Path, to: &Path| {
-        std::fs::rename(from, to).map_err(|e| format!("naming {}: {e}", to.display()))
-    };
-    match kind {
-        Kind::Video(_) => named(&partial, path),
-        Kind::Images => {
-            (0..*frames).try_for_each(|n| named(&numbered(&partial, n), &numbered(path, n)))
-        }
-    }
+    writer.finish().map_err(|e| in_part(e, written))
+}
+
+fn rename(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::rename(from, to).map_err(|e| format!("naming {}: {e}", to.display()))
 }
 
 /// `film.partial.mp4` for `film.mp4`.
