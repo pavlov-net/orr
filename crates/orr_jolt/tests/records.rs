@@ -101,6 +101,7 @@ fn simulation_in(mut world: World, gravity: Vec3) -> Simulation {
     let desc = SimulationDesc {
         step_seconds: STEP,
         max_steps: 1000,
+        touches: true,
     };
     Simulation::new(world, desc)
 }
@@ -815,8 +816,12 @@ fn each_part_of_a_floor_has_its_own_material() {
         linear_velocity: Vec3::X * 3.0,
         ..body(BodyKind::Dynamic, start)
     };
+    let named = |name: &str, friction| Material {
+        name: name.into(),
+        ..material(friction, friction, 0.0)
+    };
     let cooked = PhysicsInfo {
-        materials: vec![material(0.0, 0.0, 0.0), material(1.0, 1.0, 0.0)],
+        materials: vec![named("ice", 0.0), named("rubber", 1.0)],
         bodies: vec![moving],
         shapes: vec![floor, cube],
         ..info()
@@ -826,10 +831,22 @@ fn each_part_of_a_floor_has_its_own_material() {
     let assembly = sim.spawn(&asset, &SpawnDesc::default()).unwrap();
     let body = assembly.body(0).unwrap();
     let speed = |sim: &Simulation| sim.world().linear_velocity(body).x;
+    // What the cube lay on in the last step before it slept.
+    let under = |sim: &Simulation| {
+        let awake = sim.touches().filter(|touches| !touches.is_empty());
+        let touches = awake.last().unwrap();
+        let sides = touches.iter().flat_map(|touch| touch.sides);
+        let floor = sides.filter(|side| side.body != body.bits());
+        let names = floor.map(|side| sim.material(&side).unwrap().name.clone());
+        names.collect::<Vec<_>>()
+    };
     run(&mut sim, 1.4, |_| {});
     assert!(speed(&sim) > 2.7, "{} on ice", speed(&sim));
+    assert_eq!(under(&sim), ["ice"]);
     run(&mut sim, 1.6, |_| {});
     assert!(speed(&sim) < 0.05, "{} on rubber", speed(&sim));
+    // It stops as soon as most of it is off the ice.
+    assert_eq!(under(&sim), ["ice", "rubber"]);
 }
 
 #[test]
@@ -886,7 +903,8 @@ fn lent_threads_step_a_pile_to_the_same_place() {
                 sim.world().rotation(body),
             )
         };
-        (0..200).map(place).collect::<Vec<_>>()
+        let places = (0..200).map(place).collect::<Vec<_>>();
+        (places, sim.touches().flatten().copied().collect::<Vec<_>>())
     };
     let started = Arc::new(AtomicUsize::new(0));
     let spawner = Spawner::new({
@@ -1648,7 +1666,7 @@ fn clothes_come_to_rest_on_the_ground_that_their_wearer_lies_on() {
     let ground = jolt::Shape::cuboid([9.0, 1.0, 9.0]).unwrap();
     let at = real(DVec3::Y * (GROUND - 1.0));
     let ground_settings = jolt::BodySettings::new(at, jolt::Motion::Static);
-    sim.world().add_body(&ground, ground_settings).unwrap();
+    let ground = sim.world().add_body(&ground, ground_settings).unwrap();
 
     // A square under the torso, which would have it deeper than the ground lets it be.
     let points = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)];
@@ -1670,8 +1688,14 @@ fn clothes_come_to_rest_on_the_ground_that_their_wearer_lies_on() {
         vertices(sim, &cloth)
     };
     let mut rest = Vec::new();
+    let mut lay = false;
     for _ in 0..240 {
         rest = step(&mut sim);
+        let pair = [&cloth, &ground].map(BodyId::bits);
+        lay |= sim
+            .touches()
+            .flatten()
+            .any(|touch| touch.sides.map(|side| side.body) == pair);
         let heights = rest.iter().map(|corner| corner.y);
         let lowest = heights.fold(f64::INFINITY, f64::min);
         // The torso falls this much farther in a step than expected before it, and the cloth goes along.
@@ -1682,6 +1706,7 @@ fn clothes_come_to_rest_on_the_ground_that_their_wearer_lies_on() {
         );
     }
     assert_eq!(step(&mut sim), rest, "it keeps moving");
+    assert!(lay, "the cloth never touched the ground");
 
     // What comes up under a corner moves it, although the torso sleeps on.
     let world = sim.world_mut();

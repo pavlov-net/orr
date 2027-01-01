@@ -12,7 +12,7 @@ use orr::pack::{Aabb, Archive, AssetId, Class};
 use crate::{Error, Result, joints};
 
 /// The material number of shapes that name no material.
-const NO_MATERIAL: u32 = u32::MAX;
+pub(crate) const NO_MATERIAL: u32 = u32::MAX;
 
 /// The thinnest that a box gets. Boxes around flat meshes have no thickness, and Jolt needs some.
 /// This is well below the overlap that it leaves between touching shapes, 0.02 m.
