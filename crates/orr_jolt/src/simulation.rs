@@ -22,6 +22,9 @@ pub struct SimulationDesc {
     /// The most steps one [`Simulation::advance`] takes. If a frame takes longer than that, the
     /// simulation slows down instead of making the next frame late too.
     pub max_steps: u32,
+    /// Whether [`Simulation::touches`] has what touched and how hard. It takes time for each contact
+    /// of a body that is awake.
+    pub touches: bool,
 }
 
 impl Default for SimulationDesc {
@@ -29,6 +32,7 @@ impl Default for SimulationDesc {
         Self {
             step_seconds: 1.0 / 60.0,
             max_steps: 4,
+            touches: false,
         }
     }
 }
@@ -100,7 +104,7 @@ impl Simulation {
         );
         Self {
             world,
-            contacts: Contacts::default(),
+            contacts: Contacts::new(desc.touches),
             breakables: Breakables::default(),
             soft_bodies: SoftBodies::default(),
             hairs: Vec::new(),
@@ -140,8 +144,9 @@ impl Simulation {
         self.run(seconds, None, before_step)
     }
 
-    /// As [`Self::advance`], and reports what touches to `listener`. The contacts already have the
-    /// friction and restitution of the cooked materials.
+    /// As [`Self::advance`], and has `listener` decide on contacts before they are solved. They
+    /// already have the friction and restitution of the cooked materials. [`Self::touches`] has how
+    /// hard they turned out to be.
     pub fn advance_with_contacts(
         &mut self,
         seconds: f32,
@@ -173,6 +178,9 @@ impl Simulation {
         let most = f64::from(step) * f64::from(self.desc.max_steps);
         self.pending = (self.pending + f64::from(seconds)).min(most);
         breakables.clear_broken();
+        if let Some(touches) = &mut contacts.touches {
+            touches.clear();
+        }
         let mut result = Ok(());
         while self.pending >= f64::from(step) {
             self.pending -= f64::from(step);
@@ -186,9 +194,13 @@ impl Simulation {
             });
             breakables.follow_app(world);
             soft_bodies.pull(world, step);
-            let stepped = tracks.step(world, |world| contacts.step(world, step, listener));
+            let stepped = tracks.step(world, |world| {
+                contacts.step(world, soft_bodies, step, listener)
+            });
             breakables.step(world, step);
-            soft_bodies.step(world, step, tracks);
+            contacts.step_worn(world, step, |world| {
+                soft_bodies.step(world, step, tracks);
+            });
             *steps += 1;
             if let Some(hulls) = hulls {
                 for hair in &mut *hairs {

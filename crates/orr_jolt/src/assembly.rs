@@ -269,7 +269,7 @@ impl Simulation {
             if as_body.is_some_and(|body| body.follow.is_some()) {
                 self.tracks.watch(&self.world, &body);
             }
-            self.contacts.add_skin(&body, skin);
+            self.contacts.add(&body, &asset, skin);
             if piece.passes {
                 let passing = Passing {
                     asset: Arc::clone(&asset),
