@@ -111,6 +111,7 @@ mod scene;
 mod scenes;
 mod shares;
 mod skin;
+mod sound;
 mod splats;
 mod stream;
 mod subd;
@@ -171,6 +172,7 @@ pub use scenes::{
 pub use shaders::pixel_probe::{ProbeGpu, ProbeTexture};
 pub use shaders::types::*;
 pub use skin::{SkinStats, SkinnedDesc};
+pub use sound::{Heard, HeardSource, ListenerDesc, ListenerId, SoundEcho, SoundSource};
 pub use splats::{SplatField, SplatsDesc};
 pub use stream::{BlobId, BlobTarget};
 pub use subd::SubdDesc;
@@ -252,6 +254,9 @@ pub enum Error {
     /// No view history has this id.
     #[error("{0:?} does not exist")]
     UnknownViewHistory(ViewHistoryId),
+    /// No listener has this id.
+    #[error("{0:?} does not exist")]
+    UnknownListener(ListenerId),
     /// A table has no room left.
     #[error("{what}: all {capacity} entries are in use")]
     Capacity {

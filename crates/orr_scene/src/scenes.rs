@@ -68,6 +68,7 @@ use crate::shaders::{
     animation, emissive, group_shift, instance_page, page_motion, world as world_kernel,
 };
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
+use crate::sound::{Listener, SoundKernels};
 use crate::splats::SplatField;
 use crate::stream::pool_block;
 use crate::table::Landing;
@@ -84,6 +85,7 @@ use crate::work::{DetailTarget, Floors};
 use crate::world::{WorldPos, needs_rebase, origin_for};
 use orr_pack::AffineRows;
 mod probe;
+mod sound;
 
 use crate::shaders::types::FocusGpu;
 use crate::shaders::wind::WindRoot;
@@ -817,6 +819,9 @@ struct Core {
     dice_pixels: f32,
     /// The pixel probe's pipelines, made at the first probe.
     probe: Option<[ComputePipeline; 3]>,
+    /// Made with the first listener.
+    sound: Option<SoundKernels>,
+    listeners: Vec<Option<Listener>>,
 }
 
 /// Global scene state, mounted packs and every resident scene. Render thread only.
@@ -1002,6 +1007,8 @@ impl Scenes {
                 grooms,
                 dice_pixels: desc.dice_pixels,
                 probe: None,
+                sound: None,
+                listeners: Vec::new(),
             },
         })
     }
@@ -1679,6 +1686,9 @@ impl Scenes {
             self.core.mounts.count_masks(&[], &counted);
             self.core.wanted_pages.stale = true;
         }
+        for listener in self.core.listeners.iter_mut().flatten() {
+            listener.forget(id);
+        }
     }
 
     /// The froxel depth every view of the scene uses, in m ([`SceneRoot::near_range`]).
@@ -1937,6 +1947,9 @@ impl Scenes {
         core.next_frame += 1;
         let completed = core.completed_frame;
         let retire = orr_gpu::zone!("retire");
+        for listener in core.listeners.iter_mut().flatten() {
+            listener.completed(completed);
+        }
         for scene in core.scenes.iter().flatten() {
             let cpu = &mut *scene.cpu.lock().unwrap();
             cpu.removed.retain(|&(frame, range)| {
@@ -2164,6 +2177,9 @@ impl Core {
                 p.updated = false;
             }
         }
+        for listener in self.listeners.iter_mut().flatten() {
+            listener.remake();
+        }
     }
 
     /// Takes the update of `frame`, of the scenes `updated`, as done: `point` signals its list,
@@ -2212,6 +2228,9 @@ impl Core {
         }
         for history in self.histories.iter_mut().flatten() {
             history.lost(frame, submitted);
+        }
+        for listener in self.listeners.iter_mut().flatten() {
+            listener.lost(frame);
         }
         if !submitted {
             self.patterns.lost();

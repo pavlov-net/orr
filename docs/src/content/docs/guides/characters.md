@@ -37,6 +37,38 @@ For a USD file, the same setting is in `UsdSettings::mesh`.
 
 A clip takes the name of its animation in the file.
 
+### Name moments in a clip
+
+A clip can hold events: names for moments that your app wants to hear about, such as a foot touching
+the ground or a hand letting go. Add them where you cook the character, by clip, name and seconds into
+the clip:
+
+```rust
+use orr_cook::{ClipEventSettings, ClipSettings};
+
+let step = |name: &str, time| ClipEventSettings {
+    clip: "Walk".into(),
+    name: name.into(),
+    time,
+};
+let clips = ClipSettings {
+    events: vec![step("left_foot", 0.1), step("right_foot", 0.6)],
+    ..ClipSettings::default()
+};
+```
+
+Then set `clips` next to `mesh` in the settings. Events can also come with the file. glTF and USD
+have no events of their own, so orr reads them from a place it names:
+
+- In glTF, an `orr_events` object in an animation's `extras` gives each name a time, or a list of
+  times: `"extras": {"orr_events": {"left_foot": 0.1, "right_foot": [0.6, 1.4]}}`. The times are on
+  the same timeline as the animation's keys. Blender writes an action's custom properties there if
+  you export with its *Custom Properties* option on.
+- In USD, an `orr:events` attribute on a `SkelAnimation` has a time sample for each moment, which
+  lists the names of what happens then: `token[] orr:events.timeSamples = {3: ["left_foot"]}`.
+
+`orr_cook inspect <archive>` lists each clip's events.
+
 ## Load the skeleton and its clips
 
 A [`Rig`](/rust/orr_animation/rig/) is a skeleton with the clips that it can play:
@@ -143,6 +175,49 @@ Keep posing characters that are out of sight. orr itself skips most of the skinn
 that no view shows and no ray hits, and most of the work for its hair, until something sees it
 again. When the camera cuts to another place, set `camera_cut` on that frame's
 [`LitView`](/rust/orr/litview/), so that every character there is ready in the same frame.
+
+## React to moments in a clip
+
+After `advance`, [`Animator::events`](/rust/orr_animation/animator/) lists the events that the
+character just passed, in order:
+
+```rust
+animator.advance(&rig, delta);
+for event in animator.events() {
+    // Early in a blend, the clip underneath still shows more.
+    if event.weight > 0.5 && &*event.name == "left_foot" {
+        // Raise some dust.
+    }
+}
+```
+
+Each event is there once every time the clip passes it, whether the clip loops, plays fast or runs
+backward. `event.weight` is how much of the blend its clip had at that moment, and `event.ago` is how
+many seconds before the end of this step it happened.
+
+## Find out where a joint is
+
+To raise that dust under the foot, your code needs to know where the foot is, and the GPU worked that
+out. [`JointReads`](/rust/orr_animation/jointreads/) brings back the joints you ask for a few frames
+later:
+
+```rust
+use orr_animation::JointReads;
+
+let foot = rig.skeleton().find("left_foot").expect("a joint of this name");
+let mut reads = JointReads::new();
+
+// Each frame, in `update_scenes`, after `foxes.record`. `frame` is `f.id()`:
+reads.record(gpu, cx, &foxes, &kernels, frame, &[(fox, foot)]).expect("joint reads");
+
+// And at the start of a later one:
+if let Some(read) = reads.take(f.completed()).pop() {
+    let position = read.joints[0].position;
+}
+```
+
+`position` is where the joint was in the world when that frame was drawn. If you need the joint in the
+same frame, for example to put a sword in a hand, work out the pose on the CPU instead.
 
 ## Change a pose in code
 

@@ -142,6 +142,34 @@ that things move smoothly in every frame. It gives orr their motion too, for mot
 reconstruction. If you put a body somewhere else, use `Simulation::teleport`, so that it doesn't
 smear.
 
+## React to what hits, slides and rolls
+
+Set `touches` in the `SimulationDesc` to have the simulation collect what touches, how hard, and how
+fast the surfaces move past each other. It is off by default, since it takes time in scenes with
+thousands of moving things. Then look through `Simulation::touches` after each `advance`, for impact
+and scraping sounds, sparks or damage:
+
+```rust
+for touch in simulation.touches().flatten() {
+    let [a, b] = touch.sides.map(|side| simulation.material(&side));
+    if touch.approach > 1.0 {
+        // They hit each other at more than 1 m/s. `touch.impulse` is how hard, in kg m/s.
+    } else if touch.slide.length() > 0.1 {
+        // They scrape along each other. Divide the impulse by the length of a step for the force.
+    }
+}
+```
+
+`a` and `b` are the materials of the USD file, with their names, their friction and the kind of
+material that they sound like. What keeps touching is there in every step, with about no `approach`.
+What rolls has `turning` and almost no `slide`. Cloth and clothes are included.
+
+Without the `flatten`, you get the touches of each step on their own. [`Touch`](/rust/orr_jolt/touch/)
+explains every field.
+
+To change what happens where bodies touch, such as to let some pass through others, hand Jolt a
+`ContactListener` with `Simulation::advance_with_contacts`.
+
 ## Characters and ragdolls
 
 A character from USD can fall over if its colliders are bound to the joints of its skeleton. It is a

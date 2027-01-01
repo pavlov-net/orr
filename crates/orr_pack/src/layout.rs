@@ -4,7 +4,7 @@
 //! A layout lists the source's groups, each a name and typed attributes, and its partitions,
 //! each the content that belongs to exactly one set of groups: its instance sources, whose pages
 //! place the models it holds, the models it holds that no page places, and its splats, lights, decals,
-//! cameras and environments in world space. A partition in no group holds what no group holds.
+//! cameras, environments and sounds in world space. A partition in no group holds what no group holds.
 //! Groups say nothing of how a consumer combines them, such as whether content in two groups
 //! shows when either is on or only when both are.
 //!
@@ -19,7 +19,7 @@ use crate::{AssetId, Error, Result, Span};
 
 /// The layout class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 2;
+pub const SCHEMA: u16 = 3;
 
 // The header's spans name tables in the same blob: `first` is a byte offset and `count` a record
 // count. Spans in records index other tables, `first` the first index, and strings are spans of
@@ -45,6 +45,7 @@ struct LayoutHeader {
     decals: Span,
     cameras: Span,
     environments: Span,
+    sounds: Span,
     strings: Span,
 }
 
@@ -61,7 +62,7 @@ struct GroupRecord {
 struct PartitionRecord {
     /// Indices into the membership table.
     groups: Span,
-    /// Indices into the source, posed, splats, light, decal and camera tables.
+    /// Indices into the tables of the same names, `posed_sources` into that of sources.
     sources: Span,
     posed_sources: Span,
     posed: Span,
@@ -70,6 +71,7 @@ struct PartitionRecord {
     decals: Span,
     cameras: Span,
     environments: Span,
+    sounds: Span,
 }
 
 /// `AttributeRecord::kind`: the element kind, with [`ATTR_ARRAY`] for an array of them.
@@ -198,6 +200,27 @@ struct EnvironmentRecord {
     rotation: [f32; 4],
     color: [f32; 3],
     _pad: u32,
+}
+
+/// [`SoundRecord::flags`]: it sounds from its position.
+const SOUND_PLACED: u32 = 1;
+/// [`SoundRecord::flags`]: it repeats.
+const SOUND_LOOPED: u32 = 2;
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+struct SoundRecord {
+    /// 0s without [`SOUND_PLACED`].
+    position: [f64; 3],
+    start: f64,
+    /// Infinity for none.
+    stop: f64,
+    skip: f64,
+    sound: AssetId,
+    name: Span,
+    gain: f32,
+    /// [`SOUND_PLACED`] and [`SOUND_LOOPED`].
+    flags: u32,
 }
 
 /// A typed value of a group's attribute, of USD's attribute value types: its signed and 32-bit
@@ -662,6 +685,29 @@ pub struct SplatsSource {
     pub linear: Mat3,
 }
 
+/// A sound the source plays, and when. Its times are in seconds on the clock of the source's clips,
+/// or from the source's start where it has none, and can lie before 0.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedSound {
+    /// The name of what states the sound in the source, such as its USD prim path.
+    pub name: String,
+    /// The recording ([`crate::sound`]).
+    pub sound: AssetId,
+    /// Where it sounds from; `None` for one heard the same everywhere, such as music.
+    pub position: Option<DVec3>,
+    /// Multiplies the recording's samples, 0 or more.
+    pub gain: f32,
+    /// When it starts.
+    pub start: f64,
+    /// When it stops, if it still sounds then; `None` where only the recording's end stops it, or
+    /// nothing does if it repeats.
+    pub stop: Option<f64>,
+    /// Seconds of the recording to leave out at the start, the first time through.
+    pub skip: f64,
+    /// Whether the recording repeats.
+    pub looped: bool,
+}
+
 /// The content that belongs to exactly one set of groups.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Partition {
@@ -687,6 +733,8 @@ pub struct Partition {
     /// Its domes, whose light adds to the others' and to the environment of the scene that
     /// places the partition.
     pub environments: Vec<EnvironmentSource>,
+    /// Its sounds.
+    pub sounds: Vec<PlacedSound>,
 }
 
 /// A layout blob, read.
@@ -839,6 +887,7 @@ impl LayoutInfo {
         let decals: Vec<DecalRecord> = table(blob, h.decals)?;
         let cameras: Vec<CameraRecord> = table(blob, h.cameras)?;
         let environments: Vec<EnvironmentRecord> = table(blob, h.environments)?;
+        let sounds: Vec<SoundRecord> = table(blob, h.sounds)?;
         let groups = table::<GroupRecord>(blob, h.groups)?
             .iter()
             .map(|g| {
@@ -931,6 +980,22 @@ impl LayoutInfo {
                         })
                         .collect::<Result<_>>()?,
                     environments,
+                    sounds: slice(&sounds, p.sounds)?
+                        .iter()
+                        .map(|s| {
+                            Ok(PlacedSound {
+                                name: string(&strings, s.name)?,
+                                sound: s.sound,
+                                position: (s.flags & SOUND_PLACED != 0)
+                                    .then(|| DVec3::from_array(s.position)),
+                                gain: s.gain,
+                                start: s.start,
+                                stop: (s.stop < f64::INFINITY).then_some(s.stop),
+                                skip: s.skip,
+                                looped: s.flags & SOUND_LOOPED != 0,
+                            })
+                        })
+                        .collect::<Result<_>>()?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -998,6 +1063,7 @@ impl LayoutInfo {
         let mut decals = Vec::new();
         let mut cameras = Vec::new();
         let mut environments = Vec::new();
+        let mut sounds = Vec::new();
         let mut partitions = Vec::with_capacity(self.partitions.len());
         for p in &self.partitions {
             partitions.push(PartitionRecord {
@@ -1010,6 +1076,7 @@ impl LayoutInfo {
                 decals: span(decals.len(), p.decals.len()),
                 cameras: span(cameras.len(), p.cameras.len()),
                 environments: span(environments.len(), p.environments.len()),
+                sounds: span(sounds.len(), p.sounds.len()),
             });
             memberships.extend_from_slice(&p.groups);
             sources.extend_from_slice(&p.sources);
@@ -1072,6 +1139,24 @@ impl LayoutInfo {
                 color: e.color.to_array(),
                 _pad: 0,
             }));
+            sounds.extend(p.sounds.iter().map(|s| {
+                let placed = if s.position.is_some() {
+                    SOUND_PLACED
+                } else {
+                    0
+                };
+                let looped = if s.looped { SOUND_LOOPED } else { 0 };
+                SoundRecord {
+                    position: s.position.unwrap_or_default().to_array(),
+                    start: s.start,
+                    stop: s.stop.unwrap_or(f64::INFINITY),
+                    skip: s.skip,
+                    sound: s.sound,
+                    name: strings.add(&s.name),
+                    gain: s.gain,
+                    flags: placed | looped,
+                }
+            }));
         }
         let mut out = vec![0; size_of::<LayoutHeader>()];
         let h = LayoutHeader {
@@ -1084,6 +1169,7 @@ impl LayoutInfo {
             integers: put_table(&mut out, &integers),
             texts: put_table(&mut out, &texts),
             environments: put_table(&mut out, &environments),
+            sounds: put_table(&mut out, &sounds),
             groups: put_table(&mut out, &groups),
             partitions: put_table(&mut out, &partitions),
             memberships: put_table(&mut out, &memberships),
@@ -1297,6 +1383,28 @@ mod tests {
                             texture: None,
                             rotation: Quat::IDENTITY,
                             color: Vec3::splat(0.5),
+                        },
+                    ],
+                    sounds: vec![
+                        PlacedSound {
+                            name: "/World/Stream".into(),
+                            sound: AssetId::from_name("stream"),
+                            position: Some(DVec3::new(3.0, 0.5, -1e6)),
+                            gain: 0.5,
+                            start: -1.5,
+                            stop: None,
+                            skip: 0.25,
+                            looped: true,
+                        },
+                        PlacedSound {
+                            name: "/World/Music".into(),
+                            sound: AssetId::from_name("music"),
+                            position: None,
+                            gain: 1.0,
+                            start: 2.0,
+                            stop: Some(60.0),
+                            skip: 0.0,
+                            looped: false,
                         },
                     ],
                 },

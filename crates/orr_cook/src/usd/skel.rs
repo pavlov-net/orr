@@ -24,6 +24,12 @@
 //! and its last after its last, so the clips of one stage keep time with each other and with
 //! its animated pages.
 //!
+//! Events ([`orr_pack::clip::ClipEvent`]): USD has none, so the cook reads an attribute of its own,
+//! [`EVENTS`], on the animation prim: each time sample holds the names of the events at its time,
+//! as a `token[]`, `string[]`, `token` or `string`.
+//! [`ClipSettings::events`](crate::skin::ClipSettings::events) adds more, and is the only way to
+//! add any to a clip of xforms. An event outside the stage's timeline fails the import.
+//!
 //! Prims whose xforms are sampled over time move what stands under them by the same means, as
 //! [`PrimRig`]s: what moves is a [`Rig`](crate::skin::Rig) of prims, and a `Skeleton` under such a
 //! prim takes it and every prim between them as joints above its own ([`Skel::hang`]). An xform
@@ -33,13 +39,13 @@
 
 use std::collections::HashMap;
 
-use openusd::usd;
+use openusd::{usd, vt};
 use openusd_schemas::skel::{self as usd_skel, SkeletonSchema};
 use orr_math::{Affine3, DMat3, DMat4, DQuat, DVec3, DVec4, Mat4};
 use orr_pack::skeleton::{MAX_JOINTS, MAX_SKINNED_JOINTS, NO_PARENT, SkeletonInfo, Trs};
 
 use super::Timeline;
-use super::read::{PrimReader, matrix};
+use super::read::{self, PrimReader, matrix};
 use crate::import::{collapses, singular};
 use crate::skin::{self, Channel, ClipSource, Interpolation, Property, RigSpace};
 
@@ -47,6 +53,36 @@ use crate::skin::{self, Channel, ClipSource, Interpolation, Property, RigSpace};
 pub(super) fn anim_query(anim: &usd::Prim) -> Result<usd_skel::AnimQuery, String> {
     let anim_view = usd_skel::Animation::from_prim_unchecked(anim.clone());
     usd_skel::AnimQuery::new(anim_view).map_err(|e| format!("{}: {e}", anim.path().as_str()))
+}
+
+/// The attribute of a `SkelAnimation` that holds its events.
+const EVENTS: &str = "orr:events";
+
+/// The time codes and names of the events `anim` states in [`EVENTS`].
+fn stated_events(anim: &usd::Prim) -> Result<Vec<(f64, String)>, String> {
+    let fail = |m: &str| format!("{} {EVENTS}: {m}", anim.path().as_str());
+    let attribute = anim.attribute(EVENTS);
+    // The samples with their times: read again at a time a layer offset moved, a sample may round
+    // to the one before it.
+    let samples = attribute.time_samples().map_err(|e| fail(&e.to_string()))?;
+    let Some(samples) = samples else {
+        let held = attribute.get_at::<vt::Value>(usd::TimeCode::EARLIEST);
+        return match held.map_err(|e| fail(&e.to_string()))? {
+            None => Ok(Vec::new()),
+            // Value clips hold a value at more times than their samples.
+            Some(_) => Err(fail(
+                "its value has no time samples of its own to place events at",
+            )),
+        };
+    };
+    let mut events = Vec::new();
+    for (t, value) in samples {
+        if !matches!(value, vt::Value::ValueBlock) {
+            let names = read::names(&value).ok_or_else(|| fail("not tokens or strings"))?;
+            events.extend(names.into_iter().map(|name| (t, name)));
+        }
+    }
+    Ok(events)
 }
 
 /// A point's four strongest skeleton joints and their weights, as [`skin::influences`] gives
@@ -657,10 +693,12 @@ impl Skel {
                     .map_err(|e| format!("{path} joint {}: {e}", names[i]))?,
             );
         }
-        Ok(Some(ClipSource {
-            channels,
-            span: timeline.span(),
-        }))
+        let mut clip = ClipSource::new(channels, timeline.span());
+        for (t, name) in stated_events(anim)? {
+            clip.add_event(timeline.seconds(t), &name)
+                .map_err(|m| format!("{path}: {m}"))?;
+        }
+        Ok(Some(clip))
     }
 }
 

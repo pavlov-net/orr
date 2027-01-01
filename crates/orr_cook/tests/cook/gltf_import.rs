@@ -20,6 +20,7 @@ use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{self, Cluster, MeshInfo, PageView};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::{Derived, ModelBase, ModelName};
+use orr_pack::sound::SoundMaterial;
 use orr_pack::texture::TextureInfo;
 use orr_pack::{Archive, AssetId, Class, Target};
 
@@ -380,6 +381,65 @@ fn per_material(g: &mut Glb, materials: usize) -> String {
         ));
     }
     prims.join(",")
+}
+
+/// What sound takes a material to be made of comes from the override, then the file's tag, the
+/// material's name, its base color image's name and its values.
+#[test]
+fn materials_settle_their_sound() {
+    let write = |name: &str, tag: &str| {
+        let mut g = Glb::default();
+        let prims = per_material(&mut g, 6);
+        let image = g.image(&png(4, 4, |_, _| [128; 4]));
+        let path = fresh(name).join("sounds.glb");
+        let dull = r#""pbrMetallicRoughness":{"metallicFactor":0.0}"#;
+        g.write(
+            &path,
+            &format!(
+                r#""scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],
+"meshes":[{{"primitives":[{prims}]}}],
+"textures":[{{"source":0}}],
+"images":[{{"bufferView":{image},"mimeType":"image/png","name":"old/plaster_diff.png"}}],
+"materials":[
+ {{"name":"Brick",{dull},"extras":{{"orr:sound":"concrete"}}}},
+ {{"name":"Carpet_01",{dull},"extras":{{"orr:sound":"{tag}"}}}},
+ {{"name":"Carpet_02",{dull}}},
+ {{"name":"Material.003","pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}}}}}},
+ {{"name":"Material.004"}},
+ {{"name":"Gold_Trim","extras":{{"orr:sound":"unknown"}}}}]"#
+            ),
+        );
+        path
+    };
+    let settings = || GltfSettings {
+        material_overrides: vec![(
+            "Brick".into(),
+            MaterialPatch {
+                sound: Some(SoundMaterial::Sand),
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+    let (_, report) = cook(&write("gltf-sounds", "stone"), settings()).unwrap();
+    let sound = |i: usize| {
+        let name = format!("g/material/{i}");
+        let mut entries = report.assets[0].entries.iter();
+        entries.find(|e| e.name == name).unwrap().sound.unwrap()
+    };
+    assert_eq!(
+        std::array::from_fn(sound),
+        ["sand", "stone", "carpet", "plaster", "metal", "unknown"]
+    );
+
+    let error = cook(&write("gltf-sound-unknown", "stoone"), settings())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("material 1") && error.contains("stoone"),
+        "{error}"
+    );
 }
 
 #[test]

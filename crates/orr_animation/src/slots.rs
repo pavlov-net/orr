@@ -148,10 +148,21 @@ impl Slots {
         id.pool == self.pool && slot.is_some_and(|s| s.live && s.generation == id.generation)
     }
 
+    /// The index of a held slot. Panics for an id that names none.
+    fn held(&self, id: SlotId) -> usize {
+        assert!(self.contains(id), "{id:?} is not a held slot of the pool");
+        id.index()
+    }
+
     /// A held slot. Panics for an id that names none.
     pub(crate) fn get_mut(&mut self, id: SlotId) -> &mut Slot {
-        assert!(self.contains(id), "{id:?} is not a held slot of the pool");
-        &mut self.slots[id.index()]
+        let i = self.held(id);
+        &mut self.slots[i]
+    }
+
+    /// Whether a record has posed a held slot. Panics for an id that names none.
+    pub(crate) fn posed(&self, id: SlotId) -> bool {
+        self.slots[self.held(id)].posed
     }
 
     pub(crate) fn iter(&self) -> std::slice::Iter<'_, Slot> {

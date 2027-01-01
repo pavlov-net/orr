@@ -18,6 +18,8 @@
 //! - [`Shown`] is the models that follow the bodies of assemblies, from [`Simulation::show`] until
 //!   [`Simulation::hide`]. [`Simulation::follow`] makes only the transforms, for instances of your
 //!   own.
+//! - [`Touch`] is two surfaces that pushed each other during a step: how hard, how fast they met and
+//!   slid, and what they are made of. [`Simulation::touches`] has those of the last frame.
 //! - [`SoftBodySurface`] is the triangles that show a soft body, from [`Simulation::show_soft_body`]
 //!   until [`Simulation::hide_soft_body`].
 //! - [`HairAsset`] is the cooked hair of a model as Jolt simulates it, from
@@ -282,8 +284,8 @@
 //! 1. Call [`Simulation::advance`] with the seconds since the last frame. It takes as many whole
 //!    steps as fit, and calls back before each one, where forces, kinematic bodies and
 //!    [`Assembly::animate`] belong.
-//! 2. Look at what happened: [`Simulation::broken_joints`], the world's sleeping bodies, or
-//!    contacts through [`Simulation::advance_with_contacts`].
+//! 2. Look at what happened: [`Simulation::broken_joints`], the world's sleeping bodies, or how
+//!    hard things hit and scrape in [`Simulation::touches`], if [`SimulationDesc::touches`] is set.
 //! 3. Call [`Simulation::write`] with the scene's [`orr::SceneWriter`].
 //!
 //! With soft bodies, call [`Simulation::record`] in [`orr::Frame::update_scenes`] too, and
@@ -339,6 +341,7 @@ mod contacts;
 #[cfg(feature = "debug-draw")]
 mod debug;
 mod hair;
+mod impulses;
 mod joints;
 mod models;
 mod pose;
@@ -349,7 +352,9 @@ mod shaders {
 mod simulation;
 mod skinned;
 mod soft;
+mod soft_touches;
 mod surface;
+mod touches;
 mod tracks;
 
 pub use assembly::{Assembly, SpawnDesc};
@@ -363,6 +368,7 @@ pub use simulation::{Simulation, SimulationDesc, Step};
 pub use skinned::{SkinnedVertex, skinned_mesh};
 pub use soft::{ShowSoftBodyDesc, ShownSoftBody, SoftBodyKernel};
 pub use surface::{SoftBodySurface, SurfaceVertex};
+pub use touches::{Side, Touch};
 pub use tracks::Follower;
 
 /// Why cooked physics couldn't be loaded, spawned or shown.

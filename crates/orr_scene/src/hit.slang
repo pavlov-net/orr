@@ -2468,15 +2468,27 @@ public SurfaceInput particle_input(SceneRoot* s, uint material, float2 uv, float
     return i;
 }
 
+/// All there is to know for `ISurface.pick` of the hit at `bary` of triangle `primitive` of cluster
+/// `cluster_id` on PTLAS instance `instance_index`, seen along `d`; false where the surface of its
+/// material `material` picks no other.
+public bool picking_input(SceneRoot* s, uint material, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 d, out SurfaceInput i)
+{
+    i = SurfaceInput();
+    TracedTriangle t;
+    if (!may2(MAY2_PICKS) || (s.materials[material].flags & MATERIAL_PICKS) == 0 || !traced_triangle(s, instance_index, cluster_id, primitive, false, t))
+        return false;
+    i = emitter_input(s, t, primitive, bary, d, false);
+    return true;
+}
+
 /// What `smoke_look` takes of a smoke entry's triangle `primitive` of cluster `cluster_id` on PTLAS
 /// instance `instance_index` at `bary`: `i`, and where the surface of its material picks what it
 /// shows, all else there is to know of the hit there, seen along `d`.
 public SurfaceInput smoke_input(SceneRoot* s, uint instance_index, uint cluster_id, uint primitive, float2 bary, float3 d, SurfaceInput i)
 {
-    TracedTriangle t;
-    if (!may2(MAY2_PICKS) || (s.materials[i.material].flags & MATERIAL_PICKS) == 0 || !traced_triangle(s, instance_index, cluster_id, primitive, false, t))
+    SurfaceInput whole;
+    if (!picking_input(s, i.material, instance_index, cluster_id, primitive, bary, d, whole))
         return i;
-    SurfaceInput whole = emitter_input(s, t, primitive, bary, d, false);
     whole.uv = i.uv;
     whole.vertex_color = i.vertex_color;
     return whole;

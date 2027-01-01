@@ -13,29 +13,33 @@ use orr_shaders::bytemuck::{Pod, Zeroable};
 
 use crate::blend::Sample;
 use crate::rig::Rig;
+use crate::shaders::joints;
 use crate::shaders::pose::{self, ClipGpu, JobGpu, PieceGpu, PoolGpu, SampleGpu};
 use crate::slots::{Slot, SlotId, Slots, Source};
 
 /// Slots of a pool: the pose kernel takes one row of workgroups per job.
 pub const MAX_SLOTS: u32 = 0xffff;
 
-/// The pose kernel's pipelines, shared by every pool of a renderer.
+/// The pipelines of the pose kernel and of [`JointReads`](crate::JointReads), shared by every pool
+/// of a renderer.
 #[derive(Clone, Copy, Debug)]
 pub struct PoseKernels {
     sample: PipelineId,
     chain: PipelineId,
     palette: PipelineId,
+    pub(crate) joints: PipelineId,
 }
 
 impl PoseKernels {
     /// Creates the pipelines in the renderer whose scenes the pools live in.
     pub fn new(renderer: &mut Renderer) -> Result<Self> {
         let mut create =
-            |entry| renderer.compute_pipeline(&pose::MODULE, entry, SpecData::default());
+            |module, entry| renderer.compute_pipeline(module, entry, SpecData::default());
         Ok(Self {
-            sample: create("sample")?,
-            chain: create("chain")?,
-            palette: create("palette")?,
+            sample: create(&pose::MODULE, "sample")?,
+            chain: create(&pose::MODULE, "chain")?,
+            palette: create(&pose::MODULE, "palette")?,
+            joints: create(&joints::MODULE, "main")?,
         })
     }
 }
@@ -143,6 +147,8 @@ pub struct SkinnedPool {
     slots: Slots,
     /// Per slot: where its holder placed it, and with what rotation and scale.
     places: Vec<(DVec3, Mat3)>,
+    /// Per slot: the place the scene has for it, which a [`Self::write`] sent.
+    sent: Vec<Option<(DVec3, Mat3)>>,
     /// Per slot: the pose its holder gave since the last record.
     staged: Vec<Staged>,
     sample_stage: Vec<SampleGpu>,
@@ -221,7 +227,7 @@ impl SkinnedPool {
             .clips
             .iter()
             .map(|c| {
-                c.gpu.map_or_else(Zeroable::zeroed, |c| ClipGpu {
+                c.gpu.as_ref().map_or_else(Zeroable::zeroed, |c| ClipGpu {
                     header: c.header,
                     samples: c.samples,
                 })
@@ -301,6 +307,7 @@ impl SkinnedPool {
             model,
             slots: Slots::new(capacity),
             places: vec![(DVec3::ZERO, Mat3::ZERO); capacity as usize],
+            sent: vec![None; capacity as usize],
             staged: (0..capacity).map(|_| Staged::default()).collect(),
             sample_stage: Vec::new(),
             job_stage: Vec::new(),
@@ -438,7 +445,10 @@ impl SkinnedPool {
                 }
             }
             // Settled run by run, so a failed write leaves only the runs it didn't send.
-            for s in run.iter_mut() {
+            for (i, s) in run.iter_mut().enumerate() {
+                if s.moved {
+                    self.sent[first + i] = s.placed.then_some(self.places[first + i]);
+                }
                 // A slot not yet placed still waits for its first transform.
                 if s.moved && s.placed {
                     s.placed_still = false;
@@ -542,6 +552,27 @@ impl SkinnedPool {
         c.cmd.dispatch(c.pipeline(kernels.palette), root, groups);
         c.cmd.barrier(compute, Stages::ALL, Hazards::empty());
         Ok(())
+    }
+
+    /// What takes a point of the slot's model-space pose to the world, a translation and a linear
+    /// part, as the scene has it: `None` until the slot's place is written and a record has posed
+    /// it.
+    pub(crate) fn shown_at(&self, id: SlotId) -> Option<(DVec3, Mat3)> {
+        let posed = self.slots.posed(id);
+        let (position, linear) = self.sent[id.index()].filter(|_| posed)?;
+        Some((position + (linear * self.origin).as_dvec3(), linear))
+    }
+
+    /// Per slot, per rig joint: its model-space transform.
+    pub(crate) fn model(&self) -> GpuPtr<AffineRows> {
+        self.model.gpu()
+    }
+
+    /// The entry of [`Self::model`] of the slot's joint `joint`.
+    pub(crate) fn model_entry(&self, id: SlotId, joint: usize) -> u32 {
+        let joints = self.joints as usize;
+        assert!(joint < joints, "joint {joint} of a rig of {joints}");
+        (id.index() * joints + joint) as u32
     }
 
     /// The CPU-written group that places the copies: entry `i` places slot `i`'s copies,

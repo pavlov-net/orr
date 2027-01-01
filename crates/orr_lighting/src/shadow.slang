@@ -41,17 +41,6 @@ static const uint PROXY_STEPS = 64;
 // The IOR outside every interior.
 public static const float AMBIENT_IOR = 1.0;
 
-// Clearance per meter of coordinate scale: 2^-16, 128 to 256 float32 ulps of that scale, the
-// margin Wächter and Binder (2019) give the hit point's rounding.
-static const float ORIGIN_SCALE = 1.0 / 65536.0;
-
-// The offset that clears float32 rounding of a point whose coordinates came from values up to
-// `scale` m.
-public float ray_clearance(float scale)
-{
-    return ORIGIN_SCALE * scale;
-}
-
 // How far a ray reaches toward `end`, a point `t` m along it: short of it by the point's rounding.
 public float ray_reach(float3 end, float t)
 {

@@ -39,7 +39,8 @@
 //! reads nothing and warns, as the library reads nothing there. Root attributes an included
 //! document leaves out come from the document including it. A `namespace` qualifies the names of
 //! its scope: references within it and to the global namespace need no qualifier, others name
-//! `namespace:element`, and so may the material.
+//! `namespace:element`, and so may the material. Its `orr_sound` attribute, orr's own, or its name
+//! says what sound takes it to be made of ([`crate::sound`]).
 //!
 //! A `backsurfaceshader` other than the `surfaceshader` shades the back of two-sided geometry, so
 //! it makes the material double-sided, and cooks as material `back` of the asset; so does the
@@ -57,6 +58,7 @@ use roxmltree::{Document, Node as XmlNode, NodeId};
 
 use crate::import::{Scene, SceneMaterial};
 use crate::shading::{self, Face, Input, Network, Node, Unit, is_color, through};
+use crate::sound::Said;
 use crate::state::{Input as FileInput, Memo};
 use crate::texture::color::ImageColor;
 use crate::texture::material::{ImageData, ImageFile, ImageTile, Layer, MaterialTextures, TexRef};
@@ -275,6 +277,7 @@ pub(crate) fn import(asset: &str, path: &Path, memo: &Memo, material: &str) -> R
         side.material.double_sided = 1;
         back = Some(SceneMaterial {
             name: MaterialName::OWN.with(Variant::Back),
+            sound: graph.sound.clone(),
             material: side.material,
             textures: side.textures,
             model: side.model,
@@ -285,11 +288,13 @@ pub(crate) fn import(asset: &str, path: &Path, memo: &Memo, material: &str) -> R
         groups: Vec::new(),
         partitions: Vec::new(),
         splats: Vec::new(),
+        sounds: Default::default(),
         physics: Vec::new(),
         collision: Default::default(),
         models: Vec::new(),
         materials: std::iter::once(SceneMaterial {
             name: MaterialName::OWN,
+            sound: graph.sound,
             material: mapped.material,
             textures: mapped.textures,
             model: mapped.model,
@@ -707,6 +712,8 @@ struct Graph {
     /// A surface for the back other than `surface`.
     back: Option<usize>,
     displacement: Option<usize>,
+    /// What the material says of its sound.
+    sound: Said,
     warnings: Vec<String>,
 }
 
@@ -985,11 +992,14 @@ fn network(
         shader("surfaceshader").ok_or_else(|| format!("{material} has no surfaceshader"))?;
     let displacement = shader("displacementshader");
     let back = shader("backsurfaceshader").filter(|&b| b != surface);
+    let sound = Said::new(stated(&elements[m].1, "orr_sound"), Some(material))
+        .map_err(|e| format!("{material}: {e}"))?;
     Ok(Graph {
         net,
         surface,
         back,
         displacement,
+        sound,
         warnings,
     })
 }

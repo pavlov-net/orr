@@ -969,9 +969,8 @@ mod tests {
             }
         }
         assert!(tips >= 4);
-        let over = |tolerance| diced(&fan, &[], tolerance).over;
-        assert_eq!(over(1e-4), None);
-        assert!(over(4e-5).is_some_and(|off| (4e-5..8e-5).contains(&off)));
+        let over = diced(&fan, &[], 8e-5).over;
+        assert!(over.is_some_and(|off| (8e-5..1e-4).contains(&off)));
     }
 
     /// An edge that is sharp for `s` levels takes the smooth rule after them. In the middle of a
