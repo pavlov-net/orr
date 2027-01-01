@@ -2887,10 +2887,7 @@ impl<'s> Importer<'s> {
     /// The clip of `channels`, what xforms make up alone, or `None` without any. It runs over
     /// the stage's timeline, so the clips of separate skeletons keep time.
     fn xform_clip(&self, channels: &[Channel]) -> Option<ClipSource> {
-        (!channels.is_empty()).then(|| ClipSource {
-            channels: channels.to_vec(),
-            span: self.timeline.span(),
-        })
+        (!channels.is_empty()).then(|| ClipSource::new(channels.to_vec(), self.timeline.span()))
     }
 
     /// Hangs skeleton `sk` of prim `node` in model `b` from the prims that move it, if any do:

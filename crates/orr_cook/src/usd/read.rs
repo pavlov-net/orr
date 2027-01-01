@@ -362,6 +362,17 @@ pub(super) fn integers(v: &vt::Value) -> Option<Vec<i64>> {
     })
 }
 
+/// The tokens or strings of `v`, an array or a single one.
+pub(super) fn names(v: &vt::Value) -> Option<Vec<String>> {
+    Some(match v {
+        vt::Value::Token(t) => vec![t.as_str().to_owned()],
+        vt::Value::String(s) => vec![s.clone()],
+        vt::Value::TokenVec(t) => t.iter().map(|t| t.as_str().to_owned()).collect(),
+        vt::Value::StringVec(s) => s.clone(),
+        _ => return None,
+    })
+}
+
 /// The numbers in one element of an array value; `None` for a value that is no array.
 fn element_width(v: &vt::Value) -> Option<usize> {
     use vt::Value as V;

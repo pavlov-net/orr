@@ -92,7 +92,8 @@
 //!   above its meshes and the nodes between them,
 //! - `<model>/clip/<animation>`: each animation that moves the skeleton, resampled at
 //!   [`ClipSettings`], running over the whole animation so its clips keep time; an animation
-//!   without a unique name that is not all digits is named by its glTF animation index,
+//!   without a unique name that is not all digits is named by its glTF animation index. It holds
+//!   the events that the animation's `extras.orr_events` and [`ClipSettings::events`] name,
 //! - `N/material/<i>`: glTF material `i`, or `N/material/default` for primitives without one,
 //! - `N/texture/<material>/<role>`: the textures of material `N/material/<material>` (roles
 //!   `base_color`, `opacity`, `normal`, `roughness`, `metalness`, `roughness_metalness`,
@@ -262,7 +263,7 @@ pub use report::{
     TextureReport,
 };
 pub use simd::force_level as force_simd_level;
-pub use skin::ClipSettings;
+pub use skin::{ClipEventSettings, ClipSettings};
 pub use subd::{
     Boundary, CageColor, CageInput, CageUv, CageValues, Corner, Crease, FaceVarying, SubdSettings,
     UvLinear,
