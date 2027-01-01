@@ -54,6 +54,7 @@ pub(crate) fn view(args: &View) -> Result<()> {
     );
     let mut playback = Playback {
         seconds: 0.0,
+        seeks: 0,
         length: session.clock.length,
         paused: false,
         speed: look.motion.speed,
@@ -119,6 +120,7 @@ pub(crate) fn view(args: &View) -> Result<()> {
         };
         let mut shot = Shot::of(shown, playback.seconds, delta);
         shot.cut = settings.reference != applied.reference;
+        shot.seeks = playback.seeks;
         shot.speed = match playback.paused {
             true => 0.0,
             false => playback.speed,

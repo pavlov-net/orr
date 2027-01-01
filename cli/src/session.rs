@@ -99,6 +99,8 @@ pub(crate) struct Shot<'a> {
     pub(crate) output: &'a ViewOutput,
     /// Seconds after the start of the scene.
     pub(crate) seconds: f64,
+    /// How often that was moved by hand.
+    pub(crate) seeks: u32,
     /// Seconds since the last frame, by which exposure adapts.
     pub(crate) delta: f32,
     /// How many seconds of the scene pass in one: 0 while it is paused.
@@ -119,6 +121,7 @@ impl<'a> Shot<'a> {
             lighting: &picture.lighting,
             output: &picture.output,
             seconds,
+            seeks: 0,
             delta,
             speed: 1.0,
             cut: false,
@@ -328,9 +331,6 @@ impl Session {
         edit(&mut w, &mut self.sky)?;
         self.player.play(&mut w, shot.seconds, self.clock)?;
         drop(w);
-        if let Some(sound) = &mut self.sound {
-            sound.update(&mut f, self.stage, &shot, self.clock)?;
-        }
         let (extent, target) = match (f.display(), &self.image) {
             (Some((_, extent)), _) => (extent, ViewTarget::Display),
             (None, Some(image)) if offscreen => {
@@ -339,6 +339,9 @@ impl Session {
             }
             // A window that shows nothing now.
             _ => {
+                if let Some(sound) = &mut self.sound {
+                    sound.update(&mut f, self.stage, &shot, self.clock)?;
+                }
                 self.last = Some(f.end()?);
                 return Ok(id);
             }
@@ -370,6 +373,9 @@ impl Session {
         let mut recorded = Ok(());
         f.update_scenes(&mut |c| recorded = self.sky.record(c, &[]))?;
         recorded?;
+        if let Some(sound) = &mut self.sound {
+            sound.update(&mut f, self.stage, &shot, self.clock)?;
+        }
         let mut mean = match shot.lighting.reference {
             Some(_) => Some(self.mean.hook(id, extent, false)?),
             None => None,

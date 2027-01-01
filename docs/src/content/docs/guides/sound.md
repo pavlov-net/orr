@@ -267,5 +267,8 @@ file, where it sounds from, how loud, when it starts and stops and whether it re
 each with [`Audio::place`](/rust/orr_fmod/audio/). With another audio engine, give those with a
 position to `Frame::listen` as sources.
 
+To hear a stage without writing any code, play it with
+[the `orr` command](/start/cli/#hear-the-scene).
+
 A sound that the stage moves over time keeps the place it has when the cook reads it, with a warning.
 The cook leaves out M4A files, also with a warning, since few decoders read them.

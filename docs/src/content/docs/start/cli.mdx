@@ -108,6 +108,18 @@ the lines of a `--path` file take it.
 
 `orr view` takes the same options for the camera, light, motion and quality as `orr render`.
 
+## Hear the scene
+
+`orr view` plays the sounds that [a USD stage places](/guides/sound/#place-sounds-in-usd), and
+`orr render` gives them to a film. Both go through [FMOD](/guides/sound/#play-sounds-with-fmod), which
+orr comes without: download it, set `FMOD_SYS_FMOD_DIRECTORY`, and build `orr` with Cargo:
+
+```sh
+cargo run --release -p orr_cli --features fmod -- view examples/usd/two_rooms.usda --ev100 6
+```
+
+A guitar plays in the back room. Walk through the doorway to it, and hear the walls stop muffling it.
+
 ## The other commands
 
 | Command | What it does |

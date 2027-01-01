@@ -542,14 +542,18 @@ pub(crate) struct Clock {
 impl Clock {
     /// The time on it, `seconds` after the start.
     fn at(self, seconds: f64) -> f64 {
-        self.turn(seconds).min(self.length)
+        self.turn(seconds).1.min(self.length)
     }
 
-    /// The same, but going on past the animation's end.
-    pub(crate) fn turn(self, seconds: f64) -> f64 {
+    /// How often it has started over by then, and the time on it, which goes on past the
+    /// animation's end where it does not loop.
+    pub(crate) fn turn(self, seconds: f64) -> (f64, f64) {
         match self.looping && self.length > 0.0 {
-            true => seconds.rem_euclid(self.length),
-            false => seconds,
+            true => (
+                seconds.div_euclid(self.length),
+                seconds.rem_euclid(self.length),
+            ),
+            false => (0.0, seconds),
         }
     }
 }

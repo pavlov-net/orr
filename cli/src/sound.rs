@@ -18,16 +18,15 @@ use crate::session::Shot;
 
 /// The most sounds traced at once.
 const TRACED: u32 = 64;
-/// Seconds that the scene's time is off by where it has jumped.
-const JUMP: f64 = 0.1;
 
 pub(crate) struct Sound {
     audio: Audio,
     archive: Arc<Archive>,
     placed: Vec<PlacedSound>,
     playing: Vec<Channel>,
-    /// The scene's time and speed in the last frame that it moved in.
-    was: Option<(f64, f32)>,
+    /// The scene's seeks and speed in the last frame that it moved in, and the round that they
+    /// started for.
+    was: Option<((u32, f32), Option<f64>)>,
 }
 
 impl Sound {
@@ -68,15 +67,19 @@ impl Sound {
         let paused = shot.speed <= 0.0;
         (self.audio.system().get_master_channel_group()?).set_paused(paused)?;
         if !paused {
-            let time = clock.turn(shot.seconds);
-            let speed = f64::from(shot.speed);
-            let on = self.was.is_some_and(|(was, before)| {
-                let moved = speed * f64::from(shot.delta);
-                before == shot.speed && (time - was - moved).abs() < JUMP * speed.max(1.0)
-            });
-            self.was = Some((time, shot.speed));
-            if !on {
-                self.start(time, speed)?;
+            let moves = (shot.seeks, shot.speed);
+            // They start once a slider holds still.
+            let moved = self.was.is_some_and(|(was, _)| was != moves);
+            let (round, time) = clock.turn(shot.seconds);
+            let now = (moves, (!moved).then_some(round));
+            if self.was.replace(now) != Some(now) {
+                for channel in self.playing.drain(..) {
+                    // One that has ended is none.
+                    let _ = channel.stop();
+                }
+                if !moved {
+                    self.start(time, f64::from(shot.speed));
+                }
             }
         }
         let turn = shot.eye.rotation();
@@ -91,21 +94,20 @@ impl Sound {
 
     /// Plays them from `time` of the scene on. At another `speed` they start sooner or later, and
     /// keep their pitch.
-    fn start(&mut self, time: f64, speed: f64) -> Result<()> {
-        for channel in self.playing.drain(..) {
-            // One that has ended is none.
-            let _ = channel.stop();
-        }
-        for sound in &self.placed {
-            let sound = PlacedSound {
+    fn start(&mut self, time: f64, speed: f64) {
+        self.placed.retain(|sound| {
+            let placed = PlacedSound {
                 start: sound.start / speed,
                 stop: sound.stop.map(|stop| stop / speed),
                 ..sound.clone()
             };
-            let channel = self.audio.place(&self.archive, &sound, time / speed)?;
-            self.playing.extend(channel);
-        }
-        Ok(())
+            let channel = self.audio.place(&self.archive, &placed, time / speed);
+            let channel = channel.inspect_err(|e| {
+                log::warn!("a sound of the scene is left out: {}: {e}", sound.name);
+            });
+            self.playing.extend(channel.iter().flatten());
+            channel.is_ok()
+        });
     }
 
     /// Call it after each frame.

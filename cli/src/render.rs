@@ -356,7 +356,10 @@ impl Job<'_> {
                 let began = Instant::now();
                 for i in 0..samples {
                     let ends = i + 1 == samples || began.elapsed() >= limit;
-                    let shot = self.shot(n, open * f64::from(i), step / samples as f32);
+                    // The last one lasts as long as those that are left out.
+                    let lasts = if ends { samples - i } else { 1 };
+                    let delta = step * lasts as f32 / samples as f32;
+                    let shot = self.shot(n, open * f64::from(i), delta);
                     if ends {
                         sink.take(session, shot, self.out.file(&self.args.out, n))?;
                         break;
