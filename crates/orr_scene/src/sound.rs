@@ -60,30 +60,39 @@ pub struct Heard<'a> {
 }
 
 impl<'a> Heard<'a> {
-    /// How long each of [`Self::echoes`] lasts, in seconds.
+    /// How long each of [`HeardSource::echoes`] lasts, in seconds.
     pub const ECHO_SECONDS: f32 = BIN_SECONDS;
 
-    /// The ids of the sources the frame traced.
-    pub fn sources(&self) -> &'a [u64] {
-        self.sources
+    /// What it hears of each source the frame traced.
+    pub fn sources(&self) -> impl ExactSizeIterator<Item = HeardSource<'a>> {
+        let Self { kept, .. } = *self;
+        (self.sources.iter().zip(self.slots)).map(|(id, slot)| {
+            let SoundHeardGpu { direct, echoes, .. } = &kept[*slot as usize];
+            HeardSource {
+                id: *id,
+                direct: *direct,
+                echoes,
+            }
+        })
     }
 
-    fn of(&self, source: u64) -> Option<&'a SoundHeardGpu> {
-        let i = self.sources.iter().position(|s| *s == source)?;
-        Some(&self.kept[self.slots[i] as usize])
+    /// What it hears of source `id`; `None` if the frame didn't trace it.
+    pub fn source(&self, id: u64) -> Option<HeardSource<'a>> {
+        self.sources().find(|s| s.id == id)
     }
+}
 
-    /// The share of the energy of `source` that comes straight to the listener through the walls
-    /// and the air between, by band of [`BANDS`]. What the distance takes is not in it: 1 in a
-    /// clear view nearby.
-    pub fn direct(&self, source: u64) -> Option<[f32; 8]> {
-        Some(self.of(source)?.direct)
-    }
-
-    /// The echoes of `source` by when they arrive after it sounds, [`Self::ECHO_SECONDS`] each.
-    pub fn echoes(&self, source: u64) -> Option<&'a [SoundEcho]> {
-        Some(&self.of(source)?.echoes)
-    }
+/// What a listener hears of a source.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct HeardSource<'a> {
+    /// [`SoundSource::id`].
+    pub id: u64,
+    /// The share of the energy that comes straight to the listener through the walls and the air
+    /// between, by band of [`BANDS`]. What the distance takes is not in it: 1 in a clear view nearby.
+    pub direct: [f32; 8],
+    /// The echoes by when they arrive after the source sounds, [`Heard::ECHO_SECONDS`] each.
+    pub echoes: &'a [SoundEcho],
 }
 
 /// The pass's kernels and what it knows of materials.

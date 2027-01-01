@@ -160,9 +160,9 @@ fn a_room_echoes_as_long_and_as_loud_as_its_walls_make_it() {
     let (volume, surface) = (120.0, 148.0);
     // The lowest band dies away so slowly that its time is left to few long paths, and to chance.
     for band in 1..3 {
-        let mut mean = vec![0.0; heard.echoes(0).unwrap().len()];
+        let mut mean = vec![0.0; heard.source(0).unwrap().echoes.len()];
         for id in 0..sources.len() as u64 {
-            for (m, e) in mean.iter_mut().zip(heard.echoes(id).unwrap()) {
+            for (m, e) in mean.iter_mut().zip(heard.source(id).unwrap().echoes) {
                 *m += e.energy[band] / sources.len() as f32;
             }
         }
@@ -187,7 +187,7 @@ fn a_bare_room_echoes_evenly() {
     let models = [("room", room, SoundMaterial::Concrete)];
     let mut stage = Stage::new(DVec3::new(-900.0, 3.0, 400.0), models, 1);
     let heard = stage.hear(Vec3::new(3.0, 1.5, 2.0), &[Vec3::new(10.0, 1.5, 2.5)], 12);
-    let late = &heard.echoes(0).unwrap()[100..180];
+    let late = &heard.source(0).unwrap().echoes[100..180];
     let most = late.iter().map(|e| e.energy[0]).fold(0.0, f32::max);
     let mean = late.iter().map(|e| e.energy[0]).sum::<f32>() / late.len() as f32;
     assert!(most < 8.0 * mean, "{most} beside {mean}");
@@ -242,7 +242,7 @@ fn walls_hold_sound_back_by_their_mass() {
         10f32.powf(-loss.sum::<f32>() / 10.0)
     };
     for id in 0..4 {
-        let direct = heard.direct(id).unwrap();
+        let direct = heard.source(id).unwrap().direct;
         // Air takes more than 1 % of the higher bands over these 5 m.
         for (band, d) in direct.into_iter().enumerate().take(5) {
             let passed = passed(id, band);
@@ -253,7 +253,7 @@ fn walls_hold_sound_back_by_their_mass() {
         }
     }
     // What comes straight through the glass, heard 5 m away, is not among the echoes.
-    let early: f32 = heard.echoes(1).unwrap()[..3]
+    let early: f32 = heard.source(1).unwrap().echoes[..3]
         .iter()
         .map(|e| e.energy[0])
         .sum();

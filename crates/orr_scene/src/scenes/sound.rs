@@ -62,6 +62,10 @@ impl Frame<'_> {
     /// what moves within a fraction of a second. They start over after a frame that does not trace
     /// them: call this while nothing sounds too, with no sources. A listener far from every view
     /// needs a focus ([`Self::add_focus`]) for the scene to hold detail around it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` already listened in this frame.
     pub fn listen(&mut self, id: ListenerId, desc: &ListenerDesc<'_>) -> Result<()> {
         self.ensure_updated()?;
         if !self.listed.contains(&desc.scene) {

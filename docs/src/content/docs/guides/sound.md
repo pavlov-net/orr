@@ -44,11 +44,11 @@ listener's `radius` does the same for the head and body around it.
 The result comes back a few frames later. [`Renderer::heard`](/rust/orr/renderer/) gives the newest:
 
 ```rust
-if let Some(heard) = renderer.heard(listener) {
+if let Some(heard) = renderer.heard(listener).and_then(|heard| heard.source(radio)) {
     // By octave band from 62.5 Hz to 8 kHz, the share of the energy that comes straight through.
-    let direct = heard.direct(radio);
+    let direct = heard.direct;
     // The echoes, 10 ms after 10 ms: energy by band, and the direction it comes from.
-    let echoes = heard.echoes(radio);
+    let echoes = heard.echoes;
 }
 ```
 
