@@ -122,6 +122,7 @@ mod transparency;
 mod traverse;
 mod upload;
 mod view;
+mod wanted_pages;
 mod wind;
 mod work;
 mod world;

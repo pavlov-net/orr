@@ -454,6 +454,8 @@ struct Unit {
     listed: u64,
     /// While it loads, the lane whose request started it.
     lane: usize,
+    /// It is wanted until [`Residency::stand`] says otherwise.
+    standing: bool,
     /// The last sample that counted it among the units a frame read or requested.
     sampled: u64,
 }
@@ -471,7 +473,11 @@ impl Unit {
 
     /// Whether an eviction may take it once `gone` of its dependents have left.
     fn evictable_without(&self, gone: u32) -> bool {
-        self.state == State::Resident && !self.pinned && self.locks == 0 && self.dependents == gone
+        self.state == State::Resident
+            && !self.pinned
+            && !self.standing
+            && self.locks == 0
+            && self.dependents == gone
     }
 
     /// Whether it is resident and pinned or locked whatever the frames use.
@@ -1114,6 +1120,7 @@ impl Residency {
                 touched: 0,
                 listed: 0,
                 lane: 0,
+                standing: false,
                 sampled: 0,
             })
             .collect();
@@ -1316,6 +1323,30 @@ impl Residency {
             if self.sampling {
                 self.count_from(k);
             }
+        }
+    }
+
+    /// Wants `k` in every frame until this takes it back at `frame`, as requests each frame
+    /// would once it is resident; only a request loads it. A sample does not count it.
+    pub(crate) fn stand(&mut self, k: Key, on: bool, frame: u64) {
+        let Some(u) = self
+            .mounts
+            .get_mut(&k.mount)
+            .and_then(|m| m.get_mut(k.unit as usize))
+        else {
+            return;
+        };
+        if u.standing == on {
+            return;
+        }
+        let list = &mut self.evictable[u.class as usize];
+        if u.evictable() {
+            list.unlist(k, u);
+        }
+        u.standing = on;
+        u.touched = u.touched.max(frame);
+        if u.evictable() {
+            list.list(k, u);
         }
     }
 
@@ -1896,16 +1927,21 @@ impl Residency {
     /// drops every request; and how many of the queued user blobs of `blobs` bytes start, in
     /// queue order. Classes over their budget first evict units past their hold.
     pub(crate) fn plan(&mut self, frame: u64, blobs: impl IntoIterator<Item = u64>) -> Plan {
+        // Nearly every request of a settled view is for a resident unit, which needs no place
+        // among the loads.
         let mut lanes: [Vec<(Key, Priority)>; SOURCES] = Default::default();
+        let mut requests = std::mem::take(&mut self.requests);
         #[expect(clippy::iter_over_hash_type, reason = "each lane is sorted next")]
-        for (k, (p, source)) in self.requests.drain() {
-            lanes[source as usize].push((k, p));
+        for (k, (p, source)) in requests.drain() {
+            match self.unit(k).map(|u| u.state) {
+                Some(State::Resident) => self.touch(k, frame),
+                Some(State::Absent | State::Loading) => lanes[source as usize].push((k, p)),
+                Some(State::Failed) | None => {}
+            }
         }
+        self.requests = requests;
         for lane in &mut lanes {
             lane.sort_by(|a, b| a.1.rank(b.1).then(a.0.cmp(&b.0)));
-            for &(k, _) in lane.iter() {
-                self.touch(k, frame);
-            }
         }
         let mut plan = Plan::default();
         for class in ResidencyClass::ALL {
@@ -2511,6 +2547,22 @@ mod tests {
         check(&r);
         let plan = step(&mut r, &[3], last);
         assert_eq!((plan.evictions, plan.loads), (vec![key(4)], vec![key(3)]));
+    }
+
+    #[test]
+    fn a_standing_request_keeps_a_unit_until_a_hold_after_its_end() {
+        let mut r = Residency::new(limits(100));
+        r.register(M, &[0, 1].map(|_| unit(100, &[], Start::Absent)));
+        r.stand(key(0), true, 1);
+        assert_eq!(step(&mut r, &[], 1).loads, [], "only a request loads it");
+        step(&mut r, &[0], 1);
+        let end = 1 + 2 * HOLD_FRAMES;
+        assert_eq!(step(&mut r, &[1], end).loads, []);
+        r.stand(key(0), false, end);
+        check(&r);
+        assert_eq!(step(&mut r, &[1], end + HOLD_FRAMES).loads, []);
+        let plan = step(&mut r, &[1], end + HOLD_FRAMES + 1);
+        assert_eq!((plan.evictions, plan.loads), (vec![key(0)], vec![key(1)]));
     }
 
     #[test]

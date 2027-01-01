@@ -1161,18 +1161,21 @@ impl Streaming {
     }
 
     /// Requests unit `unit` of `mount` with hint priority for the next step.
-    pub(crate) fn request_unit(
-        &mut self,
-        mount: MountId,
-        unit: u32,
-        cell_distance: u32,
-        source: RequestSource,
-    ) {
+    pub(crate) fn request_unit(&mut self, k: Key, cell_distance: u32, source: RequestSource) {
         let p = Priority {
             error: 0.0,
             cell_distance,
         };
-        self.residency.request(Key { mount, unit }, p, source);
+        self.residency.request(k, p, source);
+    }
+
+    /// See [`Residency::stand`].
+    pub(crate) fn stand(&mut self, k: Key, on: bool, frame: u64) {
+        self.residency.stand(k, on, frame);
+    }
+
+    pub(crate) fn unit_resident(&self, k: Key) -> bool {
+        self.residency.resident(k)
     }
 
     /// The budget instance pages plan under.
