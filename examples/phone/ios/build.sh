@@ -25,6 +25,10 @@ cp "target/$target/release/orr-phone" "$out/files/"
 cargo run --locked --release -p xtask -- kernels --variant omm,debug=off \
     --built "target/$target/release/build" --store "$out/files/kernels"
 cargo run --locked --release -p orr_cli -- cook "$gltf" --out "$out/files/Sponza.orr"
+# More trees than the memory iOS lets an app have holds.
+mkdir -p "$out/files/forest"
+cargo run --locked --release -p orr_examples --example forest -- --copies 2000000 --split 2500 \
+    --pack "$out/files/forest/Forest.orr" --cook-only
 
 [ -n "$team" ] || exit 0
 # A team that has no phone registered yet can only sign for one it is given.

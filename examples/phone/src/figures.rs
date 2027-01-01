@@ -52,6 +52,11 @@ impl Figures {
         self.frame_ms.iter().sum::<f64>() * 1e-3
     }
 
+    /// The mean GPU time of a frame.
+    pub(crate) fn gpu_ms(&self) -> f64 {
+        self.gpu_ms / f64::from(self.gpu_frames.max(1))
+    }
+
     pub(crate) fn summary(&self) -> String {
         let mut sorted = self.frame_ms.clone();
         sorted.sort_by(f64::total_cmp);
@@ -67,7 +72,7 @@ impl Figures {
             "frame {:.1} ms median, {:.1} ms p95\nGPU {:.1} ms  CPU {:.1} ms",
             at(0.5),
             at(0.95),
-            self.gpu_ms / n,
+            self.gpu_ms(),
             self.cpu_ms / n,
         );
         let mut passes: Vec<_> = self.passes.iter().collect();

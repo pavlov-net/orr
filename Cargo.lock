@@ -3709,6 +3709,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "orr",
  "orr_atmosphere",
+ "orr_color",
  "orr_egui",
  "orr_shaders",
  "winit",

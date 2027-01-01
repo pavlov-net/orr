@@ -90,7 +90,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\nif [ -z \"${ORR_APP_FILES:-}\" ]; then\n  echo \"error: build the app with build.sh\"\n  exit 1\nfi\ncp \"$ORR_APP_FILES/orr-phone\" \"$TARGET_BUILD_DIR/$EXECUTABLE_PATH\"\nrsync -a --delete \"$ORR_APP_FILES/kernels\" \"$ORR_APP_FILES/Sponza.orr\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/\"\n";
+			shellScript = "set -eu\nif [ -z \"${ORR_APP_FILES:-}\" ]; then\n  echo \"error: build the app with build.sh\"\n  exit 1\nfi\ncp \"$ORR_APP_FILES/orr-phone\" \"$TARGET_BUILD_DIR/$EXECUTABLE_PATH\"\nrsync -a --delete --exclude '*.cookstate' \"$ORR_APP_FILES/kernels\" \"$ORR_APP_FILES/Sponza.orr\" \"$ORR_APP_FILES/forest\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

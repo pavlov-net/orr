@@ -12,7 +12,11 @@
 //! the node or prim to cook when the file holds more than the tree. `--model` names the cooked
 //! model to plant instead: in USD a `SkelRoot`'s, which takes the root's name, or its path where
 //! roots share a name, so `--model /oak/v0_lod0/wood` plants one tree of a file of several. The
-//! cooked archive goes under the OS temp directory, and later runs reuse it.
+//! cooked archive goes under the OS temp directory, and later runs reuse it. `--pack FILE` cooks it
+//! to `FILE` instead, and `--cook-only` exits once it is written. `--split N` cooks the copies into
+//! archives of their own beside it, of about N copies each from the forest's middle outward and
+//! numbered in that order: a page's far stand-in loads with its archive, planted or not, so a
+//! forest that grows mounts them as it does.
 //!
 //! `--compare N` renders three stills instead (among the trees, over the canopy, far off), each
 //! for N accumulated reference frames, first with every copy drawn as the tree itself and then
@@ -21,11 +25,11 @@
 //!
 //! `forest [tree.glb | tree.usd] [--node NAME] [--model NAME] [--copies N] [--density D]
 //! [--sway-radius M] [--wind X,Z] [--lod0] [--raster] [--script walk|canopy|far]...
-//! [--script-frames N] [--extent WxH] [--sparse-paths] [--compare N] [--window] [--out stem]`: `--density` is
-//! copies per square meter, `--sway-radius` how far from the forest's middle pages take poses
-//! (every posed copy holds a pose block), `--lod0` draws every copy as the tree, `--raster` draws
-//! the camera's view instead of tracing its rays, `--sparse-paths` turns on
-//! `ViewLighting::sparse_paths`.
+//! [--script-frames N] [--extent WxH] [--sparse-paths] [--compare N] [--window] [--pack FILE]
+//! [--split N] [--cook-only] [--out stem]`: `--density` is copies per square meter,
+//! `--sway-radius` how far from the forest's middle pages take poses (every posed copy holds a
+//! pose block), `--lod0` draws every copy as the tree, `--raster` draws the camera's view instead
+//! of tracing its rays, `--sparse-paths` turns on `ViewLighting::sparse_paths`.
 //!
 //! `--window` opens the forest in a window instead, with the wind blowing on a real clock and
 //! ray reconstruction where the device has it: WASD flies, Q and E sink and rise, shift flies
@@ -36,9 +40,9 @@
 //! instances.
 #![allow(clippy::print_stdout)]
 
+use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{
@@ -74,7 +78,7 @@ use orr_examples::vegetation::Rng;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     Options, StartingReconstruction, Workers, assert_clean, device, entry_head, fixed_time,
-    git_rev, mount_all_at, read_blob, report_dir, spawn_cook,
+    git_rev, mount_all_at, read_blob, report_dir,
 };
 use serde_json::{Map, Value, json};
 use test_util::images::{Image, Pixels, flip};
@@ -113,7 +117,7 @@ const TITLE_EVERY: Duration = Duration::from_millis(500);
 const USAGE: &str = "usage: forest [tree.glb | tree.usd] [--node NAME] [--model NAME] \
     [--copies N] [--density D] [--sway-radius M] [--wind X,Z] [--lod0] [--raster] \
     [--script walk|canopy|far]... [--script-frames N] [--extent WxH] [--compare N] [--window] \
-    [--out stem]";
+    [--pack FILE] [--split N] [--cook-only] [--out stem]";
 
 fn main() {
     orr_examples::run(example);
@@ -122,6 +126,10 @@ fn main() {
 fn example() {
     let options = Options::from_args();
     let args = Args::parse(&options);
+    if args.cook_only {
+        cook(&args);
+        return;
+    }
     let mut bench = Bench::new(&args);
     if args.window {
         bench.fly();
@@ -233,6 +241,9 @@ struct Args {
     extent: [u32; 2],
     compare: Option<u32>,
     window: bool,
+    pack: Option<PathBuf>,
+    split: Option<u32>,
+    cook_only: bool,
 }
 
 impl Args {
@@ -254,6 +265,9 @@ impl Args {
             extent: options.extent(EXTENT),
             compare: None,
             window: false,
+            pack: None,
+            split: None,
+            cook_only: false,
         };
         let mut it = options.rest.iter();
         while let Some(flag) = it.next() {
@@ -282,6 +296,9 @@ impl Args {
                 "--script-frames" => a.script_frames = number(value()) as u64,
                 "--compare" => a.compare = Some(number(value()) as u32),
                 "--window" => a.window = true,
+                "--pack" => a.pack = Some(value().into()),
+                "--split" => a.split = Some(number(value()) as u32),
+                "--cook-only" => a.cook_only = true,
                 "--extent" => {
                     value();
                 }
@@ -374,21 +391,50 @@ fn placements(args: &Args) -> Vec<Placement> {
         .collect()
 }
 
-/// Cooks the tree and the forest's pages into an archive under the OS temp directory, named
-/// after the tree and the settings; the cook leaves an archive whose inputs did not change as it
-/// is.
-fn cook(args: &Args) -> PathBuf {
+/// `records` by the archives `--split` puts them in: cell by cell from the middle outward, each
+/// archive full once it holds `copies`.
+fn split(records: Vec<Placement>, copies: u32) -> Vec<Vec<Placement>> {
+    let mut cells: BTreeMap<[i64; 2], Vec<Placement>> = BTreeMap::new();
+    for r in records {
+        let cell = [r.position[0], r.position[2]].map(|v| (v / CELL).floor() as i64);
+        cells.entry(cell).or_default().push(r);
+    }
+    let from_middle = |cell: [i64; 2]| {
+        let [x, z] = cell.map(|c| (c as f64 + 0.5) * CELL);
+        x.hypot(z)
+    };
+    let mut cells: Vec<_> = cells.into_iter().collect();
+    cells.sort_by(|a, b| from_middle(a.0).total_cmp(&from_middle(b.0)));
+    let mut parts: Vec<Vec<Placement>> = Vec::new();
+    for (_, records) in cells {
+        match parts.last_mut() {
+            Some(part) if part.len() < copies as usize => part.extend(records),
+            _ => parts.push(records),
+        }
+    }
+    parts
+}
+
+/// Cooks the tree, the ground and the forest's pages into the archive `--pack` names, or else one
+/// under the OS temp directory, named after the tree and the settings, and the pages instead into
+/// archives beside it with `--split`; the cook leaves an archive whose inputs did not change as it
+/// is. Returns that archive first.
+fn cook(args: &Args) -> Vec<PathBuf> {
     let source = std::fs::canonicalize(&args.tree)
         .unwrap_or_else(|e| panic!("{}: {e}", args.tree.display()));
     let mut h = DefaultHasher::new();
     let planted = (&args.node, &args.model);
     (&source, planted, args.copies, args.density.to_bits()).hash(&mut h);
+    args.split.hash(&mut h);
     let dir = std::env::temp_dir().join("orr-forest");
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let stem = source
         .file_stem()
         .map_or_else(|| TREE.into(), |s| s.to_string_lossy());
-    let out = dir.join(format!("{stem}-{:016x}.orr", h.finish()));
+    let out = match &args.pack {
+        Some(p) => p.clone(),
+        None => dir.join(format!("{stem}-{:016x}.orr", h.finish())),
+    };
     let models = args
         .node
         .iter()
@@ -428,28 +474,41 @@ fn cook(args: &Args) -> PathBuf {
             },
         }
     };
-    let manifest = Manifest {
-        archives: vec![ArchiveSpec::new(
-            Target::File(out.clone()),
-            vec![
-                AssetSpec {
-                    name: TREE.into(),
-                    source: tree,
-                },
-                AssetSpec {
-                    name: FOREST.into(),
-                    source: Source::Instances(Instances {
-                        records: placements(args),
-                        prototypes: vec![PrototypeSpec {
-                            model: args.model(None),
-                            ..PrototypeSpec::default()
-                        }],
-                        ..Instances::default()
-                    }),
-                },
-            ],
-        )],
+    let pages = |name: String, records| AssetSpec {
+        name,
+        source: Source::Instances(Instances {
+            records,
+            prototypes: vec![PrototypeSpec {
+                model: args.model(None),
+                ..PrototypeSpec::default()
+            }],
+            ..Instances::default()
+        }),
     };
+    let mut first = vec![
+        AssetSpec {
+            name: TREE.into(),
+            source: tree,
+        },
+        ground((args.half() + 3000.0) as f32),
+    ];
+    let mut paths = vec![out.clone()];
+    let mut parts = Vec::new();
+    match args.split {
+        None => first.push(pages(FOREST.into(), placements(args))),
+        Some(copies) => {
+            for (i, records) in split(placements(args), copies).into_iter().enumerate() {
+                let stem = out.file_stem().expect("a pack's name").to_string_lossy();
+                let path = out.with_file_name(format!("{stem}-{i:04}.orr"));
+                let assets = vec![pages(format!("{FOREST} {i}"), records)];
+                parts.push(ArchiveSpec::new(Target::File(path.clone()), assets));
+                paths.push(path);
+            }
+        }
+    }
+    let mut archives = vec![ArchiveSpec::new(Target::File(out.clone()), first)];
+    archives.append(&mut parts);
+    let manifest = Manifest { archives };
     let started = Instant::now();
     orr_cook::cook(&manifest, &CookOptions::default()).expect("cook");
     println!(
@@ -457,11 +516,11 @@ fn cook(args: &Args) -> PathBuf {
         out.display(),
         started.elapsed().as_secs_f64()
     );
-    out
+    paths
 }
 
-/// The ground, `half` m to each side, cooked into an in-memory pack.
-fn cook_ground(half: f32) -> Arc<[u8]> {
+/// The ground, `half` m to each side.
+fn ground(half: f32) -> AssetSpec {
     let soil = Material {
         base_color: orr_examples::rec2020(SOIL).to_array(),
         specular_roughness: 0.9,
@@ -478,23 +537,14 @@ fn cook_ground(half: f32) -> Arc<[u8]> {
         ],
         64,
     );
-    let manifest = Manifest {
-        archives: vec![ArchiveSpec::new(
-            Target::Memory,
-            vec![AssetSpec {
-                name: GROUND.into(),
-                source: Source::Mesh {
-                    mesh: floor.finish(),
-                    materials: vec![soil],
-                    settings: MeshSettings::default(),
-                },
-            }],
-        )],
-    };
-    orr_cook::cook(&manifest, &CookOptions::default())
-        .expect("cook")
-        .memory
-        .remove(0)
+    AssetSpec {
+        name: GROUND.into(),
+        source: Source::Mesh {
+            mesh: floor.finish(),
+            materials: vec![soil],
+            settings: MeshSettings::default(),
+        },
+    }
 }
 
 /// Parts of the mesh of model `name` in `archive`.
@@ -540,27 +590,36 @@ impl Bench {
     fn new(args: &Args) -> Self {
         let gpu = device();
         let starting = args.window.then(StartingReconstruction::new);
-        let path = cook(args);
-        let archive = Archive::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let paths = cook(args);
+        let open = |path: &PathBuf| {
+            Archive::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        };
+        let archives: Vec<Archive> = paths.iter().map(open).collect();
         let model = args.model(None);
         let cards = args.model(Some(Derived::Cards));
         let proxy = args.model(Some(Derived::Proxy));
-        let block = parts(&archive, &model).max(parts(&archive, &cards));
-        let pages: Vec<(AssetId, [i32; 3], u32)> = archive
-            .entries()
-            .iter()
-            .filter(|e| e.class == Class::InstancePage as u16)
-            // The tree's file may place copies of its own.
-            .filter(|e| names::parse_page(archive.name(e)).is_some_and(|p| p.0 == FOREST))
-            .map(|e| {
-                let info = InstancePageInfo::parse(&read_blob(&archive, e, 0)).expect("page");
-                (e.id, info.header.cell, u32::from(info.header.record_count))
-            })
-            .collect();
-        assert!(!pages.is_empty(), "{}: no {FOREST} pages", path.display());
+        let block = parts(&archives[0], &model).max(parts(&archives[0], &cards));
+        let mut pages: Vec<(usize, AssetId, [i32; 3], u32)> = Vec::new();
+        for (i, archive) in archives.iter().enumerate() {
+            let listed = archive.entries().iter();
+            let listed = listed.filter(|e| e.class == Class::InstancePage as u16);
+            for e in listed {
+                // The tree's file may place copies of its own.
+                let source = names::parse_page(archive.name(e)).map(|p| p.0);
+                if source.is_none_or(|s| !s.starts_with(FOREST)) {
+                    continue;
+                }
+                let info = InstancePageInfo::parse(&read_blob(archive, e, 0)).expect("page");
+                let records = u32::from(info.header.record_count);
+                pages.push((i, e.id, info.header.cell, records));
+            }
+        }
+        assert!(
+            !pages.is_empty(),
+            "{}: no {FOREST} pages",
+            paths[0].display()
+        );
         let half = args.half();
-        let ground_half = (half + 3000.0) as f32;
-        let ground = spawn_cook(move || cook_ground(ground_half));
         let desc = RendererDesc {
             kernels: &KERNELS,
             ..RendererDesc::default()
@@ -576,10 +635,7 @@ impl Bench {
         let history = renderer.create_view_history().expect("view history");
         let (mounts, frame) = mount_all_at(
             &mut renderer,
-            vec![
-                PackSource::File(path),
-                PackSource::Memory(ground.join().expect("cook")),
-            ],
+            paths.into_iter().map(PackSource::File).collect(),
             FIRST_FRAME,
         );
         if let Some(r) = starting {
@@ -592,7 +648,7 @@ impl Bench {
         let tree = model_id(&renderer, &model);
         let steps = [model_id(&renderer, &cards), model_id(&renderer, &proxy)];
         let ground = renderer
-            .model(mounts[1], AssetId::from_name(GROUND))
+            .model(mounts[0], AssetId::from_name(GROUND))
             .expect("ground model");
         if !args.lod0 {
             renderer
@@ -617,12 +673,12 @@ impl Bench {
             let middle = |c: i32| (f64::from(c) + 0.5) * CELL;
             middle(cell[0]).hypot(middle(cell[2])) <= reach
         };
-        let posed_records: u32 = pages.iter().filter(|p| near(p.1)).map(|p| p.2).sum();
+        let posed_records: u32 = pages.iter().filter(|p| near(p.2)).map(|p| p.3).sum();
         let page_ids: Vec<_> = pages
             .iter()
             .map(|p| {
                 renderer
-                    .instance_page(mounts[0], p.0)
+                    .instance_page(mounts[p.0], p.1)
                     .expect("instance page")
             })
             .collect();
@@ -669,7 +725,7 @@ impl Bench {
         });
         let mut posed = Vec::new();
         let mut index = 0;
-        for (&(_, cell, records), &page) in pages.iter().zip(&page_ids) {
+        for (&(.., cell, records), &page) in pages.iter().zip(&page_ids) {
             let pose = poses.filter(|_| near(cell)).map(|group| Pose {
                 group,
                 index,

@@ -1,6 +1,6 @@
 [package]
 name = "orr_phone_example"
-description = "orr's Sponza example as an iPhone app."
+description = "orr's Sponza and forest examples as an iPhone app."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 orr = { workspace = true, features = ["metalfx"] }
 orr_atmosphere.workspace = true
+orr_color.workspace = true
 orr_egui.workspace = true
 orr_shaders.workspace = true
 egui = { workspace = true, features = ["default_fonts"] }

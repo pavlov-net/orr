@@ -16,12 +16,14 @@ pub(crate) fn home(name: &str) -> PathBuf {
 }
 
 /// MiB of memory the process holds as the OS counts it against its limit, and MiB it may still
-/// take; none where the OS doesn't say.
-pub(crate) fn memory() -> [Option<u64>; 2] {
-    cfg_select! {
+/// take, of `limit` where the OS sets none; none where neither says.
+pub(crate) fn memory(limit: Option<u64>) -> [Option<u64>; 2] {
+    let [used, left] = cfg_select! {
         target_vendor = "apple" => [footprint(), left()],
         _ => [None; 2],
-    }
+    };
+    let of_limit = || Some(limit?.saturating_sub(used?));
+    [used, left.or_else(of_limit)]
 }
 
 /// `phys_footprint` of the kernel's `task_vm_info`.
