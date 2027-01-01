@@ -4,25 +4,34 @@
 use std::assert_matches;
 use std::time::{Duration, Instant};
 
-use orr_gpu::{Error, GpuPtr, Hazards, Stages};
+use orr_gpu::{Device, DeviceDesc, Error, GpuPtr, Hazards, QueueKind, Stages};
 use tests::gpu::shaders::{counters, pattern};
-use tests::gpu::{assert_clean, device, on_cpu, pipeline, readback, render, upload};
+use tests::gpu::{
+    assert_clean, assert_clean_on, device, on_cpu, pipeline, readback, render, upload,
+};
 
 /// A wait that goes on while the queue completes work outlasts its stall time behind a
 /// submission that completes within it, and ends once the queue has completed nothing for
-/// that long.
+/// that long. On a device of its own, as another test's slow work ahead of these submissions would
+/// stall the queue too.
 #[test]
 fn a_wait_goes_on_while_the_queue_completes_work() {
-    let gate = device().create_host_timeline("gate").unwrap();
+    let d = Device::new(&DeviceDesc {
+        name: "tests wait",
+        ..DeviceDesc::from_env().expect("device settings")
+    })
+    .expect("device");
+    let queue = d.queue(QueueKind::Render).unwrap();
+    let gate = d.create_host_timeline("gate").unwrap();
     let after = |value| {
-        let list = render().command_list().unwrap();
-        render().submit(vec![list], &[gate.point(value)]).unwrap()
+        let list = queue.command_list().unwrap();
+        queue.submit(vec![list], &[gate.point(value)]).unwrap()
     };
     let (first, second) = (after(1), after(2));
     let stall = Duration::from_secs(1);
     // Both wait for the gate, so the queue completes nothing.
     assert_matches!(
-        render().wait_while_completing(second, stall),
+        queue.wait_while_completing(second, stall),
         Err(Error::Timeout)
     );
     // The first completes inside one stall time and the second inside the next.
@@ -34,15 +43,15 @@ fn a_wait_goes_on_while_the_queue_completes_work() {
             std::thread::sleep(stall * 4 / 5);
             gate.signal(2);
         });
-        render().wait_while_completing(second, stall).unwrap();
+        queue.wait_while_completing(second, stall).unwrap();
     });
     assert!(
         started.elapsed() > stall,
         "the second submission completed {:?} in, within one stall time",
         started.elapsed()
     );
-    assert!(render().completed() >= second.value().max(first.value()));
-    assert_clean();
+    assert!(queue.completed() >= second.value().max(first.value()));
+    assert_clean_on(&d);
 }
 
 #[test]
@@ -230,8 +239,8 @@ fn exact_passes_time_their_own_work() {
 #[test]
 fn full_validation_reports_a_missing_barrier() {
     use orr_gpu::{
-        ClearColor, ColorAttachment, ColorLoad, Device, DeviceDesc, Format, QueueKind, Rendering,
-        StoreOp, TextureDesc, TextureMemory, TextureUsage, Validation,
+        ClearColor, ColorAttachment, ColorLoad, Format, Rendering, StoreOp, TextureDesc,
+        TextureMemory, TextureUsage, Validation,
     };
     if !tests::gpu::require(
         !on_cpu(),
