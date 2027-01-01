@@ -5,18 +5,25 @@
 use std::collections::VecDeque;
 
 use orr_gpu::{Allocation, Device, MemoryKind};
-use orr_math::DVec3;
+use orr_math::{DVec3, Vec3};
 use orr_pack::sound::{BANDS, SoundMaterial};
 
 use crate::shaders::sound::{
     BIN_SECONDS, BLOCKS, PATHS, SOURCE_VALUES, STEPS, SoundHeardGpu, SoundSourceGpu,
     SoundValuesGpu, SoundVertex,
 };
-use crate::{PipelineId, Result, SceneId, SoundEcho};
+use crate::{PipelineId, Result, SceneId};
 
 /// How long a frame's estimate takes to fade from what [`Heard`] gives, in seconds: long enough
 /// that noise stays below what a listener notices, and short beside a step to another room.
 const FADE_SECONDS: f32 = 0.2;
+
+/// A frame that comes sooner than this after the last trace, in seconds, traces nothing: what is
+/// heard fades over many times as long, and gains nothing from a picture of more frames.
+const LEAST_SECONDS: f32 = 0.011;
+
+/// How many sources a listener has room for at first.
+const ROOM: u32 = 16;
 
 /// A point sound is heard at, with the sources heard there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -32,7 +39,7 @@ pub struct ListenerDesc<'a> {
     /// m: geometry nearer to [`Self::position`] than this is the listener's own, which sound
     /// passes.
     pub radius: f32,
-    /// At most as many as the listener was made for, each with an id of its own.
+    /// Each with an id of its own.
     pub sources: &'a [SoundSource],
 }
 
@@ -65,34 +72,54 @@ impl<'a> Heard<'a> {
 
     /// What it hears of each source the frame traced.
     pub fn sources(&self) -> impl ExactSizeIterator<Item = HeardSource<'a>> {
-        let Self { kept, .. } = *self;
-        (self.sources.iter().zip(self.slots)).map(|(id, slot)| {
-            let SoundHeardGpu { direct, echoes, .. } = &kept[*slot as usize];
-            HeardSource {
-                id: *id,
-                direct: *direct,
-                echoes,
-            }
-        })
+        let heard = *self;
+        (0..heard.sources.len()).map(move |i| heard.at(i))
     }
 
     /// What it hears of source `id`; `None` if the frame didn't trace it.
     pub fn source(&self, id: u64) -> Option<HeardSource<'a>> {
-        self.sources().find(|s| s.id == id)
+        Some(self.at(self.sources.iter().position(|s| *s == id)?))
+    }
+
+    fn at(&self, i: usize) -> HeardSource<'a> {
+        let heard = &self.kept[self.slots[i] as usize];
+        HeardSource {
+            id: self.sources[i],
+            direct: heard.direct,
+            heard,
+        }
     }
 }
 
 /// What a listener hears of a source.
 #[derive(Clone, Copy, Debug)]
-#[non_exhaustive]
 pub struct HeardSource<'a> {
     /// [`SoundSource::id`].
     pub id: u64,
     /// The share of the energy that comes straight to the listener through the walls and the air
     /// between, by band of [`BANDS`]. What the distance takes is not in it: 1 in a clear view nearby.
     pub direct: [f32; 8],
+    heard: &'a SoundHeardGpu,
+}
+
+impl<'a> HeardSource<'a> {
     /// The echoes by when they arrive after the source sounds, [`Heard::ECHO_SECONDS`] each.
-    pub echoes: &'a [SoundEcho],
+    pub fn echoes(&self) -> impl ExactSizeIterator<Item = SoundEcho> + Clone + use<'a> {
+        self.heard.echoes.iter().map(|e| SoundEcho {
+            energy: e.energy,
+            arrival: e.arrival.into(),
+        })
+    }
+}
+
+/// The echoes of a source that arrive at a listener in one stretch of time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SoundEcho {
+    /// By band of [`BANDS`], the energy beside that of the source's own sound 1 m away in the open.
+    pub energy: [f32; 8],
+    /// The direction they come from in world axes, times the energy of all bands: shorter the more
+    /// they come from all around.
+    pub arrival: Vec3,
 }
 
 /// The pass's kernels and what it knows of materials.
@@ -119,19 +146,20 @@ struct Pending {
 #[derive(Default)]
 struct Kept {
     scene: Option<SceneId>,
-    /// The last frame that traced it.
+    /// The last frame it listened in.
     frame: u64,
-    /// The frames in a row it was traced in.
-    frames: u32,
+    /// How often it was traced since it began to listen in every frame.
+    times: u32,
+    /// The seconds since the last time.
+    seconds: f32,
     /// The world position of the render space the vertices are in.
     origin: DVec3,
-    /// By slot, a source and the frames it has been traced in.
+    /// By slot of [`Listener::kept`], a source and how often it has been traced.
     slots: Vec<Option<(u64, u32)>>,
 }
 
 /// A listener's GPU memory and its results on their way back.
 pub(crate) struct Listener {
-    capacity: u32,
     pub(crate) vertices: [Allocation<SoundVertex>; 2],
     pub(crate) bins: Allocation<f32>,
     pub(crate) kept: Allocation<SoundHeardGpu>,
@@ -143,25 +171,21 @@ pub(crate) struct Listener {
 
 /// A frame of a listener, as its root states it.
 pub(crate) struct Turn {
+    /// How often it was traced before.
+    pub(crate) times: u32,
     pub(crate) blocks: u32,
     pub(crate) shift: [f32; 4],
     pub(crate) sources: Vec<SoundSourceGpu>,
 }
 
 impl Listener {
-    pub(crate) fn new(device: &Device, capacity: u32) -> Result<Self> {
+    pub(crate) fn new(device: &Device) -> Result<Self> {
         let vertices =
             |name| device.gpu_malloc(MemoryKind::DeviceLocal, u64::from(PATHS * STEPS), name);
-        let slots = u64::from(capacity.max(1));
         Ok(Self {
-            capacity,
             vertices: [vertices("sound paths")?, vertices("sound paths before")?],
-            bins: device.gpu_malloc(
-                MemoryKind::DeviceLocal,
-                slots * u64::from(SOURCE_VALUES),
-                "sound sums",
-            )?,
-            kept: device.gpu_malloc(MemoryKind::DeviceLocal, slots, "sound heard")?,
+            bins: bins(device, ROOM)?,
+            kept: kept(device, ROOM)?,
             now: Kept::default(),
             pending: VecDeque::new(),
             latest: None,
@@ -169,35 +193,52 @@ impl Listener {
         })
     }
 
+    /// Makes room for `sources`. What [`Self::kept`] was before is to be copied into it.
+    pub(crate) fn reserve(
+        &mut self,
+        device: &Device,
+        sources: u32,
+    ) -> Result<Option<Allocation<SoundHeardGpu>>> {
+        if u64::from(sources) <= self.kept.len() {
+            return Ok(None);
+        }
+        let room = sources.next_power_of_two();
+        let new = kept(device, room)?;
+        self.bins = bins(device, room)?;
+        Ok(Some(std::mem::replace(&mut self.kept, new)))
+    }
+
     /// Takes `desc` as frame `frame`, `seconds` after the one before, whose render space has its
-    /// origin at the world position `origin`.
+    /// origin at the world position `origin`. `None` where it needs no trace.
     pub(crate) fn turn(
         &mut self,
         frame: u64,
         seconds: f32,
         desc: &ListenerDesc<'_>,
         origin: DVec3,
-    ) -> Result<Turn> {
-        if desc.sources.len() > self.capacity as usize {
-            return Err(crate::Error::Capacity {
-                what: "sources of a listener",
-                capacity: self.capacity,
-            });
-        }
+    ) -> Option<Turn> {
+        let now = &mut self.now;
         assert!(
-            self.pending.back().is_none_or(|p| p.frame != frame),
+            now.scene.is_none() || now.frame != frame,
             "a listener listens once a frame"
         );
-        let now = &mut self.now;
         if now.scene != Some(desc.scene) || now.frame + 1 != frame {
             *now = Kept {
                 scene: Some(desc.scene),
-                slots: vec![None; self.capacity as usize],
                 ..Kept::default()
             };
         }
+        now.slots.resize(self.kept.len() as usize, None);
         now.frame = frame;
-        now.frames = now.frames.saturating_add(1);
+        now.seconds += seconds;
+        let known = |s: &SoundSource| now.slots.iter().flatten().any(|(id, _)| *id == s.id);
+        let soon = now.times > 0 && now.seconds > 0.0 && now.seconds < LEAST_SECONDS;
+        if soon && desc.sources.iter().all(known) {
+            return None;
+        }
+        let seconds = std::mem::take(&mut now.seconds);
+        let times = now.times;
+        now.times = times.saturating_add(1);
         let shift = (now.origin - origin).as_vec3().extend(0.0).to_array();
         now.origin = origin;
         for slot in &mut now.slots {
@@ -212,18 +253,19 @@ impl Listener {
             let slot = held
                 .or_else(|| now.slots.iter().position(Option::is_none))
                 .expect("no more sources than slots");
-            let frames = now.slots[slot].map_or(1, |(_, n)| n.saturating_add(1));
-            now.slots[slot] = Some((s.id, frames));
+            let times = now.slots[slot].map_or(1, |(_, n)| n.saturating_add(1));
+            now.slots[slot] = Some((s.id, times));
             SoundSourceGpu {
                 position: (s.position - origin).as_vec3().to_array(),
                 radius: s.radius,
-                alpha: fade.max(1.0 / frames as f32),
+                alpha: fade.max(1.0 / times as f32),
                 slot: slot as u32,
                 _pad: [0; 2],
             }
         });
-        Ok(Turn {
-            blocks: now.frames.min(BLOCKS),
+        Some(Turn {
+            times,
+            blocks: now.times.min(BLOCKS),
             shift,
             sources: sources.collect(),
         })
@@ -238,13 +280,11 @@ impl Listener {
         sources: &[SoundSource],
         turn: &Turn,
     ) -> Result<orr_gpu::GpuPtr<SoundHeardGpu>> {
-        let kept = match self.spare.pop() {
+        // One from before the room grew is too short.
+        let fits = |a: &_| Allocation::len(a) == self.kept.len();
+        let kept = match self.spare.pop().filter(fits) {
             Some(a) => a,
-            None => device.gpu_malloc(
-                MemoryKind::Readback,
-                u64::from(self.capacity.max(1)),
-                "sound readback",
-            )?,
+            None => device.gpu_malloc(MemoryKind::Readback, self.kept.len(), "sound readback")?,
         };
         let at = kept.gpu();
         self.pending.push_back(Pending {
@@ -293,6 +333,15 @@ impl Listener {
             kept: p.kept.as_slice().expect("readback memory"),
         })
     }
+}
+
+fn bins(device: &Device, sources: u32) -> Result<Allocation<f32>> {
+    let values = u64::from(sources) * u64::from(SOURCE_VALUES);
+    Ok(device.gpu_malloc(MemoryKind::DeviceLocal, values, "sound sums")?)
+}
+
+fn kept(device: &Device, sources: u32) -> Result<Allocation<SoundHeardGpu>> {
+    Ok(device.gpu_malloc(MemoryKind::DeviceLocal, sources.into(), "sound heard")?)
 }
 
 /// What each [`SoundMaterial`] does to sound, by its value.

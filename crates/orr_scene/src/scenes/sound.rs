@@ -12,8 +12,8 @@ use crate::sound::{
 use crate::{Error, Result};
 
 impl Scenes {
-    /// A listener for [`Frame::listen`] that hears up to `sources` sources at once.
-    pub fn create_listener(&mut self, sources: u32) -> Result<ListenerId> {
+    /// A listener for [`Frame::listen`].
+    pub fn create_listener(&mut self) -> Result<ListenerId> {
         if self.core.sound.is_none() {
             let values = sound_values();
             let mut table = self.device.gpu_malloc(
@@ -36,7 +36,7 @@ impl Scenes {
                 air: room_air(),
             });
         }
-        let listener = Listener::new(&self.device, sources)?;
+        let listener = Listener::new(&self.device)?;
         Ok(ListenerId(insert(&mut self.core.listeners, listener)))
     }
 
@@ -59,9 +59,11 @@ impl Frame<'_> {
     /// Traces how `desc`'s scene carries sound from its sources to listener `id`, once a frame,
     /// through the scene's ray tracing geometry as its materials say what it is made of
     /// ([`orr_pack::material::Material::sound`]). Echoes build up over the first frames and follow
-    /// what moves within a fraction of a second. They start over after a frame that does not trace
-    /// them: call this while nothing sounds too, with no sources. A listener far from every view
-    /// needs a focus ([`Self::add_focus`]) for the scene to hold detail around it.
+    /// what moves within a fraction of a second. They start over after a frame that does not call this:
+    /// do so while nothing sounds too, with no sources. Not every one traces
+    /// where more than 90 come in a second. A listener far from every view
+    /// needs a focus ([`Self::add_focus`]) for the scene to hold detail around it. It applies this
+    /// frame's writes: where you call [`Self::update_scenes`] yourself, do so before.
     ///
     /// # Panics
     ///
@@ -93,13 +95,19 @@ impl Frame<'_> {
             .and_then(Option::as_mut)
             .ok_or(Error::UnknownListener(id))?;
         let count = desc.sources.len() as u32;
-        let turn = listener.turn(frame, seconds, desc, origin)?;
+        let before_growth = listener.reserve(self.device, count)?;
+        let Some(turn) = listener.turn(frame, seconds, desc, origin) else {
+            return Ok(());
+        };
         let heard = listener.readback(self.device, frame, desc.sources, &turn)?;
         let kernels = core.sound.as_ref().expect("made with the listener");
         let window = &core.windows[core.window];
-        // A frame that goes on from paths directly follows the one that left them.
         let [a, b] = &listener.vertices;
-        let (now, before) = if frame % 2 == 0 { (a, b) } else { (b, a) };
+        let (now, before) = if turn.times.is_multiple_of(2) {
+            (a, b)
+        } else {
+            (b, a)
+        };
         let root = SoundRoot {
             scene,
             sources: window.put_slice(self.device, &turn.sources)?,
@@ -125,6 +133,11 @@ impl Frame<'_> {
         let run = |p| self.pipelines.get(p);
         let list = self.list.as_mut().expect("frame list");
         list.begin_pass("sound", false);
+        if let Some(old) = before_growth {
+            list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
+            let bytes = old.len() * size_of::<SoundHeardGpu>() as u64;
+            list.copy(listener.kept.gpu().cast(), old.gpu().cast(), bytes);
+        }
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
         list.dispatch(run(kernels.walk), root, [PATHS.div_ceil(64), 1, 1]);
         if count > 0 {

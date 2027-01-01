@@ -14,7 +14,7 @@ use tests::scene::{focus, mount_pack, place_copies_as};
 
 use super::renderer::{block, pack_of, quad};
 
-/// A renderer with one copy of each of `models` around `at`, and a listener for `sources`.
+/// A renderer with one copy of each of `models` around `at`, and a listener.
 struct Stage {
     renderer: Renderer,
     scene: SceneId,
@@ -25,11 +25,7 @@ struct Stage {
 }
 
 impl Stage {
-    fn new<const N: usize>(
-        at: DVec3,
-        models: [(&str, MeshInput, SoundMaterial); N],
-        sources: u32,
-    ) -> Self {
+    fn new<const N: usize>(at: DVec3, models: [(&str, MeshInput, SoundMaterial); N]) -> Self {
         let mut renderer = Renderer::new(device(), renderer_desc()).unwrap();
         let workers = Workers::with_loading(renderer.loading(), 2);
         let names = models.each_ref().map(|(name, ..)| AssetId::from_name(name));
@@ -46,7 +42,7 @@ impl Stage {
         let scene = renderer
             .create_scene(&SceneDesc::default(), &Default::default())
             .unwrap();
-        let listener = renderer.create_listener(sources).unwrap();
+        let listener = renderer.create_listener().unwrap();
         let mut stage = Self {
             renderer,
             scene,
@@ -84,32 +80,45 @@ impl Stage {
     /// What is heard at `ear` of sources at `sources`, by their index, around [`Self::at`]: the mean
     /// of `frames` frames.
     fn hear(&mut self, ear: Vec3, sources: &[Vec3], frames: u32) -> Heard<'_> {
-        let (at, listener) = (self.at, self.listener);
+        self.listen_for(ear, sources, frames);
+        self.heard()
+    }
+
+    fn heard(&mut self) -> Heard<'_> {
+        self.run(0.0, |_, _| {});
+        self.renderer.heard(self.listener).unwrap()
+    }
+
+    fn listen_for(&mut self, ear: Vec3, sources: &[Vec3], frames: u32) {
         // Every path has set out after 32 frames, where sources new to the listener start over.
         for (first, frames) in [(1000, 32), (0, frames)] {
-            let sources: Vec<SoundSource> = (first..)
-                .zip(sources)
-                .map(|(id, p)| SoundSource {
-                    id,
-                    position: at + p.as_dvec3(),
-                    radius: 0.1,
-                })
-                .collect();
             for _ in 0..frames {
                 // A frame that takes no time weighs as much as each before it.
-                self.run(0.0, |f, scene| {
-                    let desc = ListenerDesc {
-                        scene,
-                        position: at + ear.as_dvec3(),
-                        radius: 0.1,
-                        sources: &sources,
-                    };
-                    f.listen(listener, &desc).unwrap();
-                });
+                self.listen(0.0, ear, sources, first);
             }
         }
-        self.run(0.0, |_, _| {});
-        self.renderer.heard(listener).unwrap()
+    }
+
+    /// A frame `seconds` after the last that listens at `ear` to `sources`, which count from `first` on.
+    fn listen(&mut self, seconds: f32, ear: Vec3, sources: &[Vec3], first: u64) {
+        let (at, listener) = (self.at, self.listener);
+        let sources: Vec<SoundSource> = (first..)
+            .zip(sources)
+            .map(|(id, p)| SoundSource {
+                id,
+                position: at + p.as_dvec3(),
+                radius: 0.1,
+            })
+            .collect();
+        self.run(seconds, |f, scene| {
+            let desc = ListenerDesc {
+                scene,
+                position: at + ear.as_dvec3(),
+                radius: 0.1,
+                sources: &sources,
+            };
+            f.listen(listener, &desc).unwrap();
+        });
     }
 }
 
@@ -141,7 +150,7 @@ fn decay_seconds(echoes: &[f32]) -> f32 {
 fn a_room_echoes_as_long_and_as_loud_as_its_walls_make_it() {
     let (size, wall) = (Vec3::new(6.0, 5.0, 4.0), SoundMaterial::Grass);
     let room = block(Vec3::ZERO, size, true);
-    let mut stage = Stage::new(DVec3::new(3000.0, 20.0, -700.0), [("room", room, wall)], 10);
+    let mut stage = Stage::new(DVec3::new(3000.0, 20.0, -700.0), [("room", room, wall)]);
     // More than a bounce connects to, so they are drawn from too.
     let sources = [
         [4.5, 3.5, 2.5],
@@ -160,9 +169,9 @@ fn a_room_echoes_as_long_and_as_loud_as_its_walls_make_it() {
     let (volume, surface) = (120.0, 148.0);
     // The lowest band dies away so slowly that its time is left to few long paths, and to chance.
     for band in 1..3 {
-        let mut mean = vec![0.0; heard.source(0).unwrap().echoes.len()];
+        let mut mean = vec![0.0; heard.source(0).unwrap().echoes().len()];
         for id in 0..sources.len() as u64 {
-            for (m, e) in mean.iter_mut().zip(heard.source(id).unwrap().echoes) {
+            for (m, e) in mean.iter_mut().zip(heard.source(id).unwrap().echoes()) {
                 *m += e.energy[band] / sources.len() as f32;
             }
         }
@@ -180,17 +189,34 @@ fn a_room_echoes_as_long_and_as_loud_as_its_walls_make_it() {
     assert_clean();
 }
 
-/// Enough paths stay in a room that echoes for long to tell how loud each moment of it is.
+/// Enough paths stay in a room that echoes for long to tell how loud each moment of it is, and what
+/// they have told stays when the listener gets more sources. A fast picture traces no more often.
 #[test]
 fn a_bare_room_echoes_evenly() {
     let room = block(Vec3::ZERO, Vec3::new(12.0, 4.0, 8.0), true);
     let models = [("room", room, SoundMaterial::Concrete)];
-    let mut stage = Stage::new(DVec3::new(-900.0, 3.0, 400.0), models, 1);
-    let heard = stage.hear(Vec3::new(3.0, 1.5, 2.0), &[Vec3::new(10.0, 1.5, 2.5)], 12);
-    let late = &heard.source(0).unwrap().echoes[100..180];
-    let most = late.iter().map(|e| e.energy[0]).fold(0.0, f32::max);
-    let mean = late.iter().map(|e| e.energy[0]).sum::<f32>() / late.len() as f32;
+    let mut stage = Stage::new(DVec3::new(-900.0, 3.0, 400.0), models);
+    let (ear, source) = (Vec3::new(3.0, 1.5, 2.0), Vec3::new(10.0, 1.5, 2.5));
+    let echoes = |heard: Heard<'_>| -> Vec<f32> {
+        let echoes = heard.source(0).unwrap().echoes();
+        echoes.map(|e| e.energy[0]).collect()
+    };
+    stage.listen_for(ear, &[source], 12);
+    let before = echoes(stage.renderer.heard(stage.listener).unwrap());
+    stage.listen(0.0, ear, &[source; 40], 0);
+    let after = echoes(stage.heard());
+    let late = &after[100..180];
+    let most = late.iter().copied().fold(0.0, f32::max);
+    let mean = late.iter().sum::<f32>() / late.len() as f32;
     assert!(most < 8.0 * mean, "{most} beside {mean}");
+    let [before, after] = [before, after].map(|e| e.iter().sum::<f32>());
+    assert!((after / before - 1.0).abs() < 0.1, "{after} after {before}");
+    stage.listen(0.0, ear, &[source], 0);
+    let traced = [0.008, 0.008, 0.0].map(|seconds| {
+        stage.listen(seconds, ear, &[source], 0);
+        stage.renderer.heard(stage.listener).unwrap().frame
+    });
+    assert_eq!(traced.map(|frame| frame - traced[0]), [0, 0, 2]);
     drop(stage);
     assert_clean();
 }
@@ -218,7 +244,7 @@ fn walls_hold_sound_back_by_their_mass() {
         ("back", sheets(&[3.0]), SoundMaterial::Wood),
         ("leaves", sheets(&leaves), SoundMaterial::Foliage),
     ];
-    let mut stage = Stage::new(DVec3::ZERO, models, 4);
+    let mut stage = Stage::new(DVec3::ZERO, models);
     let sources = [
         Vec3::new(5.0, 0.0, 0.0),
         Vec3::new(0.0, 0.0, -5.0),
@@ -253,10 +279,8 @@ fn walls_hold_sound_back_by_their_mass() {
         }
     }
     // What comes straight through the glass, heard 5 m away, is not among the echoes.
-    let early: f32 = heard.source(1).unwrap().echoes[..3]
-        .iter()
-        .map(|e| e.energy[0])
-        .sum();
+    let echoes = heard.source(1).unwrap().echoes();
+    let early: f32 = echoes.take(3).map(|e| e.energy[0]).sum();
     let straight = passed(1, 0) / 25.0;
     assert!(early < 0.3 * straight, "{early} of {straight}");
     drop(stage);

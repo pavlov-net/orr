@@ -12,10 +12,10 @@ muffles, a church rings and a field doesn't, with no zones to place and nothing 
 
 ## Trace what a listener hears
 
-Create a listener once, with the most sources it will hear at the same time:
+Create a listener once:
 
 ```rust
-let listener = renderer.create_listener(16)?;
+let listener = renderer.create_listener()?;
 ```
 
 Then call [`Frame::listen`](/rust/orr/frame/) once a frame, after you have written what moved, and
@@ -48,7 +48,7 @@ if let Some(heard) = renderer.heard(listener).and_then(|heard| heard.source(radi
     // By octave band from 62.5 Hz to 8 kHz, the share of the energy that comes straight through.
     let direct = heard.direct;
     // The echoes, 10 ms after 10 ms: energy by band, and the direction it comes from.
-    let echoes = heard.echoes;
+    let echoes = heard.echoes();
 }
 ```
 
@@ -57,7 +57,8 @@ what distance takes, since audio engines work that out themselves. Both follow a
 source that moves within a fraction of a second.
 
 Tracing costs more with each source up to 8. Past that it stays about the same: the sources share the
-rays of 8, so their echoes take longer to settle.
+rays of 8, so their echoes take longer to settle. Above 90 frames a second, orr doesn't trace in every
+frame, so a faster picture doesn't trace more sound.
 
 A listener far from every camera needs [`Frame::add_focus`](/rust/orr/frame/) at its position, or
 the scene around it may be traced with less detail.
@@ -81,6 +82,11 @@ def Material "Panel"
 In glTF it is a key of the material's `extras`, `"orr:sound": "foam"`, and in MaterialX the
 attribute `orr_sound` of the `surfacematerial`. For a file you can't edit, use
 [`MaterialPatch::sound`](/rust/orr_cook/materialpatch/).
+
+The physics of a cooked source has the same types, to choose the sound of a step or a hit by.
+Each [`Material`](/rust/orr_pack/physics/material/) of its shapes has one as `sound`, the type of the
+material that shades the shape unless its physics material is tagged itself. `orr_jolt` gives Jolt the
+index of that material, so a ray cast or a contact leads to it.
 
 A closed wall blocks sound by its own thickness, and a single sheet by what is usual for its type.
 Leaves, hair and blades of grass let sound pass.

@@ -1100,9 +1100,9 @@ impl Renderer {
             .collect()
     }
 
-    /// A listener for [`Frame::listen`] that hears up to `sources` sources at once.
-    pub fn create_listener(&mut self, sources: u32) -> Result<ListenerId> {
-        Ok(self.scenes.create_listener(sources)?)
+    /// A listener for [`Frame::listen`].
+    pub fn create_listener(&mut self) -> Result<ListenerId> {
+        Ok(self.scenes.create_listener()?)
     }
 
     /// Destroys a listener; a later [`Renderer::create_listener`] may reuse its id.

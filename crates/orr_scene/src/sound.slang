@@ -78,7 +78,7 @@ struct SoundValuesGpu
 }
 
 /// The echoes of a source that arrive at a listener in one stretch of time.
-public struct SoundEcho
+struct SoundEchoGpu
 {
     /// By band of `orr_pack::sound::BANDS`, the energy beside that of the source's own sound
     /// 1 m away in the open.
@@ -93,7 +93,7 @@ public struct SoundEcho
 struct SoundHeardGpu
 {
     float direct[BANDS];     ///< the share that comes straight through what stands between
-    SoundEcho echoes[BINS];  ///< by time of arrival
+    SoundEchoGpu echoes[BINS];  ///< by time of arrival
 }
 
 /// A bounce of a path: how it goes on from where it is.
@@ -589,8 +589,8 @@ void resolve(uint3 id: SV_DispatchThreadID)
             kept.direct[b] = blended(kept.direct[b], sums[b], s.alpha);
         return;
     }
-    SoundEcho old = kept.echoes[id.x];
-    SoundEcho e = SoundEcho();
+    SoundEchoGpu old = kept.echoes[id.x];
+    SoundEchoGpu e = SoundEchoGpu();
     [ForceUnroll]
     for (uint b = 0; b < BANDS; b++)
         e.energy[b] = blended(old.energy[b], sums[b], s.alpha);
