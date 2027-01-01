@@ -26,7 +26,7 @@ jobs:
       - name: Read the tool pins
         id: pins
         run: echo "tools=$(cargo metadata --no-deps --locked --format-version 1 | jq -rj '[.metadata.tools | to_entries[] | "\(.key)@\(.value)"] | join(",")')" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: ${{ steps.pins.outputs.tools }}
       # docs/prek.toml's hook needs Bun, so it runs in site.
