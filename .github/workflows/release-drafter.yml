@@ -60,6 +60,7 @@ jobs:
             echo "Workspace is at $current; resolved $VERSION is not higher, not bumping."
           else
             cargo set-version --workspace "$VERSION"
+            sed -i '/^module(/,/^)/s/version = ".*"/version = "'"$VERSION"'"/' MODULE.bazel
           fi
 
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
@@ -86,5 +87,7 @@ jobs:
               -F 'input[fileChanges][additions][][path]'=Cargo.toml \
               -F 'input[fileChanges][additions][][contents]=@'<(base64 -w0 Cargo.toml) \
               -F 'input[fileChanges][additions][][path]'=Cargo.lock \
-              -F 'input[fileChanges][additions][][contents]=@'<(base64 -w0 Cargo.lock)
+              -F 'input[fileChanges][additions][][contents]=@'<(base64 -w0 Cargo.lock) \
+              -F 'input[fileChanges][additions][][path]'=MODULE.bazel \
+              -F 'input[fileChanges][additions][][contents]=@'<(base64 -w0 MODULE.bazel)
           fi
