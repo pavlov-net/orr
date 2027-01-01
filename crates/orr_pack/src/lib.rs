@@ -31,6 +31,9 @@
 //! [`skeleton`], [`clip`], [`instance`], [`layout`], [`physics`] and [`collision`]. The Slang
 //! modules under `orr_pack.*` (`mesh`, `page_codec`, `subd`, `groom`, `splats`, `volume`,
 //! `skeleton`, `instance`, `neural` and `normal_map`) read the same layouts on the GPU.
+//! [`sound`] holds what sound takes a material to be made of.
+//!
+//! Enable the optional `serde` feature for `Deserialize` on [`sound::SoundMaterial`].
 
 mod archive;
 mod bc_split;
@@ -52,6 +55,7 @@ pub mod neural;
 pub mod physics;
 pub mod raster;
 pub mod skeleton;
+pub mod sound;
 pub mod splats;
 pub mod subd;
 pub mod texture;

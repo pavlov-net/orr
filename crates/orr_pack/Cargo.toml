@@ -12,6 +12,10 @@ keywords = ["archive", "assets", "file-format", "zstd"]
 categories = ["rendering::data-formats", "compression"]
 links = "orr_pack"
 
+[features]
+# `Deserialize` for `SoundMaterial`.
+serde = ["dep:serde"]
+
 [dependencies]
 orr_math.workspace = true
 orr_io.workspace = true
@@ -21,6 +25,7 @@ fearless_simd.workspace = true
 half = { workspace = true, features = ["bytemuck"] }
 libdeflate-gdeflate-sys.workspace = true
 meshopt.workspace = true
+serde = { workspace = true, features = ["derive"], optional = true }
 thiserror.workspace = true
 zstd.workspace = true
 orr_color.workspace = true

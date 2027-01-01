@@ -14,13 +14,14 @@ use objc2_metal::{
 };
 use objc2_quartz_core::{CACurrentMediaTime, CAMetalDrawable};
 
-use super::command::{CommandList, Finished};
+use super::command::{CommandList, Finished, ListResources};
 use super::device::{Device, Shared};
 use super::swapchain::SwapchainFrame;
 use super::{MAX_TIMELINES, Obj, lock};
 use crate::clusters::Clusters;
 use crate::steps::{Backlog, Issued};
 use crate::sync::latest;
+use crate::workspace::KEPT_FOR;
 use crate::{Error, PassResult, QueueKind, TimelinePoint};
 
 /// Submits with passes whose results are kept.
@@ -142,12 +143,37 @@ impl HeapClock {
     }
 }
 
+/// Bytes of a list's command memory above which no later list takes it: more than a frame's lists
+/// need. Large uploads take many times this, which their queue would then hold on to.
+const LARGE_LIST: u64 = 16 << 20;
+
+/// Frees what lists that the GPU is done with encoded with, on a thread of its own: Metal takes
+/// milliseconds over a large allocator. Without a thread it is freed here.
+fn free_lists(resources: Vec<ListResources>) {
+    if !resources.is_empty() {
+        let _ = std::thread::Builder::new()
+            .name("orr metal release".into())
+            .spawn(move || drop(resources));
+    }
+}
+
+/// What a list encoded with, for a later list.
+struct LeftByList {
+    resources: ListResources,
+    /// The value of the queue's timeline where the GPU is done with them.
+    after: u64,
+    /// The first collection from here on frees them.
+    until: Instant,
+}
+
 /// One Metal 4 command queue with its own timeline.
 pub struct Queue {
     pub(crate) kind: QueueKind,
     pub(super) raw: Obj<ProtocolObject<dyn MTL4CommandQueue>>,
     /// Held for every submit, so timeline values are taken and signaled in order.
     backlog: Mutex<Backlog>,
+    /// What lists leave to later ones, in the order left.
+    list_resources: Mutex<Vec<LeftByList>>,
     /// Signaled before each CPU step of a submit, on the step thread.
     host_event: Obj<ProtocolObject<dyn MTLSharedEvent>>,
     host_value: AtomicU64,
@@ -173,6 +199,7 @@ impl Queue {
             kind,
             raw: Obj(raw),
             backlog: Mutex::default(),
+            list_resources: Mutex::default(),
             host_event: Obj(shared.device.newSharedEvent().ok_or_else(|| Error::Metal {
                 call: "newSharedEvent",
                 message: format!("{kind:?} queue CPU steps"),
@@ -185,6 +212,40 @@ impl Queue {
 
     pub(super) fn timeline(&self) -> u32 {
         self.kind as u32
+    }
+
+    /// Keeps `resources` for later lists, once the queue's timeline has reached `after`.
+    pub(super) fn leave_lists(
+        &self,
+        after: u64,
+        resources: impl IntoIterator<Item = ListResources>,
+    ) {
+        let until = Instant::now() + KEPT_FOR;
+        let left = resources.into_iter().map(|resources| LeftByList {
+            resources,
+            after,
+            until,
+        });
+        lock(&self.list_resources).extend(left);
+    }
+
+    /// The resources last left that the GPU is done with, so the ones more than the queue needs
+    /// stay unused and [`Self::free_unused_lists`] frees them.
+    pub(super) fn reuse_list(&self, completed: u64) -> Option<ListResources> {
+        let mut left = lock(&self.list_resources);
+        let i = left.iter().rposition(|l| l.after <= completed)?;
+        Some(left.remove(i).resources)
+    }
+
+    /// Frees the resources that no list has taken in time. For each garbage collection.
+    pub(super) fn free_unused_lists(&self) {
+        let now = Instant::now();
+        let completed = self.completed();
+        let unused = lock(&self.list_resources)
+            .extract_if(.., |l| now >= l.until && l.after <= completed)
+            .map(|l| l.resources)
+            .collect();
+        free_lists(unused);
     }
 
     /// A command list to record on any thread and submit here.
@@ -297,10 +358,20 @@ impl Queue {
         }
         finished.extend(steps);
         self.signal(point);
+        let (resources, kept): (Vec<_>, Vec<_>) = finished
+            .into_iter()
+            .map(|f| (f.resources, (f.inline, f.keep)))
+            .unzip();
+        let (large, usual): (Vec<_>, Vec<_>) =
+            resources.into_iter().partition(|r| r.bytes() > LARGE_LIST);
+        self.leave_lists(point.value, usual);
         self.shared.defer_until(
             self.timeline(),
             point.value,
-            Box::new(move |_| drop(finished)),
+            Box::new(move |_| {
+                drop(kept);
+                free_lists(large);
+            }),
         );
     }
 
@@ -618,6 +689,9 @@ impl Device {
     pub fn collect_garbage(&self) {
         let _zone = crate::zone!("collect garbage");
         self.clusters.blocks.age();
+        for queue in QueueKind::ALL.iter().filter_map(|&k| self.queue(k)) {
+            queue.free_unused_lists();
+        }
         self.shared.collect();
     }
 }

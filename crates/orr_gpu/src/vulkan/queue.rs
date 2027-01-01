@@ -473,6 +473,8 @@ impl Queue {
         if let Some(e) = lists.iter_mut().find_map(CommandList::failure) {
             return Err(e);
         }
+        // From here on: a discard that this makes again would wipe what a submit in between fills.
+        let mut backlog = self.backlog.lock().unwrap();
         let mut first = None;
         if !self.lost_discards.lock().unwrap().is_empty() {
             let list = first.insert(self.command_list()?);
@@ -501,7 +503,6 @@ impl Queue {
             wait: latest(wait),
             binary,
         };
-        let mut backlog = self.backlog.lock().unwrap();
         // The driver may run queues of several kinds as one, which would wait forever for a
         // signal it is given later, so such a wait is the step thread's too.
         let defer = backlog.busy()

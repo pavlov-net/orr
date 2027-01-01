@@ -160,9 +160,9 @@ for touch in simulation.touches().flatten() {
 }
 ```
 
-`a` and `b` are the materials of the USD file, with their names and friction. What keeps touching is
-there in every step, with about no `approach`. What rolls has `turning` and almost no `slide`. Cloth
-and clothes are included.
+`a` and `b` are the materials of the USD file, with their names, their friction and the kind of
+material that they sound like. What keeps touching is there in every step, with about no `approach`.
+What rolls has `turning` and almost no `slide`. Cloth and clothes are included.
 
 Without the `flatten`, you get the touches of each step on their own. [`Touch`](/rust/orr_jolt/touch/)
 explains every field.

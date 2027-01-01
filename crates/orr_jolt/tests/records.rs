@@ -9,9 +9,10 @@ use orr::pack::AssetId;
 use orr::pack::collision::CollisionGeometry;
 use orr::pack::physics::{
     Axis, Body, BodyKind, Collider, Drive, Filter, Follow, Geometry, Joint, JointKind, Limit,
-    Material, PhysicsInfo, Pose, Shape, World as CookedWorld,
+    Material, PhysicsInfo, Pose, Shape, Surface, World as CookedWorld,
 };
 use orr::pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
+use orr::pack::sound::SoundMaterial;
 use orr_jolt::jolt::{
     self, BodyId, Real, SoftBodyConstraints, SoftBodySettings, SoftBodyVertex, SoftBodyVertexView,
     Spawner, Workers, World, WorldSettings,
@@ -719,9 +720,12 @@ fn breaks(cooked: PhysicsInfo) {
 fn material(static_friction: f32, dynamic_friction: f32, restitution: f32) -> Material {
     Material {
         name: "material".into(),
-        static_friction,
-        dynamic_friction,
-        restitution,
+        surface: Some(Surface {
+            static_friction,
+            dynamic_friction,
+            restitution,
+        }),
+        sound: SoundMaterial::Unknown,
     }
 }
 
