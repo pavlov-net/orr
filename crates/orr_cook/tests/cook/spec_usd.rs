@@ -9,6 +9,7 @@
 use crate::common::splats;
 use crate::common::tagged;
 use crate::common::tangent_quads;
+use crate::common::{ramp, wav};
 
 use std::path::PathBuf;
 
@@ -10566,4 +10567,135 @@ def PointInstancer "I" {{
         &format!("{grows}\n{}", field("Still", 2.0, "")),
     );
     assert_eq!(placed(&a), [(id("/Still"), [2.0, 0.0, 0.0])]);
+}
+
+/// `SpatialAudio` (usdMedia's schema.usda): `playbackMode` says when a sound starts and stops and
+/// whether it repeats, "it is expected that the audio will instead be played from `endTime` to
+/// `startTime`" where the end is first, a `nonSpatial` one has no place, and `mediaOffset` and
+/// `gain` are "in seconds" and 0 or more. What is hidden doesn't sound, and every copy of an
+/// instancer does. Here 0 s is the stage's first time code, 10.
+#[test]
+fn spatial_audio_cooks_to_when_and_where_it_sounds() {
+    use orr_pack::layout::{LayoutInfo, PlacedSound};
+    let d = dir("spatial-audio");
+    std::fs::write(d.join("a.wav"), wav(16, 1, &ramp(4000), b"")).unwrap();
+    std::fs::write(d.join("b.m4a"), b"\0\0\0\x20ftypM4A ").unwrap();
+    let head = HEAD.replace("(\n", "(\n    startTimeCode = 10\n    endTimeCode = 70\n");
+    let sound = |name: &str, body: &str| {
+        format!(
+            "def SpatialAudio \"{name}\"\n{{\n    uniform asset filePath = @a.wav@\n    {body}\n}}\n"
+        )
+    };
+    let times = "uniform timecode startTime = 20\n    uniform timecode endTime = 50";
+    let mode = |m: &str| format!("uniform token playbackMode = \"{m}\"\n    {times}");
+    let body = [
+        format!("def Mesh \"Tri\"\n{{\n    {TRIANGLE}\n}}\n"),
+        sound("Once", times),
+        sound("OnceToEnd", &mode("onceFromStartToEnd")),
+        sound("Loop", &mode("loopFromStart")),
+        sound("LoopToEnd", &mode("loopFromStartToEnd")),
+        sound("LoopStage", &mode("loopFromStage")),
+        sound(
+            "Backward",
+            "uniform token playbackMode = \"onceFromStartToEnd\"\n    uniform timecode startTime = 50\n    uniform timecode endTime = 20",
+        ),
+        sound(
+            "Flat",
+            "uniform token auralMode = \"nonSpatial\"\n    double gain = 0.5\n    uniform double mediaOffset = 1.5",
+        ),
+        sound("Negative", "double gain = -1\n    uniform double mediaOffset = -2"),
+        sound("Hidden", "token visibility = \"invisible\""),
+        sound("Guide", "uniform token purpose = \"guide\""),
+        "def SpatialAudio \"Refused\"\n{\n    uniform asset filePath = @b.m4a@\n}\n".into(),
+        "def SpatialAudio \"Empty\"\n{\n}\n".into(),
+        sound(
+            "Moving",
+            "double3 xformOp:translate.timeSamples = { 10: (1, 0, 0), 20: (2, 0, 0) }\n    uniform token[] xformOpOrder = [\"xformOp:translate\"]",
+        ),
+        format!(
+            "def PointInstancer \"I\"\n{{\n    rel prototypes = </I/P>\n    int[] protoIndices = [0, 0]\n    point3f[] positions = [(5, 0, 0), (0, 6, 0)]\n\n    def Xform \"P\"\n    {{\n    {}    }}\n}}\n",
+            sound(
+                "Bee",
+                "double3 xformOp:translate = (0, 0, 1)\n    uniform token[] xformOpOrder = [\"xformOp:translate\"]"
+            )
+        ),
+        // A cart that rolls, with a mesh that its clip moves too.
+        format!(
+            "def Xform \"Cart\"\n{{\n    double3 xformOp:translate.timeSamples = {{ 10: (0, 0, 7), 20: (0, 0, 9) }}\n    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n\n    def PointInstancer \"I\"\n    {{\n    rel prototypes = </Cart/I/P>\n    int[] protoIndices = [0]\n    point3f[] positions = [(3, 0, 0)]\n\n    def Xform \"P\"\n    {{\n    def Mesh \"Tri\"\n    {{\n    {TRIANGLE}\n    }}\n\n    {}    }}\n    }}\n}}\n",
+            sound("Bell", "")
+        ),
+    ]
+    .join("\n");
+    let (a, warnings) = cook_and_warn(&d, &head, &body, UsdSettings::default()).unwrap();
+    let layout = LayoutInfo::parse(&blob(&a, &orr_pack::names::layout("u"), 0)).unwrap();
+    let sounds: Vec<&PlacedSound> = layout.partitions.iter().flat_map(|p| &p.sounds).collect();
+    let named = |name: &str| -> Vec<&PlacedSound> {
+        sounds.iter().filter(|s| s.name == name).copied().collect()
+    };
+    for (name, start, stop, looped) in [
+        ("/Once", 1.0, None, false),
+        ("/OnceToEnd", 1.0, Some(4.0), false),
+        ("/Loop", 1.0, Some(6.0), true),
+        ("/LoopToEnd", 1.0, Some(4.0), true),
+        ("/LoopStage", 0.0, Some(6.0), true),
+        ("/Backward", 1.0, Some(4.0), false),
+    ] {
+        let [s] = named(name)[..] else {
+            panic!("{name}: {sounds:?}")
+        };
+        assert_eq!((s.start, s.stop, s.looped), (start, stop, looped), "{name}");
+        assert_eq!((s.gain, s.skip), (1.0, 0.0), "{name}");
+        assert_eq!(s.position, Some(orr_math::DVec3::ZERO), "{name}");
+        let file = a.find(s.sound).expect("the sound's file");
+        assert_eq!(Class::from_u16(file.class), Some(Class::Sound), "{name}");
+    }
+    let flat = named("/Flat")[0];
+    assert_eq!((flat.position, flat.gain, flat.skip), (None, 0.5, 1.5));
+    let negative = named("/Negative")[0];
+    assert_eq!((negative.gain, negative.skip), (0.0, 0.0));
+    let mut bees: Vec<_> = named("/I/P/Bee")
+        .iter()
+        .filter_map(|s| s.position)
+        .collect();
+    bees.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let at = orr_math::DVec3::new;
+    assert_eq!(bees, [at(0.0, 6.0, 1.0), at(5.0, 0.0, 1.0)]);
+    assert_eq!(named("/Moving").len(), 1);
+    assert_eq!(named("/Cart/I/P/Bell")[0].position, Some(at(3.0, 0.0, 7.0)));
+    assert_eq!(sounds.len(), 12, "{sounds:?}");
+    for (prim, says) in [
+        ("/Refused", "M4A"),
+        ("/Empty", "without a file"),
+        ("/Moving", "moves over time"),
+        ("/Cart/I/P/Bell", "moves over time"),
+        ("/Negative mediaOffset", "negative"),
+    ] {
+        let found = warnings.iter().filter(|w| w.starts_with(prim));
+        assert!(
+            found.clone().count() == 1 && found.clone().all(|w| w.contains(says)),
+            "{warnings:?}"
+        );
+    }
+    assert_eq!(warnings.len(), 5, "{warnings:?}");
+
+    // A stage of sounds alone cooks, and a blocked `gain` is the schema's 1.
+    let d = dir("spatial-audio-alone");
+    std::fs::write(d.join("a.wav"), wav(16, 1, &ramp(4000), b"")).unwrap();
+    let a = cook_at(
+        &d,
+        &sound("S", "double gain = None"),
+        UsdSettings::default(),
+    )
+    .unwrap();
+    let layout = LayoutInfo::parse(&blob(&a, &orr_pack::names::layout("u"), 0)).unwrap();
+    assert_eq!(layout.partitions[0].sounds[0].gain, 1.0);
+
+    let missing = "def SpatialAudio \"S\"\n{\n    uniform asset filePath = @no.wav@\n}\n";
+    let e = cook_at(
+        &dir("spatial-audio-missing"),
+        missing,
+        UsdSettings::default(),
+    );
+    let e = e.err().expect("a missing file fails").to_string();
+    assert!(e.contains("/S") && e.contains("no.wav"), "{e}");
 }

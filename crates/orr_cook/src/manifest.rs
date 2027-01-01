@@ -70,6 +70,7 @@ impl Manifest {
                     | Source::Usd { path, .. }
                     | Source::MaterialX { path, .. }
                     | Source::Texture { path, .. }
+                    | Source::Sound { path }
                     | Source::Volume {
                         input: VolumeInput::Vdb { path },
                         ..

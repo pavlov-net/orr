@@ -6,7 +6,8 @@
 //! camera records ([`camera`]), its UsdPhysics bodies, colliders and joints as physics records of
 //! the stage and of its models ([`physics`]), and the `BasisCurves` of each model as a groom
 //! ([`curves`]), which can grow on a mesh of it ([`scalp`]), and its fields of Gaussian splats, which
-//! their partitions place ([`splats`]). `Volume`, `NurbsCurves` and `HermiteCurves` prims are not
+//! their partitions place ([`splats`]), and its `SpatialAudio` prims as layout sound records
+//! ([`audio`]). `Volume`, `NurbsCurves` and `HermiteCurves` prims are not
 //! cooked: each drawn one warns.
 //!
 //! The stage composes its references, payloads (all loaded) and variants, with the
@@ -49,9 +50,9 @@
 //!   under one of `meshType` `staticMesh`, the instances are copies, with a warning. These fail:
 //!   a point or instance that follows more than one joint, a bound joint no name or path
 //!   names, a name two joints share, an assembled instancer that moves or that another
-//!   instancer copies, a prototype holding an instancer, volume or light, a prototype skeleton
-//!   bound to an animation, an object space normal map or displacement on a bound prototype,
-//!   and a cage that would take parts.
+//!   instancer copies, a prototype holding an instancer, volume, sound or light, a prototype
+//!   skeleton bound to an animation, an object space normal map or displacement on a bound
+//!   prototype, and a cage that would take parts.
 //! - What moves by an xform sampled over time, where a sample differs from the first: every mesh
 //!   drawn under such a prim. In the rest of the stage each rig of them is a model of its own in
 //!   scene space, named after its first joint (after its path, or its node, if a model other
@@ -154,6 +155,7 @@
 //! What sound takes a material to be made of comes from its `orr:sound`, its SimReady label or its
 //! name ([`sound`]).
 
+mod audio;
 mod camera;
 mod curves;
 mod lux;
@@ -182,10 +184,11 @@ use openusd_schemas::shade as usd_shade;
 use openusd_schemas::skel as usd_skel;
 use orr_math::{Affine3, DMat3, DMat4, DQuat, DVec3, DVec4};
 use orr_pack::instance::MotionRow;
-use orr_pack::layout::{Attribute, AttributeValue, CameraSource, Group, NamedLight};
+use orr_pack::layout::{Attribute, AttributeValue, CameraSource, Group, NamedLight, PlacedSound};
 use orr_pack::material::Material;
-use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelBase, ModelName, Variant};
+use orr_pack::names::{self, Derived, MaterialBase, MaterialName, ModelBase, ModelName, Variant};
 use orr_pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
+use orr_pack::{AssetId, Hash32};
 use serde::Deserialize;
 
 use crate::cache::Cache;
@@ -194,8 +197,10 @@ use crate::import::{
     ScenePartition, SceneSkeleton, SceneSubd, collapses, placement, placements,
 };
 use crate::instances::InstanceMotion;
+use crate::key;
 use crate::mesh::{MeshData, MeshSettings, MeshSource, PartData, Pivots, SectionData, Skin};
 use crate::patch::{self, MaterialPatch, MeshPatch};
+use crate::recording::{self, Recording, Recordings};
 use crate::shading::{self, Face, VertexRead};
 use crate::shading_model::ShadingModel;
 use crate::skin::{self, Channel, ClipSettings, ClipSource, Rig, RigSpace, Rigging};
@@ -366,7 +371,8 @@ const XFORM_CLIP: &str = "xform";
 /// The stage's one timeline, from the first sample of what moves on it (a sampled xform, an
 /// instancer whose instances move, a `SkelAnimation`) to the last: every clip and animated page
 /// of the stage runs on it, from its start. USD holds a value before its first sample and after
-/// its last, so a source that starts late or ends early holds there.
+/// its last, so a source that starts late or ends early holds there. Where nothing moves, it is
+/// the stage's first time code alone, 0 where the stage states none.
 #[derive(Clone, Copy)]
 pub(super) struct Timeline {
     /// Time codes of its ends.
@@ -441,10 +447,12 @@ fn attribute_value(v: vt::Value) -> Option<AttributeValue> {
         }
         V::Uint64(u) => A::Uint64(*u),
         V::Uint64Vec(u) => A::Uint64Array(u.clone()),
-        V::Half(_) | V::Float(_) | V::Double(_) => A::Float(one(read::numbers(&v))?),
-        V::TimeCode(t) => A::Float(t.value()),
-        V::HalfVec(_) | V::FloatVec(_) | V::DoubleVec(_) => A::FloatArray(read::numbers(&v)?),
-        V::TimeCodeVec(t) => A::FloatArray(t.iter().map(|t| t.value()).collect()),
+        V::Half(_) | V::Float(_) | V::Double(_) | V::TimeCode(_) => {
+            A::Float(one(read::numbers(&v))?)
+        }
+        V::HalfVec(_) | V::FloatVec(_) | V::DoubleVec(_) | V::TimeCodeVec(_) => {
+            A::FloatArray(read::numbers(&v)?)
+        }
         V::Vec2h(_) | V::Vec2f(_) | V::Vec2d(_) => A::Float2(element(&v)?),
         V::Vec3h(_) | V::Vec3f(_) | V::Vec3d(_) => A::Float3(element(&v)?),
         V::Vec4h(_) | V::Vec4f(_) | V::Vec4d(_) => A::Float4(element(&v)?),
@@ -493,6 +501,8 @@ struct Node {
     reset: bool,
     ty: String,
     particles: Particles,
+    /// Of type `SpatialAudio`, or one that derives from it.
+    sound: bool,
     name: String,
     /// Under a `PointInstancer`, or a `class` or `over` (or one): cooked only as a prototype.
     instanced: bool,
@@ -981,6 +991,8 @@ struct Prototype {
     lights: Vec<usize>,
     /// Splat fields it draws outside its instancers.
     splats: Vec<usize>,
+    /// Sounds outside its instancers.
+    sounds: Vec<usize>,
     /// It holds physics prims, outside its instancers.
     physical: bool,
 }
@@ -1026,6 +1038,8 @@ struct Instancing {
     lights: Vec<(usize, DMat4, usize)>,
     /// The same of the splat fields they draw.
     splats: Vec<(usize, DMat4, usize)>,
+    /// The same of their sounds.
+    sounds: Vec<(usize, DMat4, usize)>,
     /// The parts of the stage its physics is made of, the first what no instancer places.
     sites: Vec<Site>,
     /// The physics prims that follow a clip within their prototype, each with the prototype's
@@ -1246,6 +1260,7 @@ impl<'s> Importer<'s> {
                 .map_err(|e| e.to_string())?
                 .map_or_default(|t| t.as_str().to_string());
             let particles = Particles::of(&prim)?;
+            let sound = prim.is_a("SpatialAudio").map_err(|e| e.to_string())?;
             let name = prim.path().name().unwrap_or_default().to_string();
             let i = self.nodes.len();
             self.by_path.insert(prim.path().as_str().to_string(), i);
@@ -1261,6 +1276,7 @@ impl<'s> Importer<'s> {
                 reset,
                 ty,
                 particles,
+                sound,
                 name,
                 instanced,
                 stack: xform,
@@ -1632,6 +1648,7 @@ impl<'s> Importer<'s> {
             .filter_map(|i| self.chosen[i])
             .collect();
         let cameras = self.cameras()?;
+        let (sounds, placed_sounds) = self.sounds(&instancing.sounds)?;
         // What each mesh binds and what it cooks to.
         let mut bindings = Vec::with_capacity(meshes.len());
         for &(i, _) in &meshes {
@@ -2323,7 +2340,7 @@ impl<'s> Importer<'s> {
             }
             out.push(self.model(b)?);
         }
-        if out.is_empty() && physics.is_empty() && splats.is_empty() {
+        if out.is_empty() && physics.is_empty() && splats.is_empty() && sounds.is_empty() {
             return Err("the stage has nothing to draw".into());
         }
         let mut skeletons = Vec::with_capacity(skels.len());
@@ -2366,17 +2383,20 @@ impl<'s> Importer<'s> {
                 .zip(cameras)
                 .zip(domes)
                 .zip(placed_splats)
+                .zip(placed_sounds)
                 .map(
-                    |((((groups, lights), cameras), domes), splats)| ScenePartition {
+                    |(((((groups, lights), cameras), domes), splats), sounds)| ScenePartition {
                         groups,
                         lights,
                         cameras,
                         domes,
                         splats,
+                        sounds,
                     },
                 )
                 .collect(),
             splats,
+            sounds,
             physics,
             collision,
             files: self.reads.borrow().inputs(),
@@ -2850,7 +2870,18 @@ impl<'s> Importer<'s> {
             self.timeline.first = self.timeline.first.min(first);
             self.timeline.last = self.timeline.last.max(last);
         }
+        if self.timeline.first > self.timeline.last {
+            let first = self.time_range().map_or(0.0, |(first, _)| first);
+            (self.timeline.first, self.timeline.last) = (first, first);
+        }
         Ok(())
+    }
+
+    /// The first and last time codes the stage states.
+    fn time_range(&self) -> Option<(f64, f64)> {
+        let stage = &self.stage;
+        let stated = stage.has_authored_time_code_range();
+        stated.then(|| (stage.start_time_code(), stage.end_time_code()))
     }
 
     /// The clip of `channels`, what xforms make up alone, or `None` without any. It runs over
@@ -3091,6 +3122,72 @@ impl<'s> Importer<'s> {
         }
         self.warnings.extend(warnings);
         Ok(out)
+    }
+
+    /// The files the stage's sounds play, by entry name, and its sounds per partition ([`audio`]):
+    /// where they stand outside the instancers, and where the instancers place those of their
+    /// prototypes, `placed`.
+    fn sounds(
+        &mut self,
+        placed: &[(usize, DMat4, usize)],
+    ) -> Result<(Recordings, Vec<Vec<PlacedSound>>), String> {
+        let mut warnings = Vec::new();
+        let mut copies: BTreeMap<usize, Vec<(DMat4, usize)>> = BTreeMap::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            if !node.sound || node.instanced || node.shown.hidden() {
+                continue;
+            }
+            if self.moves(i, None) {
+                warnings.push(audio::at_rest(node.prim.path().as_str()));
+            }
+            copies.insert(i, vec![(node.world, self.partition_of[i])]);
+        }
+        for &(i, to_scene, p) in placed {
+            copies.entry(i).or_default().push((to_scene, p));
+        }
+        let range = self.time_range();
+        // By resolved path, the entry of each file, `None` for one the cook does not take.
+        let mut entries: HashMap<String, Option<AssetId>> = HashMap::new();
+        let mut files = Recordings::new();
+        let mut out = vec![Vec::new(); self.partitions.len()];
+        for (i, copies) in copies {
+            let r = self.reader(&self.nodes[i].prim);
+            let path = r.path();
+            let Some(asset) = r.asset("filePath")? else {
+                warnings.push(format!("{path}: a sound without a file is not cooked"));
+                continue;
+            };
+            let name = asset.asset_path();
+            let Some(resolved) = asset.resolved_path() else {
+                return Err(format!("{path} filePath: {name} does not resolve"));
+            };
+            let entry = match entries.entry(resolved.to_string()) {
+                Entry::Occupied(e) => *e.get(),
+                Entry::Vacant(e) => *e.insert(match load_sound(&self.reads, resolved) {
+                    Ok((entry, file)) => {
+                        let id = AssetId::from_name(&entry);
+                        files.insert(entry, file);
+                        Some(id)
+                    }
+                    Err(Unread::Refused(why)) => {
+                        warnings.push(format!("{path}: {name} is not cooked, as it is {why}"));
+                        None
+                    }
+                    Err(Unread::Failed(e)) => return Err(format!("{path} filePath: {name}: {e}")),
+                }),
+            };
+            let Some(sound) = entry else { continue };
+            let sound = audio::sound(&r, sound, &self.timeline, range, &mut warnings)?;
+            for (to_scene, p) in copies {
+                let position = sound.position.map(|o| to_scene.transform_point3(o));
+                out[p].push(PlacedSound {
+                    position,
+                    ..sound.clone()
+                });
+            }
+        }
+        self.warnings.extend(warnings);
+        Ok((files, out))
     }
 
     /// Whether node `n` stands at or under node `top`.
@@ -3420,7 +3517,7 @@ impl<'s> Importer<'s> {
             moving(models, &mut groups, own);
         }
         let mut nested = Vec::new();
-        let (mut lights, mut splats) = (Vec::new(), Vec::new());
+        let (mut lights, mut splats, mut sounds) = (Vec::new(), Vec::new(), Vec::new());
         let first_mesh = instancing.meshes.len();
         let drawn_in = match drawn {
             true => self.drawn_in(root)?,
@@ -3460,6 +3557,9 @@ impl<'s> Importer<'s> {
             }
             if drawn && at.particles == Particles::Splats {
                 splats.push(k);
+            }
+            if drawn && at.sound {
+                sounds.push(k);
             }
             if drawn {
                 instancing.warnings.extend(dropped(at));
@@ -3549,6 +3649,7 @@ impl<'s> Importer<'s> {
             nested,
             lights,
             splats,
+            sounds,
             physical: !self.physics_in(base).is_empty(),
         };
         instancing.prototypes.insert((root, drawn), p.clone());
@@ -3758,7 +3859,7 @@ impl<'s> Importer<'s> {
     }
 
     /// The meshes prototype `root` draws, as copies an instancer binds to joints, with the
-    /// prototype's model space from each one's: one that draws a light, volume or instancer of
+    /// prototype's model space from each one's: one that holds a light, sound, volume or instancer of
     /// its own is not cooked. A mesh a skeleton of the prototype binds, as Unreal's skeletal
     /// assembly parts are, stands as that skeleton skins it rigidly at rest
     /// (`ComputeSkinnedTransform`, in skeleton space), as do points that each hold the same
@@ -3774,7 +3875,8 @@ impl<'s> Importer<'s> {
             }
             let other = matches!(node.ty.as_str(), "PointInstancer" | "Volume" | CURVES)
                 || (node.ty != "Mesh" && lux::is_light(&node.prim)?)
-                || node.particles == Particles::Splats;
+                || node.particles == Particles::Splats
+                || node.sound;
             if other {
                 return Err(format!(
                     "{}: a {} in a prototype whose instances bind joints is not cooked",
@@ -3940,17 +4042,23 @@ impl<'s> Importer<'s> {
                     instancing.warnings.push(warning);
                 }
             }
-        }
-        for (root, p) in instancer.protos.iter().flatten() {
-            let hangs = motion.is_some() || frame.is_some();
-            for &s in &p.splats {
-                let path = self.nodes[s].prim.path().as_str();
-                if hangs || self.moves(s, Some(*root)) {
-                    instancing.warnings.push(splats::at_rest(path));
-                }
-                if on_body.is_some() || self.holder(Base::Prototype(*root), s).is_some() {
-                    let warning = physics::left_behind(path, "splat field");
-                    instancing.warnings.push(warning);
+            let rests = [
+                (
+                    &p.splats,
+                    "splat field",
+                    splats::at_rest as fn(&str) -> String,
+                ),
+                (&p.sounds, "sound", audio::at_rest),
+            ];
+            for (nodes, kind, at_rest) in rests {
+                for &n in nodes {
+                    let path = self.nodes[n].prim.path().as_str();
+                    if hangs || self.moves(n, Some(*root)) {
+                        instancing.warnings.push(at_rest(path));
+                    }
+                    if on_body.is_some() || self.holder(Base::Prototype(*root), n).is_some() {
+                        instancing.warnings.push(physics::left_behind(path, kind));
+                    }
                 }
             }
         }
@@ -3967,6 +4075,10 @@ impl<'s> Importer<'s> {
             for &l in &p.lights {
                 let light = transform * self.to_prototype(*root, l);
                 instancing.lights.push((l, light, partition));
+            }
+            for &s in &p.sounds {
+                let at = world * local * self.to_prototype(*root, s);
+                instancing.sounds.push((s, at, partition));
             }
             let within = within.map(|w| Within {
                 local: w.local * local,
@@ -5223,6 +5335,26 @@ impl<'s> Importer<'s> {
         self.material_of.insert(key, m);
         Ok(m)
     }
+}
+
+/// Why a sound file does not cook.
+enum Unread {
+    /// It is of a kind the cook does not take.
+    Refused(String),
+    Failed(String),
+}
+
+/// The sound file at `resolved`, with its entry's name. As [`load_image`]'s, a file of its own is
+/// read again when it cooks.
+fn load_sound(reads: &Rc<RefCell<Reads>>, resolved: &str) -> Result<(String, Recording), Unread> {
+    let bytes = Recorder::new(Rc::clone(reads)).read(resolved);
+    let bytes = bytes.map_err(|e| Unread::Failed(e.to_string()))?;
+    recording::check(&bytes).map_err(Unread::Refused)?;
+    let (hash, file) = match reads.borrow().hash(resolved) {
+        Some(hash) => (hash, Recording::File(resolved.into(), hash)),
+        None => (Hash32::of(&bytes), Recording::Held(bytes)),
+    };
+    Ok((names::sound(&key::hex(hash)), file))
 }
 
 /// The image of asset `a`, added to `images` the first time it is asked for: a file read when

@@ -51,6 +51,12 @@ pub fn cards(hash: &str) -> String {
     format!("cards/{hash}")
 }
 
+/// A recorded sound ([`crate::sound`]) that a scene source places, by the hex hash of its file:
+/// every source of a pack placing the same file names the same entry.
+pub fn sound(hash: &str) -> String {
+    format!("sound/{hash}")
+}
+
 /// Collision geometry ([`CollisionGeometry`](crate::collision::CollisionGeometry)), by the hex
 /// hash of what it holds: every shape of a pack with the same geometry names the same entry.
 pub fn collision(hash: &str) -> String {

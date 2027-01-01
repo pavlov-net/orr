@@ -13,7 +13,8 @@ orr doesn't parse `.gltf` or `.usd` files directly at render time. Instead,
 - Opacity micromaps for alpha-tested foliage and cutouts
 - BCn (or neural NTC) tiled textures ready for sparse GPU streaming
 - Subdivision cages, hair, skeletons and animation clips, sparse volumes, and scene layouts
-  (instances, lights, cameras, domes)
+  (instances, lights, cameras, domes, sounds)
+- Sound files, which your audio engine streams
 
 Because all the heavy preprocessing is done once during cooking, the GPU can stream pages and
 texture tiles straight from disk as the camera moves.
@@ -68,6 +69,10 @@ orr_cook::cook(&manifest, &CookOptions::default()).expect("cook assets");
   glTF and USD files can also hold captures as [Gaussian splats](/guides/scenes/#gaussian-splats),
   glTF's as `KHR_gaussian_splatting` and USD's as `ParticleField3DGaussianSplat`. orr_cook doesn't read
   the `.ply` files that captures often come in, so convert them first, with `gltfpack` for example.
+
+  The sounds a USD stage places with `SpatialAudio` prims
+  [cook along with it](/guides/sound/#place-sounds-in-usd).
+- `Source::Sound { path }`: a WAV, AIFF, FLAC, MP3, or Ogg Vorbis sound file.
 - `Source::Texture { path, settings }`: PNG, JPEG, WebP, Radiance HDR, OpenEXR, KTX2, or DDS
   (including environment maps).
 - `Source::MaterialX { path, material, textures }`: `.mtlx` materials.

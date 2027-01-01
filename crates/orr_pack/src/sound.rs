@@ -1,8 +1,17 @@
-//! What a surface is made of, as sound meets it: the type a [`Material`](crate::material::Material)
-//! carries in [`Material::sound`](crate::material::Material::sound), and what each type does to
-//! sound.
+//! Sound class: a recorded sound, and what a surface is made of as sound meets it.
+//!
+//! An entry has one payload blob, a whole sound file: FLAC, WAV, AIFF, MP3 or Ogg Vorbis, which its
+//! first bytes tell apart as they do in a file of its own. It is stored without compression, so
+//! [`Archive::stored_range`](crate::Archive::stored_range) gives the range of the archive a
+//! decoder can stream it from.
+//!
+//! [`SoundMaterial`] is the type a [`Material`](crate::material::Material) carries in
+//! [`Material::sound`](crate::material::Material::sound), with what each type does to sound.
 
 use crate::{Error, Result};
+
+/// The sound class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
+pub const SCHEMA: u16 = 1;
 
 /// The centers of the octave bands [`SoundValues::absorption`] is given in, in Hz.
 pub const BANDS: [f32; 8] = [62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0];

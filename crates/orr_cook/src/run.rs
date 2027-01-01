@@ -64,6 +64,7 @@ use crate::mesh::{
     Prepared, SectionData, SectionMaps, union_root,
 };
 use crate::raster::{self, RasterReport};
+use crate::recording::Recording;
 use crate::report::{
     self, ArchiveReport, AssemblyReport, AssemblyUnitReport, AssetReport, Outcome, TangentReport,
 };
@@ -324,6 +325,7 @@ enum Work<'m> {
     TextureFile(PathBuf, Hash32, TextureSettings),
     /// A scene's environment map: of its image `.0` among `.2`, read as `.1` says.
     Environment(usize, ImageColor, Arc<Vec<ImageFile>>, TextureSettings),
+    Sound(Recording),
     /// The cage, its section materials and its settings.
     Subd(Arc<CageData>, Vec<Material>, SubdSettings),
     /// The strands of a model.
@@ -452,6 +454,13 @@ impl<'m> NewUnit<'m> {
             blobs: vec![(bytes, stored)],
         };
         Self::leaf(name, class as u16, key, working_set, work)
+    }
+
+    /// A unit of a sound file.
+    fn sound(name: &str, key: Hash32, recording: Recording) -> Self {
+        let working_set = recording.working_set();
+        let work = Work::Sound(recording);
+        Self::leaf(name, Class::Sound as u16, key, working_set, work)
     }
 
     /// A texture unit whose texels have content key `content`.
@@ -884,6 +893,13 @@ impl<'m, 's> Run<'m, 's> {
                     blobs: vec![(bytes.clone(), Stored::Payload)],
                 };
                 let unit = NewUnit::leaf(name, *class, key, bytes.len() as u64, work);
+                self.add_units(a, index, vec![unit]);
+            }
+            Source::Sound { path } => {
+                let hash = self.shared.memo.hash(path)?;
+                self.input(a, index, path);
+                let key = Key::new(Class::Sound, name).hash(hash).finish();
+                let unit = NewUnit::sound(name, key, Recording::File(path.clone(), hash));
                 self.add_units(a, index, vec![unit]);
             }
             Source::Raster(set) => {
@@ -3383,6 +3399,7 @@ fn plan_scene(
             lights: part.lights,
             cameras: part.cameras,
             environments: environments_of(name, &part.domes, &domes),
+            sounds: part.sounds,
             splats: (part.splats.iter())
                 .map(|&(field, at)| layout::SplatsSource {
                     field: AssetId::from_name(&names::splats(name, &src.splats[field].field)),
@@ -3406,6 +3423,11 @@ fn plan_scene(
         let key = Key::new(class, &name).hash(field.source).finish();
         let bytes = field.count * splats::BYTES_PER_SPLAT;
         units.push(NewUnit::leaf(&name, class, key, bytes, Work::Splats(field)));
+    }
+    for (name, recording) in src.sounds {
+        // The name holds the hash of the file.
+        let key = Key::new(Class::Sound, &name).finish();
+        units.push(NewUnit::sound(&name, key, recording));
     }
     for mut physics in src.physics {
         for (m, sound) in physics.info.materials.iter_mut().zip(&physics.sounds) {
@@ -4876,6 +4898,7 @@ fn cook_unit(
             }));
             w.add(name, class, orr_pack::groom::SCHEMA, key, &blobs)?;
         }
+        Work::Sound(recording) => recording.cook(&mut w, name, class, key)?,
         Work::Splats(field) => {
             let data = (field.load)(&shared.memo)?;
             detail.warnings = splats::cook(&mut w, name, class, key, data)?;

@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 use orr_gpu::TextureIndex;
 use orr_math::{Affine3, DVec3, Mat3, Vec3};
 use orr_pack::AssetId;
-use orr_pack::layout::{CameraSource, Group, LightSource, NamedLight, ShapingSource};
+use orr_pack::layout::{CameraSource, Group, LightSource, NamedLight, PlacedSound, ShapingSource};
 
 use crate::decals::{Decal, DecalChannels, DecalId};
 use crate::domes::{Dome, DomeId};
@@ -66,6 +66,8 @@ pub struct Partition {
     pub domes: Vec<Dome>,
     /// Its fields of Gaussian splats, which [`SceneWriter::add_partition`] places.
     pub splats: Vec<PartitionSplats>,
+    /// Its sounds, whose files its archive holds. orr plays none of them.
+    pub sounds: Vec<PlacedSound>,
 }
 
 /// A field of Gaussian splats of a partition: the scene's `position + linear * p` from the field's
@@ -301,6 +303,7 @@ impl Mounts {
                     cameras: p.cameras.clone(),
                     domes,
                     splats,
+                    sounds: p.sounds.clone(),
                 })
             })
             .collect::<Result<_>>()?;
