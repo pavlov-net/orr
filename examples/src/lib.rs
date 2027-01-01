@@ -61,6 +61,7 @@ pub mod speedtree;
 pub mod sun_shade;
 pub mod town;
 pub mod vegetation;
+pub mod waves;
 pub mod window;
 
 /// mimalloc, as in the `orr_cook` command: many examples cook what they show.

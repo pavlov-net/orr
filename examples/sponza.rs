@@ -496,6 +496,7 @@ fn run(options: &Options) -> Option<Screenshot> {
     let mut last: Option<(u64, TimelinePoint)> = None;
     let mut camera_cut = false;
     let mut sound = orr_examples::sound::SoundTrial::new(&mut renderer, &options.rest);
+    let mut waves = orr_examples::waves::WaveTrial::new(&mut renderer, &options.rest);
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
             break;
@@ -503,6 +504,10 @@ fn run(options: &Options) -> Option<Screenshot> {
         if let Some(sound) = &mut sound {
             renderer.set_exact_timing(true);
             sound.observe(&renderer);
+        }
+        if let Some(waves) = &mut waves {
+            renderer.set_exact_timing(true);
+            waves.observe(&renderer);
         }
         let t = options.clock(i, started);
         let dt = t - previous;
@@ -670,6 +675,9 @@ fn run(options: &Options) -> Option<Screenshot> {
         if let Some(sound) = sound.as_mut().filter(|_| i >= 60) {
             sound.record(&mut f, &rendered.raster, final_frame);
         }
+        if let Some(waves) = waves.as_mut().filter(|_| i >= 60) {
+            waves.record(&mut f, &rendered.raster, final_frame);
+        }
         camera_cut = false;
         last = Some((id, f.end().expect("end frame")));
     }
@@ -687,6 +695,10 @@ fn run(options: &Options) -> Option<Screenshot> {
         sound.report(&renderer);
     }
     drop(sound);
+    if let Some(waves) = &mut waves {
+        waves.report(&renderer);
+    }
+    drop(waves);
     let captured = last
         .filter(|_| capture)
         .and_then(|(id, _)| renderer.screenshots(history, id).pop());
