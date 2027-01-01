@@ -124,8 +124,8 @@ impl Frame<'_> {
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
         list.dispatch(run(kernels.walk), root, [PATHS.div_ceil(64), 1, 1]);
         if count > 0 {
-            let values = (count * SOURCE_VALUES).div_ceil(64);
-            list.dispatch(run(kernels.clear), root, [values, 1, 1]);
+            let values = SOURCE_VALUES.div_ceil(64);
+            list.dispatch(run(kernels.clear), root, [values, count, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
             list.dispatch(run(kernels.direct), root, [1, count.div_ceil(4), 1]);
             let bounces = (PATHS * STEPS).div_ceil(64);

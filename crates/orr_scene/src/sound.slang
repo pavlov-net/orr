@@ -389,13 +389,13 @@ void advance(inout SoundVertex x, float3 dir, float near, inout Sampler rng)
         x.distance = distance;
 }
 
-// Leaves the sums at 0.
+// A value (x) of a source (y), which it leaves at 0.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void clear(uint3 id: SV_DispatchThreadID)
 {
-    if (id.x < root.source_count * SOURCE_VALUES)
-        root.bins[id.x] = 0.0;
+    if (id.x < SOURCE_VALUES)
+        root.bins[id.y * SOURCE_VALUES + id.x] = 0.0;
 }
 
 [shader("compute")]
