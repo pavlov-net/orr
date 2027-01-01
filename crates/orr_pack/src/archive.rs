@@ -319,9 +319,21 @@ impl Archive {
     /// Reads the stored bytes of a blob as they are (`b.stored_len` bytes).
     pub fn read_stored(&self, b: &Blob, dst: &mut [u8]) -> Result<()> {
         check_len(dst, b.stored_len as usize)?;
+        self.read_stored_at(b, 0, dst)
+    }
+
+    /// Reads `dst.len()` of the stored bytes of a blob as they are, from `start` on.
+    pub fn read_stored_at(&self, b: &Blob, start: u32, dst: &mut [u8]) -> Result<()> {
+        let end = u64::from(start) + dst.len() as u64;
+        if end > u64::from(b.stored_len) {
+            return Err(Error::BufferSize {
+                need: b.stored_len.saturating_sub(start) as usize,
+                have: dst.len(),
+            });
+        }
         match self.stored(b, None) {
-            Some(s) => dst.copy_from_slice(s),
-            None => self.read_file(b.offset, dst)?,
+            Some(s) => dst.copy_from_slice(&s[start as usize..end as usize]),
+            None => self.read_file(b.offset + u64::from(start), dst)?,
         }
         Ok(())
     }

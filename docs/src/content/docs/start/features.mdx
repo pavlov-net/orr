@@ -81,6 +81,18 @@ See [Physics, cloth, and hair](/guides/physics/).
   caption="A yard whose bodies, colliders and joints come from a USD stage. The person's hair and clothes are simulated too."
 />
 
+## Sound
+
+- Sound traced on the GPU against the geometry light is traced against: walls muffle by what they
+  are made of and how thick they are, and every space has its own echoes, with nothing to bake
+- A sound material for every surface, found from the names of the materials and textures of your
+  assets
+- Played by [FMOD](https://www.fmod.com/) through [`orr_fmod`](/rust/orr_fmod/), or by your own audio
+  engine from the traced energy
+- Sound files in the same packs as your scenes, and sounds placed by USD stages
+
+See [Sound](/guides/sound/).
+
 ## Streaming
 
 - Meshlet streaming: mesh pages and their cluster acceleration structures stream in as views need

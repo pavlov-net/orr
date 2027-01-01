@@ -1,0 +1,43 @@
+Gives the docs' bindings the types Visual C++ gives an enum. They are made with a compiler that counts
+enums from 0, where fmod-oxide takes Visual C++'s signed ones.
+--- a/build.rs
++++ b/build.rs
+@@ -94,6 +94,25 @@
+ fn main() {
+     // skip generating bindings in docs.rs, as we use the packaged "documentation.rs" instead
+     if std::env::var("DOCS_RS").is_ok() {
++        let crate_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
++        let docs = fs::read_to_string(crate_dir.join("docs/documentation.rs")).unwrap();
++        let msvc = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc");
++        let bindings: String = docs
++            .lines()
++            .map(|line| {
++                // Only the constants of an enum have its type.
++                let name = line.strip_prefix("pub type ").and_then(|l| l.split(' ').next());
++                match name {
++                    Some(name) if msvc && docs.contains(&format!(": {name} = ")) => {
++                        line.replace("c_uint;", "c_int;") + "\n"
++                    }
++                    _ => format!("{line}\n"),
++                }
++            })
++            .collect();
++        let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
++        fs::write(out_dir.join("bindings.rs"), bindings).unwrap();
++
+         println!("cargo::rustc-env=FMOD_DIR=omitted");
+         println!("cargo::rustc-env=FMOD_API_DIR=omitted");
+ 
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -16,10 +16,6 @@
+ #![doc(html_favicon_url = "https://www.fmod.com/assets/fmod-logo.svg")]
+ #![doc(html_logo_url = "https://www.fmod.com/assets/fmod-logo.svg")]
+ 
+-#[cfg(any(docsrs, feature = "force-docs-bindings"))]
+-include!("../docs/documentation.rs");
+-
+-#[cfg(not(any(docsrs, feature = "force-docs-bindings")))]
+ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+ 
+ pub const INSTALL_DIR: &str = env!("FMOD_DIR");

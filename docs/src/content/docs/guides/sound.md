@@ -1,16 +1,94 @@
 ---
 title: Sound
-description: Trace how a scene carries sound to a listener, through walls and by echoes, and say what its materials are made of.
+description: Trace how a scene carries sound to a listener, through walls and by echoes, play it with FMOD, and say what its materials are made of.
 sidebar:
   order: 14
 ---
 
-orr plays no sound itself. It traces how your scene carries sound on the GPU, against the same
-geometry its light is traced against, and hands your audio engine the result for each thing that
-sounds: how much comes straight through what stands in between, and the echoes. A closed door
-muffles, a church rings and a field doesn't, with no zones to place and nothing to bake.
+orr traces how your scene carries sound on the GPU, against the same geometry its light is traced
+against. For each thing that sounds it finds how much comes straight through what stands in
+between, and the echoes. A closed door muffles, a church rings and a field doesn't, with no zones to
+place and nothing to bake.
 
-## Trace what a listener hears
+[`orr_fmod`](/rust/orr_fmod/) plays the result through [FMOD](https://www.fmod.com/). For any other
+audio engine, [trace it yourself](#use-another-audio-engine).
+
+## Play sounds with FMOD
+
+orr comes without FMOD. Download the FMOD Engine 2.03 from
+[fmod.com](https://www.fmod.com/download), and set `FMOD_SYS_FMOD_DIRECTORY` to the absolute path of
+its directory. Then add the crate with its feature:
+
+```sh
+cargo add orr_fmod --features fmod
+```
+
+To ship a program that plays through FMOD, you need a license from its makers.
+
+Start it with the number of sounds to trace at the same time:
+
+```rust
+use orr_fmod::fmod::Mode;
+use orr_fmod::{Audio, Ears, PlayDesc};
+
+let mut audio = Audio::new(&mut renderer, 32)?;
+```
+
+[`Audio::system`](/rust/orr_fmod/audio/) is the FMOD system it plays through. To set one up
+yourself, give it to [`Audio::with_system`](/rust/orr_fmod/audio/), initialized with a right-handed
+space as orr's.
+
+Load a [sound file from a pack](#ship-sound-files) once, and play it wherever something happens:
+
+```rust
+let slam = audio.load(&archive, AssetId::from_name("door_slam"), Mode::CREATE_COMPRESSED_SAMPLE)?;
+
+let channel = audio.play(slam, &PlayDesc {
+    position: hinge,
+    radius: 1.0,
+    min_distance: 2.0,
+    ..Default::default()
+})?;
+```
+
+`radius` is how far the door reaches from its hinge, and `min_distance` how far from it you would
+have to stand for it to be as loud as the recording. The
+[`Channel`](https://docs.rs/fmod-oxide/latest/fmod/struct.Channel.html) is FMOD's own, to change its
+volume and pitch, move it or stop it. To change something
+before the first sample plays, start it with `paused: true`, then unpause it.
+
+Once a frame, after you have written what moved, say where the ears are. This traces the sounds
+that play and updates FMOD. If you call `update_scenes` yourself, call it first:
+
+```rust
+audio.update(&mut f, scene, &Ears {
+    position: ear_position,
+    forward,
+    up,
+    ..Default::default()
+})?;
+```
+
+With more sounds than you asked to trace, the loudest are traced and the others keep their last
+result. In a menu or while a scene loads, pass `None` for the scene, and sounds play as in the open.
+
+FMOD's own coordinates are `f32`. In a world many kilometers wide, move their start along with the
+listener by [`Audio::set_origin`](/rust/orr_fmod/audio/).
+
+### Use events from FMOD Studio
+
+FMOD Studio needs a library for an effect that isn't its own. Build it from the crate's example,
+then copy it from `target/release/examples` to the folder `Plugins` of your Studio project:
+
+```sh
+cargo build --release -p orr_fmod --features fmod --example studio_plugin
+```
+
+In Studio, put the effect "orr spatializer" on the master track of each 3D event, in place of FMOD's
+own spatializer. In Studio's window, events sound as in the open. In your program, start with
+[`Audio::with_studio`](/rust/orr_fmod/audio/) before you load the banks.
+
+## Use another audio engine
 
 Create a listener once:
 
@@ -47,7 +125,8 @@ The result comes back a few frames later. [`Renderer::heard`](/rust/orr/renderer
 if let Some(heard) = renderer.heard(listener).and_then(|heard| heard.source(radio)) {
     // By octave band from 62.5 Hz to 8 kHz, the share of the energy that comes straight through.
     let direct = heard.direct;
-    // The echoes, 10 ms after 10 ms: energy by band, and the direction it comes from.
+    // The echoes, 10 ms after 10 ms from when the sound itself arrives: energy by band, and the
+    // direction it comes from.
     let echoes = heard.echoes();
 }
 ```
@@ -136,8 +215,9 @@ def SpatialAudio "Stream"
 Their files cook into the stage's pack, and each
 [`Partition::sounds`](/rust/orr_scene/partition/) lists the sounds of a partition of its layout: the
 file, where it sounds from, how loud, when it starts and stops and whether it repeats. A prim whose
-`auralMode` is `nonSpatial`, such as music, has no position. Start them in your audio engine when
-you place the partition, and give those with a position to `Frame::listen` as sources.
+`auralMode` is `nonSpatial`, such as music, has no position. When you place the partition, start
+each with [`Audio::place`](/rust/orr_fmod/audio/). With another audio engine, give those with a
+position to `Frame::listen` as sources.
 
 A sound that the stage moves over time keeps the place it has when the cook reads it, with a warning.
 The cook leaves out M4A files, also with a warning, since few decoders read them.

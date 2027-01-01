@@ -81,6 +81,7 @@ apps start with three or four:
 | [`orr_shaders`](/rust/orr_shaders/) | Used in `build.rs` to link `orr_atmosphere` or your own Slang shaders into orr's kernels. |
 | [`orr_animation`](/rust/orr_animation/) | Skeletal animation playback, nested crossfades, two-bone IK, and GPU skinning pools. See [Animated characters](/guides/characters/). |
 | [`orr_jolt`](/rust/orr_jolt/) | Physics with [Jolt](https://github.com/jrouwe/JoltPhysics): rigid bodies, joints, and collision shapes cooked from USD, moving orr's models, cloth, and hair. See [Physics, cloth, and hair](/guides/physics/). |
+| [`orr_fmod`](/rust/orr_fmod/) | Sound with [FMOD](https://www.fmod.com/), which you install yourself: walls muffle it and rooms echo as the scene is built. See [Sound](/guides/sound/). |
 | [`orr_egui`](/rust/orr_egui/) | Paints an `egui` UI into orr's transparent UI layer. |
 | [`orr_gpui`](/rust/orr_gpui/) | Paints a `gpui` UI into orr's transparent UI layer. |
 

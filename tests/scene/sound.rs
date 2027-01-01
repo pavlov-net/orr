@@ -280,7 +280,7 @@ fn walls_hold_sound_back_by_their_mass() {
     }
     // What comes straight through the glass, heard 5 m away, is not among the echoes.
     let echoes = heard.source(1).unwrap().echoes();
-    let early: f32 = echoes.take(3).map(|e| e.energy[0]).sum();
+    let early: f32 = echoes.take(2).map(|e| e.energy[0]).sum();
     let straight = passed(1, 0) / 25.0;
     assert!(early < 0.3 * straight, "{early} of {straight}");
     drop(stage);

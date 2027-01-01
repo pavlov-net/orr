@@ -66,8 +66,8 @@
 //!
 //! Companion workspace crates sit beside `orr` when needed: `orr_cook` (cooking USD, glTF,
 //! MaterialX and OpenVDB into `.orr` packs), `orr_animation` (skeletal playback and IK),
-//! `orr_jolt` (physics with Jolt), `orr_atmosphere` (physical planetary sky and
-//! haze), `orr_egui` and `orr_gpui` (UI overlays), and `orr_shaders` (compiling custom
+//! `orr_jolt` (physics with Jolt), `orr_fmod` (sound with FMOD), `orr_atmosphere` (physical
+//! planetary sky and haze), `orr_egui` and `orr_gpui` (UI overlays), and `orr_shaders` (compiling custom
 //! [Slang](https://shader-slang.org/) kernels in `build.rs`). The
 //! [docs site](https://orr.graphics/) lists them all.
 //!
@@ -1603,6 +1603,11 @@ impl<'a> Frame<'a> {
     pub fn probe(&mut self, history: ViewHistoryId, pixel: [u32; 2]) {
         self.probes.retain(|(h, _)| *h != history);
         self.probes.push((history, pixel));
+    }
+
+    /// What a listener hears, as [`Renderer::heard`] gives it.
+    pub fn heard(&self, id: ListenerId) -> Option<Heard<'_>> {
+        self.scenes.heard(id)
     }
 
     /// Traces how the scene carries sound to listener `id`, once a frame, for [`Renderer::heard`]

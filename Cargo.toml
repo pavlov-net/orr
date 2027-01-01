@@ -279,6 +279,10 @@ opt-level = 3
 [profile.dev.package.orr_atmosphere]
 opt-level = 3
 
+# It fills the mixer's blocks as they play.
+[profile.dev.package.orr_fmod]
+opt-level = 3
+
 # The OpenPBR harness samples millions of directions in tests.
 [profile.dev.package.openpbr_ref]
 opt-level = 3
