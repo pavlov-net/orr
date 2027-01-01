@@ -90,3 +90,54 @@ index of that material, so a ray cast or a contact leads to it.
 
 A closed wall blocks sound by its own thickness, and a single sheet by what is usual for its type.
 Leaves, hair and blades of grass let sound pass.
+
+## Ship sound files
+
+Sound files can go in the same packs as your scenes. List one in a cook manifest:
+
+```toml
+[[archive.asset]]
+name = "door_slam"
+sound = { path = "sounds/door_slam.wav" }
+```
+
+WAV, AIFF, FLAC, MP3 and Ogg Vorbis files cook. Plain WAV and AIFF recordings are stored as FLAC,
+which loses nothing and takes less room. Every other file keeps its bytes, and so does a WAV file
+with loop points or 32-bit samples.
+
+A pack holds each one as a whole file, without compression of its own, so a decoder can stream it
+from the pack:
+
+```rust
+use orr::pack::{Archive, AssetId};
+
+let archive = Archive::open("assets/out/world.orr".as_ref())?;
+let entry = archive.find(AssetId::from_name("door_slam")).expect("cooked above");
+let file = &archive.blobs(entry)[0];
+// The file starts at this byte of the pack and is this long.
+let (start, length) = (archive.stored_range(file, None).offset, file.raw_len);
+```
+
+## Place sounds in USD
+
+A USD stage places sounds with `SpatialAudio` prims:
+
+```usda
+def SpatialAudio "Stream"
+{
+    uniform asset filePath = @sounds/stream.wav@
+    uniform token playbackMode = "loopFromStage"
+    double gain = 0.5
+    double3 xformOp:translate = (4, 0, -2)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+```
+
+Their files cook into the stage's pack, and each
+[`Partition::sounds`](/rust/orr_scene/partition/) lists the sounds of a partition of its layout: the
+file, where it sounds from, how loud, when it starts and stops and whether it repeats. A prim whose
+`auralMode` is `nonSpatial`, such as music, has no position. Start them in your audio engine when
+you place the partition, and give those with a position to `Frame::listen` as sources.
+
+A sound that the stage moves over time keeps the place it has when the cook reads it, with a warning.
+The cook leaves out M4A files, also with a warning, since few decoders read them.

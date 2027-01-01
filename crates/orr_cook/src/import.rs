@@ -18,6 +18,7 @@ use serde::Deserialize;
 use crate::groom::GroomData;
 use crate::instances::InstanceMotion;
 use crate::mesh::{self, MeshSettings, MeshSource};
+use crate::recording::Recordings;
 use crate::shading_model::ShadingModel;
 use crate::skin::{ClipSettings, ClipSource, Reach, RigSpace, spectral_norm};
 use crate::sound::Said;
@@ -71,6 +72,8 @@ pub(crate) struct Scene {
     pub(crate) partitions: Vec<ScenePartition>,
     /// Its fields of Gaussian splats, which the partitions place.
     pub(crate) splats: Vec<SceneSplats>,
+    /// The sound files the partitions' sounds play, by entry name.
+    pub(crate) sounds: Recordings,
     /// The physics of the source and of its models.
     pub(crate) physics: Vec<ScenePhysics>,
     /// The collision geometry `physics` names.
@@ -81,7 +84,7 @@ pub(crate) struct Scene {
 }
 
 /// A partition of a scene source: the groups that hold it, ascending, and its lights, cameras,
-/// domes and splats in scene space.
+/// domes, splats and sounds in scene space.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ScenePartition {
     pub(crate) groups: Vec<u32>,
@@ -90,6 +93,7 @@ pub(crate) struct ScenePartition {
     pub(crate) domes: Vec<SceneDome>,
     /// Copies of the source's splat fields, each with its index in [`Scene::splats`].
     pub(crate) splats: Vec<(usize, Placed)>,
+    pub(crate) sounds: Vec<orr_pack::layout::PlacedSound>,
 }
 
 /// Light from a distant environment, as [`orr_pack::layout::EnvironmentSource`] states it, of

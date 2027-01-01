@@ -28,10 +28,10 @@
 //!
 //! Each class module documents its blobs and the records they hold: [`mesh`], [`cards`], [`subd`],
 //! [`groom`], [`splats`], [`model`], [`material`], [`texture`], [`tiles`], [`neural`], [`raster`], [`volume`],
-//! [`skeleton`], [`clip`], [`instance`], [`layout`], [`physics`] and [`collision`]. The Slang
+//! [`skeleton`], [`clip`], [`instance`], [`layout`], [`physics`], [`collision`] and [`sound`]. The Slang
 //! modules under `orr_pack.*` (`mesh`, `page_codec`, `subd`, `groom`, `splats`, `volume`,
 //! `skeleton`, `instance`, `neural` and `normal_map`) read the same layouts on the GPU.
-//! [`sound`] holds what sound takes a material to be made of.
+//! [`sound`] also holds what sound takes a material to be made of.
 //!
 //! Enable the optional `serde` feature for `Deserialize` on [`sound::SoundMaterial`].
 
@@ -240,7 +240,7 @@ pub enum Class {
     /// lays them out ([`tiles`]).
     TextureTiles = 12,
     /// What a cooked source holds besides its assets: its groups, partitions, lights, decals,
-    /// cameras and environments ([`layout`]).
+    /// cameras, environments and placed sounds ([`layout`]).
     Layout = 13,
     /// The micromaps and shading of baked cards that cards meshes share ([`cards`]).
     Cards = 14,
@@ -253,6 +253,8 @@ pub enum Class {
     Groom = 17,
     /// A field of Gaussian splats ([`splats`]).
     Splats = 18,
+    /// A recorded sound ([`sound`]).
+    Sound = 19,
 }
 
 /// Current schema of each built-in class whose format this crate defines.
@@ -275,12 +277,13 @@ const SCHEMAS: &[(Class, u16)] = &[
     (Class::Collision, collision::SCHEMA),
     (Class::Groom, groom::SCHEMA),
     (Class::Splats, splats::SCHEMA),
+    (Class::Sound, sound::SCHEMA),
 ];
 
 impl Class {
     /// The first value of a consumer class. Values below it are reserved for built-in classes.
     pub const USER_FIRST: u16 = 0x8000;
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::Mesh,
         Self::Texture,
         Self::Material,
@@ -299,6 +302,7 @@ impl Class {
         Self::Collision,
         Self::Groom,
         Self::Splats,
+        Self::Sound,
     ];
 
     /// The built-in class with value `v`, or `None` for an unknown or consumer class.
@@ -327,6 +331,7 @@ impl Class {
             Self::Collision => "collision",
             Self::Groom => "groom",
             Self::Splats => "splats",
+            Self::Sound => "sound",
         }
     }
 

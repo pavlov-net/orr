@@ -1042,6 +1042,7 @@ pub(crate) fn import(
             ..crate::import::ScenePartition::default()
         }],
         splats,
+        sounds: Default::default(),
         physics: Vec::new(),
         collision: Default::default(),
         files,

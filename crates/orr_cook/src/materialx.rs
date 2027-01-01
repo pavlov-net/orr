@@ -288,6 +288,7 @@ pub(crate) fn import(asset: &str, path: &Path, memo: &Memo, material: &str) -> R
         groups: Vec::new(),
         partitions: Vec::new(),
         splats: Vec::new(),
+        sounds: Default::default(),
         physics: Vec::new(),
         collision: Default::default(),
         models: Vec::new(),

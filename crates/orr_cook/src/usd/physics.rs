@@ -967,7 +967,7 @@ impl Importer<'_> {
         }
     }
 
-    /// Warns of the stage's lights, splats and cameras on bodies, which no body lists.
+    /// Warns of the stage's lights, splats, sounds and cameras on bodies, which no body lists.
     pub(super) fn warn_carried(&mut self, stage: &Site) -> Result<(), String> {
         if self.physics.bodies.is_empty() {
             return Ok(());
@@ -983,6 +983,8 @@ impl Importer<'_> {
                 warnings.push(left_behind(path, "light"));
             } else if !node.shown.hidden() && node.particles == Particles::Splats {
                 warnings.push(left_behind(path, "splat field"));
+            } else if !node.shown.hidden() && node.sound {
+                warnings.push(left_behind(path, "sound"));
             } else if node
                 .prim
                 .is_a("Camera")
