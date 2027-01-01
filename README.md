@@ -36,6 +36,8 @@ no legacy raster path carried along.
 - **Physics:** Rigid bodies, joints, and collision shapes cooked from USD and simulated with
   [Jolt](https://github.com/jrouwe/JoltPhysics), cloth made in code, and cooked hair simulated on
   the GPU, with blended poses and motion vectors (`orr_jolt`).
+- **Sound:** Walls that muffle and rooms that echo, traced on the GPU through the same geometry as
+  light and played by [FMOD](https://www.fmod.com/) (`orr_fmod`) or your own audio engine.
 - **Streaming:** On-demand meshlet and sparse texture streaming, cooperative-vector neural texture
   compression (NTC), streaming instance pages and animation windows, GDeflate GPU decompression,
   and Win32 IoRing / Linux `io_uring` file I/O under adaptive VRAM budgets.

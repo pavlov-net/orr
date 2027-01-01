@@ -24,7 +24,8 @@ extern struct Surface : ISurfaces = StandardSurface;
 
 /// The octave bands, `orr_pack::sound::BANDS`.
 static const uint BANDS = 8;
-/// The times of arrival echoes are told apart by, and how long each is.
+/// The times of arrival echoes are told apart by, from that of the sound itself on, and how long
+/// each is.
 [Host] static const uint BINS = 200;
 [Host] static const float BIN_SECONDS = 0.01;
 /// In m/s, in air of 20 °C.
@@ -467,7 +468,9 @@ void connect(uint3 id: SV_DispatchThreadID)
     float r;
     float3 l = unit_and_length(s.position - x.position, r);
     float distance = x.distance + r;
-    uint bin = uint(distance / (SPEED * BIN_SECONDS));
+    // A path that began before the listener moved can be shorter than the straight one.
+    float later = max(distance - length(s.position - root.listener.xyz), 0.0);
+    uint bin = uint(later / (SPEED * BIN_SECONDS));
     float density = leave_density(x, l);
     if (density <= 0.0 || bin >= BINS || blocked(x.position, l, r - s.radius))
         return;

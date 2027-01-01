@@ -9,7 +9,7 @@ use orr_math::{DVec3, Vec3};
 use orr_pack::sound::{BANDS, SoundMaterial};
 
 use crate::shaders::sound::{
-    BIN_SECONDS, BLOCKS, PATHS, SOURCE_VALUES, STEPS, SoundHeardGpu, SoundSourceGpu,
+    BIN_SECONDS, BINS, BLOCKS, PATHS, SOURCE_VALUES, SPEED, STEPS, SoundHeardGpu, SoundSourceGpu,
     SoundValuesGpu, SoundVertex,
 };
 use crate::{PipelineId, Result, SceneId};
@@ -69,6 +69,10 @@ pub struct Heard<'a> {
 impl<'a> Heard<'a> {
     /// How long each of [`HeardSource::echoes`] lasts, in seconds.
     pub const ECHO_SECONDS: f32 = BIN_SECONDS;
+    /// How many of [`HeardSource::echoes`] a source has.
+    pub const ECHOES: usize = BINS as usize;
+    /// The speed of sound, in m/s.
+    pub const SPEED: f32 = SPEED;
 
     /// What it hears of each source the frame traced.
     pub fn sources(&self) -> impl ExactSizeIterator<Item = HeardSource<'a>> {
@@ -103,7 +107,8 @@ pub struct HeardSource<'a> {
 }
 
 impl<'a> HeardSource<'a> {
-    /// The echoes by when they arrive after the source sounds, [`Heard::ECHO_SECONDS`] each.
+    /// The echoes by how long after the sound itself they arrive, [`Heard::ECHO_SECONDS`] each. The
+    /// sound itself counts as arriving after a straight way at 343 m/s, blocked or not.
     pub fn echoes(&self) -> impl ExactSizeIterator<Item = SoundEcho> + Clone + use<'a> {
         self.heard.echoes.iter().map(|e| SoundEcho {
             energy: e.energy,

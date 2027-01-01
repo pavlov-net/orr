@@ -56,6 +56,11 @@ impl Scenes {
 }
 
 impl Frame<'_> {
+    /// What listener `id` hears, as [`Scenes::heard`] gives it.
+    pub fn heard(&self, id: ListenerId) -> Option<Heard<'_>> {
+        self.core.listeners.get(id.0 as usize)?.as_ref()?.heard()
+    }
+
     /// Traces how `desc`'s scene carries sound from its sources to listener `id`, once a frame,
     /// through the scene's ray tracing geometry as its materials say what it is made of
     /// ([`orr_pack::material::Material::sound`]). Echoes build up over the first frames and follow
