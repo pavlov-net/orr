@@ -325,9 +325,9 @@ float ahead(SoundValuesGpu v, float thickness, uint b)
     return min(passed(v.density * thickness, b), v.absorption[b]);
 }
 
-// Takes the path of `x` along unit `dir` to its next bounce, on the side it came from or through
-// what it met; the path ends where nothing is left to hear.
-void advance(inout SoundVertex x, float3 dir, float near, inout Sampler rng)
+// Takes the path of `x` along unit `dir` to its next bounce, after `bounces`, on the side it came from or
+// through what it met; the path ends where nothing is left to hear.
+void advance(inout SoundVertex x, float3 dir, float near, uint bounces, inout Sampler rng)
 {
     float before = x.distance;
     x.distance = 0.0;
@@ -356,7 +356,8 @@ void advance(inout SoundVertex x, float3 dir, float near, inout Sampler rng)
         v = root.values[m.type];
         thickness = v.thickness;
         // Through it by how much a sheet of its type passes, and often enough to hear the next room
-        // through a heavy wall.
+        // through a heavy wall. But less and less often, or few paths would stay in a room for as long as
+        // it echoes.
         float on = 0.0;
         float back = 0.0;
         [ForceUnroll]
@@ -365,7 +366,7 @@ void advance(inout SoundVertex x, float3 dir, float near, inout Sampler rng)
             on += ahead(v, thickness, b);
             back += 1.0 - v.absorption[b];
         }
-        chance = clamp(on / (on + back), 1.0 / 16.0, 15.0 / 16.0);
+        chance = clamp(on / (on + back), 1.0 / (16.0 + 4.0 * float(bounces)), 15.0 / 16.0);
         through = rng.next() < chance;
         if (!through || !m.front)
             break;
@@ -435,7 +436,7 @@ void walk(uint3 id: SV_DispatchThreadID)
             x.axis = dir;
         }
         if (start || x.distance > 0.0)
-            advance(x, start ? x.axis : leave(x, rng), start ? root.listener.w : 0.0, rng);
+            advance(x, start ? x.axis : leave(x, rng), start ? root.listener.w : 0.0, b * STEPS + k, rng);
         start = false;
         if (x.distance > 0.0)
             *to = x;

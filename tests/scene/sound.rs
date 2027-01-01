@@ -180,6 +180,21 @@ fn a_room_echoes_as_long_and_as_loud_as_its_walls_make_it() {
     assert_clean();
 }
 
+/// Enough paths stay in a room that echoes for long to tell how loud each moment of it is.
+#[test]
+fn a_bare_room_echoes_evenly() {
+    let room = block(Vec3::ZERO, Vec3::new(12.0, 4.0, 8.0), true);
+    let models = [("room", room, SoundMaterial::Concrete)];
+    let mut stage = Stage::new(DVec3::new(-900.0, 3.0, 400.0), models, 1);
+    let heard = stage.hear(Vec3::new(3.0, 1.5, 2.0), &[Vec3::new(10.0, 1.5, 2.5)], 12);
+    let late = &heard.echoes(0).unwrap()[100..180];
+    let most = late.iter().map(|e| e.energy[0]).fold(0.0, f32::max);
+    let mean = late.iter().map(|e| e.energy[0]).sum::<f32>() / late.len() as f32;
+    assert!(most < 8.0 * mean, "{most} beside {mean}");
+    drop(stage);
+    assert_clean();
+}
+
 /// A closed wall holds sound back by its own thickness and by that of a beam inside it, a sheet by
 /// its type's, and leaves not at all.
 #[test]
