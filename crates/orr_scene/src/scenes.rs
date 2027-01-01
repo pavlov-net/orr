@@ -55,10 +55,10 @@ use crate::raster::{
 };
 #[cfg(feature = "hot-reload")]
 use crate::reload::Reloader;
-use crate::residency::{HOLD_FRAMES, RequestSource, ResidencyStats, response_period};
+use crate::residency::{HOLD_FRAMES, ResidencyStats, response_period};
 use crate::scene::{
     GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId,
-    SceneWriter, Tables, page_records,
+    SceneWriter, Tables,
 };
 use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED, SLOT_BLOCK};
@@ -78,6 +78,7 @@ use crate::upload::{Record, scatter};
 use crate::view::{
     EXPOSURE_SLOTS, RasterView, ViewDesc, ViewHistory, ViewHistoryId, view_constants,
 };
+use crate::wanted_pages::WantedPages;
 use crate::work::{DetailTarget, Floors};
 use crate::world::{WorldPos, needs_rebase, origin_for};
 use orr_pack::AffineRows;
@@ -221,7 +222,7 @@ pub struct Budgets {
     /// long, and mounts' reads: their stored bytes, and the decoded bytes of those that stage
     /// writes, from the read's start until it is placed, then the bytes it staged until their
     /// copies complete. Loads start while fewer are in flight, so the last one started may
-    /// pass it. Each [`RequestSource`], the requested blobs and the mounts share it equally
+    /// pass it. Each [`RequestSource`](crate::RequestSource), the requested blobs and the mounts share it equally
     /// while they all have loads waiting; a share one leaves unused goes to the others. A mount
     /// larger than it loads in pieces. Twice this sizes the arena archive reads and streamed
     /// units' staging take, which the system's ring registers and, where the device imports
@@ -799,6 +800,7 @@ struct Core {
     /// Frames begun now time their passes exactly.
     exact_timing: bool,
     mounts: Mounts,
+    wanted_pages: WantedPages,
     ptlas: PtlasPipelines,
     /// Scratch of every scene's PTLAS build; the builds of a frame run one after another.
     ptlas_scratch: Mutex<Option<Allocation<u8>>>,
@@ -987,6 +989,7 @@ impl Scenes {
                 high_water: 0,
                 exact_timing: false,
                 mounts,
+                wanted_pages: WantedPages::default(),
                 ptlas,
                 ptlas_scratch: Mutex::new(None),
                 proxy_blas: None,
@@ -1138,10 +1141,11 @@ impl Scenes {
             scene.empty_copies(&gone, holds, frame, &core.seq);
             scene.empty_mount(m, &materials, &textures, &splats, frame, &core.seq);
         }
-        for page in core.mounts.pages_of(m) {
-            core.land_page(page, 0);
-        }
+        let pages = core.mounts.pages_of(m);
+        core.land_pages(pages.into_iter().map(|page| (page, 0)));
         core.mounts.unmount(m, frame, &mut core.forms);
+        // Pages of models that another mount holds stay placed.
+        core.wanted_pages.stale = true;
         // Chains that name a model of the mount end; their copies take their model again.
         let ended: Vec<ModelId> = core
             .chains
@@ -1672,6 +1676,7 @@ impl Scenes {
             let counted = std::mem::take(&mut scene.cpu.lock().unwrap().masks_counted);
             let counted: Vec<_> = counted.into_iter().collect();
             self.core.mounts.count_masks(&[], &counted);
+            self.core.wanted_pages.stale = true;
         }
     }
 
@@ -1992,7 +1997,12 @@ impl Scenes {
             core.windows[core.window].reset();
             core.window_open = true;
         }
-        core.request_pages();
+        core.wanted_pages.request(
+            &core.scenes,
+            &mut core.mounts,
+            core.cell_log2,
+            core.next_frame,
+        );
         // Scenes report what they hold in their updates; a skipped scene's last one bounds it.
         let settled = core
             .scenes
@@ -2050,10 +2060,8 @@ impl Scenes {
             .extend(core.mounts.clusters().bind(&self.device)?);
         drop(binding);
         core.mounts.begin_edits(core.budgets.edit_triangles);
-        let events = core.mounts.streaming.take_page_events();
-        for (page, records) in events {
-            core.land_page(page, records);
-        }
+        let landed = core.mounts.streaming.take_page_events();
+        core.land_pages(landed);
         for (page, window, at) in core.mounts.streaming.take_window_events() {
             if let Some(p) = core.mounts.page_mut(page) {
                 p.windows[window as usize] = at;
@@ -2425,98 +2433,22 @@ impl Core {
         records.push(Record::fill(seq, flags_at, 1, switch.flags));
     }
 
-    /// Wants the records of every placed page and the windows of rows its clock needs for this
-    /// step, nearest a focus first, as far as the instance page budget holds them; the others
-    /// are left to leave after their hold.
-    fn request_pages(&mut self) {
-        let mut wanted: FxHashMap<PageId, f64> = FxHashMap::default();
-        let edge = f64::from(1u32 << self.cell_log2);
-        let mut windows: FxHashMap<(PageId, u32), f64> = FxHashMap::default();
-        for scene in self.scenes.iter().flatten() {
-            let cpu = scene.cpu.lock().unwrap();
-            let skinned = cpu.skinned_pages.iter().map(|p| (p.page, p.group));
-            for (page, group) in cpu.pages.iter().map(|p| (p.page, p.group)).chain(skinned) {
-                let Some((center, radius)) = self.mounts.page_sphere(page, self.cell_log2) else {
-                    continue;
-                };
-                // The sphere is the rest pose: only the GPU knows where a joint has a page now.
-                let moves = self
-                    .mounts
-                    .page(page)
-                    .is_some_and(|p| !p.info.motion_times.is_empty());
-                let hung = moves
-                    || cpu.groups[group.0 as usize]
-                        .as_ref()
-                        .is_some_and(|g| g.frame.is_some());
-                let distance = if hung {
-                    0.0
-                } else {
-                    cpu.foci
-                        .iter()
-                        .map(|f| (f.position.distance(center) - radius).max(0.0))
-                        .reduce(f64::min)
-                        .unwrap_or(0.0)
-                };
-                let e = wanted.entry(page).or_insert(f64::INFINITY);
-                *e = e.min(distance / edge);
-            }
-            for m in &cpu.page_motions {
-                let Some(p) = self.mounts.page(m.page) else {
-                    continue;
-                };
-                for (window, rank) in m.windows(p.info.header.motion_window) {
-                    let e = windows.entry((m.page, window)).or_insert(f64::INFINITY);
-                    *e = e.min(rank);
-                }
+    /// Points the page groups of each page of `landed` in every scene at its records, or hides
+    /// their copies. An event that outlived the page's pack names memory already given back.
+    fn land_pages(&mut self, landed: impl IntoIterator<Item = (PageId, u64)>) {
+        let mut at = FxHashMap::default();
+        for (page, records) in landed {
+            if let Some(p) = self.mounts.page_mut(page) {
+                // SAFETY: the records stay resident until the event that writes this null.
+                p.records = unsafe { GpuPtr::from_address(GpuAddress(records)) };
+                at.insert(page, records);
             }
         }
-        // Records and windows in one order: what stands now comes before what lies ahead.
-        let records = wanted.into_iter().map(|(page, at)| (at, page, None));
-        let rows = windows
-            .into_iter()
-            .map(|((page, window), rank)| (rank, page, Some(window)));
-        let mut units: Vec<(f64, PageId, Option<u32>)> = records.chain(rows).collect();
-        units.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-        let budget = self.mounts.streaming.instance_page_budget();
-        let mut bytes = 0;
-        let mut over = 0;
-        let source = RequestSource::InstancePages;
-        for (at, page, window) in units {
-            let size = match window {
-                Some(w) => self.mounts.window_bytes(page, w),
-                None => self.mounts.page_bytes(page),
-            };
-            if bytes + size > budget {
-                over += u32::from(window.is_none() || at == 0.0);
-                continue;
-            }
-            bytes += size;
-            match window {
-                Some(w) => self.mounts.request_window(page, w, at as u32, source),
-                None => self.mounts.request_page(page, at as u32, source),
-            }
-        }
-        self.mounts.streaming.note_pages_over_budget(over);
-    }
-
-    /// Points the page groups of `page` in every scene at its records, or hides their copies.
-    /// An event that outlived the page's pack names memory already given back.
-    fn land_page(&mut self, page: PageId, records: u64) {
-        let Some(p) = self.mounts.page_mut(page) else {
+        if at.is_empty() {
             return;
-        };
-        // SAFETY: the records stay resident until the event that writes this null.
-        p.records = unsafe { GpuPtr::from_address(GpuAddress(records)) };
+        }
         for scene in self.scenes.iter().flatten() {
-            let mut cpu = scene.cpu.lock().unwrap();
-            for g in cpu.groups.iter_mut().flatten() {
-                if let Some(q) = &mut g.page
-                    && q.page == page
-                {
-                    q.records = records;
-                    q.changed = true;
-                }
-            }
+            scene.cpu.lock().unwrap().groups.land_pages(&at);
         }
     }
 
@@ -2909,14 +2841,10 @@ impl<'a> Frame<'a> {
             }
             let skin_work = cpu.skin_frame.as_ref().map(|f| f.work);
             records.append(&mut cpu.ptlas.partition_records(device, window, &core.seq)?);
-            for (index, g) in cpu.groups.iter_mut().enumerate() {
-                let Some(g) = g else { continue };
-                if !g.turns() {
-                    continue;
-                }
-                let before = g.record(index as u32);
+            for (index, g) in cpu.groups.turning() {
+                let before = g.record(index);
                 let update = cpu.update.as_mut().expect("begun above");
-                update.groups.push(g.before_turn(index as u32));
+                update.groups.push(g.before_turn(index));
                 let fresh = g.fresh;
                 // `before` already holds a move's new anchor: a moved group's record goes up
                 // whatever the comparison below finds.
@@ -2990,11 +2918,11 @@ impl<'a> Frame<'a> {
                         });
                     }
                 }
-                let after = g.record(index as u32);
+                let after = g.record(index);
                 let changed = bytemuck::bytes_of(&before) != bytemuck::bytes_of(&after);
                 if g.page_changed() || moved_from.is_some() || changed {
                     let src = window.put(device, &after)?;
-                    let dst = scene.tables.groups.entry(index as u32);
+                    let dst = scene.tables.groups.entry(index);
                     records.push(Record::values(core.next_seq(), dst, src, 1));
                 }
             }
@@ -3296,7 +3224,7 @@ impl<'a> Frame<'a> {
                 if p.expanded {
                     continue;
                 }
-                let records = page_records(&cpu.groups, p);
+                let records = cpu.groups.page_records(p.group);
                 if records == 0 || p.waits {
                     continue;
                 }
@@ -3338,10 +3266,7 @@ impl<'a> Frame<'a> {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
             for m in &mut cpu.page_motions {
-                let records = cpu.groups[m.records.0 as usize]
-                    .as_ref()
-                    .and_then(|g| g.page.as_ref())
-                    .map_or_default(|g| g.records);
+                let records = cpu.groups.page_records(m.records);
                 let page = core.mounts.page(m.page);
                 let row_size = size_of::<orr_pack::instance::MotionRow>() as u64;
                 // The address of interval `k`'s rows, 0 while its window is not resident.
