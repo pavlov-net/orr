@@ -111,7 +111,7 @@ impl SceneFeatures {
     pub const STRANDS: Self = Self(1 << 20);
     /// The scene holds a point entry, whose points rays test as spheres.
     pub const POINTS: Self = Self(1 << 43);
-    /// The scene holds a skinned copy or a group hung from a palette's joint.
+    /// The scene has held a skinned copy or a group hung from a palette's joint.
     pub const SKINNING: Self = Self(1 << 21);
     /// A sampled emitter's side may pass its light through a coat or fuzz.
     pub const COATED_EMITTERS: Self = Self(1 << 22);

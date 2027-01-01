@@ -2895,7 +2895,7 @@ impl<'a> Frame<'a> {
                 r => r?,
             }
             let cut = cuts.gpu();
-            if cpu.skinned_high_water > 0 && cpu.skin_frame.is_none() {
+            if cpu.skinned_end > 0 && cpu.skin_frame.is_none() {
                 cpu.skin_frame = Some(SkinFrame::new(
                     device,
                     scene.desc.skinned_clusters,
@@ -2904,7 +2904,7 @@ impl<'a> Frame<'a> {
                     core.fif,
                 )?);
             }
-            if let Some(frame) = &mut cpu.skin_frame {
+            if let Some(frame) = cpu.skin_frame.as_mut().filter(|_| cpu.skinned_end > 0) {
                 frame.follow_sections(device, cpu.skinned_sections)?;
                 frame.follow_asked(device)?;
             }
@@ -3515,7 +3515,7 @@ impl<'a> Frame<'a> {
             let cpu = &mut *scene.cpu.lock().unwrap();
             let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.high_water, views, self.id);
             let all = cpu.expects_all();
-            let Some(skin) = &mut cpu.skin_frame else {
+            let Some(skin) = cpu.skin_frame.as_mut().filter(|_| cpu.skinned_end > 0) else {
                 continue;
             };
             skin.record(
@@ -3525,7 +3525,7 @@ impl<'a> Frame<'a> {
                 self.pipelines,
                 &core.skin,
                 &inputs,
-                cpu.skinned_high_water,
+                cpu.skinned_end,
                 all,
             )?;
         }
