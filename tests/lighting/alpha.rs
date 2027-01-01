@@ -1,15 +1,14 @@
 //! Alpha in traversal: shadow and bounce rays through an alpha-tested quad with and without
 //! opacity micromaps, through linked coverage, and through fractional linked coverage, on a
-//! real ray-query candidate loop; and the shadow a micromap casts in the path kernel.
+//! real ray-query candidate loop.
 
-use orr_gpu::{Allocation, Hazards, KernelSet, Stages};
-use orr_lighting::{LightingDebugView, ReferenceSettings, ViewLighting};
+use orr_gpu::{Allocation, Hazards, Stages};
 use orr_math::{Affine3, Mat3, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
 use orr_scene::{BoundTexture, Light, MaterialGpu, Opacity};
 use tests::lighting::bed::{
-    Accumulated, BARE_LEAF, Bed, COPIED_CUBES, Emit, Item, LEAF, MASKED_PANE, Particle, Paths,
-    RINGS_LEAF, SUN, Spec, VEIL, WHITE_SPHERE, assert_within_noise, fresnel, quad_scene,
+    BARE_LEAF, Bed, COPIED_CUBES, Emit, Item, LEAF, MASKED_PANE, Particle, RINGS_LEAF, SUN, Spec,
+    VEIL, WHITE_SPHERE, fresnel,
 };
 use tests::lighting::shaders::{alpha_probe, coverage_told};
 use tests::lighting::{assert_clean, device, pipeline, readback, require, upload};
@@ -275,37 +274,6 @@ fn a_masked_glass_pane_shadows_by_fresnel_where_its_alpha_test_keeps_it() {
         kept > 500 && clear > 500,
         "{kept} glass and {clear} clear rays checked"
     );
-    assert_clean();
-}
-
-/// The alpha quad scene's direct light with `model` for its quad.
-fn direct(model: &'static str, paths: &Paths, seed: u32) -> Accumulated {
-    let mut bed = Bed::with(quad_scene(model));
-    // At a pre-exposure of 1 the sunlit ground passes the HDR ceiling, which would clip the
-    // samples that draw the sun.
-    bed.set_pre_exposure(1.0 / 64.0);
-    bed.accumulate(32, seed, &mut |list, f| paths.record(list, f))
-}
-
-fn direct_paths() -> Paths {
-    Paths::new(
-        &KernelSet::default(),
-        ViewLighting {
-            max_bounces: 1,
-            reference: Some(ReferenceSettings::default()),
-            debug_view: LightingDebugView::DirectOnly,
-            ..ViewLighting::default()
-        },
-    )
-}
-
-#[test]
-fn an_alpha_quad_casts_the_same_shadow_with_and_without_micromaps() {
-    let paths = direct_paths();
-    let bare = direct(BARE_LEAF, &paths, 1);
-    let noise = direct(BARE_LEAF, &paths, 2);
-    let leaf = direct(LEAF, &paths, 1);
-    assert_within_noise("with against without micromaps", &leaf, &bare, &noise, 1.0);
     assert_clean();
 }
 

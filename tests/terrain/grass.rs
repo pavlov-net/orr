@@ -21,25 +21,23 @@ use orr_gpu::{
 use orr_math::{Affine3, DVec2, DVec3, IVec2, Mat4, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::{AssetId, Span, Target};
-use orr_scene::testing::{assert_clean, device, read_texture, renderer_desc, wait};
 use orr_terrain::gpu::Field;
 use orr_terrain::grass::{
     Clearing, ClearingProfile, FrameInput, Grass, GrassDesc, GrassSettings, Look as Sways, Palette,
     Pipelines, SiteData, Sun, TILE_SIZE, tile_of,
 };
-use tests::pack::dispatch;
-use tests::scene::{Workers, focus, mount_pack, time};
+use tests::gpu::{assert_clean, device, dispatch, read_texture, upload, wait};
+use tests::renderer::{Workers, renderer_desc, time};
+use tests::scene::{focus, mount_pack};
 use tests::terrain::linked_grass as linked;
-use tests::terrain::shaders::{clearings, drawn, slid, tile};
-
-use super::upload;
+use tests::terrain::shaders::{clearings, drawn, kept, slid, tile};
 
 /// m to each side of z = 0 that the ground's path takes (`site/site.slang`).
 const PATH: f64 = 1.5;
 
 /// The render size of a view.
 const EXTENT: UVec2 = UVec2::new(192, 64);
-const PROJECTION: Projection = Projection {
+const PROJECTION: Projection = Projection::Centered {
     fov_y: 0.12,
     near: 0.05,
 };
@@ -90,6 +88,10 @@ struct Bed {
     grounds: Allocation<[f32; 4]>,
     _sky: Allocation<DomeGpu>,
     sun: LightId,
+    /// m: how far the ground is raised.
+    raised: f32,
+    /// Whether frames are dropped once their scene is updated, so that the GPU never runs them.
+    dropping: bool,
     /// The frames begun.
     frame: u32,
 }
@@ -139,12 +141,15 @@ impl Bed {
         let scene = r
             .create_scene(&SceneDesc::default(), &Default::default())
             .unwrap();
-        let sky = upload(&[DomeGpu {
-            color: [sky; 3],
-            from_world: orr_pack::AffineRows::from(Affine3::IDENTITY).rows,
-            primaries: orr_color::Primaries::Rec2020.id().into(),
-            ..DomeGpu::zeroed()
-        }]);
+        let sky = upload(
+            &[DomeGpu {
+                color: [sky; 3],
+                from_world: orr_pack::AffineRows::from(Affine3::IDENTITY).rows,
+                primaries: orr_color::Primaries::Rec2020.id().into(),
+                ..DomeGpu::zeroed()
+            }],
+            "sky",
+        );
 
         frame += 1;
         let list = [scene];
@@ -195,6 +200,8 @@ impl Bed {
                 .unwrap(),
             _sky: sky,
             sun,
+            raised: 0.0,
+            dropping: false,
             frame,
         }
     }
@@ -232,8 +239,11 @@ impl Bed {
         let mut f = self.r.begin_frame(desc).unwrap();
         let id = f.id();
         let slot = id % self.grounds.len();
-        self.grounds.as_mut_slice().unwrap()[slot as usize] =
-            field.origin(look.eye).as_vec3().extend(0.0).to_array();
+        self.grounds.as_mut_slice().unwrap()[slot as usize] = field
+            .origin(look.eye)
+            .as_vec3()
+            .extend(self.raised)
+            .to_array();
         let rotation = look.rotation();
         let written = {
             let mut s = f.scene(self.scene).unwrap();
@@ -248,12 +258,16 @@ impl Bed {
                 clip_from_eye: PROJECTION.clip_from_view(EXTENT) * Mat4::from_quat(rotation),
                 sun: look.sun,
                 site: self.grounds.gpu().offset(slot).cast::<PathData>(),
+                site_version: self.raised.to_bits().into(),
             };
             let written = field.write(&mut f.materials(), &mut s, &input).unwrap();
             s.set_surface_data(written.address());
             written
         };
         f.update_scenes(&mut |c| field.record(c).unwrap()).unwrap();
+        if self.dropping {
+            return (written, id);
+        }
         if let Some(view) = view {
             let draw = f.mesh_pipeline(field.pipeline());
             let mut blades =
@@ -623,6 +637,91 @@ fn a_tile_draws_what_the_ground_takes_as_drawn() {
     assert_clean();
 }
 
+/// A field keeps what the site has under the blades it draws while the eye moves, and asks again for
+/// what comes into view, and about all of it where the field's origin steps, the site changes or the last
+/// frame never ran.
+#[test]
+fn a_field_keeps_what_the_site_has_under_its_blades() {
+    let settings = GrassSettings {
+        full: 8.0,
+        tuft_start: 12.0,
+        tuft_full: 16.0,
+        height_fade: 20.0,
+        range: 24.0,
+        exact_blades: 0,
+        chords: 0,
+        cast_fade: 0.0,
+        cast_range: 0.0,
+        ..GrassSettings::default()
+    };
+    let mut bed = Bed::new([0.2; 3], 0.0);
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let image = device()
+        .create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, EXTENT.x, EXTENT.y, usage),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap();
+    let mut field = Grass::new(device(), &bed.desc(settings)).unwrap();
+    let history = bed.r.create_view_history().unwrap();
+    bed.r.wait_paths().unwrap();
+    let view = Shot {
+        history,
+        image: &image,
+        sunlight: 0.0,
+        reference: false,
+    };
+    // Among the hills: in place, a step on, over a tile's border, past where the origin steps, and there
+    // once the ground has risen. The GPU runs neither the first frame nor one that crosses a border.
+    let mut taken = Vec::new();
+    for (x, raised, dropped) in [
+        (12.5, 0.0, true),
+        (12.5, 0.0, false),
+        (12.5, 0.0, false),
+        (12.9, 0.0, false),
+        (17.0, 0.0, false),
+        (25.0, 0.0, true),
+        (25.0, 0.0, false),
+        (109.0, 0.0, false),
+        (109.0, 0.25, false),
+    ] {
+        bed.raised = raised;
+        bed.dropping = dropped;
+        let look = Look::from(DVec2::new(x, 20.0), Vec3::new(0.4, -0.15, -1.0).normalize());
+        let (written, id) = bed.frame(&mut field, look, Some(&view));
+        if dropped {
+            continue;
+        }
+        let items = field.counts(id).items;
+        let kept = run(&kept::MODULE, items, |items_of| kept::Root {
+            field: written,
+            items: items_of,
+            count: items,
+            _pad0: 0,
+            _pad1: 0,
+        });
+        let held: u32 = kept.iter().map(|k| k.held).sum();
+        let off: u32 = kept.iter().map(|k| k.off).sum();
+        let astray = kept.iter().map(|k| k.astray).fold(0.0, f32::max);
+        assert!(held > 0, "nothing is kept at {x}");
+        assert_eq!(off, 0, "of {held} at {x}, by up to {astray} m");
+        let mut pages: Vec<_> = kept.iter().map(|k| k.page).collect();
+        pages.sort_unstable();
+        pages.dedup();
+        assert_eq!(pages.len(), kept.len(), "items share pages at {x}");
+        taken.push(f64::from(kept[0].taken) / f64::from(items));
+    }
+    for (k, all) in [(0, 1.0), (1, 0.0), (4, 1.0), (5, 1.0), (6, 1.0)] {
+        assert_eq!(taken[k], all, "{k} of {taken:?}");
+    }
+    assert!(taken[2] < 0.5 && taken[3] < 0.9, "{taken:?}");
+    bed.r.destroy_view_history(history);
+    bed.remove(field);
+    drop(bed);
+    assert_clean();
+}
+
 /// Wind bends a blade and leaves it as long as it was, so none outgrows the box it is culled by, and
 /// strays from the chord that rays trace no further than its triangles' `error` says.
 #[test]
@@ -808,7 +907,7 @@ fn a_profile_caps_the_grass_about_a_clearing() {
 /// What the clearings of `field` leave at `points` (`clearings.slang`).
 fn left_at(field: GpuPtr<Field>, points: &[[f32; 4]]) -> Vec<[f32; 2]> {
     let count = points.len() as u32;
-    let at = upload(points);
+    let at = upload(points, "points");
     run(&clearings::MODULE, count, |left| clearings::Root {
         field,
         points: at.gpu(),
@@ -828,8 +927,8 @@ fn run<T: bytemuck::Pod, R: bytemuck::Pod>(
     let out = device()
         .gpu_malloc::<T>(MemoryKind::Readback, count.into(), "written")
         .unwrap();
-    let root = upload(&[root(out.gpu())]);
+    let root = upload(&[root(out.gpu())], "root");
     let module = linked::KERNELS.module(module).unwrap();
-    dispatch(module, root.gpu(), count.div_ceil(64));
+    dispatch(module, "main", root.gpu(), count.div_ceil(64));
     out.as_slice().unwrap().to_vec()
 }

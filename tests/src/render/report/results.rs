@@ -21,7 +21,7 @@ use super::{
 use crate::render::compare::Then;
 use crate::render::gates::{FlipGate, Gate, GateState, Measured, Thresholds, Verdict};
 use crate::render::masks::bit_names;
-use crate::render::run::Outcome;
+use crate::render::run::{Outcome, RunKind};
 use crate::render::single_frame::SingleFrame;
 
 /// The most problems [`problem_lines`] lists for a mode.
@@ -62,12 +62,11 @@ pub fn render_results(report: &RunReport) -> String {
 #[derive(Serialize)]
 struct Results<'a> {
     rev: &'a str,
-    playlist: &'a str,
+    kind: RunKind,
     /// `pinned` releases, or `local` playlists that may be work in progress.
     source: &'static str,
     frames: u32,
     warmup: u32,
-    specialize: bool,
     device_seconds: Option<f64>,
     startup_seconds: Option<f64>,
     /// Scenes and shots by their own status. The page's known filter also lists scenes that
@@ -186,7 +185,7 @@ struct FlipResult<'a> {
 
 #[derive(Serialize)]
 struct GateResult<'a> {
-    /// `tile`, `region` (authored) or `color`.
+    /// `tile`, `region` (authored), `color`, or `patch`, the worst one.
     kind: &'static str,
     status: &'static str,
     #[serde(flatten)]
@@ -234,11 +233,10 @@ impl<'a> Results<'a> {
         }
         Self {
             rev: &report.rev,
-            playlist: &report.playlist,
+            kind: report.kind,
             source: if report.local { "local" } else { "pinned" },
             frames: report.frames,
             warmup: report.warmup,
-            specialize: report.specialize,
             device_seconds: report.device_seconds,
             startup_seconds: report.startup_seconds,
             totals,
@@ -312,9 +310,9 @@ impl<'a> ModeResult<'a> {
 /// `m`'s region gates in `scene`, worst first.
 fn gates<'a>(m: &'a Measured, t: Thresholds, scene: &SceneReport) -> Vec<GateResult<'a>> {
     let mut gates: Vec<(GateState, f64, GateResult)> = kinds(m)
-        .map(|(k, g)| {
+        .map(|(k, g, rect)| {
             let limit = k.limit(g, t);
-            let state = g.state(limit);
+            let state = k.state(g, t);
             let sigmas = sigmas_past(g, limit);
             let (judged, noise) = g.judged_with_noise();
             let gate = GateResult {
@@ -324,11 +322,10 @@ fn gates<'a>(m: &'a Measured, t: Thresholds, scene: &SceneReport) -> Vec<GateRes
                 limit,
                 judged: g.expected.map(|_| [judged, noise]),
                 sigmas: (noise > 0.0).then_some(sigmas),
-                rect: scene
-                    .regions
-                    .iter()
-                    .find(|r| r.name == g.name)
-                    .map(|r| r.rect),
+                rect: rect.or_else(|| {
+                    let region = scene.regions.iter().find(|r| r.name == g.name)?;
+                    Some(region.rect)
+                }),
             };
             (state, sigmas, gate)
         })

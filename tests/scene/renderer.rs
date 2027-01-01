@@ -3,7 +3,7 @@
 //! memory, the glare and depth of field a view's lens asks for, exposure and ray
 //! reconstruction's resets across a camera cut, traced views beside the frame before, views while
 //! the path kernels compile, the path mask a view asks for, the independence of a view's seeds,
-//! and the box filter its jitter gives a converged reference.
+//! the box filter its jitter gives a converged reference, and views that share a frame.
 
 use std::assert_matches;
 use std::cell::Cell;
@@ -39,10 +39,10 @@ use orr_gpu::{
 use orr_math::{Affine3, DVec3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::Material;
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
-use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, renderer_desc, wait};
-use tests::scene::focus;
+use tests::gpu::{assert_clean, device, read_buffer, read_texture, wait};
+use tests::renderer::{Workers, renderer_desc, time};
 use tests::scene::hot::fill;
-use tests::scene::{Workers, mount_pack, time};
+use tests::scene::{crop, focus, mount_pack};
 
 #[test]
 fn empty_frames_and_scene_frames_submit_in_order() {
@@ -86,7 +86,7 @@ fn empty_frames_and_scene_frames_submit_in_order() {
             history,
             position: DVec3::new(f64::from(i) * 700.0, 2.0, 0.0),
             rotation: Quat::IDENTITY,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 1.0,
                 near: 0.1,
             },
@@ -199,11 +199,7 @@ fn editing_a_kernel_body_swaps_its_pipeline_and_bad_edits_keep_the_old_one() {
     let path = hot.src.join("fill.slang");
     let original = fs::read_to_string(&path).unwrap();
     let mut r = Renderer::new(device(), renderer_desc()).unwrap();
-    let loading = r.loading();
-    let worker = std::thread::spawn({
-        let loading = Arc::clone(&loading);
-        move || loading.run_worker()
-    });
+    let workers = Workers::with_loading(r.loading(), 1);
     let pipeline = r
         .compute_pipeline(hot.module(&fill::MODULE), "main", SpecData::default())
         .unwrap();
@@ -248,8 +244,7 @@ fn editing_a_kernel_body_swaps_its_pipeline_and_bad_edits_keep_the_old_one() {
     assert!(reason.contains("rebuild required"), "{reason}");
     assert!(values.iter().all(|&v| v == 2), "{values:?}");
 
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
     drop(r);
     assert_clean();
 }
@@ -459,7 +454,7 @@ pub(super) fn view_of<'a>(
         position: eye,
         rotation: orr_math::camera::rh::view::look_at_quat(eye.as_vec3(), Vec3::ZERO, Vec3::Y)
             .inverse(),
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: 1.0,
             near: 0.05,
         },
@@ -495,11 +490,7 @@ fn hooked_frames(pack: &Arc<[u8]>, alias: bool) -> (Vec<Vec<u8>>, ArenaReport) {
         ..renderer_desc()
     };
     let mut r = Renderer::new(d, desc).unwrap();
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, pack, &mut frame);
     let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
@@ -566,8 +557,7 @@ fn hooked_frames(pack: &Arc<[u8]>, alias: bool) -> (Vec<Vec<u8>>, ArenaReport) {
             report = r.view_arena_report(history);
         }
     }
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
     (images, report.unwrap())
 }
 
@@ -587,16 +577,11 @@ fn frames_around_the_compile(
         ..renderer_desc()
     };
     let mut r = Renderer::new(d, desc).unwrap();
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, pack, &mut frame);
     let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
     let scene = r
         .create_scene(&SceneDesc::default(), &one_update_path())
         .unwrap();
@@ -729,16 +714,11 @@ fn a_view_is_black_while_the_path_kernels_compile_and_then_renders_as_if_it_neve
 fn a_chain_marks_its_scenes_for_ray_candidates() {
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
     let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
     let scene = r
         .create_scene(&SceneDesc::default(), &Default::default())
         .unwrap();
@@ -775,11 +755,7 @@ fn a_chain_marks_its_scenes_for_ray_candidates() {
 fn a_material_set_over_glass_marks_its_scene_for_thin_dielectrics() {
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let glass = Material {
         transmission_weight: 1.0,
@@ -814,8 +790,7 @@ fn a_material_set_over_glass_marks_its_scene_for_thin_dielectrics() {
     let plaster = r
         .material(mount, AssetId::from_name("plaster/material/0"))
         .unwrap();
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
     let scenes = [(); 2].map(|()| {
         r.create_scene(&SceneDesc::default(), &Default::default())
             .unwrap()
@@ -910,11 +885,7 @@ fn a_fading_copy_stops_rays_under_the_pipelines_made_for_its_scene() {
     let d = device();
     let desc = renderer_desc();
     let mut r = Renderer::new(d, desc).unwrap();
-    let loading = r.loading();
-    let workers: Vec<_> = Vec::from_fn(8, |_| {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    });
+    let workers = Workers::with_loading(r.loading(), 8);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &pack, &mut frame);
     let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
@@ -983,10 +954,7 @@ fn a_fading_copy_stops_rays_under_the_pipelines_made_for_its_scene() {
         );
     }
     drop(r);
-    loading.stop_workers();
-    for worker in workers {
-        worker.join().unwrap();
-    }
+    drop(workers);
     // Half floats of the red channel.
     let red = |image: &[u8]| -> Vec<f32> {
         image
@@ -1062,11 +1030,7 @@ fn specialized_masks(pack: Arc<[u8]>, lightings: &[ViewLighting]) -> Vec<u128> {
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
     assert!(r.set_reconstruction(Passthrough::default()));
-    let loading = r.loading();
-    let workers: Vec<_> = Vec::from_fn(8, |_| {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    });
+    let workers = Workers::with_loading(r.loading(), 8);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &pack, &mut frame);
     let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
@@ -1137,10 +1101,7 @@ fn specialized_masks(pack: Arc<[u8]>, lightings: &[ViewLighting]) -> Vec<u128> {
     wait(f.end().unwrap());
     drop(views);
     drop(r);
-    loading.stop_workers();
-    for worker in workers {
-        worker.join().unwrap();
-    }
+    drop(workers);
     assert_clean();
     masks
 }
@@ -1283,11 +1244,7 @@ fn a_camera_cut_starts_exposure_over_at_its_reference() {
     let d = device();
     let desc = renderer_desc();
     let mut r = Renderer::new(d, desc).unwrap();
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &lamp(), &mut frame);
     let lamp = r.model(mount, AssetId::from_name("lamp")).unwrap();
@@ -1390,8 +1347,7 @@ fn a_camera_cut_starts_exposure_over_at_its_reference() {
     let cut = render(false, true, 9.0);
     assert_eq!(cut.metered_ev100, None);
     assert_eq!((cut.adapted_ev100, cut.pre_exposure), (9.0, exposure(9.0)));
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
     assert_clean();
 }
 
@@ -1517,11 +1473,7 @@ fn light_ray_reconstruction_leaves_in_a_black_sky_is_not_metered() {
         shows: Some(shown),
         ..Passthrough::default()
     }));
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
     let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
@@ -1590,8 +1542,7 @@ fn light_ray_reconstruction_leaves_in_a_black_sky_is_not_metered() {
         );
         wait(f.end().unwrap());
     }
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
     assert_clean();
 }
 
@@ -1728,11 +1679,7 @@ fn resets_on_steps(frames_in_flight: u32) {
         resets: Arc::clone(&resets),
         ..Passthrough::default()
     }));
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
     let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
@@ -1874,8 +1821,7 @@ fn resets_on_steps(frames_in_flight: u32) {
         }
     }
     wait(last.expect("a frame"));
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
     assert_clean();
 }
 
@@ -2131,11 +2077,7 @@ fn render_view_runs_the_glare_its_lens_asks_for() {
     let d = device();
     let desc = renderer_desc();
     let mut r = Renderer::new(d, desc).unwrap();
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &lamp(), &mut frame);
     let lamp = r.model(mount, AssetId::from_name("lamp")).unwrap();
@@ -2245,8 +2187,7 @@ fn render_view_runs_the_glare_its_lens_asks_for() {
         render(lens, bands, LAMP_EV100);
     }
     let off_again = read(render(bare, bands, LAMP_EV100));
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
 
     let halo = |image: &[f64]| -> f64 {
         let unlit = image.iter().zip(&off).filter(|(_, off)| **off == 0.0);
@@ -2285,7 +2226,10 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
     // Pixels across the lamp's near face.
     const FACE: f64 = 4.0;
     const FOCUS: f32 = 1.0;
-    const F_NUMBER: f32 = 1.6;
+    // A blur at half resolution, and one of 2 pixels, too small for it: the F-number, the stops that
+    // keep the lamp from clipping under it, and how far off its radius may be, more where the width
+    // of the pixels it reads shows.
+    const BLURS: [(f32, f32, f64); 2] = [(1.6, 0.0, 0.05), (10.0, 3.0, 0.08)];
     const SENSOR_HEIGHT_MM: f32 = 200.0;
     let pixels_per_radian = 120.0 / 0.5f64.tan();
     let distance = lamp_eye_distance(FACE) - 0.5;
@@ -2316,7 +2260,7 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
     wait(f.end().unwrap());
 
     // The view's linear green, once its exposure has settled.
-    let mut render = |image: &orr_gpu::Texture, depth_of_field, reconstruction, dof_path| {
+    let mut render = |image: &orr_gpu::Texture, depth_of_field, stops, reconstruction, dof_path| {
         for _ in 0..4 {
             frame += 1;
             let mut f = r
@@ -2340,7 +2284,9 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
                 },
                 &ViewLighting::default(),
                 &ViewOutput {
-                    exposure: Exposure::Manual { ev100: LAMP_EV100 },
+                    exposure: Exposure::Manual {
+                        ev100: LAMP_EV100 + stops,
+                    },
                     reconstruction,
                     post: PostQuality {
                         dof_path,
@@ -2356,16 +2302,20 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
         }
         linear_green(image)
     };
-    let dof = DepthOfField {
-        f_number: F_NUMBER,
-        focus: Focus::Manual { distance_m: FOCUS },
-        blades: 0,
-        round_at_f_number: 0.0,
-        max_coc: 0.2,
+    let blur = |f_number: f32| {
+        let dof = DepthOfField {
+            f_number,
+            focus: Focus::Manual { distance_m: FOCUS },
+            blades: 0,
+            round_at_f_number: 0.0,
+            max_coc: 0.2,
+        };
+        let focal = 0.5e-3 * f64::from(SENSOR_HEIGHT_MM) / 0.5f64.tan();
+        let aperture_radius = focal / (2.0 * f64::from(f_number));
+        let radius =
+            aperture_radius * pixels_per_radian * (1.0 / f64::from(FOCUS) - 1.0 / distance);
+        (dof, radius)
     };
-    let focal = 0.5e-3 * f64::from(SENSOR_HEIGHT_MM) / 0.5f64.tan();
-    let aperture_radius = focal / (2.0 * f64::from(F_NUMBER));
-    let expected = aperture_radius * pixels_per_radian * (1.0 / f64::from(FOCUS) - 1.0 / distance);
     let energy = FACE * FACE * f64::from(LAMP_EXPOSED);
 
     for width in [320u32, 480] {
@@ -2389,14 +2339,25 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
                 "view image",
             )
             .unwrap();
-        let (_, sharp) = spread(&render(&image, None, Reconstruction::Off, DofPath::AfterRr));
-        for (reconstruction, path) in [
+        let (_, sharp) = spread(&render(
+            &image,
+            None,
+            0.0,
+            Reconstruction::Off,
+            DofPath::AfterRr,
+        ));
+        let modes = [
             (Reconstruction::Off, DofPath::AfterRr),
             (Reconstruction::default(), DofPath::AfterRr),
             (Reconstruction::default(), DofPath::Guide),
-        ] {
-            let case = format!("{width} wide, {reconstruction:?}, {path:?}");
-            let (sum, blurred) = spread(&render(&image, Some(dof), reconstruction, path));
+        ];
+        for ((f_number, stops, tolerance), (reconstruction, path)) in
+            BLURS.into_iter().flat_map(|f| modes.map(|m| (f, m)))
+        {
+            let case = format!("{width} wide, f/{f_number}, {reconstruction:?}, {path:?}");
+            let (dof, expected) = blur(f_number);
+            let energy = energy / f64::from(stops.exp2());
+            let (sum, blurred) = spread(&render(&image, Some(dof), stops, reconstruction, path));
             assert!(
                 (sum / energy - 1.0).abs() < 0.05,
                 "{case}: {sum} of the lamp's {energy}"
@@ -2405,7 +2366,7 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
                 // A disc's variance along an axis is a quarter of its radius squared.
                 let radius = 2.0 * (blurred - sharp).sqrt();
                 assert!(
-                    (radius / expected - 1.0).abs() < 0.05,
+                    (radius / expected - 1.0).abs() < tolerance,
                     "{case}: a radius of {radius} pixels, not {expected}"
                 );
             }
@@ -2421,11 +2382,7 @@ fn render_view_blurs_by_the_circle_of_confusion_of_its_lens() {
 fn reference_renders_of_different_seeds_have_independent_noise() {
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
     let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
@@ -2506,8 +2463,7 @@ fn reference_renders_of_different_seeds_have_independent_noise() {
     };
     let converged = render(histories[0], 1000, 1024);
     let [a, b] = [1, 2].map(|seed| render(histories[seed as usize], seed, 16));
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
 
     // Pixels below clipping that some light reaches, away from edges: a frame's jitter moves
     // every pixel by one offset, so the edges' errors come from one draw of it per run, which
@@ -2557,11 +2513,7 @@ fn reference_renders_of_different_seeds_have_independent_noise() {
 fn a_converged_reference_shows_the_box_filtered_edge() {
     let d = device();
     let mut r = Renderer::new(d, renderer_desc()).unwrap();
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &lamp(), &mut frame);
     let lamp = r.model(mount, AssetId::from_name("lamp")).unwrap();
@@ -2641,8 +2593,7 @@ fn a_converged_reference_shows_the_box_filtered_edge() {
             *g += v / f64::from(frames);
         }
     }
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
 
     // The face's half width in pixels at a focal length of 120 pixels over tan(fov_y / 2), and
     // the share of the pixel [x, x + 1] from the image's center that it covers.
@@ -2671,6 +2622,119 @@ fn a_converged_reference_shows_the_box_filtered_edge() {
     assert_clean();
 }
 
+/// Views of one frame, each with its history, its image and an off-center projection, as a
+/// headset's eyes have, light what they show as the wider image they are the parts of does.
+#[test]
+fn off_center_views_of_a_frame_are_lit_as_the_wider_one() {
+    const WHOLE: [u32; 2] = [192, 128];
+    const SIZE: [u32; 2] = [96, 96];
+    const PARTS: [[u32; 2]; 2] = [[0, 32], [96, 0]];
+    const BLOCK: u32 = 16;
+    let d = device();
+    let mut r = Renderer::new(d, renderer_desc()).unwrap();
+    let _workers = Workers::with_loading(r.loading(), 1);
+    let mut frame = 0;
+    let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
+    let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
+    let scene = r
+        .create_scene(&SceneDesc::default(), &Default::default())
+        .unwrap();
+    let histories = [(); 3].map(|()| r.create_view_history().unwrap());
+    r.wait_paths().unwrap();
+    let usage = TextureUsage::SAMPLED | TextureUsage::STORAGE;
+    let images = [WHOLE, SIZE, SIZE].map(|[w, h]| {
+        d.create_texture(
+            &TextureDesc::d2(Format::Rgba16Float, w, h, usage),
+            TextureMemory::Dedicated,
+            "view image",
+        )
+        .unwrap()
+    });
+    let (fov_y, near) = (1.0, 0.05);
+    let part = |i: usize| crop(fov_y, near, WHOLE, PARTS[i], SIZE);
+    let projections = [Projection::Centered { fov_y, near }, part(0), part(1)];
+    let output = ViewOutput {
+        exposure: Exposure::Manual { ev100: 15.0 },
+        debug: OutputDebug::Linear,
+        ..ViewOutput::default()
+    };
+    let mut sums = [WHOLE, SIZE, SIZE].map(|[w, h]| vec![0.0; (w * h) as usize]);
+    let listed = [scene];
+    for i in 0..40 {
+        frame += 1;
+        let mut f = r
+            .begin_frame(FrameDesc {
+                time: time(frame),
+                scenes: &listed,
+                display: None,
+            })
+            .unwrap();
+        if i == 0 {
+            place_floor_and_box(&f, scene, models);
+        }
+        let views = std::array::from_fn::<_, 3, _>(|v| LitView {
+            projection: projections[v],
+            lens: Lens {
+                glare: None,
+                ..Lens::default()
+            },
+            ..view_of(scene, histories[v], DVec3::new(2.0, 2.5, 4.0), &images[v])
+        });
+        for view in &views {
+            f.prepare_view(view, &ViewLighting::default(), &output)
+                .unwrap();
+        }
+        f.update_scenes(&mut |_| {}).unwrap();
+        for view in &views {
+            let rendered = f
+                .render_view(
+                    view,
+                    &ViewLighting::default(),
+                    &output,
+                    &mut ViewHooks::default(),
+                )
+                .unwrap();
+            assert!(!rendered.compiling);
+        }
+        wait(f.end().unwrap());
+        // The histories have settled after a few.
+        if i >= 8 {
+            for (sum, image) in sums.iter_mut().zip(&images) {
+                for (s, v) in sum.iter_mut().zip(linear_green(image)) {
+                    *s += v;
+                }
+            }
+        }
+    }
+
+    let block = |sum: &[f64], width: u32, first: [u32; 2]| -> f64 {
+        (0..BLOCK * BLOCK)
+            .map(|i| sum[((first[1] + i / BLOCK) * width + first[0] + i % BLOCK) as usize])
+            .sum()
+    };
+    let [whole, parts @ ..] = &sums;
+    let brightest = whole.iter().copied().fold(0.0, f64::max) * f64::from(BLOCK * BLOCK);
+    for (part, at) in parts.iter().zip(PARTS) {
+        let (mut least, mut most) = (f64::MAX, 0f64);
+        for y in (0..SIZE[1]).step_by(BLOCK as usize) {
+            for x in (0..SIZE[0]).step_by(BLOCK as usize) {
+                let a = block(part, SIZE[0], [x, y]);
+                let b = block(whole, WHOLE[0], [at[0] + x, at[1] + y]);
+                (least, most) = (least.min(b), most.max(b));
+                assert!(
+                    (a - b).abs() < 0.003 * brightest,
+                    "the block at {x}, {y} of the part at {at:?} is {a}, {b} in the wider image"
+                );
+            }
+        }
+        assert!(
+            least < 0.5 * most,
+            "the part at {at:?} shows one light level"
+        );
+    }
+    assert_clean();
+}
+
 /// A frame dropped after it rendered a view, the view's first render or a later one, and a frame
 /// that ends without a render that failed leave the next to render the view as if they never were,
 /// at the exposure it had. Only ray reconstruction starts over.
@@ -2685,11 +2749,7 @@ fn a_lost_render_leaves_its_view_as_it_found_it() {
         fails: Arc::clone(&fails),
         shows: None,
     }));
-    let loading = r.loading();
-    let worker = {
-        let l = Arc::clone(&loading);
-        std::thread::spawn(move || l.run_worker())
-    };
+    let workers = Workers::with_loading(r.loading(), 1);
     let mut frame = 0;
     let mount = mount_pack(&mut r, &floor_and_box(), &mut frame);
     let models = ["floor", "box"].map(|name| r.model(mount, AssetId::from_name(name)).unwrap());
@@ -2784,8 +2844,7 @@ fn a_lost_render_leaves_its_view_as_it_found_it() {
             );
         }
     }
-    loading.stop_workers();
-    worker.join().unwrap();
+    drop(workers);
     assert_clean();
 }
 

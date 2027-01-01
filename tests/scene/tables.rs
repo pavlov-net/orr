@@ -5,15 +5,16 @@ use std::assert_matches;
 use orr_gpu::{GpuPtr, Hazards, MemoryKind, Stages};
 use orr_math::{DQuat, DVec3, Quat, UVec2, Vec2, Vec3, Vec4};
 use orr_pack::AffineRows;
-use orr_scene::testing::{assert_clean, device, read_buffer, renderer_desc, wait};
 use orr_scene::{
     CopyVariant, DebugLod, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
     InstanceGpu, InstanceRange, InstancesDesc, Lens, Light, LightGpu, MaterialGpu, MaterialId,
     Pose, Projection, SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu,
     TextureFilter, TransformGroupDesc, TransformGroupId, ViewConstants, ViewDesc, WorldPos,
 };
+use tests::gpu::{assert_clean, device, dispatch, read_buffer, wait};
+use tests::renderer::renderer_desc;
 use tests::scene::shaders::{placement, reconstruct};
-use tests::scene::{dispatch_once, focus, mount_quad, slot_records};
+use tests::scene::{focus, mount_quad, slot_records};
 
 fn frame<'a>(scenes: &'a [SceneId]) -> FrameDesc<'a> {
     FrameDesc {
@@ -380,6 +381,53 @@ fn copies_share_an_entry_while_they_show_one_material_set() {
     let (back, runs) = show(0);
     assert_eq!(back, [placed[0]; 3]);
     assert_eq!(runs, [runs[0]; 3]);
+    assert_clean();
+}
+
+/// The tables of a scene of many copies stay where they are as it takes more, and hold those it had.
+#[test]
+fn large_copy_tables_grow_in_place() {
+    const MORE: u32 = 40_000;
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
+    let (_workers, model) = mount_quad(&mut scenes);
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let mut groups = Vec::new();
+    let mut tables = Vec::new();
+    for _ in 0..5 {
+        let root = run_frame(&mut scenes, s, |w| {
+            let transforms = w
+                .create_transform_group(&TransformGroupDesc {
+                    count: MORE,
+                    writer: GroupWriter::Cpu,
+                    kind: GroupKind::Placements,
+                    anchor: DVec3::ZERO,
+                })
+                .unwrap();
+            let range = w
+                .add_instances(&InstancesDesc {
+                    model,
+                    copies: MORE,
+                    transforms,
+                    first: 0,
+                    pose: None,
+                    material_set: None,
+                    flags: InstanceFlags::RASTER,
+                    rt_range: 0.0,
+                    animation_range: 0.0,
+                    user_tag: 0,
+                })
+                .unwrap();
+            groups.push((range.first, transforms.0));
+        });
+        for &(first, group) in &groups {
+            let held = slot_records(&root, first, MORE);
+            let wrong = (0..MORE)
+                .find(|&i| (held[i as usize].group, held[i as usize].group_index) != (group, i));
+            assert_eq!(wrong, None, "of {} copies", groups.len() as u32 * MORE);
+        }
+        tables.push([root.copies.address(), root.slot_state.address()]);
+    }
+    assert_eq!(tables[1..], [tables[1]; 4], "{tables:?}");
     assert_clean();
 }
 
@@ -883,7 +931,7 @@ fn view_constants_project_and_reconstruct_render_positions() {
             history,
             position: camera,
             rotation,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 1.0,
                 near: 0.1,
             },
@@ -968,7 +1016,7 @@ fn view_constants_project_and_reconstruct_render_positions() {
         _pad: 0,
     };
     // The constants stay in the frame's upload window until a later frame reuses it.
-    dispatch_once(&reconstruct::MODULE, root_buf.gpu(), 4);
+    dispatch(&reconstruct::MODULE, "main", root_buf.gpu(), 4);
     for (got, want) in out.as_slice().unwrap().iter().zip(&points) {
         let got = Vec3::from_slice(&got[..3]);
         let err = (got - *want).length() / (*want - eye).length();
@@ -995,7 +1043,7 @@ fn exposure_slots_advance_per_render_of_a_view() {
                     history,
                     position: DVec3::ZERO,
                     rotation: Quat::IDENTITY,
-                    projection: Projection {
+                    projection: Projection::Centered {
                         fov_y: 1.0,
                         near: 0.1,
                     },
@@ -1072,7 +1120,7 @@ fn copies_are_placed_relative_to_the_eye_from_cells() {
             history,
             position: camera,
             rotation: Quat::IDENTITY,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 1.0,
                 near: 0.1,
             },
@@ -1102,7 +1150,7 @@ fn copies_are_placed_relative_to_the_eye_from_cells() {
         count: N,
         _pad: 0,
     };
-    dispatch_once(&placement::MODULE, root.gpu(), 1);
+    dispatch(&placement::MODULE, "main", root.gpu(), 1);
     let eye = WorldPos::new(camera, 8);
     let base = WorldPos::new(anchor, 8).relative_to(eye, 8);
     for (i, got) in out.as_slice().unwrap().chunks(2).enumerate() {

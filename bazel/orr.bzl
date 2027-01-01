@@ -159,6 +159,42 @@ def _dlss_env(root):
         "//conditions:default": {},
     })
 
+def _with_anr(value, otherwise):
+    """`value` of ANR's SDK's repository for the target, or `otherwise` in a build without it."""
+    return select({
+        "//bazel:anr_linux": value("@anr_linux"),
+        "//bazel:anr_windows": value("@anr_windows"),
+        "//conditions:default": otherwise,
+    })
+
+# What building orr_anr reads, and its build script's environment.
+ANR_BUILD_FILES = _with_anr(lambda sdk: [sdk + "//:build"], [])
+ANR_BUILD_ENV = _with_anr(
+    lambda sdk: {
+        "ANR_SDK": sdk_directory(sdk + "//:build"),
+        "CLANG_PATH": "$(CLANG_PATH)",
+        "LIBCLANG_PATH": "$(LIBCLANG_PATH)",
+    },
+    {},
+)
+
+# ANR's library, and the models and kernels it reads, which orr_anr loads as a program runs.
+_ANR_RUNTIME = _with_anr(
+    lambda sdk: [
+        sdk + "//:runtime",
+        sdk + "//:sdk",
+    ],
+    [],
+)
+
+def _anr_env(root):
+    """Where those are, as `_dlss_env` has DLSS's."""
+    return select({
+        "//bazel:anr_linux": {"ANR_SDK": "$(rootpath @anr_linux//:sdk)"},
+        "//bazel:anr_windows": {"ANR_SDK": root + "external/$(rlocationpath @anr_windows//:sdk)"},
+        "//conditions:default": {},
+    })
+
 _OIDN_WEIGHTS = {
     "OIDN_PRUNED_WEIGHTS": "@oidn_pruned_weights//file",
     "OIDN_WEIGHTS": "@oidn_weights//file",
@@ -610,7 +646,6 @@ def orr_test(
         library = None,
         program = None,
         lib = None,
-        build_script = None,
         srcs = None,
         crate_root = None,
         deps = None,
@@ -635,7 +670,6 @@ def orr_test(
         `crate_root` are a test of its own.
       program: The `orr_binary` whose unit tests these are.
       lib: The library a test of its own checks, if it isn't the package's.
-      build_script: The package's build script, for a test of its own that reads its `cfg`s.
       srcs: Its sources, if it has more than its root.
       crate_root: Its root module, if it isn't `tests/<name>.rs` without the `_test`.
       deps: Its dependencies, where they are fewer than every one the package has.
@@ -660,10 +694,10 @@ def orr_test(
         env = {
             "ORR_KERNEL_STORE": "$(ORR_CACHE)/kernels",
             "ORR_TEST_PIPELINE_STORE": "$(ORR_CACHE)/test-pipelines",
-        } | _dlss_env("") | env
+        } | _anr_env("") | _dlss_env("") | env
 
         # Bazel can't see the driver, whose version is in the file.
-        data = data + _DLSS_SHARED_LIBRARIES + ["@host_tools//:gpu.txt"]
+        data = data + _ANR_RUNTIME + _DLSS_SHARED_LIBRARIES + ["@host_tools//:gpu.txt"]
 
         # A driver with nothing cached can compile for longer than a `medium` test's 5 minutes.
         kwargs = {"timeout": "long"} | kwargs
@@ -685,8 +719,6 @@ def orr_test(
         if not tested:
             package = native.package_name().split("/")[-1]
             deps = deps + all_crate_deps(normal = True) + [lib or ":" + package]
-    if build_script:
-        deps = deps + [build_script]
     binary_name = _program(name, _GPU_PROGRAM if gpu else name)
     rust_test(
         name = name,
@@ -767,6 +799,32 @@ rerun_test = rule(
     test = True,
 )
 
+def ignored_test(name, test, tests, gpu = False, tags = [], **kwargs):
+    """Runs `#[ignore]` tests of another target, which `//...` leaves out.
+
+    Args:
+      name: The target, which ends in `_test`.
+      test: The other target.
+      tests: The tests' paths.
+      gpu: Whether they need a GPU.
+      tags: Further tags.
+      **kwargs: Passed to `rerun_test`.
+    """
+    if gpu:
+        kwargs = {"exec_properties": GPU_EXEC_PROPERTIES} | kwargs
+        tags = tags + ["gpu"]
+    rerun_test(
+        name = name,
+        args = [
+            "--ignored",
+            "--exact",
+            "--nocapture",
+        ] + tests,
+        tags = tags + ["manual"],
+        test = test,
+        **kwargs,
+    )
+
 def orr_kernels_test(name, build_script, kernels):
     """Compiles the code of every kernel of a build script, which otherwise a program does as it runs.
 
@@ -834,8 +892,8 @@ def orr_binary(
         binary_name = binary_name,
         srcs = srcs,
         crate_root = crate_root,
-        data = data + _DLSS_SHARED_LIBRARIES + (OIDN_WEIGHTS if dev else []) + ["%s:kernels" % package for package in kernels],
-        env = _run_env(binary_name) | _dlss_env(_build_directory(binary_name) + "/") | (oidn_env(_build_directory(binary_name) + "/") if dev else {}),
+        data = data + _ANR_RUNTIME + _DLSS_SHARED_LIBRARIES + (OIDN_WEIGHTS if dev else []) + ["%s:kernels" % package for package in kernels],
+        env = _run_env(binary_name) | _anr_env(_build_directory(binary_name) + "/") | _dlss_env(_build_directory(binary_name) + "/") | (oidn_env(_build_directory(binary_name) + "/") if dev else {}),
         rustc_env = _rustc_env(),
         deps = all_crate_deps(normal = True, normal_dev = dev) + ([lib] if lib else []),
         **(_program_attributes(crate) | kwargs),

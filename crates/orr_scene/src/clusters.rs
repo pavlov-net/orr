@@ -10,9 +10,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use orr_gpu::{
-    Device, GpuPtr, MemoryKind, QueueKind, SparseAllocation, SparseBinds, TimelinePoint,
-};
+use orr_gpu::{Device, GpuPtr, MemoryKind, SparseAllocation, SparseBinds, TimelinePoint};
 use rustc_hash::FxHashMap;
 
 use crate::ClusterRef;
@@ -20,6 +18,7 @@ use crate::Result;
 use crate::clas_pool::RESERVE_STEPS;
 use crate::memory::{BestFit, Pool, PoolFill, PoolSlot};
 use crate::mount::Apply;
+use crate::table::bind_for_frame;
 
 pub(crate) struct ClusterTable {
     /// Every id's entry, then every id's CLAS.
@@ -275,15 +274,8 @@ impl ClusterTable {
         let slots: Vec<(u32, PoolSlot)> = wanted.iter().map(|&p| (p, s.pages[&p].slot)).collect();
         let runs = s.backing.page_runs(self.range.page_size, &unbinds, &slots);
         let mut binds = SparseBinds::new();
-        // On the render queue where it binds, ahead of the frame's work: the loading queue may
-        // be behind a long build the frame does not wait for.
-        let bound = binds.pages(&self.range, &runs).and_then(|binds| {
-            if device.binds_sparse_on(QueueKind::Render) {
-                device.bind_sparse_on(QueueKind::Render, binds)
-            } else {
-                device.bind_sparse(binds)
-            }
-        });
+        let bound =
+            (binds.pages(&self.range, &runs)).and_then(|binds| bind_for_frame(device, binds));
         drop(runs);
         let point = match bound {
             Ok(point) => point,

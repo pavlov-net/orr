@@ -131,9 +131,9 @@ struct LoadingWorkers {
 
 impl LoadingWorkers {
     fn spawn(loading: Arc<Loading>) -> Self {
-        // Leave one core for the render thread, with at least two workers.
+        // Leave a third of the cores to rendering, presenting, physics and sound.
         let count = std::thread::available_parallelism()
-            .map_or(2, |n| n.get().saturating_sub(1).max(2));
+            .map_or(2, |n| (n.get() * 2 / 3).max(2));
 
         let threads = (0..count)
             .map(|i| {
@@ -160,6 +160,11 @@ impl Drop for LoadingWorkers {
 
 let _workers = LoadingWorkers::spawn(renderer.loading());
 ```
+
+With a worker on every core, a burst of loading holds up your other threads, and frames come late.
+Use fewer workers rather than workers of a lower priority: where your physics or your own tasks run
+as [`Loading`](/rust/orr_scene/loading/) jobs too, a frame can end up waiting for a worker that the
+system keeps off the cores.
 
 :::caution[Don't forget to spawn workers!]
 If you don't spawn at least one thread calling `loading.run_worker()`, pack mounts and path-tracing

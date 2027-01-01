@@ -164,7 +164,8 @@ pub struct CutStats {
     pub rt_table_bytes: u64,
     /// Blocks of instance slots that take room in the tables of the awake blocks: those the
     /// frame's kernels walked and those of hidden copies on pages near by. A block sleeps while
-    /// each of its slots is empty or holds a copy its page's aggregate stands in for.
+    /// each of its slots is empty or holds a copy its page's aggregate stands in for. The slots
+    /// walked alone in sleeping blocks, such as the aggregates', count as one block per 64.
     pub awake_blocks: u32,
     /// The blocks that would have taken room with enough for all.
     /// While it is the larger, some pages show their aggregate in place of their copies until the

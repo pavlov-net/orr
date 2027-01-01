@@ -143,14 +143,18 @@ public uint grid_thread(uint3 id)
     return id.y * (64 * GRID_X) + id.x;
 }
 
-/// The instance slot that dispatched thread `id` takes of the scene's awake blocks, in a kernel over
-/// them (BLOCK_ARGS); false past the last of the scene's `slots`. The thread's index is the slot's
-/// `awake_place`.
+/// The instance slot that dispatched thread `id` takes of the scene's awake blocks and lone slots, in a
+/// kernel over them (BLOCK_ARGS); false past the last of the scene's `slots`. The thread's index is
+/// the slot's `awake_place`.
 public bool awake_slot(SceneRoot* s, uint3 id, uint slots, out uint slot)
 {
     uint t = grid_thread(id);
-    bool any = t / SLOT_BLOCK < s.blocks[BLOCK_LISTED];
+    uint walked = s.blocks[BLOCK_LISTED] * SLOT_BLOCK;
+    bool any = t < walked + s.blocks[BLOCK_LONE_LISTED];
     slot = any ? placed_slot(s, t) : 0;
+    // The block of a lone slot may have woken since, and lists the slot itself.
+    if (t >= walked)
+        any = any && (*block_state(s, slot / SLOT_BLOCK) & BLOCK_STATE) == BLOCK_LONE;
     return any && slot < slots;
 }
 
@@ -255,7 +259,7 @@ public float relative_depth(ViewConstants* v, float3 x)
     return clip.z / clip.w;
 }
 
-/// Render pixels per radian at the image center.
+/// Render pixels per radian where the camera looks.
 public float pixels_per_radian(ViewConstants* v)
 {
     return 0.5 * float(v.extent.y) * abs(v.clip_from_view[1][1]);
@@ -400,7 +404,9 @@ float near_reach(ViewConstants* v)
 {
     float4x4 m = v.clip_from_view;
     float near = m[2][3];
-    precise float corner2 = 1.0 + 1.0 / (m[0][0] * m[0][0]) + 1.0 / (m[1][1] * m[1][1]);
+    // The slopes of the image's farther edges.
+    precise float2 edge = (1.0 + abs(float2(m[0][2], m[1][2]))) / float2(m[0][0], m[1][1]);
+    precise float corner2 = 1.0 + edge.x * edge.x + edge.y * edge.y;
     precise float limit = 1.01 * near * sqrt(corner2);
     return limit;
 }
@@ -445,19 +451,30 @@ public struct SeenView
 /// their arithmetic is exact (`exact_place`), so every site that tests a sphere finds the same.
 public bool sphere_unseen(SeenView* seen, bool layer, float3 center, float radius)
 {
+    precise float3 lo = center - radius;
+    precise float3 hi = center + radius;
+    return box_unseen(seen, layer, center, radius, eye_placement(), lo, hi);
+}
+
+/// `sphere_unseen` of the box `lo..hi` placed by `p`, in the sphere at eye-relative `center` of
+/// `radius` m: the frustum is tested with the sphere and the depth with the box.
+public bool box_unseen(SeenView* seen, bool layer, float3 center, float radius, Placement p, float3 lo, float3 hi)
+{
     ViewConstants* v = seen.view;
     if (layer && near_eye(v, center, radius))
         return false;
     if (!sphere_visible(v, center, radius))
         return true;
-    if (seen.hzb.depths.index == IMAGE_NONE)
-        return false;
+    return seen.hzb.depths.index != IMAGE_NONE && box_occluded(v, seen.hzb, p, lo, hi, false);
+}
+
+/// The placement of what is already in eye-relative render space.
+public Placement eye_placement()
+{
     Placement here = Placement();
     here.linear = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
     here.scale = 1.0;
-    precise float3 lo = center - radius;
-    precise float3 hi = center + radius;
-    return box_occluded(v, seen.hzb, here, lo, hi, false);
+    return here;
 }
 
 /// Pixel coordinates of clip-space `clip`, as the viewport places them.
@@ -529,11 +546,19 @@ public bool box_occluded(ViewConstants* v, Hzb hzb, Placement p, float3 lo, floa
     // A pixel more on each side covers the jitter between the frames.
     precise float2 before = rect_min - 1.0;
     precise float2 after = rect_max + 1.0;
+    return nearest < farthest_depth(v, hzb, before, after);
+}
+
+/// The farthest depth of `hzb`, an HZB of view `v`'s extent, over the pixels of the rect
+/// `rect_min..rect_max`, and maybe over some around those: 0 where the image shows sky there, or
+/// where the rect lies off it.
+public float farthest_depth(ViewConstants* v, Hzb hzb, float2 rect_min, float2 rect_max)
+{
     precise float2 last = float2(v.extent) - 1.0;
-    rect_min = max(before, 0.0);
-    rect_max = min(after, last);
+    rect_min = max(rect_min, 0.0);
+    rect_max = min(rect_max, last);
     if (any(rect_min > rect_max))
-        return false;
+        return 0.0;
     // A mip whose texels are half the rect's longer side: at most 3 x 3 texels cover it.
     precise float2 size = rect_max - rect_min;
     precise float level = ceil(log2(max(max(size.x, size.y), 1.0))) - 1.0;
@@ -546,7 +571,7 @@ public bool box_occluded(ViewConstants* v, Hzb hzb, Placement p, float3 lo, floa
     for (uint y = a.y; y <= b.y; y++)
         for (uint x = a.x; x <= b.x; x++)
             farthest = min(farthest, depths.Load(int3(x, y, mip)));
-    return nearest < farthest;
+    return farthest;
 }
 
 /// The triangles of cluster `c` of slot copy `copy`, of material `m`, the alpha bin draws: from the
@@ -791,8 +816,8 @@ Corners drawn_corners(DrawnTriangle t)
     return c;
 }
 
-// The smallest radius the raster draws a point's disc at, in render pixels: about a pixel across.
-static const float POINT_MIN_PIXELS = 0.5;
+/// The smallest radius the raster draws a point's disc at, in render pixels: about a pixel across.
+public static const float POINT_MIN_PIXELS = 0.5;
 
 // The point of a point entry's raster cluster `cluster` that disc triangle `triangle` draws.
 uint disc_point(uint cluster, uint triangle)

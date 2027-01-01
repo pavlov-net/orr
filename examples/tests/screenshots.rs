@@ -57,9 +57,8 @@ use orr::lighting::{LightingDebugView, ReferenceSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Quat, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, Exposure, HookPass, OutputDebug, Reconstruction,
-    ReconstructionMode, Screenshot, ScreenshotRequest, Srgb8Image, UpscaleMode, UpscaleQuality,
-    ViewOutput,
+    Accumulator, Exposure, HookPass, OutputDebug, Reconstruction, ReconstructionMode, Screenshot,
+    ScreenshotRequest, Srgb8Image, UpscaleMode, UpscaleQuality, ViewOutput,
 };
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
@@ -357,7 +356,7 @@ fn still_view<'a>(
         history,
         position: eye.as_dvec3(),
         rotation: view::look_at_quat(eye, TARGET, Vec3::Y).inverse(),
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: FOV_Y,
             near: 0.05,
         },
@@ -406,10 +405,9 @@ impl StillShowcase {
     fn run(&mut self, extent: [u32; 2], frames: u64, settings: StillSettings) -> StillRun {
         let gpu = device();
         let frames_in_flight = RendererDesc::default().frames_in_flight;
-        let mut average = settings.average.then(|| {
-            Accumulator::new(gpu, frames_in_flight, 16, AccumulatedImage::Mean)
-                .expect("accumulator")
-        });
+        let mut average = settings
+            .average
+            .then(|| Accumulator::new(gpu, frames_in_flight, 16).expect("accumulator"));
         let target = view_target(extent);
         let listed = [self.showcase.scene];
         let mut last = None;
@@ -578,8 +576,9 @@ impl StillShowcase {
         while quiet < FRAMES {
             assert!(
                 start.elapsed() < Duration::from_secs(60),
-                "still loading: {:?}",
-                self.renderer.residency()
+                "still loading: {:?}\n{}",
+                self.renderer.residency(),
+                self.renderer.loading().report(device())
             );
             self.frame += 1;
             let mut f = self
@@ -1070,7 +1069,7 @@ impl Lamp {
                         history: self.history,
                         position: DVec3::new(-settings.camera * behind, 0.0, LAMP_DISTANCE),
                         rotation: Quat::IDENTITY,
-                        projection: Projection {
+                        projection: Projection::Centered {
                             fov_y: LAMP_FOV_Y,
                             near: 0.05,
                         },

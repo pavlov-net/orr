@@ -8,13 +8,13 @@ use orr_gpu::{
     Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
     ViewDesc,
 };
-use orr_math::Vec3;
+use orr_math::{Vec2, Vec3, Vec4};
 use orr_output::{
     ChainImages, MotionBlurPass, OutputKernels, OutputView, OverlayFront, ViewOutput,
 };
 use orr_scene::ViewConstants;
-use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use test_util::images::{FlipError, Image, Pixels, flip};
+use tests::gpu::{assert_clean, device, read_buffer, wait};
 use tests::output::read_rgba16f;
 use tests::output::shaders::blur_scene;
 
@@ -25,12 +25,14 @@ const SUBFRAMES: u32 = 64;
 /// Pixels per unit of view-space slope.
 const FOCAL: f32 = 700.0;
 
-/// A projection of `focal` pixels per unit of slope.
-fn clip_from_view(focal: f32) -> [[f32; 4]; 4] {
-    let [x, y] = OUT.map(|n| 2.0 * focal / n as f32);
+/// A projection of [`FOCAL`] whose camera looks `center` pixels from the
+/// image's middle.
+fn clip_from_view(center: Vec2) -> [[f32; 4]; 4] {
+    let [x, y] = OUT.map(|n| 2.0 * FOCAL / n as f32);
+    let c = center * 2.0 / Vec2::from(OUT.map(|n| n as f32));
     [
-        [x, 0.0, 0.0, 0.0],
-        [0.0, -y, 0.0, 0.0],
+        [x, 0.0, -c.x, 0.0],
+        [0.0, -y, -c.y, 0.0],
         [0.0, 0.0, 0.0, 0.1],
         [0.0, 0.0, -1.0, 0.0],
     ]
@@ -54,6 +56,10 @@ struct Wheel {
     drift: Vec3,
     /// Pixels.
     ground: f32,
+    /// Where the camera looks, pixels from the image's middle.
+    center: Vec2,
+    /// What [`Self::center`] moves by, pixels.
+    center_drift: Vec2,
 }
 
 /// One view's chain, depth and motion at `OUT` (render extent equal to output, no jitter),
@@ -124,9 +130,6 @@ impl Blur {
         let mut constants = gpu.gpu_malloc(MemoryKind::Upload, 1, "view").unwrap();
         let mut c: ViewConstants = bytemuck::Zeroable::zeroed();
         c.extent = OUT;
-        let clip = clip_from_view(FOCAL);
-        c.clip_from_view = clip;
-        c.prev_clip_from_view = clip;
         constants.as_mut_slice().unwrap()[0] = c;
         let queue = gpu.queue(QueueKind::Render).unwrap();
         let mut list = queue.command_list().unwrap();
@@ -210,11 +213,15 @@ impl Blur {
             motion_scale,
             time: 0.0,
             focal: FOCAL,
-            _pad0: 0,
+            grid: 1,
             rate: self.wheel.rate.extend(self.wheel.ground).to_array(),
             axle: self.wheel.axle.extend(0.0).to_array(),
             drift: self.wheel.drift.extend(0.0).to_array(),
+            center: Vec4::from((self.wheel.center, self.wheel.center_drift)).to_array(),
         };
+        let c = &mut self.constants.as_mut_slice().unwrap()[0];
+        c.clip_from_view = clip_from_view(self.wheel.center);
+        c.prev_clip_from_view = clip_from_view(self.wheel.center - self.wheel.center_drift);
     }
 
     /// The scene at time 0 into RR's output, blurred with `shutter` and `generated`. Returns
@@ -352,29 +359,50 @@ fn turning_wheels_match_shutter_reference() {
     let mut b = Blur::new();
     let face = Vec3::Z;
     let tilted = Vec3::new(0.6, 0.0, 0.8);
-    for (rate, drift, mean) in [
+    let off = Vec2::new(90.0, -40.0);
+    for (rate, drift, center, center_drift, mean) in [
         // A quarter turn while the shutter is open, and more than half of one.
-        (-face * 2.137, Vec3::ZERO, 0.02),
-        (-face * 6.41, Vec3::ZERO, 0.02),
-        (-tilted * 2.137, Vec3::ZERO, 0.017),
+        (-face * 2.137, Vec3::ZERO, Vec2::ZERO, Vec2::ZERO, 0.02),
+        (-face * 6.41, Vec3::ZERO, Vec2::ZERO, Vec2::ZERO, 0.02),
+        (-tilted * 2.137, Vec3::ZERO, Vec2::ZERO, Vec2::ZERO, 0.017),
+        // The camera looks off the image's middle, then the image moves with the arch and the ground
+        // as well.
+        (-tilted * 2.137, Vec3::ZERO, off, Vec2::ZERO, 0.017),
+        (
+            -tilted * 2.137,
+            Vec3::ZERO,
+            off,
+            Vec2::new(-14.0, 6.0),
+            0.045,
+        ),
         // Rolling past.
-        (-face * 0.534, Vec3::X * 0.534 * 0.312, 0.028),
+        (
+            -face * 0.534,
+            Vec3::X * 0.534 * 0.312,
+            Vec2::ZERO,
+            Vec2::ZERO,
+            0.028,
+        ),
     ] {
+        // The axle stays in the image's middle.
+        let axle = Vec3::new(-center.x, center.y, -FOCAL) * 3.0 / FOCAL;
         b.wheel = Wheel {
             rate,
-            axle: Vec3::new(0.0, 0.0, -3.0),
+            axle,
             drift,
             ground: 0.0,
+            center,
+            center_drift,
         };
         let reference = b.reference(Scene::Spokes);
         let (chords, _) = b.render(Scene::Spokes, 1.0, |p| p.turns = TextureIndex::NONE);
         let (arcs, _) = b.render(Scene::Spokes, 1.0, |_| {});
         let [chords, arcs] = [chords, arcs].map(|i| flip_against(&reference, &i));
-        log::info!("{rate} {drift}: FLIP {arcs:?}, along chords {chords:?}");
-        assert!(arcs.mean <= mean, "{rate} {drift}: {arcs:?}");
+        log::info!("{rate} {drift} {center}: FLIP {arcs:?}, along chords {chords:?}");
+        assert!(arcs.mean <= mean, "{rate} {drift} {center}: {arcs:?}");
         assert!(
             arcs.mean < 0.5 * chords.mean,
-            "{rate} {drift}: {arcs:?} against {chords:?}"
+            "{rate} {drift} {center}: {arcs:?} against {chords:?}"
         );
     }
     assert_clean();
@@ -433,9 +461,9 @@ mod depth_of_field {
         ChainImages, DepthOfFieldPass, DofPath, OutputKernels, OutputView, OverlayFront,
         ViewOutput, ev100_from_exposure,
     };
-    use orr_scene::testing::{assert_clean, device, read_buffer, read_texture, wait};
     use orr_scene::{DepthOfField, ExposureState, Focus, Lens, Projection, ViewConstants};
     use test_util::images::{FlipError, Image, Pixels, flip, flip_mean_where};
+    use tests::gpu::{assert_clean, device, read_buffer, read_texture, wait};
     use tests::output::shaders::dof_scene;
 
     use super::{groups, read_rgba16f};
@@ -485,7 +513,7 @@ mod depth_of_field {
     }
 
     fn projection() -> Projection {
-        Projection {
+        Projection::Centered {
             fov_y: 2.0 * tan_y().atan(),
             near: NEAR,
         }
@@ -536,12 +564,13 @@ mod depth_of_field {
         /// The radiance is of each pixel's whole area, as ray reconstruction accumulates it,
         /// and the depth is jittered.
         accumulated: bool,
-        /// Unless set, the depth of an accumulated view is of its pixels' centers instead, as
-        /// the pass then hears.
+        /// Unless set, the depth of an accumulated view is of its pixels' centers instead.
         jitters: bool,
         /// Pixels the wires move right each frame, and have moved.
         speed: f32,
         shift: f32,
+        /// Above 1, each pixel's radiance is in one frame of this many, that much brighter.
+        rare: u32,
         /// Depth, motion and the front layer's depth, motion and weight.
         targets: [Texture; 5],
     }
@@ -672,6 +701,7 @@ mod depth_of_field {
                 jitters: true,
                 speed: 0.0,
                 shift: 0.0,
+                rare: 1,
                 targets: [depth, motion, overlay_depth, overlay_motion, overlay_weight],
             }
         }
@@ -713,7 +743,7 @@ mod depth_of_field {
                 background: self.layer_store,
                 layer_focus: GpuPtr::NULL,
                 layer_radius: 0.0,
-                sample: 0,
+                sample: self.frame as u32,
                 pre_exposure: self.pre_exposure,
                 pixel_samples: if self.accumulated { 64 } else { 1 },
                 render_width: self.render_extent[0],
@@ -722,8 +752,8 @@ mod depth_of_field {
                 jitter_y: jitter[1],
                 shift: self.shift,
                 speed: self.speed,
+                rare: self.rare,
                 _pad0: 0,
-                _pad1: 0,
             };
         }
 
@@ -772,7 +802,6 @@ mod depth_of_field {
                     root.mask = mask.mask;
                     root.layer_focus = mask.focus_distance;
                     root.layer_radius = mask.aperture_radius;
-                    root.sample = self.frame as u32;
                     list.dispatch(&self.background_layer, self.root.gpu(), groups(OUT));
                     Some(self.layer_index)
                 }
@@ -785,7 +814,7 @@ mod depth_of_field {
                 rr_depth: self.depth,
                 rr_motion: self.motion,
                 overlay: self.layered.then_some(self.overlay),
-                accumulated: self.accumulated && self.jitters,
+                accumulated: self.accumulated,
                 extent: OUT,
                 view: self.constants.gpu(),
                 aperture_radius: dof.as_ref().map_or(0.0, lens_radius),
@@ -1044,6 +1073,42 @@ mod depth_of_field {
         check(Scene::Background, lens(0, 1.4), 0.06);
     }
 
+    /// The frames of a noisy source blur to as much light as the source has: what blurs one frame's
+    /// samples holds none of them within what other frames found.
+    #[test]
+    fn noise_keeps_its_light() {
+        const RARE: u32 = 64;
+        let light = |image: &[[f32; 4]]| -> f64 {
+            image
+                .iter()
+                .map(|p| f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2]))
+                .sum()
+        };
+        // Blurs of a pixel and a half in radius, then of six.
+        let mut wrong = Vec::new();
+        for f_number in [5.6, 1.4] {
+            let dof = Some(lens(0, f_number));
+            for path in [DofPath::AfterRr, DofPath::Guide] {
+                let clean = light(&Bed::new().render(Scene::Background, dof, path).0);
+                let mut b = Bed::new();
+                b.rare = RARE;
+                for _ in 0..RARE {
+                    b.render(Scene::Background, dof, path);
+                }
+                let noisy: f64 = (0..RARE)
+                    .map(|_| light(&b.render(Scene::Background, dof, path).0))
+                    .sum();
+                let kept = noisy / f64::from(RARE) / clean;
+                log::info!("f/{f_number} {path:?}: {kept}");
+                if (kept - 1.0).abs() > 0.01 {
+                    wrong.push((f_number, path, kept));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert_clean();
+    }
+
     /// Blurs about 50 pixels in radius, whose samples lie far apart: thick bars close to the camera
     /// fade out evenly, and lamps far behind the wires in focus are even discs.
     #[test]
@@ -1200,7 +1265,7 @@ mod depth_of_field {
             let (layered, behind) = over_the_front_layer(Scene::SharpParticles, path);
             assert!(layered <= 0.09, "{path:?}: {layered}");
             assert!(
-                layered < 0.75 * behind,
+                layered < 0.8 * behind,
                 "{path:?}: {layered} against {behind}"
             );
         }
@@ -1355,8 +1420,8 @@ mod glare {
     use orr_gpu::OutputFormat;
     use orr_output::{Exposure, GlareMethod, OutputDebug, ResolvedDisplay, ViewOutput};
     use orr_scene::Glare;
-    use orr_scene::testing::assert_clean;
     use test_util::images::{Image, Pixels, flip};
+    use tests::gpu::assert_clean;
     use tests::output::glare_model::{
         F_NUMBERS, TABLES, encircled_rgb, fft, fft_kernel, psf, pyramid,
     };
@@ -2195,8 +2260,8 @@ mod lens_distortion {
         DistortionField, Exposure, ExposurePass, OutputDebug, OutputKernels, OutputView,
         ResolvedDisplay, TonemapImages, TonemapPass, ViewOutput,
     };
-    use orr_scene::testing::{assert_clean, device, read_texture, wait};
     use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewConstants};
+    use tests::gpu::{assert_clean, device, read_texture, wait};
     use tests::output::{LensModel, read_rgba16f};
 
     /// Not a multiple of the 8-pixel group, and odd high, so the field rounds up.

@@ -10,6 +10,7 @@
 #include "orr_root.h"
 import orr_shaders.math;
 import orr_shaders.abi;
+import orr_shaders.random;
 
 static const uint FOREGROUND = 0;
 static const uint BACKGROUND = 1;
@@ -64,8 +65,10 @@ struct Root
     // How far right the wires have moved, and how far since the last frame, in pixels.
     float shift;
     float speed;
+    // Above 1, a pixel of the radiance holds its light in one frame in this many, and all of it, as a
+    // light found by few of a frame's paths shows.
+    uint rare;
     uint _pad0;
-    uint _pad1;
 }
 ORR_ROOT(Root);
 
@@ -347,7 +350,10 @@ void frame(uint3 id: SV_DispatchThreadID)
     float3 color = 0.0;
     for (uint i = 0; i < root.pixel_samples; i++)
         color += trace(0.0, focal_point(pixel_uv(id.xy, i)) / root.focus, 0.0).color;
-    root.radiance.store(id.xy, float4(color / float(root.pixel_samples) * root.pre_exposure, 1.0));
+    color *= root.pre_exposure / float(root.pixel_samples);
+    if (root.rare > 1)
+        color *= (hash_combine(wang_hash(id.x), id.y) + root.sample) % root.rare == 0 ? float(root.rare) : 0.0;
+    root.radiance.store(id.xy, float4(color, 1.0));
     uint2 render_extent = uint2(root.render_width, root.render_height);
     if (any(id.xy >= render_extent))
         return;

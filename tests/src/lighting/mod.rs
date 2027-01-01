@@ -3,25 +3,25 @@
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::renderer::{Workers, mounted, renderer_desc};
 use orr_gpu::{
     AddressMode, Allocation, DEFAULT_MEDIUM, Filter, Format, GpuPtr, Hazards, KernelSet,
     SamplerDesc, SamplerIndex, ShaderModule, Stages, Texture, TextureDesc, TextureIndex,
     TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
 use orr_lighting::{SceneKernels, SceneLighting, SceneLightingSettings, ScenePass};
-use orr_scene::testing::renderer_desc;
 use orr_scene::{
     EnvironmentData, FocusPoint, FrameDesc, FrameTime, Light, LightGpu, LightId, LightTables,
-    LoadState, Loading, MaterialWriter, MountId, PackSource, RendererDesc, SceneCompute, SceneDesc,
-    SceneFeatures, SceneId, SceneRoot, SceneWriter, Scenes,
+    MaterialWriter, MountId, RendererDesc, SceneCompute, SceneDesc, SceneFeatures, SceneId,
+    SceneRoot, SceneWriter, Scenes,
 };
 
 use crate::gpu::at_first_use;
 pub use crate::gpu::{
-    assert_clean, device, patience, pipeline, readback, render, require, run, upload,
+    assert_clean, device, patience, pipeline, read_buffer, readback, render, require, run, upload,
+    wait,
 };
 
 pub mod bed;
@@ -150,32 +150,6 @@ pub fn copy_back<T: bytemuck::Pod>(
     let out = readback::<T>(count, name);
     list.copy(out.gpu().cast(), src.cast(), count * size_of::<T>() as u64);
     out
-}
-
-/// Threads lent to the loading side until dropped.
-pub(crate) struct Workers {
-    loading: Arc<Loading>,
-    threads: Vec<JoinHandle<()>>,
-}
-
-impl Workers {
-    pub(crate) fn start(scenes: &Scenes) -> Self {
-        let loading = scenes.loading();
-        let threads = Vec::from_fn(2, |_| {
-            let l = Arc::clone(&loading);
-            std::thread::spawn(move || l.run_worker())
-        });
-        Self { loading, threads }
-    }
-}
-
-impl Drop for Workers {
-    fn drop(&mut self) {
-        self.loading.stop_workers();
-        for t in self.threads.drain(..) {
-            t.join().unwrap();
-        }
-    }
 }
 
 /// Test threads that hold scenes at once. A scene whose lighting has run holds its world
@@ -332,17 +306,9 @@ impl TestScene {
     /// Mounts the pack `bytes`, running frames until it loads.
     pub fn mount(&mut self, bytes: Arc<[u8]>) -> MountId {
         if self.workers.is_none() {
-            self.workers = Some(Workers::start(&self.scenes));
+            self.workers = Some(Workers::start(&self.scenes, 2));
         }
-        let m = self.scenes.mount(PackSource::Memory(bytes));
-        while orr_scene::testing::mount_pending(&self.scenes, m) {
-            self.write(|_, _| {});
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        if let LoadState::Failed(e) = self.scenes.mount_state(m) {
-            panic!("mount failed: {e}");
-        }
-        m
+        mounted(&mut self.scenes, &bytes)
     }
 
     /// Lighting for this scene with default settings, on the scene's kernels.
@@ -394,7 +360,7 @@ impl TestScene {
         })
         .unwrap();
         let point = f.end(&[]).unwrap();
-        render().wait_while_completing(point, patience()).unwrap();
+        wait(point);
         self.root = root;
         self.tables = tables;
         self.features = features;
@@ -424,12 +390,12 @@ impl TestScene {
     }
 
     pub fn root_value(&self) -> SceneRoot {
-        read(self.root, 1)[0]
+        read_buffer(self.root, 1)[0]
     }
 
     /// The scene's light table.
     pub fn lights(&self) -> Vec<LightGpu> {
-        read(self.root_value().lights, u64::from(self.tables.lights))
+        read_buffer(self.root_value().lights, u64::from(self.tables.lights))
     }
 }
 
@@ -449,14 +415,4 @@ pub fn add_light_at(w: &mut SceneWriter<'_>, id: LightId, light: &Light) {
     for b in below {
         w.remove_light(b).unwrap();
     }
-}
-
-/// Copies `count` values at `src` back, after all work submitted so far.
-pub fn read<T: bytemuck::Pod>(src: GpuPtr<T>, count: u64) -> Vec<T> {
-    let mut list = render().command_list().unwrap();
-    list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
-    let out = copy_back(&mut list, src, count, "read back");
-    list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
-    run(list);
-    out.as_slice().unwrap().to_vec()
 }

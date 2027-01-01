@@ -80,6 +80,8 @@
 //!   interpolation on Apple targets (`orr_output/metalfx`).
 //! - `oidn` *(default)* — enables Open Image Denoise's ray reconstruction on Vulkan targets, for
 //!   GPUs without DLSS (`orr_output/oidn`).
+//! - `anr` — enables ANR's ray reconstruction, upscaling and frame generation on Vulkan targets
+//!   (`orr_output/anr`). It needs ANR's SDK.
 //! - `hot-reload` — watches and reloads modified Slang kernels between frames in dev builds.
 //! - `dlss-debug-overlay` — loads NVIDIA NGX development DLLs to draw the DLSS overlay.
 //! - `pcl-stats` — emits Windows PCL Stats markers alongside Reflex.
@@ -275,7 +277,8 @@ pub struct LitView<'a> {
     pub position: DVec3,
     /// World from view.
     pub rotation: Quat,
-    /// Field of view and near plane.
+    /// What the image shows around where the camera looks: a field of view, or for a headset's eye
+    /// each of its edges.
     pub projection: Projection,
     /// The camera's lens.
     pub lens: Lens,
@@ -1336,8 +1339,8 @@ impl Renderer {
         self.scenes.lower_budget(class, bytes);
     }
 
-    /// What the streamed pools, the CLAS pool and the frames' upload windows hold, gathered
-    /// on demand.
+    /// What the streamed pools, the CLAS pool, the frames' upload windows and the scenes' tables
+    /// hold, gathered on demand.
     pub fn scene_memory(&self) -> SceneMemory {
         self.scenes.memory()
     }
@@ -1878,8 +1881,9 @@ impl<'a> Frame<'a> {
     /// The first render after that starts every history as a view's first render does. A compile
     /// that failed returns [`Error::PathKernels`], from here where it is a path pipeline's, which
     /// compile when a view first asks for them. A reference view with a [`ViewHooks::opaque`]
-    /// hook, or whose settings fail [`ViewLighting::check_reference`], is an error, as is a lens
-    /// whose depth of field can't run ([`Error::DepthOfField`]).
+    /// hook, or whose settings fail [`ViewLighting::check_reference`], is an error, as are a
+    /// projection that shows nothing ([`orr_scene::Error::InvalidProjection`]) and a lens whose depth
+    /// of field can't run ([`Error::DepthOfField`]).
     pub fn render_view(
         &mut self,
         view: &LitView<'_>,
@@ -1914,6 +1918,7 @@ impl<'a> Frame<'a> {
         // geometry alone, so drawn entries would sit in its depth but not in its image. These
         // errors come before any frame, black ones included, runs the view.
         lighting.check_reference()?;
+        view.projection.check()?;
         if let Some(dof) = view.lens.depth_of_field {
             let positive = |v: f32| v.is_finite() && v > 0.0;
             let focuses = match dof.focus {
@@ -1987,11 +1992,17 @@ impl<'a> Frame<'a> {
             display_linear: tonemapped && hooks.display_linear.is_some(),
         };
         let reads = guide_reads(&self.output.reconstruction, reconstructed);
+        let guides = reconstructed || matches!(lighting.debug_view, LightingDebugView::Guide(_));
         let extra = ExtraGuides {
             roughness: reads.roughness,
             specular_hit_distance: reads.specular_hit_distance,
             depth_of_field: reads.depth_of_field_guide,
             depth_change: reads.depth_change,
+            medium_layer: guides
+                && self
+                    .scenes
+                    .scene_features(view.scene)?
+                    .contains(orr_scene::SceneFeatures::MEDIUM_LAYER),
         };
         let reference = lighting.reference.is_some();
         let mut requests = LightingView::requests(render, reconstructed, reference, extra);
@@ -2158,7 +2169,7 @@ impl<'a> Frame<'a> {
             kernels.record_overlay_front(list, paths, sampled, raster.targets.turning);
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
-        if reconstructed || matches!(lighting.debug_view, LightingDebugView::Guide(_)) {
+        if guides {
             kernels.record_guides(list, paths, &pass, lighting)?;
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }

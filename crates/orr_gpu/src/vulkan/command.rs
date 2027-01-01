@@ -281,8 +281,9 @@ impl<'q> CommandList<'q> {
         self.failed.take()
     }
 
-    /// Sets `flag` when the list ends without a submit that runs it.
-    pub(crate) fn when_lost(&mut self, flag: &Arc<AtomicBool>) {
+    /// Sets `flag` when the list ends without a submit that runs it. What records changes to memory
+    /// that later frames build on learns so that they never happened.
+    pub fn when_lost(&mut self, flag: &Arc<AtomicBool>) {
         self.lost.push(Arc::clone(flag));
     }
 
@@ -328,6 +329,11 @@ impl<'q> CommandList<'q> {
         let mut dst = vk_stages(after, caps);
         let mut src_access = vk::AccessFlags2::MEMORY_WRITE;
         let mut dst_access = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
+        // `decompress` is an indirect command. NVIDIA's driver starts it before earlier writes to its
+        // output have finished unless the barrier names the stage that reads indirect arguments too.
+        if after.contains(Stages::DECOMPRESS) && caps.memory_decompression {
+            dst |= vk::PipelineStageFlags2::DRAW_INDIRECT;
+        }
         if hazards.contains(Hazards::DRAW_ARGUMENTS) {
             dst |= vk::PipelineStageFlags2::DRAW_INDIRECT;
             if caps.indirect_copy {

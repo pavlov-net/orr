@@ -2,7 +2,6 @@
 //! ground materials where its masks put them, in the colors of its color map.
 //! What stands on it knows the ground as [`Ground`].
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -457,8 +456,8 @@ impl Ground {
     }
 
     /// The squares of `edge` m nearer to `eye` than `reach` m, by their index, each with its
-    /// [`Self::distance`].
-    pub(crate) fn near(&self, eye: DVec3, edge: f64, reach: f64) -> BTreeMap<[i32; 2], f64> {
+    /// [`Self::distance`], by rising index.
+    pub(crate) fn near(&self, eye: DVec3, edge: f64, reach: f64) -> Vec<([i32; 2], f64)> {
         let [xs, zs] = [eye.x, eye.z]
             .map(|c| [c - reach, c + reach].map(|v| (v / edge).floor() as i32))
             .map(|[first, last]| first..=last);
@@ -680,6 +679,7 @@ impl Shown {
                     over_sky: SUN_OVER_SKY,
                 },
                 site,
+                site_version: 0,
             };
             grass
                 .write(materials, scene, &input)

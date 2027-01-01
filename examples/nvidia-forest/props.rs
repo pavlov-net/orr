@@ -530,21 +530,22 @@ impl Scatter<'_> {
 impl Props<'_> {
     /// Places the props around `eye` and takes away those that no longer show, at most `most` tiles
     /// of a ring at once, in a view of `rows` pixels and a vertical field of view of `fov_y`
-    /// radians.
+    /// radians. Returns whether anything changed.
     pub(crate) fn update(
         &mut self,
         w: &mut SceneWriter<'_>,
         eye: DVec3,
         (rows, fov_y): (u32, f32),
         most: usize,
-    ) {
+    ) -> bool {
         let Self { scatter, rings } = self;
         scatter.reach = f64::from(rows) / (0.5 * f64::from(fov_y)).tan() / LAST_PIXELS;
         let scatter = &*scatter;
+        let mut changed = false;
         for (i, tiles) in rings.iter_mut().enumerate() {
             let (ring, edge) = (ring(i), edge(i));
             let reach = ring[1].min(2.0 * scatter.radius);
-            tiles.update(
+            changed |= tiles.update(
                 w,
                 &scatter.ground.near(eye, edge, reach),
                 most,
@@ -561,6 +562,7 @@ impl Props<'_> {
                 |_| None,
             );
         }
+        changed
     }
 
     pub(crate) fn copies(&self) -> u32 {

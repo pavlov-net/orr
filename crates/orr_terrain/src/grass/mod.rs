@@ -1,4 +1,5 @@
-//! Fields of grass on orr: blades derived each frame with nothing stored per blade.
+//! Fields of grass on orr: blades derived each frame, with nothing stored of one but what the ground
+//! under it is like.
 //!
 //! A [`Grass`] is a window of 8 m tiles around the eye on a lattice fixed in the world. Every
 //! blade is a function of its tile's place on that lattice and its index in the tile, so the
@@ -34,6 +35,11 @@
 //! `data` is [`FrameInput::site`], a record of the application's own, whose Rust type names the
 //! site that reads it ([`SiteData`]). Points are in the field's space, m from [`Grass::origin`], so
 //! that record says where the origin lies in whatever the site reads.
+//!
+//! The field keeps the height and the cover under the blades it draws from frame to frame, for up to
+//! [`GrassSettings::kept_blades`] of them, and asks the site only for those that come into view and for the blades rays trace. When
+//! the ground or its cover changes, change [`FrameInput::site_version`] with it, or the blades
+//! in view stay as they were.
 //!
 //! The application's build script links the site beside the blades' geometry and surfaces:
 //!
@@ -106,6 +112,8 @@
 //!     clip_from_eye,
 //!     sun: Sun { direction: Vec3::new(0.3, 0.8, 0.5), over_sky: 4.0 },
 //!     site: site(grass.origin(eye)),
+//!     // Another number once the meadow itself has changed.
+//!     site_version: 0,
 //! };
 //! let field: GpuPtr<Field> =
 //!     grass.write(&mut frame.materials(), &mut frame.scene(scene)?, &input)?;
@@ -169,8 +177,8 @@
 //! Every position the kernels hold is an f32 offset from the field's origin, a world point
 //! on a 64 m grid near the eye. When the eye has moved 96 m from it, the origin steps to
 //! the grid point nearest the eye, a whole number of tiles, so the tiles keep their place
-//! in the world. Blades are derived, not stored, so a step moves nothing: the frame after
-//! it derives every blade, and where it stood last frame, in the new space.
+//! in the world. A step moves no blade: the frame after it derives every one, and where it stood
+//! last frame, in the new space, and asks the site about them all again.
 //!
 //! The noises that clump the cover and lay dead patches read a blade's world position as f32, so
 //! they are exact to f32's step at the field's distance from the world's zero.
@@ -178,6 +186,7 @@
 mod clearing;
 mod field;
 mod palette;
+mod roots;
 mod settings;
 
 pub use clearing::{

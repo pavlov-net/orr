@@ -11,10 +11,28 @@ use crate::Result;
 
 /// The far plane frame generation backends are told; orr's projections have none.
 #[cfg(any(
-    all(feature = "dlss", not(target_vendor = "apple")),
+    all(any(feature = "anr", feature = "dlss"), not(target_vendor = "apple")),
     all(feature = "metalfx", target_vendor = "apple")
 ))]
 pub(crate) const FAR_M: f32 = 100_000.0;
+
+/// Takes the unjittered clip space of `current` to that of `previous`.
+#[cfg(all(any(feature = "anr", feature = "dlss"), not(target_vendor = "apple")))]
+pub(crate) fn previous_clip_from_clip(
+    current: &FrameGenerationCamera,
+    previous: &FrameGenerationCamera,
+) -> DMat4 {
+    let world_from_view = DMat4::from_quat(current.rotation.as_dquat());
+    let previous_view_from_world = DMat4::from_quat(previous.rotation.as_dquat().inverse());
+    // Positions relative to each camera: the current one sits at the previous one's
+    // position plus the motion.
+    let motion = DMat4::from_translation(current.position - previous.position);
+    previous.clip_from_view()
+        * previous_view_from_world
+        * motion
+        * world_from_view
+        * current.clip_from_view().inverse()
+}
 
 /// How many images frame generation adds per rendered frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -238,7 +256,7 @@ pub struct FrameGenerationCamera {
     pub projection: Projection,
     /// The render extent, of the depth and motion.
     pub extent: [u32; 2],
-    /// The output extent, whose aspect ratio the projection takes.
+    /// The output extent, whose aspect ratio a centered projection takes.
     pub output: [u32; 2],
 }
 
@@ -248,6 +266,19 @@ impl FrameGenerationCamera {
         self.projection
             .clip_from_view(self.output.into())
             .as_dmat4()
+    }
+
+    /// The vertical field of view, radians, and the width over height of the centered image that
+    /// shows as much as this camera's. The interpolators take both beside the matrix, which alone
+    /// says where the camera looks in the image.
+    #[cfg(any(
+        all(feature = "dlss", not(target_vendor = "apple")),
+        all(feature = "metalfx", target_vendor = "apple")
+    ))]
+    pub(crate) fn fov_y_and_aspect(&self) -> (f32, f32) {
+        let m = self.clip_from_view();
+        let (x, y) = (m.x_axis.x, m.y_axis.y.abs());
+        ((2.0 * (1.0 / y).atan()) as f32, (y / x) as f32)
     }
 
     /// Whether `prev` can be reprojected to this camera.

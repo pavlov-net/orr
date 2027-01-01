@@ -76,11 +76,11 @@ apps start with three or four:
 
 | Crate | When to add it |
 | --- | --- |
-| [`orr_atmosphere`](/rust/orr_atmosphere/) | Physically based spectral sky, sun, moon, and aerial perspective (haze/fog). |
-| [`orr_terrain`](/rust/orr_terrain/) | Your land under your own materials, from stones to mountains, fields of grass that sway in the wind, and a sea whose waves calm toward its shores. |
+| [`orr_atmosphere`](/rust/orr_atmosphere/) | Spectral sky, sun, moon, aerial perspective, clouds and wind. |
+| [`orr_terrain`](/rust/orr_terrain/) | Your land under your own materials, from stones to mountains, fields of grass that sway in the wind, and a sea whose waves calm toward its shores. See the guides on [terrain](/guides/terrain/) and [oceans](/guides/ocean/). |
 | [`orr_shaders`](/rust/orr_shaders/) | Used in `build.rs` to link `orr_atmosphere` or your own Slang shaders into orr's kernels. |
-| [`orr_animation`](/rust/orr_animation/) | Skeletal animation playback, nested crossfades, two-bone IK, and GPU skinning pools. |
-| [`orr_jolt`](/rust/orr_jolt/) | Physics with [Jolt](https://github.com/jrouwe/JoltPhysics): rigid bodies, joints, and collision shapes cooked from USD, moving orr's models, cloth, and hair. |
+| [`orr_animation`](/rust/orr_animation/) | Skeletal animation playback, nested crossfades, two-bone IK, and GPU skinning pools. See [Animated characters](/guides/characters/). |
+| [`orr_jolt`](/rust/orr_jolt/) | Physics with [Jolt](https://github.com/jrouwe/JoltPhysics): rigid bodies, joints, and collision shapes cooked from USD, moving orr's models, cloth, and hair. See [Physics, cloth, and hair](/guides/physics/). |
 | [`orr_egui`](/rust/orr_egui/) | Paints an `egui` UI into orr's transparent UI layer. |
 | [`orr_gpui`](/rust/orr_gpui/) | Paints a `gpui` UI into orr's transparent UI layer. |
 
@@ -93,6 +93,7 @@ apps start with three or four:
   <li><a href="/rust/orr_lighting/"><code>orr_lighting</code></a></li>
   <li><a href="/rust/orr_output/"><code>orr_output</code></a></li>
   <li><a href="/rust/orr_math/"><code>orr_math</code></a></li>
+  <li><a href="/rust/orr_anr/"><code>orr_anr</code></a></li>
   <li><a href="/rust/orr_dlss/"><code>orr_dlss</code></a></li>
   <li><a href="/rust/orr_metalfx/"><code>orr_metalfx</code></a></li>
   <li><a href="/rust/orr_oidn/"><code>orr_oidn</code></a></li>
@@ -107,5 +108,5 @@ apps start with three or four:
    and fetch orr's build tools, then follow [Create your app](/start/your-app/) to wire up a fresh
    Cargo project.
 2. **Try the examples first:** If you want to see orr running before writing code, jump
-   straight to [Try the examples](/start/examples/) to run `viewer` or inspect your own glTF/USD
-   models with `scene-viewer`.
+   straight to [Try the examples](/start/examples/) to run `viewer`, or open your own glTF/USD
+   models with [the `orr` command](/start/cli/).

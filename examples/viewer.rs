@@ -18,8 +18,8 @@ use orr::lighting::{ReferenceSettings, ViewLighting};
 use orr::math::Vec3;
 use orr::math::camera::rh::view;
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, ExposureTelemetry, HookPass, ResolvedDisplay,
-    Screenshot, ScreenshotRequest, ViewOutput,
+    Accumulator, DisplayRequest, ExposureTelemetry, HookPass, ResolvedDisplay, Screenshot,
+    ScreenshotRequest, ViewOutput,
 };
 use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
@@ -95,13 +95,8 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let mut overlay = Overlay::for_run(options, desc.frames_in_flight);
     let capture = options.headless || options.out.is_some();
     let still = options.headless || options.has("--still");
-    let mut average = Accumulator::new(
-        gpu,
-        desc.frames_in_flight,
-        ACCUMULATE_AFTER,
-        AccumulatedImage::Mean,
-    )
-    .expect("accumulator");
+    let mut average =
+        Accumulator::new(gpu, desc.frames_in_flight, ACCUMULATE_AFTER).expect("accumulator");
     let lighting = if reference {
         ViewLighting {
             max_bounces: REFERENCE_DEPTH,
@@ -167,7 +162,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             history,
             position: eye.as_dvec3(),
             rotation: view::look_at_quat(eye, TARGET, Vec3::Y).inverse(),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: FOV_Y,
                 near: 0.05,
             },

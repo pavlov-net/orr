@@ -6,7 +6,11 @@
 //! completes (a mount's staged copies) is a [`Resumable`] future it polls in place of waiting,
 //! and watcher threads that only wait wake it once the points such work waits for have
 //! completed, so it sleeps until a message, a read or the GPU.
+//!
+//! A pipeline compile holds a lent thread for seconds or minutes. While compiles hold them all, a
+//! helper thread runs the jobs of loads, so what frames stream does not wait for the compiles.
 
+use std::any::Any;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fs::File;
@@ -56,6 +60,8 @@ pub(crate) enum Msg {
     Edit(Arc<EditTask>),
     /// Every read of the edit has finished.
     EditDone(Arc<EditTask>),
+    /// A job panicked on the helper thread, with this payload.
+    Panicked(Box<dyn Any + Send>),
     Stop,
 }
 
@@ -88,6 +94,10 @@ impl Queue {
         Self::Mount,
         Self::Idle,
     ];
+
+    /// The queues of loads' jobs, which take milliseconds; one of any other may hold its thread
+    /// for as long as a pipeline compile takes.
+    const LOADS: [Self; 2] = [Self::Stream, Self::Mount];
 }
 
 /// How soon a job from [`Loading::spawn_result_at`] runs, the soonest first.
@@ -118,6 +128,12 @@ struct Jobs {
     workers: usize,
     /// Those that run an [`Urgency::Idle`] job.
     idling: usize,
+    /// Those that run no job but a load's ([`Queue::LOADS`]).
+    free: usize,
+    /// Threads that run another job, in [`Loading::run_worker`] or not.
+    long: usize,
+    /// The helper thread has to end.
+    unhelped: bool,
 }
 
 impl Jobs {
@@ -133,6 +149,21 @@ impl Jobs {
         let job = Queue::ALL[..=last as usize]
             .iter()
             .find_map(|&q| Some((q, self.queues[q as usize].pop_front()?)))?;
+        self.plot();
+        Some(job)
+    }
+
+    /// Whether every thread lent, as far as orr knows, runs a job that may take long.
+    fn held_up(&self) -> bool {
+        self.long > 0 && self.free == 0 && !self.stopped
+    }
+
+    /// The helper thread's next job: a load's, while the lent threads are held up.
+    fn pop_held_up(&mut self) -> Option<Job> {
+        if !self.held_up() {
+            return None;
+        }
+        let job = (Queue::LOADS.iter()).find_map(|&q| self.queues[q as usize].pop_front())?;
         self.plot();
         Some(job)
     }
@@ -282,6 +313,9 @@ impl<T> Drop for JobResult<T> {
 pub struct Loading {
     jobs: Mutex<Jobs>,
     job_ready: Condvar,
+    /// Wakes the helper thread as the lent threads come to be held up, or a load's job does while
+    /// they are.
+    held_up: Condvar,
     signal: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     inbox: Mutex<VecDeque<Msg>>,
     wake: Wake,
@@ -394,8 +428,12 @@ impl Loading {
                 stopped: false,
                 workers: 0,
                 idling: 0,
+                free: 0,
+                long: 0,
+                unhelped: false,
             }),
             job_ready: Condvar::new(),
+            held_up: Condvar::new(),
             signal: Mutex::new(None),
             inbox: Mutex::new(VecDeque::new()),
             wake: Wake::default(),
@@ -499,22 +537,31 @@ impl Loading {
     /// reload). Streamed loads go first, then jobs from [`Loading::spawn`], then mounts. Call it
     /// from as many threads as loading should use, with the priority and affinity you choose.
     /// From two on, one never runs [`Urgency::Idle`] jobs, so that none of those holds up a load.
+    /// While other long jobs hold them all, a thread of orr's own runs the loads' jobs.
     pub fn run_worker(&self) {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.workers += 1;
+        jobs.free += 1;
         while !jobs.stopped {
             match jobs.pop() {
                 Some((queue, job)) => {
                     let idle = usize::from(queue == Queue::Idle);
+                    let long = usize::from(!Queue::LOADS.contains(&queue));
                     jobs.idling += idle;
+                    jobs.free -= long;
+                    self.start_long(&mut jobs, long);
                     drop(jobs);
                     let zone = orr_gpu::zone!("loading job");
                     let ran = catch_unwind(AssertUnwindSafe(job));
                     drop(zone);
                     jobs = self.jobs.lock().unwrap();
                     jobs.idling -= idle;
+                    jobs.free += long;
+                    jobs.long -= long;
                     if let Err(panic) = ran {
                         jobs.workers -= 1;
+                        jobs.free -= 1;
+                        self.held_up.notify_one();
                         drop(jobs);
                         // One that left idle jobs to this thread may take them now.
                         self.job_ready.notify_all();
@@ -525,6 +572,36 @@ impl Loading {
             }
         }
         jobs.workers -= 1;
+        jobs.free -= 1;
+    }
+
+    /// Counts `long` more long jobs running, which may leave the loads' to the helper thread.
+    fn start_long(&self, jobs: &mut Jobs, long: usize) {
+        jobs.long += long;
+        if jobs.held_up() {
+            self.held_up.notify_one();
+        }
+    }
+
+    /// Runs the loads' jobs while long ones hold every lent thread, until
+    /// [`Loading::stop_helper`].
+    fn run_helper(&self) {
+        let mut jobs = self.jobs.lock().unwrap();
+        while !jobs.unhelped {
+            if let Some(job) = jobs.pop_held_up() {
+                drop(jobs);
+                let _zone = orr_gpu::zone!("loading job");
+                job();
+                jobs = self.jobs.lock().unwrap();
+            } else {
+                jobs = self.held_up.wait(jobs).unwrap();
+            }
+        }
+    }
+
+    fn stop_helper(&self) {
+        self.jobs.lock().unwrap().unhelped = true;
+        self.held_up.notify_one();
     }
 
     /// Runs at most one queued job, the one [`Loading::run_worker`] would take next; false when
@@ -541,12 +618,21 @@ impl Loading {
     }
 
     fn run_one_through(&self, last: Queue) -> bool {
-        let job = self.jobs.lock().unwrap().pop_through(last);
-        job.map(|(_, job)| {
-            let _zone = orr_gpu::zone!("loading job");
-            job();
-        })
-        .is_some()
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some((queue, job)) = jobs.pop_through(last) else {
+            return false;
+        };
+        let long = usize::from(!Queue::LOADS.contains(&queue));
+        self.start_long(&mut jobs, long);
+        drop(jobs);
+        let zone = orr_gpu::zone!("loading job");
+        let ran = catch_unwind(AssertUnwindSafe(job));
+        drop(zone);
+        self.jobs.lock().unwrap().long -= long;
+        if let Err(panic) = ran {
+            resume_unwind(panic);
+        }
+        true
     }
 
     /// Makes every [`Loading::run_worker`] return after its current job; later calls return
@@ -575,8 +661,12 @@ impl Loading {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.queues[queue as usize].push_back(Box::new(job));
         jobs.plot();
+        let held_up = jobs.held_up();
         drop(jobs);
         self.job_ready.notify_one();
+        if held_up {
+            self.held_up.notify_one();
+        }
         let signal = self.signal.lock().unwrap().clone();
         if let Some(signal) = signal {
             signal();
@@ -1457,9 +1547,10 @@ thread_local! {
     static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The watcher threads, stopped and joined when this drops: as the loading thread ends, by
-/// `Msg::Stop` or a panic, or when a thread fails to start.
+/// The watcher threads and the helper thread, stopped and joined when this drops: as the loading
+/// thread ends, by `Msg::Stop` or a panic, or when a thread fails to start.
 struct Watchers {
+    loading: Arc<Loading>,
     watch: Arc<Watch>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -1467,19 +1558,21 @@ struct Watchers {
 impl Drop for Watchers {
     fn drop(&mut self) {
         self.watch.stop();
+        self.loading.stop_helper();
         for t in self.threads.drain(..) {
-            // A watcher only waits; it has nothing to report.
+            // A watcher only waits, and the helper sends what it panics with.
             let _ = t.join();
         }
     }
 }
 
 /// Starts the loading thread, which handles IO completions, messages and resumable work until
-/// `Msg::Stop`, and its watchers, which it joins before it ends.
+/// `Msg::Stop`, and its watchers and the helper thread, which it joins before it ends.
 pub(crate) fn spawn(loading: &Arc<Loading>, device: &Device) -> std::io::Result<JoinHandle<()>> {
     let mut watchers = Watchers {
+        loading: Arc::clone(loading),
         watch: Arc::new(Watch::default()),
-        threads: Vec::with_capacity(WATCHERS),
+        threads: Vec::with_capacity(WATCHERS + 1),
     };
     for watcher in 0..WATCHERS {
         let (w, l, d) = (
@@ -1492,6 +1585,16 @@ pub(crate) fn spawn(loading: &Arc<Loading>, device: &Device) -> std::io::Result<
             .spawn(move || w.run(watcher, &d, &l.wake))?;
         watchers.threads.push(handle);
     }
+    let l = Arc::clone(loading);
+    let helper = std::thread::Builder::new()
+        .name("orr loading help".into())
+        .spawn(move || {
+            orr_gpu::name_thread!("orr loading help");
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| l.run_helper())) {
+                l.send(Msg::Panicked(panic));
+            }
+        })?;
+    watchers.threads.push(helper);
     let (l, d) = (Arc::clone(loading), device.clone());
     std::thread::Builder::new()
         .name("orr loading".into())
@@ -1544,6 +1647,8 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
         for msg in msgs {
             match msg {
                 Msg::Stop => return,
+                // The load it ran never ends, nor do those after it, so the frames hear of it.
+                Msg::Panicked(panic) => resume_unwind(panic),
                 Msg::Mount(task, source) => {
                     let _zone = orr_gpu::zone!("start mount");
                     placing.push(Arc::clone(&task));
@@ -1725,6 +1830,45 @@ mod tests {
         loading.stop_workers();
         for w in workers {
             w.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn loads_do_not_wait_for_compiles_on_every_lent_thread() {
+        // Threads in `run_worker`, then a pool's in `run_one`.
+        for lend in [Loading::run_worker, |l: &Loading| assert!(l.run_one())] {
+            let loading = Arc::new(
+                Loading::new(true, 1 << 20, None, Arc::new(InFlight::new(u64::MAX))).unwrap(),
+            );
+            let (open, gate) = std::sync::mpsc::channel::<()>();
+            let gate = Arc::new(Mutex::new(gate));
+            let compiles = [Urgency::Needed, Urgency::Useful].map(|urgency| {
+                let gate = Arc::clone(&gate);
+                loading.spawn_result_at(urgency, move || gate.lock().unwrap().recv().unwrap())
+            });
+            let mut threads = Vec::from_fn(2, |_| {
+                let l = Arc::clone(&loading);
+                std::thread::spawn(move || lend(&l))
+            });
+            while !compiles.iter().all(JobResult::started) {
+                std::thread::yield_now();
+            }
+            let l = Arc::clone(&loading);
+            threads.push(std::thread::spawn(move || l.run_helper()));
+            let (ran, runs) = std::sync::mpsc::channel();
+            for queue in Queue::LOADS {
+                let ran = ran.clone();
+                loading.queue(queue, move || ran.send(()).unwrap());
+                runs.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            for _ in &compiles {
+                open.send(()).unwrap();
+            }
+            loading.stop_workers();
+            loading.stop_helper();
+            for t in threads {
+                t.join().unwrap();
+            }
         }
     }
 

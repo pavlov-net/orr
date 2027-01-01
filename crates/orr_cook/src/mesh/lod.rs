@@ -117,27 +117,39 @@ impl Welded {
         self.stands_for.get(&v).copied().unwrap_or(v)
     }
 
+    /// Adds a copy of vertex `v`, which stands for itself; returns it.
+    pub(super) fn duplicate(&mut self, v: u32) -> u32 {
+        fn copy<T: Copy>(of: &mut Vec<T>, v: u32) {
+            of.push(of[v as usize]);
+        }
+        let new = self.positions.len() as u32;
+        copy(&mut self.positions, v);
+        copy(&mut self.normals, v);
+        copy(&mut self.classes, v);
+        self.tangents.iter_mut().for_each(|t| copy(t, v));
+        self.uvs.iter_mut().for_each(|u| copy(u, v));
+        self.colors.iter_mut().for_each(|c| copy(c, v));
+        if let Some(k) = &mut self.skin {
+            copy(&mut k.joints, v);
+            copy(&mut k.weights, v);
+        }
+        self.values.iter_mut().for_each(|x| copy(x, v));
+        self.pivots.iter_mut().for_each(|p| copy(p, v));
+        new
+    }
+
     /// Adds a vertex placed as `at` is, by its position, skin, part value and pivot,
     /// with normal `normal`, uvs `uvs` and the tangent, colors and normal class of `from`;
     /// returns it. It stands for the vertex `at` does.
     pub(super) fn wedge(&mut self, at: u32, from: u32, normal: [f32; 3], uvs: Uvs) -> u32 {
-        fn copy<T: Copy>(v: &mut Vec<T>, i: u32) {
-            v.push(v[i as usize]);
-        }
-        let new = self.positions.len() as u32;
+        let new = self.duplicate(at);
         self.stands_for.insert(new, self.base(at));
-        copy(&mut self.positions, at);
-        if let Some(k) = &mut self.skin {
-            copy(&mut k.joints, at);
-            copy(&mut k.weights, at);
-        }
-        self.values.iter_mut().for_each(|v| copy(v, at));
-        self.pivots.iter_mut().for_each(|p| copy(p, at));
-        self.normals.push(normal);
-        copy(&mut self.classes, from);
-        self.tangents.iter_mut().for_each(|t| copy(t, from));
-        self.uvs.iter_mut().zip(uvs).for_each(|(u, uv)| u.push(uv));
-        self.colors.iter_mut().for_each(|c| copy(c, from));
+        let (n, from) = (new as usize, from as usize);
+        self.normals[n] = normal;
+        self.classes[n] = self.classes[from];
+        self.tangents.iter_mut().for_each(|t| t[n] = t[from]);
+        self.uvs.iter_mut().zip(uvs).for_each(|(u, uv)| u[n] = uv);
+        self.colors.iter_mut().for_each(|c| c[n] = c[from]);
         new
     }
 }

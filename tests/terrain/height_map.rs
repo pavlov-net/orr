@@ -2,12 +2,9 @@
 
 use orr_gpu::{Hazards, MemoryKind, QueueKind, Stages};
 use orr_math::{DVec2, IVec2};
-use orr_scene::testing::{assert_clean, device, wait};
 use orr_terrain::ground::{HeightGrid, HeightMap};
-use tests::scene::pipeline;
+use tests::gpu::{assert_clean, device, pipeline, upload, wait};
 use tests::terrain::shaders::height_points::{self, Root};
-
-use super::upload;
 
 /// A power of two for whole workgroups.
 const POINTS: u32 = 1024;
@@ -31,8 +28,8 @@ fn a_height_map_reads_the_same_surface_as_the_cpu_at_every_level() {
 
     let d = device();
     let map = HeightMap::new(d, grid).unwrap();
-    let block = upload(&[map.gpu()]);
-    let rows = upload(&heights);
+    let block = upload(&[map.gpu()], "map");
+    let rows = upload(&heights, "heights");
     let p = pipeline(&height_points::MODULE, "main");
     let render = d.queue(QueueKind::Render).unwrap();
     let mut list = render.command_list().unwrap();
@@ -54,20 +51,23 @@ fn a_height_map_reads_the_same_surface_as_the_cpu_at_every_level() {
                 ]
             })
             .collect();
-        let points = upload(&points);
+        let points = upload(&points, "points");
         let out = d
             .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, u64::from(POINTS), "surface")
             .unwrap();
         let spans = d
             .gpu_malloc::<[f32; 2]>(MemoryKind::Readback, u64::from(POINTS), "spans")
             .unwrap();
-        let root = upload(&[Root {
-            map: block.gpu(),
-            points: points.gpu(),
-            out: out.gpu(),
-            spans: spans.gpu(),
-            origin,
-        }]);
+        let root = upload(
+            &[Root {
+                map: block.gpu(),
+                points: points.gpu(),
+                out: out.gpu(),
+                spans: spans.gpu(),
+                origin,
+            }],
+            "root",
+        );
         list.dispatch(&p, root.gpu(), [POINTS / 64, 1, 1]);
         runs.push((points, out, spans, root));
     }

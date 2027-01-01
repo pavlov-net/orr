@@ -3,6 +3,7 @@
 
 use super::shortage::{shortage, with_takes};
 use super::*;
+use test_util::rng::Rng;
 
 /// Views of the ground, its first the one every round ends at. The pages they want together
 /// are more than the budget holds.
@@ -150,7 +151,7 @@ impl Streaming {
             history: self.placed.history,
             position: eye,
             rotation: look(Vec3::ZERO, (target - eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -168,8 +169,8 @@ impl Streaming {
     }
 
     /// One random change under a random view, with memory running out in one frame of four.
-    fn change(&mut self, rng: &mut Lcg) {
-        let mut below = |n: usize| (rng.next() * n as f32) as usize;
+    fn change(&mut self, rng: &mut Rng) {
+        let mut below = |n: usize| rng.below(n);
         let other = below(self.others.len());
         if below(8) == 0 {
             match self.others[other].take() {
@@ -296,7 +297,7 @@ fn a_view_streamed_after_random_demand_ends_as_the_first_one_did() {
         ([0; 7], 1.0),
         "{first:?}"
     );
-    let mut rng = Lcg(1);
+    let mut rng = Rng::new(1);
     for round in 0..6 {
         for _ in 0..40 {
             s.change(&mut rng);

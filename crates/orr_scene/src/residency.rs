@@ -13,9 +13,10 @@
 //! they have, and stays while a resident or loading unit depends on it. Loads outside any
 //! mount's units (user blobs) count against their class budget and the in-flight limit only.
 //!
-//! Each class lists the units that can be evicted, and no others, with the bytes of those
-//! past their hold: a request that its budget cannot take is turned down without a walk over
-//! the units that have to stay, however many they are.
+//! Each class lists the units that can be evicted, and no others. Making room starts from that
+//! list and goes on to the units past their hold that only those already chosen depended on,
+//! so it never walks the units that have to stay, however many they are. One such walk a plan
+//! tells how much a class can free, and turns down the requests that need more.
 //!
 //! Loads start while fewer bytes than the limit are in flight, so the last one started may
 //! pass it. The limit is shared by lane: one per request source, one for user blobs and one
@@ -392,7 +393,7 @@ pub(crate) struct UnitDesc {
     /// What its load is taken to build beside them (a streamed mesh page's CLAS and
     /// micromaps), until a load reports what it built ([`Residency::built`]).
     pub(crate) built: u64,
-    /// Units of the same mount that must be resident first.
+    /// Units of the same mount and class that must be resident first.
     pub(crate) deps: Vec<u32>,
     pub(crate) start: Start,
 }
@@ -453,6 +454,8 @@ struct Unit {
     listed: u64,
     /// While it loads, the lane whose request started it.
     lane: usize,
+    /// It is wanted until [`Residency::stand`] says otherwise.
+    standing: bool,
     /// The last sample that counted it among the units a frame read or requested.
     sampled: u64,
 }
@@ -465,7 +468,16 @@ impl Unit {
 
     /// Whether an eviction may take it once it is past its hold.
     fn evictable(&self) -> bool {
-        self.state == State::Resident && !self.pinned && self.locks == 0 && self.dependents == 0
+        self.evictable_without(0)
+    }
+
+    /// Whether an eviction may take it once `gone` of its dependents have left.
+    fn evictable_without(&self, gone: u32) -> bool {
+        self.state == State::Resident
+            && !self.pinned
+            && !self.standing
+            && self.locks == 0
+            && self.dependents == gone
     }
 
     /// Whether it is resident and pinned or locked whatever the frames use.
@@ -1108,6 +1120,7 @@ impl Residency {
                 touched: 0,
                 listed: 0,
                 lane: 0,
+                standing: false,
                 sampled: 0,
             })
             .collect();
@@ -1310,6 +1323,30 @@ impl Residency {
             if self.sampling {
                 self.count_from(k);
             }
+        }
+    }
+
+    /// Wants `k` in every frame until this takes it back at `frame`, as requests each frame
+    /// would once it is resident; only a request loads it. A sample does not count it.
+    pub(crate) fn stand(&mut self, k: Key, on: bool, frame: u64) {
+        let Some(u) = self
+            .mounts
+            .get_mut(&k.mount)
+            .and_then(|m| m.get_mut(k.unit as usize))
+        else {
+            return;
+        };
+        if u.standing == on {
+            return;
+        }
+        let list = &mut self.evictable[u.class as usize];
+        if u.evictable() {
+            list.unlist(k, u);
+        }
+        u.standing = on;
+        u.touched = u.touched.max(frame);
+        if u.evictable() {
+            list.list(k, u);
         }
     }
 
@@ -1625,13 +1662,8 @@ impl Residency {
     /// Whether resident `k` can leave now, unused for `cold` frames with nothing depending on
     /// it, for a move.
     pub(crate) fn movable(&self, k: Key, frame: u64, cold: u64) -> bool {
-        self.unit(k).is_some_and(|u| {
-            u.state == State::Resident
-                && !u.pinned
-                && u.locks == 0
-                && u.dependents == 0
-                && u.touched + cold < frame
-        })
+        self.unit(k)
+            .is_some_and(|u| u.evictable() && u.touched + cold < frame)
     }
 
     /// The bytes `k` holds against its class's budget while it is loading or resident.
@@ -1895,16 +1927,21 @@ impl Residency {
     /// drops every request; and how many of the queued user blobs of `blobs` bytes start, in
     /// queue order. Classes over their budget first evict units past their hold.
     pub(crate) fn plan(&mut self, frame: u64, blobs: impl IntoIterator<Item = u64>) -> Plan {
+        // Nearly every request of a settled view is for a resident unit, which needs no place
+        // among the loads.
         let mut lanes: [Vec<(Key, Priority)>; SOURCES] = Default::default();
+        let mut requests = std::mem::take(&mut self.requests);
         #[expect(clippy::iter_over_hash_type, reason = "each lane is sorted next")]
-        for (k, (p, source)) in self.requests.drain() {
-            lanes[source as usize].push((k, p));
+        for (k, (p, source)) in requests.drain() {
+            match self.unit(k).map(|u| u.state) {
+                Some(State::Resident) => self.touch(k, frame),
+                Some(State::Absent | State::Loading) => lanes[source as usize].push((k, p)),
+                Some(State::Failed) | None => {}
+            }
         }
+        self.requests = requests;
         for lane in &mut lanes {
             lane.sort_by(|a, b| a.1.rank(b.1).then(a.0.cmp(&b.0)));
-            for &(k, _) in lane.iter() {
-                self.touch(k, frame);
-            }
         }
         let mut plan = Plan::default();
         for class in ResidencyClass::ALL {
@@ -1917,6 +1954,7 @@ impl Residency {
         }
         let mut dropped = [0; SOURCES];
         let mut waiting = 0;
+        let mut room = [None; CLASSES];
         let mut started = FxHashSet::default();
         let mut next = [0; SOURCES];
         let mut blobs = blobs.into_iter();
@@ -1982,7 +2020,7 @@ impl Residency {
                 // Like a failed unit itself, one over a failed dependency never loads.
                 Err(_) => continue,
             };
-            let admitted = match self.admit(&chain, full, frame, &mut plan.evictions) {
+            let admitted = match self.admit(&chain, full, frame, &mut room, &mut plan.evictions) {
                 Ok(n) => n,
                 Err(s) => {
                     let outcome = match s {
@@ -2061,12 +2099,15 @@ impl Residency {
     /// How many units from the start of `chain` load now, evicting what they need: those
     /// that start before the loads in flight reach the in-flight limit, none when `full`, if
     /// their budgets take them all. Any start of a closure holds its own dependencies. When
-    /// none start, the budgets' answer for the first unit tells why.
+    /// none start, the budgets' answer for the first unit tells why. `room` keeps each class's
+    /// [`Residency::room`] for the rest of the plan, less what the plan starts. Evictions leave
+    /// it as it is and what starts may keep more units, so no more than that is left.
     fn admit(
         &mut self,
         chain: &[Key],
         full: bool,
         frame: u64,
+        room: &mut [Option<u64>; CLASSES],
         evictions: &mut Vec<Key>,
     ) -> Result<usize, Short> {
         let mut in_flight = self.in_flight + self.shared.mounts();
@@ -2079,38 +2120,26 @@ impl Residency {
             admitted += 1;
         }
         let first = &chain[..admitted.max(1)];
-        let mut need = [0u64; CLASSES];
-        for &k in first {
-            let u = self.unit(k).expect("unit of a closure");
-            need[u.class as usize] += u.held();
-        }
-        // Their resident dependencies, which must stay.
-        let mut held = None;
+        let c = self.unit(chain[0]).expect("unit of a closure").class as usize;
+        let need: u64 = first.iter().map(|&k| self.held(k)).sum();
+        let over = (self.used[c] + need).saturating_sub(self.budget(c));
         let mut victims = Vec::new();
-        for class in ResidencyClass::ALL {
-            let c = class as usize;
-            let over = (self.used[c] + need[c]).saturating_sub(self.budget(c));
-            if over == 0 {
-                continue;
-            }
-            if over > self.age(c, frame) {
+        if over > 0 {
+            if over > self.age(c, frame)
+                && need > *room[c].get_or_insert_with(|| self.room(c, frame))
+            {
                 return Err(Short::Budget);
             }
-            let held = held.get_or_insert_with(|| {
-                let deps = |&k: &Key| {
-                    let deps = &self.unit(k).expect("unit of a closure").deps;
-                    deps.iter().map(move |&unit| Key {
-                        mount: k.mount,
-                        unit,
-                    })
-                };
-                first.iter().flat_map(deps).collect::<FxHashSet<Key>>()
-            });
-            let (v, short) = self.victims(c, over, frame, held);
+            // The resident units the closure depends on, which must stay.
+            let held: FxHashSet<Key> = chain
+                .iter()
+                .flat_map(|&k| self.deps(k).iter().map(move |&unit| Key { unit, ..k }))
+                .collect();
+            let short;
+            (victims, short) = self.victims(c, over, frame, &held);
             if short > 0 {
                 return Err(Short::Budget);
             }
-            victims.extend(v);
         }
         if admitted == 0 {
             return Err(Short::InFlight);
@@ -2118,6 +2147,9 @@ impl Residency {
         for k in victims {
             self.evict(k);
             evictions.push(k);
+        }
+        if let Some(room) = &mut room[c] {
+            *room = room.saturating_sub(need);
         }
         Ok(admitted)
     }
@@ -2159,9 +2191,16 @@ impl Residency {
         list.aged
     }
 
-    /// Units of class `c` past their hold at `frame`, least recently touched first, whose
-    /// eviction frees `over` bytes, leaving `held` units; and the bytes still over when no
-    /// more can go.
+    /// The bytes class `c` can load within its budget once every unit that can go at `frame`
+    /// has.
+    fn room(&mut self, c: usize, frame: u64) -> u64 {
+        let (_, short) = self.victims(c, u64::MAX, frame, &FxHashSet::default());
+        (self.budget(c) + (u64::MAX - short)).saturating_sub(self.used[c])
+    }
+
+    /// Units of class `c` past their hold at `frame` whose eviction frees `over` bytes, leaving
+    /// `held` units; and the bytes still over when no more can go. Each is the least recently
+    /// touched that no unit but those before it depends on.
     fn victims(
         &mut self,
         c: usize,
@@ -2175,13 +2214,42 @@ impl Residency {
         }
         self.age(c, frame);
         let list = &self.evictable[c];
-        for &(listed, k) in &list.lru {
-            if over == 0 || listed >= list.horizon {
+        let mut listed = list.lru.iter().copied().peekable();
+        // The units that only victims depended on, and how many dependents the others lost.
+        let mut freed = BTreeSet::new();
+        let mut gone = FxHashMap::<Key, u32>::default();
+        loop {
+            let from_freed = freed
+                .first()
+                .is_some_and(|f| listed.peek().is_none_or(|l| f < l));
+            let next = if from_freed {
+                freed.pop_first()
+            } else {
+                listed.next()
+            };
+            let Some((_, k)) = next.filter(|&(touched, _)| touched < list.horizon) else {
+                break;
+            };
+            if held.contains(&k) {
+                continue;
+            }
+            victims.push(k);
+            let units = &self.mounts[&k.mount];
+            let u = &units[k.unit as usize];
+            over = over.saturating_sub(u.held());
+            if over == 0 {
                 break;
             }
-            if !held.contains(&k) {
-                victims.push(k);
-                over = over.saturating_sub(self.unit(k).expect("resident unit").held());
+            for &unit in &u.deps {
+                let (d, dep) = (&units[unit as usize], Key { unit, ..k });
+                if d.pinned || d.touched >= list.horizon {
+                    continue;
+                }
+                let gone = gone.entry(dep).or_default();
+                *gone += 1;
+                if d.evictable_without(*gone) {
+                    freed.insert((d.touched, dep));
+                }
             }
         }
         (victims, over)
@@ -2479,6 +2547,56 @@ mod tests {
         check(&r);
         let plan = step(&mut r, &[3], last);
         assert_eq!((plan.evictions, plan.loads), (vec![key(4)], vec![key(3)]));
+    }
+
+    #[test]
+    fn a_standing_request_keeps_a_unit_until_a_hold_after_its_end() {
+        let mut r = Residency::new(limits(100));
+        r.register(M, &[0, 1].map(|_| unit(100, &[], Start::Absent)));
+        r.stand(key(0), true, 1);
+        assert_eq!(step(&mut r, &[], 1).loads, [], "only a request loads it");
+        step(&mut r, &[0], 1);
+        let end = 1 + 2 * HOLD_FRAMES;
+        assert_eq!(step(&mut r, &[1], end).loads, []);
+        r.stand(key(0), false, end);
+        check(&r);
+        assert_eq!(step(&mut r, &[1], end + HOLD_FRAMES).loads, []);
+        let plan = step(&mut r, &[1], end + HOLD_FRAMES + 1);
+        assert_eq!((plan.evictions, plan.loads), (vec![key(0)], vec![key(1)]));
+    }
+
+    #[test]
+    fn units_past_their_hold_leave_with_those_only_they_depend_on() {
+        let mut r = Residency::new(limits(500));
+        // 1 and 2 under 0, 3 under both; 4 under 0, 5 and 6 apart.
+        let units = [
+            unit(100, &[], Start::Absent),
+            unit(100, &[0], Start::Absent),
+            unit(100, &[0], Start::Absent),
+            unit(100, &[1, 2], Start::Absent),
+            unit(300, &[0], Start::Absent),
+            unit(500, &[], Start::Absent),
+            unit(501, &[], Start::Absent),
+        ];
+        r.register(M, &units);
+        step(&mut r, &[3], 1);
+        r.touch(key(1), 2);
+        let late = 2 + HOLD_FRAMES;
+        // 1 is in its hold, so 0 stays with it.
+        let plan = step(&mut r, &[5], late);
+        assert_eq!((plan.evictions, plan.loads), (vec![], vec![]));
+        assert_eq!(r.stats().dropped_from(S), 1);
+        let plan = step(&mut r, &[6, 4], late + 1);
+        assert_eq!(
+            plan.evictions,
+            [key(3), key(2)],
+            "4 needs 0, and 1 was touched later"
+        );
+        assert_eq!(plan.loads, [key(4)]);
+        assert_eq!(r.stats().dropped_from(S), 1, "6 never fits");
+        let plan = step(&mut r, &[5], late + 1 + HOLD_FRAMES + 1);
+        assert_eq!(plan.evictions, [key(1), key(4), key(0)]);
+        assert_eq!(plan.loads, [key(5)]);
     }
 
     #[test]
@@ -3148,7 +3266,7 @@ mod tests {
         assert_eq!(sample(&mut r, &[]), (0, 0, 0));
         assert_eq!(
             step(&mut r, &[], late + HOLD_FRAMES + 2).evictions,
-            [key(1)]
+            [key(1), key(0)]
         );
     }
 

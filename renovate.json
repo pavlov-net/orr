@@ -164,6 +164,10 @@
       "prBodyNotes": ["Update the DLSS SDK version that `crates/orr_dlss/README.md` names for orr_dlss."]
     },
     {
+      "matchPackageNames": ["apex-compute/ANR"],
+      "prBodyNotes": ["Update the ANR SDK version that `crates/orr_anr/README.md` names, and run `bazelisk test --anr //tests/output:anr_test` on Linux and Windows."]
+    },
+    {
       "matchDepNames": ["shader-slang/slang"],
       "versioning": "loose",
       "prBodyNotes": ["Read the release notes in between for regressions."]
@@ -172,7 +176,7 @@
       "description": "Every RTXNTC release is a beta",
       "matchDepNames": ["NVIDIA-RTX/RTXNTC"],
       "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-beta)?$",
-      "prBodyNotes": ["Check that orr_cook builds with its `ntc` feature against this release."]
+      "prBodyNotes": ["Take the commit of the release's `libraries/RTXNTC-Library` for `rtxntc` in `MODULE.bazel`, and check that orr_cook builds with `--ntc`."]
     },
     {
       "description": "A branch gives no release dates, so Renovate would hold its commits for good",

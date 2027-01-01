@@ -189,6 +189,14 @@ public float3 partition_translation(int3 cell, int3 origin_cell, uint cell_log2)
 [Host] public static const uint PTLAS_UPDATE_STRIDE = 16;
 [Host] static const uint PTLAS_TRANSLATE_STRIDE = 16;
 [Host] public static const uint PTLAS_COMMAND_STRIDE = 24;
+/// Bytes of a record that names an instance written in place.
+[Host] public static const uint PTLAS_NAMED_STRIDE = 4;
+/// Marks such a record whose write has a custom index above 24 bits.
+public static const uint PTLAS_BAD_NAME = 1u << 31;
+/// Words a PTLAS that builds without the device's own cluster structures keeps of each instance:
+/// the transform, the custom index and mask in a word, the hit record and flags in one, the
+/// partition and the BLAS.
+[Host] public static const uint PTLAS_KEPT_WORDS = 17;
 public static const uint CLASSIC_INSTANCE_STRIDE = 64;
 
 void put_transform(uint* p, float3x4 m)
@@ -294,6 +302,58 @@ public void store(uint64_t args, uint index, PtlasUpdate v)
     put64(p, 2, v.blas);
 }
 
+/// Keeps `v` in the `PTLAS_KEPT_WORDS` words at `kept`.
+public void keep(uint* kept, PtlasWrite v)
+{
+    put_transform(kept, v.transform);
+    kept[12] = (v.custom_index & 0xffffff) | (v.mask << 24);
+    kept[13] = (v.hit_group & 0xffffff) | (v.flags << 24);
+    kept[14] = v.partition;
+    put64(kept, 15, v.blas);
+}
+
+/// Keeps `v` in the `PTLAS_KEPT_WORDS` words at `kept`.
+public void keep(uint* kept, PtlasUpdate v)
+{
+    kept[13] = (kept[13] & 0xff000000) | (v.hit_group & 0xffffff);
+    put64(kept, 15, v.blas);
+}
+
+/// Writes `v` into the PTLAS whose own instances are at `instances` (`Device::ptlas_instances`),
+/// and its name as record `index` at `args`; the whole record where `instances` is null.
+public void store(uint64_t args, uint index, PtlasWrite v, uint* instances)
+{
+    if (instances == nullptr)
+    {
+        store(args, index, v);
+        return;
+    }
+    keep(instances + v.instance_index * PTLAS_KEPT_WORDS, v);
+    ((uint*)args)[index] = v.instance_index | (v.custom_index >= (1u << 24) ? PTLAS_BAD_NAME : 0);
+}
+
+/// As `store` of a `PtlasWrite`.
+public void store(uint64_t args, uint index, PtlasUpdate v, uint* instances)
+{
+    if (instances == nullptr)
+    {
+        store(args, index, v);
+        return;
+    }
+    keep(instances + v.instance_index * PTLAS_KEPT_WORDS, v);
+    ((uint*)args)[index] = v.instance_index;
+}
+
+/// Bytes per record of the writes or updates stored with `instances`.
+public uint ptlas_stride(uint op, uint* instances)
+{
+    if (op == PTLAS_TRANSLATE)
+        return PTLAS_TRANSLATE_STRIDE;
+    if (instances != nullptr)
+        return PTLAS_NAMED_STRIDE;
+    return op == PTLAS_WRITE ? PTLAS_WRITE_STRIDE : PTLAS_UPDATE_STRIDE;
+}
+
 public void store(uint64_t args, uint index, PtlasTranslate v)
 {
     uint* p = record(args, index, PTLAS_TRANSLATE_STRIDE);
@@ -303,15 +363,14 @@ public void store(uint64_t args, uint index, PtlasTranslate v)
     p[3] = asuint(v.translation.z);
 }
 
-public void store(uint64_t args, uint index, PtlasCommand v)
+/// The writes and updates `v` counts were stored with `instances`.
+public void store(uint64_t args, uint index, PtlasCommand v, uint* instances = nullptr)
 {
-    uint stride = v.op == PTLAS_WRITE ? PTLAS_WRITE_STRIDE
-        : v.op == PTLAS_UPDATE ? PTLAS_UPDATE_STRIDE : PTLAS_TRANSLATE_STRIDE;
     uint* p = record(args, index, PTLAS_COMMAND_STRIDE);
     p[0] = v.op;
     p[1] = v.count;
     put64(p, 2, v.args);
-    put64(p, 4, stride);
+    put64(p, 4, ptlas_stride(v.op, instances));
 }
 
 public void store(uint64_t args, uint index, ClassicInstance v)

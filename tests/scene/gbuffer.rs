@@ -16,7 +16,7 @@
 use std::assert_matches;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use orr_color::RgbPrimaries;
@@ -36,18 +36,11 @@ use orr_pack::AffineRows;
 use orr_pack::clip::Clip;
 use orr_pack::instance::{InstanceRecord, MOTION_WINDOW_BYTES, MotionRow};
 use orr_pack::material::{Material, slot};
-use orr_pack::mesh::{Cluster, Group, MeshHeader, MeshInfo, PageView, decode_page};
+use orr_pack::mesh::{Cluster, CutKey, Group, MeshHeader, MeshInfo, PageView, decode_page};
 use orr_pack::model::ModelInfo;
 use orr_pack::names::{MaterialName, ModelName};
 use orr_pack::skeleton::{SkeletonInfo, Trs};
 use orr_pack::{Archive, AssetId, Class, Entry, Span, Target};
-use orr_scene::testing::{
-    BLOCK_ASLEEP, BLOCK_FIRST, BLOCK_PLACE_SHIFT, BLOCK_STATE, COPY_FAR, CUT_FELL_BACK,
-    ORIGIN_STRAND, RT_CUT_BUILT, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT, RT_WRITTEN,
-    RUN_CUT_SHIFT, SLOT_BLOCK, VisibleCluster, assert_clean, device, load_meshes, mount_pending,
-    read_buffer, read_texture, renderer_desc, table_entries, visibility_cluster,
-    visibility_triangle, visible_clusters, wait,
-};
 use orr_scene::{
     BoundTexture, ClusterRef, ClusterWork, CopyVariant, CutGpu, DebugLod, Decal, DecalChannels,
     DecalGpu, EditDesc, EditId, EditRef, ElementGpu, FocusPoint, FrameDesc, FrameTime, GroupKind,
@@ -62,12 +55,29 @@ use orr_scene::{
     RequestSource, SkinStats,
 };
 use test_util::images::{Image, Pixels, flip};
-use tests::pack::dispatch_entry;
+use test_util::rng::Rng;
+use tests::gpu::{
+    assert_clean, device, dispatch, pipeline, read_buffer, read_texture, serial, upload, wait,
+};
+use tests::renderer::{
+    Workers, empty_frame, load_meshes, mounted, mounted_with, renderer_desc, settle, time,
+};
+use tests::scene::shaders::orr_scene::cut::{CUT_FELL_BACK, RT_CUT_BUILT};
+use tests::scene::shaders::orr_scene::gbuffer::ORIGIN_STRAND;
+use tests::scene::shaders::orr_scene::tables::{
+    BLOCK_ASLEEP, BLOCK_FIRST, BLOCK_LISTED, BLOCK_LONE, BLOCK_PLACE_SHIFT, BLOCK_STATE,
+    BLOCK_WORDS, COPY_FAR, RT_FADING, RT_LEVEL_SHIFT, RT_STEP_SHIFT, RT_WRITTEN, RUN_CUT_SHIFT,
+    SLOT_BLOCK,
+};
+use tests::scene::shaders::orr_scene::{cut, tables};
 use tests::scene::shaders::{
     choose, codec, drift, edit_elements, fracture, grid, pose, skin_pose, stretch, surface_at,
     surface_params, trace, triangle_at, triangle_point,
 };
-use tests::scene::{Workers, focus, linked, pipeline, slot_records, texels};
+use tests::scene::{
+    VisibleCluster, crop, empty_root, focus, linked, slot_records, table_entries, texels,
+    visibility_cluster, visibility_triangle, visible_clusters,
+};
 
 use super::paged;
 
@@ -79,12 +89,6 @@ mod shortage;
 mod streaming;
 
 const EXTENT: [u32; 2] = [160, 96];
-
-fn serial() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 /// Linear Rec.709 `c`, the space the scenes here state their material colors in, as the linear
 /// Rec.2020 a material holds.
@@ -237,42 +241,12 @@ const AXES: [[f32; 3]; 6] = [
     [0.0, 0.0, -1.0],
 ];
 
-/// `bytes` in memory that the GPU reads, named `name`.
-fn upload(bytes: &[u8], name: &str) -> orr_gpu::Allocation<u8> {
-    let mut a = device()
-        .gpu_malloc::<u8>(MemoryKind::Upload, bytes.len() as u64, name)
-        .unwrap();
-    a.as_mut_slice().unwrap().copy_from_slice(bytes);
-    a
-}
-
-struct Lcg(u64);
-
-impl Lcg {
-    fn next(&mut self) -> f32 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 40) as f32 / (1u64 << 24) as f32
-    }
-
-    fn rgb(&mut self) -> Vec3 {
-        Vec3::new(self.next(), self.next(), self.next())
-    }
-
-    fn unit(&mut self) -> Vec3 {
-        loop {
-            let v = self.rgb() * 2.0 - 1.0;
-            if (0.01..1.0).contains(&v.length_squared()) {
-                return v.normalize();
-            }
-        }
-    }
-}
-
 fn arr(v: Vec3) -> [f32; 3] {
     v.to_array()
+}
+
+fn rgb(rng: &mut Rng) -> [f32; 3] {
+    [(); 3].map(|()| rng.f32())
 }
 
 fn angle(a: [f32; 3], b: [f32; 3]) -> f64 {
@@ -284,7 +258,7 @@ fn angle(a: [f32; 3], b: [f32; 3]) -> f64 {
 fn round_trip(cases: &[codec::Case]) -> (Vec<codec::Words>, Vec<codec::Case>) {
     let d = device();
     let n = cases.len();
-    let input = upload(bytemuck::cast_slice(cases), "codec input");
+    let input = upload(cases, "codec input");
     let words = d
         .gpu_malloc::<codec::Words>(MemoryKind::Readback, n as u64, "words")
         .unwrap();
@@ -292,19 +266,19 @@ fn round_trip(cases: &[codec::Case]) -> (Vec<codec::Words>, Vec<codec::Case>) {
         .gpu_malloc::<codec::Case>(MemoryKind::Readback, n as u64, "decoded")
         .unwrap();
     let root = upload(
-        bytemuck::bytes_of(&codec::Root {
-            cases: input.gpu().cast(),
+        &[codec::Root {
+            cases: input.gpu(),
             words: words.gpu(),
             decoded: decoded.gpu(),
             count: n as u32,
             pad0: 0,
-        }),
+        }],
         "codec root",
     );
-    dispatch_entry(
+    dispatch(
         &codec::MODULE,
         "round_trip",
-        root.gpu().cast::<codec::Root>(),
+        root.gpu(),
         n.div_ceil(64) as u32,
     );
     (
@@ -318,15 +292,15 @@ fn round_trip(cases: &[codec::Case]) -> (Vec<codec::Words>, Vec<codec::Case>) {
 #[test]
 fn gbuffer_words_keep_a_strands_radius() {
     let _serial = serial();
-    let mut rng = Lcg(11);
+    let mut rng = Rng::new(11);
     let cases: Vec<codec::Case> = Vec::from_fn(1024, |_| {
         let mut c: codec::Case = bytemuck::Zeroable::zeroed();
-        let normal = rng.unit();
-        let radius = 1e-5 * 1e5f32.powf(rng.next());
+        let normal = Vec3::from(rng.unit());
+        let radius = 1e-5 * 1e5f32.powf(rng.f32());
         c.normal = arr(normal);
         c.geometric_normal = c.normal;
-        c.strand = arr(normal.cross(rng.unit()).normalize() * radius);
-        c.raster_error = 1e-3 * rng.next();
+        c.strand = arr(normal.cross(rng.unit().into()).normalize() * radius);
+        c.raster_error = 1e-3 * rng.f32();
         c.flags = HAIR | (ORIGIN_STRAND << 5);
         c
     });
@@ -350,7 +324,7 @@ fn gbuffer_words_keep_a_strands_radius() {
 fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
     let _serial = serial();
     const N: usize = 4096;
-    let mut rng = Lcg(7);
+    let mut rng = Rng::new(7);
     // GGX roughness: both ends, the sharp lobes and the rest.
     let ggx = |u: f32, k: usize| match k % 8 {
         0 => 0.0,
@@ -373,65 +347,65 @@ fn gbuffer_words_decode_on_the_cpu_and_round_trip_within_their_precision() {
     let cases: Vec<codec::Case> = Vec::from_fn(N, |i| {
         let kind = i % 4; // plain, subsurface, thin subsurface, coat and fuzz
         let mut c: codec::Case = bytemuck::Zeroable::zeroed();
-        c.base_color = arr(rng.rgb());
+        c.base_color = rgb(&mut rng);
         if i < 256 * RAMPS.len() {
             c.base_color = ramp(i);
         }
-        c.roughness = ggx(rng.next(), i);
-        c.normal = arr(rng.unit());
-        c.metalness = rng.next();
-        c.emission = arr(rng.rgb() * 4000.0 * rng.next());
+        c.roughness = ggx(rng.f32(), i);
+        c.normal = rng.unit();
+        c.metalness = rng.f32();
+        c.emission = arr(Vec3::from(rgb(&mut rng)) * 4000.0 * rng.f32());
         // Weights past 1, up to 1 / F0, and IORs over all of 0 to infinity.
-        c.specular_weight = rng.next() * if i.is_multiple_of(3) { 2000.0 } else { 1.0 };
-        c.specular_color = arr(rng.rgb());
+        c.specular_weight = rng.f32() * if i.is_multiple_of(3) { 2000.0 } else { 1.0 };
+        c.specular_color = rgb(&mut rng);
         c.ior = match i % 5 {
-            0 => rng.next(),
-            1 => 3.0 + 100.0 * rng.next(),
+            0 => rng.f32(),
+            1 => 3.0 + 100.0 * rng.f32(),
             2 => 1.5,
-            _ => 1.0 + 2.0 * rng.next(),
+            _ => 1.0 + 2.0 * rng.f32(),
         };
-        c.geometric_normal = arr(rng.unit());
-        c.diffuse_roughness = rng.next();
+        c.geometric_normal = rng.unit();
+        c.diffuse_roughness = rng.f32();
         c.raster_error = if i.is_multiple_of(7) {
             0.0
         } else {
-            1e-5 * 1e7f32.powf(rng.next())
+            1e-5 * 1e7f32.powf(rng.f32())
         };
         c.flags = ((i as u32 % 3) << 5) | ((i as u32 % 2) * 2);
         if kind == 1 || kind == 2 {
-            c.subsurface_weight = 0.05 + 0.95 * rng.next();
-            c.subsurface_color = arr(rng.rgb());
-            c.subsurface_radius = arr(rng.rgb() * 0.05);
-            c.subsurface_anisotropy = rng.next() * 1.8 - 0.9;
+            c.subsurface_weight = 0.05 + 0.95 * rng.f32();
+            c.subsurface_color = rgb(&mut rng);
+            c.subsurface_radius = rgb(&mut rng).map(|c| c * 0.05);
+            c.subsurface_anisotropy = rng.f32() * 1.8 - 0.9;
         }
         if kind == 2 {
             c.bsdf_flags |= BSDF_THIN_WALLED;
         }
         if kind == 3 {
-            c.coat_weight = rng.next();
-            c.coat_color = arr(rng.rgb());
-            c.fuzz_weight = rng.next();
-            c.fuzz_color = arr(rng.rgb());
-            c.coat_anisotropy = rng.next();
-            c.coat_tangent_angle = rng.next() * std::f32::consts::PI;
-            c.coat_normal = arr(rng.unit());
+            c.coat_weight = rng.f32();
+            c.coat_color = rgb(&mut rng);
+            c.fuzz_weight = rng.f32();
+            c.fuzz_color = rgb(&mut rng);
+            c.coat_anisotropy = rng.f32();
+            c.coat_tangent_angle = rng.f32() * std::f32::consts::PI;
+            c.coat_normal = rng.unit();
             if let Some(&axis) = AXES.get(i / 4) {
                 c.coat_normal = axis;
             }
             c.bsdf_flags |= BSDF_COAT_FRAME;
         }
         if kind == 3 || i % 16 == 1 {
-            c.thin_film_weight = 0.05 + 0.95 * rng.next();
-            c.thin_film_thickness = 1500.0 * rng.next();
-            c.thin_film_ior = 1.0 + 2.0 * rng.next();
-            c.coat_darkening = rng.next();
+            c.thin_film_weight = 0.05 + 0.95 * rng.f32();
+            c.thin_film_thickness = 1500.0 * rng.f32();
+            c.thin_film_ior = 1.0 + 2.0 * rng.f32();
+            c.coat_darkening = rng.f32();
         }
         if kind != 0 {
-            c.coat_roughness = ggx(rng.next(), i / 4);
-            c.coat_ior = 0.5 + 6.0 * rng.next();
-            c.fuzz_roughness = rng.next();
-            c.anisotropy = rng.next();
-            c.tangent_angle = rng.next() * std::f32::consts::PI;
+            c.coat_roughness = ggx(rng.f32(), i / 4);
+            c.coat_ior = 0.5 + 6.0 * rng.f32();
+            c.fuzz_roughness = rng.f32();
+            c.anisotropy = rng.f32();
+            c.tangent_angle = rng.f32() * std::f32::consts::PI;
         }
         c
     });
@@ -1612,6 +1586,8 @@ fn pack() -> &'static Arc<[u8]> {
 
 struct World {
     scenes: Scenes,
+    /// The pack of `mount`.
+    pack: Arc<[u8]>,
     mount: MountId,
     _workers: Workers,
     texture_filter: TextureFilter,
@@ -1620,19 +1596,7 @@ struct World {
     short: bool,
 }
 
-fn time(frame: u32) -> FrameTime {
-    FrameTime {
-        absolute: f64::from(frame) / 60.0,
-        delta: 1.0 / 60.0,
-    }
-}
-
-/// A frame of no scene.
-fn empty_frame(scenes: &mut Scenes) {
-    try_empty_frame(scenes).unwrap();
-}
-
-/// [`empty_frame`], which may find no memory.
+/// A frame of no scene, which may find no memory.
 fn try_empty_frame(scenes: &mut Scenes) -> orr_scene::Result<orr_gpu::TimelinePoint> {
     let f = scenes.begin_frame(&FrameDesc {
         time: time(0),
@@ -1640,19 +1604,6 @@ fn try_empty_frame(scenes: &mut Scenes) -> orr_scene::Result<orr_gpu::TimelinePo
         low_latency: None,
     })?;
     f.end(&[])
-}
-
-/// The mount of `bytes` in `scenes`, landed.
-fn mounted(scenes: &mut Scenes, bytes: &Arc<[u8]>) -> MountId {
-    let mount = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
-    while mount_pending(scenes, mount) {
-        empty_frame(scenes);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    if let LoadState::Failed(e) = scenes.mount_state(mount) {
-        panic!("mount failed: {e}");
-    }
-    mount
 }
 
 impl World {
@@ -1663,10 +1614,22 @@ impl World {
         })
     }
 
+    /// Mounts `bytes`, whose models the world's then are.
+    fn mount(&mut self, bytes: &Arc<[u8]>) {
+        self.mount = mounted(&mut self.scenes, bytes);
+        self.pack = Arc::clone(bytes);
+    }
+
+    /// Runs frames until every page of its pack's meshes is resident.
+    fn load_meshes(&mut self) {
+        let pack = Archive::from_memory(Arc::clone(&self.pack)).unwrap();
+        load_meshes(&mut self.scenes, self.mount, &pack, empty_frame);
+    }
+
     /// A world whose meshes are resident whole.
     fn with(desc: &RendererDesc) -> Self {
         let mut w = Self::streaming(desc);
-        load_meshes(&mut w.scenes, w.mount, empty_frame);
+        w.load_meshes();
         w
     }
 
@@ -1677,14 +1640,21 @@ impl World {
 
     /// A world that mounts `bytes` in place of [`pack`].
     fn with_pack(desc: &RendererDesc, bytes: &Arc<[u8]>) -> Self {
+        Self::loaded_by(2, desc, bytes)
+    }
+
+    /// As [`Self::with_pack`], with `workers` threads that load. With one, meshes take their entries
+    /// of the tables in the same order each time.
+    fn loaded_by(workers: usize, desc: &RendererDesc, bytes: &Arc<[u8]>) -> Self {
         let mut scenes = Scenes::new(device(), desc).unwrap();
         // Tests compare frames bit for bit, so every frame runs the resolve made for its scene
         // rather than the one made for everything until that has compiled.
         scenes.wait_resolves();
-        let workers = Workers::start(&scenes, 2);
+        let workers = Workers::start(&scenes, workers);
         let mount = mounted(&mut scenes, bytes);
         Self {
             scenes,
+            pack: Arc::clone(bytes),
             mount,
             texture_filter: TextureFilter::Hardware,
             _workers: workers,
@@ -1877,8 +1847,8 @@ fn shown_clusters(view: &RasterView, vis: &[u64]) -> Vec<Option<VisibleCluster>>
 }
 
 fn read_back(view: &RasterView) -> Frame {
-    let pixels = u64::from(EXTENT[0] * EXTENT[1]);
-    let vis: Vec<u64> = read_buffer(view.targets.visibility, pixels);
+    let depth: Vec<f32> = texels(&view.depth);
+    let vis: Vec<u64> = read_buffer(view.targets.visibility, depth.len() as u64);
     let counts = read_buffer(view.counts, 16);
     let shown = shown_clusters(view, &vis);
     let ids = (shown.iter())
@@ -1898,7 +1868,7 @@ fn read_back(view: &RasterView) -> Frame {
         b: texels(&view.gbuf_b),
         x: view.gbuf_x.as_ref().map(|x| texels(x)),
         y: view.gbuf_y.as_ref().map(|y| texels(y)),
-        depth: texels(&view.depth),
+        depth,
         motion,
         ids,
         clusters: mesh_clusters,
@@ -1949,7 +1919,7 @@ fn render(
             history: placed.history,
             position: eye.as_dvec3(),
             rotation: look(eye, target),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -2261,7 +2231,8 @@ fn a_change_of_aspect_adds_no_motion() {
     let eye = Vec3::new(0.3, 2.6, 5.5);
     let target = Vec3::new(0.0, 0.6, 0.0);
     let mut frame = 0;
-    let mut motion_at = |extent: [u32; 2], eye: Vec3, camera_cut: bool| {
+    // The same projection by its field of view, or by the edges that has at the extent.
+    let mut motion_at = |edges: bool, extent: [u32; 2], eye: Vec3, camera_cut: bool| {
         frame += 1;
         let list = [placed.scene];
         let mut f = w
@@ -2279,9 +2250,13 @@ fn a_change_of_aspect_adds_no_motion() {
                 history: placed.history,
                 position: eye.as_dvec3(),
                 rotation: look(eye, target),
-                projection: Projection {
-                    fov_y: 0.9,
-                    near: 0.1,
+                projection: if edges {
+                    crop(0.9, 0.1, extent, [0, 0], extent)
+                } else {
+                    Projection::Centered {
+                        fov_y: 0.9,
+                        near: 0.1,
+                    }
                 },
                 lens: Lens::default(),
                 render_extent: UVec2::from(extent),
@@ -2309,28 +2284,98 @@ fn a_change_of_aspect_adds_no_motion() {
         })
     }
 
-    motion_at(WIDE, eye, true);
-    let resized = largest(motion_at(NARROW, eye, false));
-    assert!(
-        resized < 1e-5,
-        "a still camera moves {resized} of the image"
-    );
+    for edges in [false, true] {
+        motion_at(edges, WIDE, eye, true);
+        let resized = largest(motion_at(edges, NARROW, eye, false));
+        assert!(
+            resized < 1e-5,
+            "a still camera moves {resized} of the image"
+        );
 
-    // A moving camera reports the same motion whether or not the extent changed with it.
-    let moved = eye + Vec3::new(0.4, 0.0, 0.0);
-    motion_at(NARROW, eye, true);
-    let steady = motion_at(NARROW, moved, false);
-    motion_at(WIDE, eye, true);
-    let across = motion_at(NARROW, moved, false);
-    assert!(
-        largest(steady.iter().copied()) > 0.01,
-        "the camera moves too little to test"
-    );
-    let apart = largest(steady.iter().zip(&across).map(|(a, b)| *a - *b));
-    assert!(
-        apart < 1e-3,
-        "the resize moves motion by {apart} of the image"
-    );
+        // A moving camera reports the same motion whether or not the extent changed with it.
+        let moved = eye + Vec3::new(0.4, 0.0, 0.0);
+        motion_at(edges, NARROW, eye, true);
+        let steady = motion_at(edges, NARROW, moved, false);
+        motion_at(edges, WIDE, eye, true);
+        let across = motion_at(edges, NARROW, moved, false);
+        assert!(
+            largest(steady.iter().copied()) > 0.01,
+            "the camera moves too little to test"
+        );
+        let apart = largest(steady.iter().zip(&across).map(|(a, b)| *a - *b));
+        assert!(
+            apart < 1e-3,
+            "the resize moves motion by {apart} of the image"
+        );
+    }
+    assert_clean();
+}
+
+/// Two views of one frame through off-center projections, one of which the camera does not even look
+/// into, show the pixels of a wider image they are the parts of, with the depth and motion those have
+/// there.
+#[test]
+fn off_center_views_of_a_frame_show_the_parts_of_a_wider_one() {
+    let _serial = serial();
+    let mut w = World::new(&KernelSet::NONE);
+    let placed = place(&mut w, &showcase());
+    // Each part's first pixel in the wider image, and its size.
+    const PARTS: [[[u32; 2]; 2]; 2] = [[[0, 0], [64, 96]], [[64, 32], [96, 64]]];
+    let (fov_y, near) = (0.9, 0.1);
+    let part = |[first, size]: [[u32; 2]; 2]| (crop(fov_y, near, EXTENT, first, size), size);
+    let views = [
+        (Projection::Centered { fov_y, near }, EXTENT),
+        part(PARTS[0]),
+        part(PARTS[1]),
+    ];
+    let histories = [(); 3].map(|()| w.scenes.create_view_history().unwrap());
+    let mut shoot = |frame: u32, eye: DVec3| {
+        let shot = Shot::at(eye, DVec3::new(0.0, 0.6, 0.0), frame);
+        let mut f = begin_shot(&mut w, &placed, &shot, |_| {});
+        let drawn = std::array::from_fn::<_, 3, _>(|i| {
+            let (projection, size) = views[i];
+            f.raster_view(&ViewDesc {
+                projection,
+                render_extent: UVec2::from(size),
+                output_extent: UVec2::from(size),
+                ..shot_view(&placed, &shot, histories[i])
+            })
+            .unwrap()
+        });
+        wait(f.end(&[]).unwrap());
+        drawn
+    };
+    shoot(1, DVec3::new(0.3, 2.6, 5.5));
+    let [whole, parts @ ..] = shoot(2, DVec3::new(0.7, 2.5, 5.3)).map(|v| read_back(&v));
+    for (part, [first, size]) in parts.iter().zip(PARTS) {
+        // Edges may round to the other side of a sample.
+        let mut apart = 0;
+        for (i, &id) in part.ids.iter().enumerate() {
+            let [x, y] = [i as u32 % size[0], i as u32 / size[0]];
+            let at = ((y + first[1]) * EXTENT[0] + x + first[0]) as usize;
+            if whole.ids[at] != id {
+                apart += 1;
+                continue;
+            }
+            let (a, b) = (part.depth[i], whole.depth[at]);
+            assert!((a - b).abs() <= 1e-3 * b, "depth {a} for {b} at {x}, {y}");
+            let pixels = |m: [f32; 2], size: [u32; 2]| Vec2::from(m) * UVec2::from(size).as_vec2();
+            let (a, b) = (
+                pixels(part.motion[i], size),
+                pixels(whole.motion[at], EXTENT),
+            );
+            assert!(a.distance(b) < 0.05, "motion {a} for {b} at {x}, {y}");
+        }
+        let covered = part.ids.iter().filter(|&&id| id != 0).count();
+        assert!(covered > 2000, "{covered} pixels of geometry");
+        assert!(apart * 500 < part.ids.len(), "{apart} pixels apart");
+    }
+    let moved = whole
+        .motion
+        .iter()
+        .flatten()
+        .fold(0f32, |m, v| m.max(v.abs()));
+    assert!(moved > 0.01, "the camera moves too little to test");
     assert_clean();
 }
 
@@ -2477,6 +2522,8 @@ fn a_linked_surface_offsets_depth_and_motion_like_the_geometry_it_stands_for() {
             }
         }
     }
+    let hides: Vec<f32> = texels(&a.view.hzb);
+    assert_eq!(hides, a.depth, "what the card hides starts where it shows");
     let slab_pixels = b.ids.iter().filter(|&&id| id != 0).count();
     assert!(
         compared * 10 > slab_pixels * 8,
@@ -2693,7 +2740,7 @@ fn software_and_hardware_raster_draw_the_same_visibility_buffer() {
                         history: placed.history,
                         position: eye.as_dvec3(),
                         rotation: look(eye, target),
-                        projection: Projection {
+                        projection: Projection::Centered {
                             fov_y: 0.9,
                             near: 0.1,
                         },
@@ -2797,7 +2844,7 @@ fn clusters_draw_the_same_once_a_mesh_with_elements_mounts() {
             ..renderer_desc()
         };
         let mut w = World::with_pack(&desc, &plain);
-        load_meshes(&mut w.scenes, w.mount, empty_frame);
+        w.load_meshes();
         let placed = place(&mut w, &showcase());
         let mut frame = 0;
         // The detail settles over the first frames.
@@ -2813,8 +2860,8 @@ fn clusters_draw_the_same_once_a_mesh_with_elements_mounts() {
         let (features, before) = settled(&mut w);
         assert!(!features.contains(SceneFeatures::ELEMENTS));
         assert!(!features.contains(SceneFeatures::CARDS));
-        w.mount = mounted(&mut w.scenes, pack());
-        load_meshes(&mut w.scenes, w.mount, empty_frame);
+        w.mount(pack());
+        w.load_meshes();
         let (features, after) = settled(&mut w);
         assert!(features.contains(SceneFeatures::ELEMENTS));
         let covered = before.iter().flatten().count();
@@ -2878,7 +2925,7 @@ fn software_and_hardware_clusters_share_edges_without_open_pixels() {
                             history: placed.history,
                             position: eye.as_dvec3(),
                             rotation: look(eye, target),
-                            projection: Projection {
+                            projection: Projection::Centered {
                                 fov_y: 0.9,
                                 near: 0.1,
                             },
@@ -3034,7 +3081,7 @@ fn shot_view(placed: &Placed, shot: &Shot, history: ViewHistoryId) -> ViewDesc {
         history,
         position: shot.eye,
         rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: 0.9,
             near: 0.1,
         },
@@ -3112,12 +3159,15 @@ struct Rays {
 
 /// Runs `entry` of `module` (a `trace` build) over every pixel of `view`.
 fn rays(view: &RasterView, module: &'static ShaderModule, entry: &str, mode: u32) -> Rays {
-    let later = rays_later(view, module, entry, mode);
-    wait(later.point);
-    later.read()
+    let render = device().queue(QueueKind::Render).unwrap();
+    let mut list = render.command_list().unwrap();
+    let later = record_rays(&mut list, view, module, entry, mode);
+    let point = render.submit(vec![list], &[]).unwrap();
+    wait(point);
+    later(point).read()
 }
 
-/// [`rays`] submitted after the work submitted so far, read once `point` has completed.
+/// [`rays`] read once `point` has completed.
 struct RaysLater {
     traced: orr_gpu::Allocation<trace::Traced>,
     seen: orr_gpu::Allocation<trace::Seen>,
@@ -3138,13 +3188,16 @@ impl RaysLater {
     }
 }
 
-/// [`rays`] without waiting for them.
-fn rays_later(
+/// Records [`rays`] into `list`; the result takes the point of the list's submit. The frame that
+/// made `view` takes its memory back once its own work completes, so rays that nothing waits for
+/// go into that frame's list.
+fn record_rays(
+    list: &mut orr_gpu::CommandList<'_>,
     view: &RasterView,
     module: &'static ShaderModule,
     entry: &str,
     mode: u32,
-) -> RaysLater {
+) -> impl FnOnce(orr_gpu::TimelinePoint) -> RaysLater + use<> {
     let d = device();
     let n = u64::from(EXTENT[0] * EXTENT[1]);
     let traced = d
@@ -3171,19 +3224,17 @@ fn rays_later(
         pad1: 0,
     };
     let p = pipeline(module, entry);
-    let render = d.queue(QueueKind::Render).unwrap();
-    let mut list = render.command_list().unwrap();
     list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::ACCEL_STRUCT);
     list.dispatch(&p, root.gpu(), [n.div_ceil(64) as u32, 1, 1]);
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    let point = render.submit(vec![list], &[]).unwrap();
-    RaysLater {
+    let scene = view.scene;
+    move |point| RaysLater {
         traced,
         seen,
         cones,
         _root: root,
         point,
-        scene: view.scene,
+        scene,
     }
 }
 
@@ -4327,8 +4378,8 @@ const CHAIN_SHAPES: [(u32, [f32; 3]); 4] = [
 /// Where steps 1, 2 and 3 start, in m from the focus.
 const CHAIN_DISTANCES: [f32; 3] = [20.0, 40.0, 80.0];
 const CHAIN_HYSTERESIS: f32 = 1.15;
-const CHAIN_FADE_FRAMES: u8 = orr_scene::testing::CHAIN_FADE_FRAMES as u8;
-const CHAIN_SEEN: u8 = orr_scene::testing::CHAIN_SEEN as u8;
+const CHAIN_FADE_FRAMES: u8 = tables::CHAIN_FADE_FRAMES as u8;
+const CHAIN_SEEN: u8 = tables::CHAIN_SEEN as u8;
 
 /// The run state of a copy with slot state `s` in the scene of `root`: none held where it has
 /// none.
@@ -5816,24 +5867,7 @@ fn later_mounts_and_unmounts_leave_traced_scenes_intact() {
     };
     check(&mut w, 1);
     for round in 0..3 {
-        let m = w.scenes.mount(PackSource::Memory(Arc::clone(pack())));
-        let start = Instant::now();
-        while matches!(w.scenes.mount_state(m), LoadState::Pending) {
-            let f = w
-                .scenes
-                .begin_frame(&FrameDesc {
-                    time: time(2),
-                    scenes: &[],
-                    low_latency: None,
-                })
-                .unwrap();
-            f.end(&[]).unwrap();
-            assert!(
-                start.elapsed() < tests::gpu::load_patience(),
-                "mount pending"
-            );
-        }
-        assert_matches!(w.scenes.mount_state(m), LoadState::Ready);
+        let m = mounted(&mut w.scenes, pack());
         w.scenes.unmount(m);
         check(&mut w, 3 + round);
     }
@@ -6068,7 +6102,7 @@ fn shoot_rigs_edited(
             history: rigs.placed.history,
             position: shot.eye,
             rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -7269,7 +7303,8 @@ fn the_group_table_grows_under_frames_in_flight_and_a_hung_page_keeps_its_joint(
             "the page never landed"
         );
     };
-    let held = table_entries(&w.scenes, placed.scene);
+    let groups = |w: &World| table_entries(&w.scenes, placed.scene, "transform groups");
+    let held = groups(&w);
 
     let mut later = Vec::new();
     for count in [3, 9, 30] {
@@ -7293,10 +7328,10 @@ fn the_group_table_grows_under_frames_in_flight_and_a_hung_page_keeps_its_joint(
         later.push(shoot_later(&mut w, &placed, &shot));
     }
     wait(later.last().unwrap().point);
-    let grown = table_entries(&w.scenes, placed.scene);
+    let grown = groups(&w);
     assert!(
-        grown.groups > held.groups,
-        "the group table never grew: {held:?} to {grown:?}"
+        grown > held,
+        "the group table never grew: {held} to {grown}"
     );
     for (i, l) in later.iter().enumerate() {
         let traced: Vec<u8> = bytemuck::cast_slice(&l.read().traced).to_vec();
@@ -7384,7 +7419,10 @@ fn a_page_s_cooked_material_set_reaches_its_copies_while_the_material_set_tables
         shown[usize::from(dressed)] += u32::from(t.material == section_0.0);
     }
     assert!(shown[0] > 100 && shown[1] > 100, "{shown:?} hits");
-    let held = table_entries(&w.scenes, placed.scene);
+    let sets = |w: &World| {
+        ["material sets", "page material sets"].map(|t| table_entries(&w.scenes, placed.scene, t))
+    };
+    let held = sets(&w);
 
     let mut later = vec![flight];
     for (i, at) in [16, 300, 5000].into_iter().enumerate() {
@@ -7409,10 +7447,9 @@ fn a_page_s_cooked_material_set_reaches_its_copies_while_the_material_set_tables
         later.push(next(&mut w, &mut |_| {}));
     }
     wait(later.last().unwrap().point);
-    let grown = table_entries(&w.scenes, placed.scene);
+    let grown = sets(&w);
     assert!(
-        grown.material_sets > held.material_sets
-            && grown.page_material_sets > held.page_material_sets,
+        grown[0] > held[0] && grown[1] > held[1],
         "the tables of material sets never grew: {held:?} to {grown:?}"
     );
     for (i, l) in later.iter().enumerate() {
@@ -7780,7 +7817,7 @@ fn a_sliding_part_moves_by_its_analytic_motion() {
 }
 
 /// A frame of `rigs` posed by `sway` at a fixed time, with `write` run on the scene's writer,
-/// whose camera rays are traced after it, neither waited for. Returns the scene's root too.
+/// whose camera rays are traced in its list, not waited for. Returns the scene's root too.
 fn shoot_rigs_later(
     w: &mut World,
     rigs: &Rigs,
@@ -7828,7 +7865,7 @@ fn shoot_rigs_later(
             history: rigs.placed.history,
             position: shot.eye,
             rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -7843,8 +7880,8 @@ fn shoot_rigs_later(
             seed: 0,
         })
         .unwrap();
-    f.end(&[]).unwrap();
-    (rays_later(&view, &trace::MODULE, "pixels", 0), scene)
+    let later = record_rays(f.list().unwrap(), &view, &trace::MODULE, "pixels", 0);
+    (later(f.end(&[]).unwrap()), scene)
 }
 
 /// `count` more posed rigs in a group of their own behind the camera of the rig views, in their
@@ -7950,7 +7987,7 @@ fn the_ptlas_grows_past_its_layout_under_frames_in_flight_and_its_part_runs_hold
     // more.
     assert_eq!(
         (held.part_base, held.part_capacity),
-        (4, 4 * (RIG_PARTS - 1) * 5 / 4)
+        (4 * 5 / 4, 4 * (RIG_PARTS - 1) * 5 / 4)
     );
 
     later.push(
@@ -8029,7 +8066,8 @@ fn slot_tables_grow_under_frames_in_flight_and_writes_before_a_grow_land_in_them
     };
     let (shown, flight) = settle(&mut w, &mut |w| next(w, &mut |_| {}).0);
     wait(flight.point);
-    let held = table_entries(&w.scenes, rigs.placed.scene);
+    let slots = |w: &World| table_entries(&w.scenes, rigs.placed.scene, "instances");
+    let held = slots(&w);
     let [first, second] = [0, 1].map(|i| rigs.range.first + i);
     let hits = |traced: &[trace::Traced], slot: u32| {
         traced.iter().filter(|t| t.instance == slot + 1).count()
@@ -8052,11 +8090,8 @@ fn slot_tables_grow_under_frames_in_flight_and_writes_before_a_grow_land_in_them
     }
     let (hidden, flight) = settle(&mut w, &mut |w| next(w, &mut |_| {}).0);
     wait(flight.point);
-    let slots = table_entries(&w.scenes, rigs.placed.scene);
-    assert!(
-        slots.slots > held.slots,
-        "the slot tables never grew: {held:?} to {slots:?}"
-    );
+    let now = slots(&w);
+    assert!(now > held, "the slot tables never grew: {held} to {now}");
     let grown: SceneRoot = read_buffer(flight.scene, 1)[0];
     assert!(grown.part_base >= 66, "{} slots", grown.part_base);
     for (i, l) in later.iter().enumerate() {
@@ -8702,6 +8737,47 @@ fn assert_whole(m: &CpuMesh, clusters: &[CutCluster], drawn: &BTreeSet<u32>, wha
     }
 }
 
+/// `SceneRoot.blocks` after a frame.
+struct Blocks(Vec<u32>);
+
+impl Blocks {
+    fn read(root: &SceneRoot, slots: u32) -> Self {
+        let words = BLOCK_FIRST + BLOCK_WORDS * slots.div_ceil(SLOT_BLOCK);
+        Self(read_buffer(root.blocks, u64::from(words)))
+    }
+
+    /// Word `word` of entry `i`.
+    fn entry(&self, i: u32, word: u32) -> u32 {
+        self.0[(BLOCK_FIRST + BLOCK_WORDS * i + word) as usize]
+    }
+
+    /// The slot at `place` of the tables of the awake blocks.
+    fn slot(&self, place: u32) -> u32 {
+        let blocks = self.0[BLOCK_LISTED as usize] * SLOT_BLOCK;
+        match place.checked_sub(blocks) {
+            Some(lone) => self.entry(lone, 3),
+            None => self.entry(place / SLOT_BLOCK, 1) * SLOT_BLOCK + place % SLOT_BLOCK,
+        }
+    }
+
+    /// The place of `slot` in those tables, where the frame walked it.
+    fn place(&self, slot: u32) -> Option<u32> {
+        let state = self.entry(slot / SLOT_BLOCK, 0);
+        let at = state >> BLOCK_PLACE_SHIFT;
+        match state & BLOCK_STATE {
+            BLOCK_ASLEEP => None,
+            BLOCK_LONE => Some(self.0[BLOCK_LISTED as usize] * SLOT_BLOCK + at)
+                .filter(|&place| self.slot(place) == slot),
+            _ => Some(at * SLOT_BLOCK + slot % SLOT_BLOCK),
+        }
+    }
+}
+
+/// The root of the scene that `view` drew.
+fn scene_root(view: &RasterView) -> SceneRoot {
+    read_buffer(view.scene, 1)[0]
+}
+
 /// The scene's cut tables after a frame.
 struct CutRead {
     counters: Vec<u32>,
@@ -8720,21 +8796,16 @@ fn read_cut(view: &RasterView, slots: u32) -> CutRead {
     let raster: RasterGpu = read_buffer(view.raster, 1)[0];
     let n = counters[2].min(raster.candidate_capacity);
     let e = counters[5];
-    // The table holds the slots of the awake blocks, in the order the frame listed the blocks.
+    // The table holds the slots of the awake blocks, in the order the frame listed the blocks, then
+    // the lone slots.
     let table: Vec<SlotCutGpu> = read_buffer(cut.slots, u64::from(counters[33] * SLOT_BLOCK));
-    let blocks = slots.div_ceil(SLOT_BLOCK);
-    let words: Vec<u32> = read_buffer(root.blocks, u64::from(BLOCK_FIRST + 2 * blocks));
-    let of_slot = |slot: u32| {
-        let state = words[(BLOCK_FIRST + 2 * (slot / SLOT_BLOCK)) as usize];
-        let place = (state >> BLOCK_PLACE_SHIFT) * SLOT_BLOCK + slot % SLOT_BLOCK;
-        match state & BLOCK_STATE {
-            BLOCK_ASLEEP => bytemuck::Zeroable::zeroed(),
-            _ => {
-                let mut cut = table[place as usize];
-                let listed = words[(BLOCK_FIRST + 2 * (cut.owner / SLOT_BLOCK) + 1) as usize];
-                cut.owner = listed * SLOT_BLOCK + cut.owner % SLOT_BLOCK;
-                cut
-            }
+    let blocks = Blocks::read(&root, slots);
+    let of_slot = |slot: u32| match blocks.place(slot) {
+        None => bytemuck::Zeroable::zeroed(),
+        Some(place) => {
+            let mut cut = table[place as usize];
+            cut.owner = blocks.slot(cut.owner);
+            cut
         }
     };
     CutRead {
@@ -8810,8 +8881,7 @@ impl CutRead {
 
 /// The traversal's order-free hash of a set of mesh clusters.
 fn cut_hash(clusters: &BTreeSet<u32>) -> [u32; 2] {
-    let clusters: Vec<u32> = clusters.iter().copied().collect();
-    orr_scene::testing::cut_hash(&clusters)
+    clusters.iter().copied().collect::<CutKey>().hash
 }
 
 /// A world that traces the cut it rasters, every copy's own, at the same detail wherever the
@@ -9278,7 +9348,7 @@ fn a_copy_tracing_its_built_cut_offsets_its_rays_by_that_cuts_largest_error() {
             history: placed.history,
             position: eye,
             rotation: look(Vec3::ZERO, (target - eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -9317,7 +9387,8 @@ fn a_copy_tracing_its_built_cut_offsets_its_rays_by_that_cuts_largest_error() {
         s.rt_cut, RT_CUT_BUILT,
         "the ground traces its built cut:\n{probe}"
     );
-    let (pages, bases, _) = mesh_pages(&w, model);
+    let root = scene_root(&view);
+    let (pages, bases, _) = mesh_pages(&root, model);
     let clusters = m.clusters();
     let raster = cut.raster(&m, slot);
     let largest = cut
@@ -9328,8 +9399,7 @@ fn a_copy_tracing_its_built_cut_offsets_its_rays_by_that_cuts_largest_error() {
     let scale = Projector::new(&items[0], Vec3::ZERO).scale;
     let want = largest * scale;
     let coarsest = probe.gpu.rt_cut_count - 1;
-    let (_, meshes, _) = orr_scene::testing::global_tables(&w.scenes);
-    let mesh: MeshGpu = read_buffer(meshes.offset(u64::from(probe.gpu.mesh)), 1)[0];
+    let mesh: MeshGpu = read_buffer(root.meshes.offset(u64::from(probe.gpu.mesh)), 1)[0];
     let cached: orr_scene::RtCutGpu = read_buffer(mesh.rt_cuts.offset(u64::from(coarsest)), 1)[0];
     assert!(
         want > 0.0 && want < cached.error * scale,
@@ -9407,7 +9477,7 @@ fn hidden_groups_take_the_culled_threshold_and_a_still_view_draws_the_rule() {
         );
         let g = shoot(&mut w, &placed, &Shot::at(eye, target, frame));
         let cut = read_cut(&g.view, placed.count);
-        let (pages, bases, nodes) = mesh_pages(&w, model);
+        let (pages, bases, nodes) = mesh_pages(&scene_root(&g.view), model);
         let resident = Resident {
             pages: pages.iter().map(|&a| a != 0).collect(),
             nodes: nodes.iter().map(|&a| a != 0).collect(),
@@ -9554,9 +9624,9 @@ fn list_draws_cover_every_entry_once_past_a_row_and_a_draw() {
 
 /// `CutGpu.counters` (`cut.slang`) of the gathered cuts that trace cached ones: past the
 /// admission, of a traversal that dropped nodes, holding no cluster.
-const CUT_FALLBACK: usize = orr_scene::testing::CUT_FALLBACK as usize;
-const CUT_LOST: usize = orr_scene::testing::CUT_LOST as usize;
-const CUT_EMPTY: usize = orr_scene::testing::CUT_EMPTY as usize;
+const CUT_FALLBACK: usize = cut::CUT_FALLBACK as usize;
+const CUT_LOST: usize = cut::CUT_LOST as usize;
+const CUT_EMPTY: usize = cut::CUT_EMPTY as usize;
 
 /// The error the copies of the growth test are drawn at, in pixels, and what their debug hold
 /// scales their errors by: the cuts of an error of one pixel, in lists whose first sizes
@@ -9618,7 +9688,8 @@ fn work_lists_far_too_small_grow_until_nothing_drops_and_the_cut_takes_the_clust
         drops[clean.unwrap()..].iter().all(|d| *d == [0; 7]),
         "drops by frame: {drops:?}"
     );
-    let cut = read_cut(&last.unwrap().view, placed.count);
+    let last = last.unwrap();
+    let cut = read_cut(&last.view, placed.count);
     let mut built = 0;
     for (slot, item) in items.iter().enumerate() {
         let slot = placed.ranges[slot].first;
@@ -9643,7 +9714,7 @@ fn work_lists_far_too_small_grow_until_nothing_drops_and_the_cut_takes_the_clust
             want.len()
         );
         // Ray tracing takes the raster's threshold, so the copy traces what it draws.
-        let (pages, bases, _) = mesh_pages(&w, w.model(item.model));
+        let (pages, bases, _) = mesh_pages(&scene_root(&last.view), w.model(item.model));
         let ray = cut.ray(&m, slot, &pages, &bases, &got);
         assert_eq!(ray, got, "{}: traced cut", item.model);
         built += u32::from(cut.slots[slot as usize].rt_cut == RT_CUT_BUILT);
@@ -9777,7 +9848,8 @@ fn equally_near_cuts_fill_tables_that_cannot_grow_in_slot_order() {
                 at: Vec3::new(3.0 * i as f32 - 6.0, -1.0, z),
             });
         let items: Vec<Item> = std::iter::repeat_n(far, before).chain(grounds).collect();
-        let mesh = mesh_record(&w, w.model("dag ground"));
+        let model = w.model("dag ground");
+        let mesh = mesh_record(&empty_root(&mut w.scenes), model);
         let eye = DVec3::new(0.3, 1.2, 4.0);
         let target = DVec3::new(0.0, 0.0, -10.0);
         let (placed, first) = shoot_placing(&mut w, &items, None, &Shot::at(eye, target, 1));
@@ -10064,15 +10136,15 @@ fn debug_level_of_a_streaming_mesh(items: &[Item], eye: Vec3, target: Vec3, leve
         let g = shoot_with(&mut w, &placed, &shot, |s| {
             s.debug_lod(placed.ranges[0], lod);
         });
-        let (pages, _, nodes) = mesh_pages(&w, model);
-        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+        let root = scene_root(&g.view);
+        let (pages, _, nodes) = mesh_pages(&root, model);
         let cut: CutGpu = read_buffer(root.cut, 1)[0];
         let words = u64::from(cut.feedback_words);
         let (wanted, touched): (Vec<u32>, Vec<u32>) = (
             read_buffer(cut.wanted, words),
             read_buffer(cut.touched, words),
         );
-        let mesh = mesh_record(&w, model);
+        let mesh = mesh_record(&root, model);
         for &p in &finer {
             let e = mesh.pages as usize + p;
             let bit = |words: &[u32]| words[e / 32] >> (e % 32) & 1 != 0;
@@ -10109,24 +10181,21 @@ fn debug_level_of_a_streaming_mesh(items: &[Item], eye: Vec3, target: Vec3, leve
     assert_eq!(w.scenes.residency().failed, 0);
 }
 
-/// The record of `model` as the last frame left it.
-fn model_record(w: &World, model: ModelId) -> ModelGpu {
-    let (models, ..) = orr_scene::testing::global_tables(&w.scenes);
-    read_buffer(models.offset(u64::from(model.0)), 1)[0]
+/// The record of `model` in the scene of `root`.
+fn model_record(root: &SceneRoot, model: ModelId) -> ModelGpu {
+    read_buffer(root.models.offset(u64::from(model.0)), 1)[0]
 }
 
-/// The record of `model`'s mesh as the last frame left it.
-fn mesh_record(w: &World, model: ModelId) -> MeshGpu {
-    let (_, meshes, _) = orr_scene::testing::global_tables(&w.scenes);
-    let mesh = model_record(w, model).mesh;
-    read_buffer(meshes.offset(u64::from(mesh)), 1)[0]
+/// The record of `model`'s mesh in the scene of `root`.
+fn mesh_record(root: &SceneRoot, model: ModelId) -> MeshGpu {
+    let mesh = model_record(root, model).mesh;
+    read_buffer(root.meshes.offset(u64::from(mesh)), 1)[0]
 }
 
-/// The page table, page bases and node page table of `model`'s mesh as the last frame left
-/// them.
-fn mesh_pages(w: &World, model: ModelId) -> (Vec<u64>, Vec<u32>, Vec<u64>) {
-    let mesh = mesh_record(w, model);
-    let (table, bases, _) = orr_scene::testing::mesh_page_tables(&w.scenes);
+/// The page table, page bases and node page table of `model`'s mesh in the scene of `root`.
+fn mesh_pages(root: &SceneRoot, model: ModelId) -> (Vec<u64>, Vec<u32>, Vec<u64>) {
+    let mesh = mesh_record(root, model);
+    let table = root.mesh_pages;
     let n = u64::from(mesh.page_count);
     let nodes = match mesh.node_page_count {
         0 => vec![1],
@@ -10134,7 +10203,7 @@ fn mesh_pages(w: &World, model: ModelId) -> (Vec<u64>, Vec<u32>, Vec<u64>) {
     };
     (
         read_buffer(table.offset(u64::from(mesh.pages)), n),
-        read_buffer(bases.offset(u64::from(mesh.pages)), n),
+        read_buffer(root.mesh_page_bases.offset(u64::from(mesh.pages)), n),
         nodes,
     )
 }
@@ -10204,7 +10273,7 @@ fn repeated_copies_share_the_finest_resident_cut_as_pages_arrive() {
         );
         let shot = Shot::at(DVec3::new(0.3, 1.2, 4.), DVec3::new(0., 0., -10.), frame);
         let g = shoot(&mut w, &placed, &shot);
-        let (pages, bases, nodes) = mesh_pages(&w, model);
+        let (pages, bases, nodes) = mesh_pages(&scene_root(&g.view), model);
         let resident = Resident {
             pages: pages.iter().map(|&p| p != 0).collect(),
             nodes: nodes.iter().map(|&p| p != 0).collect(),
@@ -10295,7 +10364,7 @@ fn stand_in(bytes: &Arc<[u8]>, paged: bool) {
         let g = shoot_with(&mut w, &placed, &shot, |s| {
             s.debug_lod(placed.ranges[0], level.then_some(DebugLod::Level(0)));
         });
-        let (pages, bases, nodes) = mesh_pages(&w, model);
+        let (pages, bases, nodes) = mesh_pages(&scene_root(&g.view), model);
         let resident = Resident {
             pages: pages.iter().map(|&a| a != 0).collect(),
             nodes: nodes.iter().map(|&a| a != 0).collect(),
@@ -10413,7 +10482,7 @@ fn pixel_probes_name_the_drawn_cluster_its_depth_and_whether_it_stands_in() {
         );
         let shot = Shot::at(eye.as_dvec3(), target.as_dvec3(), frame);
         let (g, probes) = shoot_probed(&mut w, &placed, &shot, |_| {}, |_| {}, &pixels);
-        let (pages, _, nodes) = mesh_pages(&w, model);
+        let (pages, _, nodes) = mesh_pages(&scene_root(&g.view), model);
         let resident = Resident {
             pages: pages.iter().map(|&a| a != 0).collect(),
             nodes: nodes.iter().map(|&a| a != 0).collect(),
@@ -10631,7 +10700,7 @@ fn settled_detail(pool: PoolSize) -> (f32, u64, u64) {
         let r = w.scenes.residency();
         assert_eq!(r.dropped_from(RequestSource::Traversal), 0, "{what}");
         demand = d.mesh_demand;
-        let (pages, bases, _) = mesh_pages(&w, model);
+        let (pages, bases, _) = mesh_pages(&scene_root(&g.view), model);
         let cut = read_cut(&g.view, placed.count);
         let raster = cut.raster(&m, slot);
         assert_whole(&m, &clusters, &raster, &format!("{what}: raster"));
@@ -10710,11 +10779,11 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
             .find(|p| p.name == "stream pool")
             .expect("the stream pool")
     };
-    let refs = |w: &World, g: &Frame| {
-        let mesh = mesh_record(w, models[0]);
+    let refs = |g: &Frame| {
+        let root = scene_root(&g.view);
+        let mesh = mesh_record(&root, models[0]);
         let firsts: Vec<u32> = read_buffer(mesh.page_clusters, u64::from(mesh.page_count) + 1);
-        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
-        let (pages, bases, _) = mesh_pages(w, models[0]);
+        let (pages, bases, _) = mesh_pages(&root, models[0]);
         let pinned = mesh.pinned_pages as usize;
         let of_page: Vec<Vec<(ClusterRef, u64)>> = Vec::from_fn(pages.len(), |p| {
             if p < pinned || pages[p] == 0 {
@@ -10738,8 +10807,8 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
         for &m in &models {
             w.scenes.prefetch(m, 0);
         }
-        shot(&mut w);
-        if models.iter().all(|&m| !mesh_pages(&w, m).0.contains(&0)) {
+        let root = scene_root(&shot(&mut w).view);
+        if (models.iter()).all(|&m| !mesh_pages(&root, m).0.contains(&0)) {
             break;
         }
     }
@@ -10757,7 +10826,7 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
     }
     let detail = w.scenes.stats().detail;
     assert_eq!(detail.memory_scale, 1.0, "{detail:?}");
-    let (pages_before, refs_before) = refs(&w, &before);
+    let (pages_before, refs_before) = refs(&before);
 
     let budget = detail.mesh_demand * 100 / 85;
     w.scenes.lower_budget(mesh_pages_class, budget);
@@ -10789,7 +10858,7 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
         fill.used < full.used / 2 && fill.bytes <= fill.used + 3 * BLOCK,
         "{full:?} to {fill:?}"
     );
-    let (pages, refs) = refs(&w, &last);
+    let (pages, refs) = refs(&last);
     let cpu = CpuMesh::of_pack(bytes, "fine ground");
     let mut moved = 0;
     for p in 0..pages.len() {
@@ -10821,8 +10890,7 @@ fn mesh_pages_move_out_of_draining_blocks_under_the_frames_that_draw_them() {
 const CLAS_BLOCK: u64 = 128 << 10;
 
 /// Both grounds loaded whole under a view that traces some of the fine ground, so the CLAS of
-/// the two lie mixed over the pages of the CLAS pool and the pages' memory over its blocks. The
-/// memory is planned as under pressure, so that it empties every block it can.
+/// the two lie mixed over the pages of the CLAS pool and the pages' memory over its blocks.
 struct ClasMoves {
     w: World,
     placed: Placed,
@@ -10863,7 +10931,6 @@ impl ClasMoves {
         }];
         let placed = place(&mut w, &items);
         let models = ["fine ground", "hidden ground"].map(|name| w.model(name));
-        w.scenes.plan_clas_memory_tight(true);
         let mut c = Self {
             w,
             placed,
@@ -10877,8 +10944,8 @@ impl ClasMoves {
                 "pages pending"
             );
             c.prefetch(&models);
-            c.shot();
-            if models.iter().all(|&m| !mesh_pages(&c.w, m).0.contains(&0)) {
+            let root = scene_root(&c.shot().view);
+            if (models.iter()).all(|&m| !mesh_pages(&root, m).0.contains(&0)) {
                 break;
             }
         }
@@ -10977,8 +11044,8 @@ impl ClasMoves {
         self.w.scenes.residency().clas_pages_moved
     }
 
-    /// The pool's page memory holds what its bound pages take in the fewest blocks, and no load
-    /// failed.
+    /// The pool's page memory holds what its bound pages take in the fewest blocks, with room for
+    /// a block of new pages, and no load failed.
     fn check_settled(&self) {
         let (fill, pages) = self.pool();
         assert_eq!(
@@ -10986,9 +11053,8 @@ impl ClasMoves {
             u64::from(pages.bound) * pages.page_bytes,
             "{fill:?}"
         );
-        assert_eq!(
-            fill.bytes,
-            fill.used.next_multiple_of(CLAS_BLOCK),
+        assert!(
+            fill.bytes <= (fill.used + CLAS_BLOCK).next_multiple_of(CLAS_BLOCK),
             "{fill:?} for {pages:?}"
         );
         assert_eq!(self.w.scenes.residency().failed, 0);
@@ -11001,7 +11067,7 @@ fn traced_hits(g: &Frame) -> Vec<u8> {
     bytemuck::cast_slice(&r.traced).to_vec()
 }
 
-/// A frame of `placed` from `shot` whose camera rays are traced after it, neither waited for.
+/// A frame of `placed` from `shot` whose camera rays are traced in its list, not waited for.
 fn shoot_later(w: &mut World, placed: &Placed, shot: &Shot) -> RaysLater {
     shoot_later_with(w, placed, shot, 0, |_| {})
 }
@@ -11036,7 +11102,7 @@ fn shoot_later_with(
             history: placed.history,
             position: shot.eye,
             rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -11051,8 +11117,8 @@ fn shoot_later_with(
             seed: 0,
         })
         .unwrap();
-    f.end(&[]).unwrap();
-    rays_later(&view, &trace::MODULE, "pixels", mode)
+    let later = record_rays(f.list().unwrap(), &view, &trace::MODULE, "pixels", mode);
+    later(f.end(&[]).unwrap())
 }
 
 /// The frames in a row in which no finer cached cut was pending. A cut a frame wants is pending
@@ -11155,7 +11221,11 @@ fn global_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
         (root.part_base, root.part_capacity),
         (items.len() as u32, 0)
     );
-    let before = orr_scene::testing::global_table_entries(&w.scenes);
+    let global = |w: &World| {
+        ["models", "meshes", "materials", "model materials"]
+            .map(|t| table_entries(&w.scenes, None, t))
+    };
+    let before = global(&w);
     let ball = w.model("ball");
 
     let more = [0, 1].map(|_| w.scenes.mount(PackSource::Memory(Arc::clone(pack()))));
@@ -11175,12 +11245,9 @@ fn global_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
         after += u32::from(ready);
     }
     wait(later.last().unwrap().point);
-    let now = orr_scene::testing::global_table_entries(&w.scenes);
+    let now = global(&w);
     assert!(
-        now.models > before.models
-            && now.meshes > before.meshes
-            && now.materials > before.materials
-            && now.model_materials > before.model_materials,
+        (now.iter().zip(&before)).all(|(now, before)| now > before),
         "a table never grew: {before:?} to {now:?}"
     );
     for (i, l) in later.iter().enumerate() {
@@ -11202,16 +11269,16 @@ fn global_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
     let mut w = last;
     let models: Vec<ModelId> = items.iter().map(|c| w.model(c.model)).collect();
     // The last mount's ball names its own materials, whose records match the first's.
-    let (models_now, _, materials) = orr_scene::testing::global_tables(&w.scenes);
-    let lists = orr_scene::testing::model_materials(&w.scenes);
+    let root: SceneRoot = read_buffer(later.last().unwrap().scene, 1)[0];
     let sections = |model: ModelId| {
-        let m: ModelGpu = read_buffer(models_now.offset(u64::from(model.0)), 1)[0];
+        let m = model_record(&root, model);
         read_buffer(
-            lists.offset(u64::from(m.materials)),
+            root.model_materials.offset(u64::from(m.materials)),
             u64::from(m.section_count),
         )
     };
-    let record = |id: u32| -> MaterialGpu { read_buffer(materials.offset(u64::from(id)), 1)[0] };
+    let record =
+        |id: u32| -> MaterialGpu { read_buffer(root.materials.offset(u64::from(id)), 1)[0] };
     let (first, last) = (sections(ball), sections(w.model("ball")));
     assert_eq!(first.len(), last.len());
     for (&a, &b) in first.iter().zip(&last) {
@@ -11274,6 +11341,36 @@ fn global_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
         );
     }
     assert!(hits > old.len() / 4, "the view traces the copies");
+    assert_clean();
+}
+
+/// The first copy of a scene is walked alone. When a second wakes their block, which is all the scene
+/// has, the tables of the awake blocks hold the block and the place the first copy had.
+#[test]
+fn a_copy_walked_alone_keeps_its_place_in_the_frame_that_wakes_its_block() {
+    let _serial = serial();
+    let mut w = World::new(&KernelSet::NONE);
+    let ball = |x: f32| Item {
+        model: "ball",
+        linear: Mat3::IDENTITY,
+        at: Vec3::new(x, 0.0, 0.0),
+    };
+    let model = w.model("ball");
+    let placed = place(&mut w, &[ball(-1.0)]);
+    let shot = |frame| Shot::at(DVec3::new(0.3, 1.0, 4.0), DVec3::ZERO, frame);
+    let taken = |g: &Frame| cut_tables(&g.view).1[33];
+    for frame in 1..4 {
+        assert_eq!(taken(&shoot(&mut w, &placed, &shot(frame))), 1);
+    }
+    let g = shoot_with(&mut w, &placed, &shot(4), |s| {
+        place_copies(s, &[ball(1.0)], &[model], DVec3::ZERO, 100.0, None, None);
+    });
+    assert_eq!(taken(&g), 2, "the block, and the place of the lone copy");
+    for id in [1, 2] {
+        assert!(g.ids.contains(&id), "copy {id} is not drawn");
+    }
+    let g = shoot(&mut w, &placed, &shot(5));
+    assert_eq!(taken(&g), 1, "the block alone");
     assert_clean();
 }
 
@@ -11374,7 +11471,7 @@ fn copies_past_65536_slots_draw_and_trace_as_the_first_ones_do() {
 /// pool's pages they leave wholly free unbind, and its page memory empties the blocks they
 /// leave partly used by binding the pages the view traces to other memory, their CLAS in place.
 /// Every frame meanwhile traces the hits of the frames before, and once settled the memory
-/// holds the fewest blocks the pages bound need.
+/// holds no more blocks than [`ClasMoves::check_settled`] allows.
 #[test]
 fn clas_pool_pages_move_to_other_memory_under_the_frames_that_trace_them() {
     let _serial = serial();
@@ -11398,35 +11495,78 @@ fn clas_pool_pages_move_to_other_memory_under_the_frames_that_trace_them() {
     assert_clean();
 }
 
-/// The binds of pages whose memory moves wait for many frames, as a loading side holding the
-/// pool makes them, while the CLAS pool's other wholly free pages unbind: the held pages keep
-/// their CLAS where frames trace them, and once the binds go the pages move and every frame
-/// traces the same hits.
+/// Other threads bind memory without a pause while pages wait for the binds that move them, so
+/// theirs wait too: they keep their CLAS where frames trace them, and once those threads are
+/// done they move and every frame traces the same hits. Metal's binds never wait for each other.
+#[cfg(not(target_vendor = "apple"))]
 #[test]
-fn clas_pool_pages_held_for_their_bind_trace_exact() {
+fn clas_pool_pages_that_wait_for_other_threads_binds_trace_exact() {
     let _serial = serial();
-    let mut c = ClasMoves::new();
-    let moved = c.moved();
-    c.w.scenes.hold_clas_binds(true);
-    let budget = c.view_budget();
-    c.budget(budget);
-    let mut held_frames = 0;
     let start = Instant::now();
-    while held_frames < 16 {
-        assert!(
-            start.elapsed() < 12 * tests::gpu::patience(),
-            "no page held: {:?}",
-            c.pool()
-        );
-        c.exact();
-        assert_eq!(c.moved(), moved, "a held bind went");
-        held_frames += u32::from(c.pool().1.held > 0);
-    }
-    c.w.scenes.hold_clas_binds(false);
+    let (mut c, budget, moved) = loop {
+        let mut c = ClasMoves::new();
+        let (budget, moved) = (c.view_budget(), c.moved());
+        c.budget(budget);
+        while c.pool().1.held == 0 && c.moved() == moved {
+            assert!(
+                start.elapsed() < 12 * tests::gpu::patience(),
+                "no page waited: {:?}",
+                c.pool()
+            );
+            c.exact();
+        }
+        while_binding(|| (0..4).for_each(|_| c.exact()));
+        // A bind may find the moment between two of the other threads'.
+        if c.moved() == moved {
+            break (c, budget, moved);
+        }
+    };
     c.settle(budget, false);
     assert!(c.moved() > moved, "no page moved: {:?}", c.pool());
     c.check_settled();
     assert_clean();
+}
+
+/// Runs `work` while two other threads take turns at binding a page that nothing uses. The binds
+/// go on the loading queue where there is one, so the frames' work doesn't queue behind them.
+#[cfg(not(target_vendor = "apple"))]
+fn while_binding(work: impl FnOnce()) {
+    let (dev, render) = (device(), tests::gpu::render());
+    let range = dev
+        .gpu_malloc_sparse::<u8>(1, "page bound meanwhile")
+        .unwrap();
+    let page = orr_gpu::PageBind {
+        first_page: 0,
+        count: 1,
+        memory: None,
+    };
+    // So many that the threads still bind back to back while the frames run, and few enough that
+    // work behind them on the same queue doesn't wait long.
+    const PENDING: usize = 256;
+    let bind = || dev.bind_sparse_pages(&range, &[page]).unwrap();
+    let working = Arc::new(());
+    let ended = Arc::downgrade(&working);
+    let started = std::sync::Barrier::new(3);
+    std::thread::scope(|s| {
+        // Dropped after `work`, or as it panics.
+        let _working = working;
+        for _ in 0..2 {
+            s.spawn(|| {
+                let mut pending = std::collections::VecDeque::from([bind()]);
+                started.wait();
+                while ended.strong_count() > 0 {
+                    pending.push_back(bind());
+                    if pending.len() == PENDING {
+                        let oldest = pending.pop_front().unwrap();
+                        render.wait(oldest, tests::gpu::patience()).unwrap();
+                    }
+                }
+            });
+        }
+        started.wait();
+        work();
+    });
+    dev.wait_submitted(tests::gpu::patience()).unwrap();
 }
 
 /// A frame begun and never submitted before each frame while pages move: their binds go on the
@@ -11623,7 +11763,7 @@ fn raster_candidates_follow_what_the_frames_earlier_views_saw() {
     }
     let [traced, drawn] = shot(0.0);
     let cut = read_cut(&drawn, placed.count);
-    let (pages, _, nodes) = mesh_pages(&w, w.model("fine ground"));
+    let (pages, _, nodes) = mesh_pages(&scene_root(&drawn), w.model("fine ground"));
     let resident = Resident {
         pages: pages.iter().map(|&a| a != 0).collect(),
         nodes: nodes.iter().map(|&a| a != 0).collect(),
@@ -11755,7 +11895,7 @@ fn hidden_geometry_sheds_mesh_pages_first_and_a_revealed_ground_stays_whole() {
         let mut shot = Shot::at(eye, target, frame);
         shot.moved = gone.to_vec();
         let g = shoot(&mut w, &placed, &shot);
-        let (pages, bases, nodes) = mesh_pages(&w, model);
+        let (pages, bases, nodes) = mesh_pages(&scene_root(&g.view), model);
         let resident = Resident {
             pages: pages.iter().map(|&a| a != 0).collect(),
             nodes: nodes.iter().map(|&a| a != 0).collect(),
@@ -12678,16 +12818,12 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
         low_latency: None,
     };
     let mounted = |scenes: &mut Scenes, pack| {
-        let m = scenes.mount(PackSource::Memory(pack));
-        while mount_pending(scenes, m) {
+        mounted_with(scenes, pack, |scenes| {
             scenes.begin_frame(&desc).unwrap().end(&[]).unwrap();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_matches!(scenes.mount_state(m), LoadState::Ready);
-        m
+        })
     };
-    let models = mounted(&mut scenes, models);
-    let pack = mounted(&mut scenes, pages);
+    let models = mounted(&mut scenes, &models);
+    let pack = mounted(&mut scenes, &pages);
     let page = scenes.instance_page(pack, entry.id).unwrap();
     let joints = worm_rig().0.joint_count() as u32;
 
@@ -12730,7 +12866,7 @@ fn an_unmount_takes_a_skinned_page_and_its_motion_from_the_scene() {
     )[0];
     // Live copies, skinned entries and groups.
     let state = || {
-        let live = read_buffer(root.copies, u64::from(root.part_base));
+        let live = read_buffer(root.copies, copies as u64);
         let skins = read_buffer(root.skinned, u64::from(root.skinned_capacity));
         // The null group, the palette and each page's two.
         let groups = read_buffer(root.groups, 2 + 2 * TIMES as u64);
@@ -12797,22 +12933,8 @@ fn a_frame_in_flight_reads_nothing_of_a_scene_made_after_it() {
 
     let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
     let _workers = Workers::start(&scenes, 2);
-    let mounted = |scenes: &mut Scenes, pack| {
-        let m = scenes.mount(PackSource::Memory(pack));
-        let desc = FrameDesc {
-            time: time(0),
-            scenes: &[],
-            low_latency: None,
-        };
-        while mount_pending(scenes, m) {
-            scenes.begin_frame(&desc).unwrap().end(&[]).unwrap();
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_matches!(scenes.mount_state(m), LoadState::Ready);
-        m
-    };
-    mounted(&mut scenes, models);
-    let pack = mounted(&mut scenes, pages);
+    mounted(&mut scenes, &models);
+    let pack = mounted(&mut scenes, &pages);
     let page = scenes.instance_page(pack, entry.id).unwrap();
 
     // Each frame's root, as the frame's scene compute sees it.
@@ -12970,17 +13092,18 @@ fn skinned_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
     wait(flight.point);
     let traced: &[trace::Traced] = bytemuck::cast_slice(&settled);
     assert!(traced.iter().filter(|t| t.instance != 0).count() > 500);
-    let held = table_entries(&w.scenes, worms.placed.scene);
+    let skinned = |w: &World| table_entries(&w.scenes, worms.placed.scene, "skinned copies");
+    let held = skinned(&w);
 
     let mut later = vec![flight];
     for more in [2, 6, 20, 0, 0, 0] {
         later.push(next(&mut w, more));
     }
     wait(later.last().unwrap().point);
-    let entries = table_entries(&w.scenes, worms.placed.scene);
+    let entries = skinned(&w);
     assert!(
-        entries.skinned > held.skinned,
-        "the skinned tables never grew: {held:?} to {entries:?}"
+        entries > held,
+        "the skinned tables never grew: {held} to {entries}"
     );
     let grown: SceneRoot = read_buffer(later[0].scene, 1)[0];
     assert!(grown.skinned_capacity >= 30);
@@ -13043,6 +13166,67 @@ fn the_skinning_room_goes_nearest_first_and_grows_to_what_the_copies_ask() {
     shoot_worms(&mut w, &worms, &worm_shot(frame + 1), 0.7, 0.0);
     let skin = w.scenes.stats().skin;
     assert_eq!((skin.asked, skin.refused), (8 * one, 0));
+    assert_clean();
+}
+
+/// Of two worms as far from the eye, the one behind it takes a coarser cut once a view has not seen
+/// it, and the finer one once the view has turned to it. The skinning room is asked to hold both at
+/// the finer cut throughout, so that a view that turns finds them all.
+#[test]
+fn a_skinned_copy_no_view_saw_takes_the_culled_threshold() {
+    let _serial = serial();
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![AssetSpec {
+                name: "worm".into(),
+                source: Source::Gltf {
+                    path: worm_glb(),
+                    settings: GltfSettings {
+                        mesh: MeshSettings {
+                            lod: LodMode::Discrete {
+                                errors: vec![0.01, 0.05],
+                            },
+                            ..MeshSettings::default()
+                        },
+                        ..GltfSettings::default()
+                    },
+                },
+            }],
+        )],
+    };
+    let mut packs = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory;
+    let desc = RendererDesc {
+        raster_error_pixels: 0.5,
+        culled_error_scale: 8.0,
+        ..renderer_desc()
+    };
+    let mut w = World::with_pack(&desc, &packs.remove(0));
+    let eye = DVec3::new(0.0, 0.8, 0.0);
+    let ahead = DVec3::new(0.0, 0.0, -4.0);
+    let copies = [ahead, -ahead].map(|p| (Mat3::IDENTITY, p.as_vec3()));
+    let worms = place_worms(&mut w, "worm", &copies, false);
+    let mut frame = 0;
+    let mut shoot = |w: &mut World, toward: DVec3| {
+        frame += 1;
+        let g = shoot_worms(w, &worms, &Shot::at(eye, eye + toward, frame), 0.7, 0.0);
+        [0, 1].map(|e| skinned_entry(&g.view, e).1)
+    };
+    let [seen, new] = shoot(&mut w, ahead);
+    assert_eq!(seen.cut, new.cut, "before any view");
+    let [seen, behind] = shoot(&mut w, ahead);
+    assert_eq!(seen.cut, new.cut, "ahead");
+    assert!(seen.cut < behind.cut, "cut {} behind", behind.cut);
+    // The frame that turns goes by what the view before it saw.
+    shoot(&mut w, -ahead);
+    let [behind, turned] = shoot(&mut w, -ahead);
+    assert_eq!(turned.cut, seen.cut, "turned to");
+    assert!(seen.cut < behind.cut, "cut {} turned from", behind.cut);
+    let skin = last_stats(&mut w, 5).skin;
+    assert_eq!(skin.clusters, seen.clusters + behind.clusters);
+    assert_eq!(skin.asked, 2 * seen.clusters);
     assert_clean();
 }
 
@@ -13494,9 +13678,9 @@ fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
     let texture = d
         .create_texture(&desc, TextureMemory::Dedicated, "filtered texture")
         .unwrap();
-    let staging = upload(bytemuck::cast_slice(&texels), "texels");
+    let staging = upload(&texels, "texels");
     let footprints: Vec<Footprint> = cases.iter().map(|c| c.0).collect();
-    let input = upload(bytemuck::cast_slice(&footprints), "footprints");
+    let input = upload(&footprints, "footprints");
     let out = d
         .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, cases.len() as u64, "means")
         .unwrap();
@@ -13511,8 +13695,8 @@ fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
         })
         .unwrap();
     let root = upload(
-        bytemuck::bytes_of(&Root {
-            footprints: input.gpu().cast(),
+        &[Root {
+            footprints: input.gpu(),
             out: out.gpu(),
             texture: d.write_sampled(slot, &texture, &orr_gpu::ViewDesc::default()),
             sampler,
@@ -13523,16 +13707,20 @@ fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
             pad: 0,
             materials: GpuPtr::NULL,
             pad2: 0,
-        }),
+        }],
         "texture filter root",
     );
     let p = pipeline(&texture_filter::MODULE, "mean");
     let render = d.queue(QueueKind::Render).unwrap();
     let mut list = render.command_list().unwrap();
     list.discard(&texture);
-    list.copy_to_texture(&texture, &TextureRegion::whole_mip(&desc, 0), staging.gpu());
+    list.copy_to_texture(
+        &texture,
+        &TextureRegion::whole_mip(&desc, 0),
+        staging.gpu().cast(),
+    );
     list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
-    list.dispatch(&p, root.gpu().cast::<Root>(), [1, 1, 1]);
+    list.dispatch(&p, root.gpu(), [1, 1, 1]);
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     wait(render.submit(vec![list], &[]).unwrap());
 
@@ -13740,18 +13928,16 @@ fn material_slots_read_their_wrap_and_filter_like_a_cpu_reference() {
         }
     }
 
-    let levels = mips
-        .each_ref()
-        .map(|m| upload(bytemuck::cast_slice(m), "texels"));
+    let levels = mips.each_ref().map(|m| upload(m, "texels"));
     let footprints: Vec<Footprint> = cases.iter().map(|c| c.0).collect();
-    let input = upload(bytemuck::cast_slice(&footprints), "footprints");
-    let materials = upload(bytemuck::cast_slice(&records), "materials");
+    let input = upload(&footprints, "footprints");
+    let materials = upload(&records, "materials");
     let out = d
         .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, cases.len() as u64, "means")
         .unwrap();
     let root = upload(
-        bytemuck::bytes_of(&Root {
-            footprints: input.gpu().cast(),
+        &[Root {
+            footprints: input.gpu(),
             out: out.gpu(),
             texture: index,
             sampler: orr_gpu::SamplerIndex(0),
@@ -13760,9 +13946,9 @@ fn material_slots_read_their_wrap_and_filter_like_a_cpu_reference() {
             streams: GpuPtr::NULL,
             modes: 0,
             pad: 0,
-            materials: materials.gpu().cast(),
+            materials: materials.gpu(),
             pad2: 0,
-        }),
+        }],
         "texture filter root",
     );
     let p = pipeline(&texture_filter::MODULE, "slot_mean");
@@ -13773,15 +13959,11 @@ fn material_slots_read_their_wrap_and_filter_like_a_cpu_reference() {
         list.copy_to_texture(
             &texture,
             &TextureRegion::whole_mip(&desc, mip as u32),
-            level.gpu(),
+            level.gpu().cast(),
         );
     }
     list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
-    list.dispatch(
-        &p,
-        root.gpu().cast::<Root>(),
-        [cases.len().div_ceil(64) as u32, 1, 1],
-    );
+    list.dispatch(&p, root.gpu(), [cases.len().div_ceil(64) as u32, 1, 1]);
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     wait(render.submit(vec![list], &[]).unwrap());
 
@@ -13938,7 +14120,7 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
                 .map(|t| indices[t].1.0)
         })
         .unwrap();
-    let table = upload(bytemuck::cast_slice(&words), "tile table");
+    let table = upload(&words, "tile table");
 
     let mut records = Vec::new();
     for &mode in &wraps {
@@ -13955,7 +14137,7 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
             bound[slot::BASE_COLOR] = BoundTexture {
                 index: indices[0].1,
                 sampler: d.sampler(&orr_scene::binding_sampler(&binding)).unwrap(),
-                tiles: table.gpu().cast(),
+                tiles: table.gpu(),
                 ..BoundTexture::NONE
             };
             records.push(MaterialGpu::new(&m, &bound));
@@ -14042,19 +14224,16 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
         .collect();
     let levels: Vec<_> = mips
         .iter()
-        .map(|m| {
-            m.each_ref()
-                .map(|m| upload(bytemuck::cast_slice(m), "texels"))
-        })
+        .map(|m| m.each_ref().map(|m| upload(m, "texels")))
         .collect();
-    let input = upload(bytemuck::cast_slice(&footprints), "footprints");
-    let materials = upload(bytemuck::cast_slice(&records), "materials");
+    let input = upload(&footprints, "footprints");
+    let materials = upload(&records, "materials");
     let out = d
         .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, cases.len() as u64, "means")
         .unwrap();
     let root = upload(
-        bytemuck::bytes_of(&Root {
-            footprints: input.gpu().cast(),
+        &[Root {
+            footprints: input.gpu(),
             out: out.gpu(),
             texture: indices[0].1,
             sampler: orr_gpu::SamplerIndex(0),
@@ -14063,9 +14242,9 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
             streams: GpuPtr::NULL,
             modes: 0,
             pad: 0,
-            materials: materials.gpu().cast(),
+            materials: materials.gpu(),
             pad2: 0,
-        }),
+        }],
         "texture filter root",
     );
     let p = pipeline(&texture_filter::MODULE, "slot_mean");
@@ -14077,16 +14256,12 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
             list.copy_to_texture(
                 texture,
                 &TextureRegion::whole_mip(desc, mip as u32),
-                level.gpu(),
+                level.gpu().cast(),
             );
         }
     }
     list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
-    list.dispatch(
-        &p,
-        root.gpu().cast::<Root>(),
-        [cases.len().div_ceil(64) as u32, 1, 1],
-    );
+    list.dispatch(&p, root.gpu(), [cases.len().div_ceil(64) as u32, 1, 1]);
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     wait(render.submit(vec![list], &[]).unwrap());
 
@@ -14208,7 +14383,7 @@ fn shoot_dirty(
             history: placed.history,
             position: shot.eye,
             rotation: look(Vec3::ZERO, (shot.target - shot.eye).as_vec3()),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: 0.9,
                 near: 0.1,
             },
@@ -15520,7 +15695,7 @@ fn a_streaming_mesh_traces_its_finer_cached_cuts_where_the_raster_draws() {
         );
         for (item, range) in items.iter().zip(&placed.ranges) {
             let slot = range.first;
-            let mesh = mesh_record(w, w.model(item.model));
+            let mesh = mesh_record(&scene_root(&g.view), w.model(item.model));
             assert!(
                 cut.slots[slot as usize].rt_cut < mesh.fine_cuts,
                 "copy {slot} traces a finer cut"
@@ -15572,46 +15747,42 @@ fn surface_params_under(
     list_extra: impl FnOnce(&mut orr_gpu::CommandList<'_>),
     vertex_color: [f32; 4],
 ) -> Vec<surface_params::Params> {
-    let materials = upload(bytemuck::cast_slice(records), "materials");
+    let materials = upload(records, "materials");
     let decals = upload(
-        bytemuck::cast_slice(&[decal.unwrap_or_else(bytemuck::Zeroable::zeroed)]),
+        &[decal.unwrap_or_else(bytemuck::Zeroable::zeroed)],
         "decals",
     );
-    let refs = upload(bytemuck::bytes_of(&0u32), "decal refs");
+    let refs = upload(&[0u32], "decal refs");
     let scene = upload(
-        bytemuck::bytes_of(&SceneRoot {
-            materials: materials.gpu().cast(),
-            decals: decals.gpu().cast(),
-            decal_refs: refs.gpu().cast(),
+        &[SceneRoot {
+            materials: materials.gpu(),
+            decals: decals.gpu(),
+            decal_refs: refs.gpu(),
             decal_globals: u32::from(decal.is_some()),
             ..bytemuck::Zeroable::zeroed()
-        }),
+        }],
         "scene",
     );
     let out = d
         .gpu_malloc::<surface_params::Params>(MemoryKind::Readback, records.len() as u64, "params")
         .unwrap();
     let root = upload(
-        bytemuck::bytes_of(&surface_params::Root {
-            scene: scene.gpu().cast(),
+        &[surface_params::Root {
+            scene: scene.gpu(),
             out: out.gpu(),
             vertex_color,
             count: records.len() as u32,
             pad0: 0,
             pad1: 0,
             pad2: 0,
-        }),
+        }],
         "root",
     );
     let p = pipeline(&surface_params::MODULE, "main");
     let render = d.queue(QueueKind::Render).unwrap();
     let mut list = render.command_list().unwrap();
     list_extra(&mut list);
-    list.dispatch(
-        &p,
-        root.gpu().cast::<surface_params::Root>(),
-        [records.len().div_ceil(64) as u32, 1, 1],
-    );
+    list.dispatch(&p, root.gpu(), [records.len().div_ceil(64) as u32, 1, 1]);
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     wait(render.submit(vec![list], &[]).unwrap());
     out.as_slice().unwrap().to_vec()
@@ -15958,12 +16129,12 @@ fn triangle_geometry_interpolates_colors_and_keeps_a_mirror_at_any_size() {
         single,
         single_glass,
     ];
-    let materials = upload(bytemuck::cast_slice(&records), "materials");
+    let materials = upload(&records, "materials");
     let scene = upload(
-        bytemuck::bytes_of(&SceneRoot {
-            materials: materials.gpu().cast(),
+        &[SceneRoot {
+            materials: materials.gpu(),
             ..bytemuck::Zeroable::zeroed()
-        }),
+        }],
         "scene",
     );
     let corners = [
@@ -15995,8 +16166,8 @@ fn triangle_geometry_interpolates_colors_and_keeps_a_mirror_at_any_size() {
             .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, 8, "out")
             .unwrap();
         let root = upload(
-            bytemuck::bytes_of(&triangle_at::Root {
-                scene: scene.gpu().cast(),
+            &[triangle_at::Root {
+                scene: scene.gpu(),
                 view: [0.0, 0.0, -side, first as f32],
                 out: out.gpu().cast(),
                 color0: corners[0],
@@ -16005,11 +16176,11 @@ fn triangle_geometry_interpolates_colors_and_keeps_a_mirror_at_any_size() {
                 point: [0.25, 0.5, size, edge],
                 shows: !0,
                 ..bytemuck::Zeroable::zeroed()
-            }),
+            }],
             "root",
         );
         let mut list = render.command_list().unwrap();
-        list.dispatch(&p, root.gpu().cast::<triangle_at::Root>(), [1, 1, 1]);
+        list.dispatch(&p, root.gpu(), [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         wait(render.submit(vec![list], &[]).unwrap());
         let [color, geometric, normal, material, tangent, coat, ..] = out.as_slice().unwrap()[..]
@@ -16085,7 +16256,7 @@ fn a_pixel_ray_passing_its_triangle_shows_the_triangles_nearest_point() {
             .unwrap();
         root.as_mut_slice().unwrap().copy_from_slice(bytes);
         let mut list = render.command_list().unwrap();
-        list.dispatch(&p, root.gpu().cast::<triangle_point::Root>(), [1, 1, 1]);
+        list.dispatch(&p, root.gpu(), [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         wait(render.submit(vec![list], &[]).unwrap());
         let rows = out.as_slice().unwrap();
@@ -16174,20 +16345,20 @@ fn a_coat_frame_follows_a_uv_set_of_its_own() {
             ..Material::default()
         };
         let record = MaterialGpu::new(&m, &[BoundTexture::NONE; slot::COUNT]);
-        let materials = upload(bytemuck::bytes_of(&record), "materials");
+        let materials = upload(&[record], "materials");
         let scene = upload(
-            bytemuck::bytes_of(&SceneRoot {
-                materials: materials.gpu().cast(),
+            &[SceneRoot {
+                materials: materials.gpu(),
                 ..bytemuck::Zeroable::zeroed()
-            }),
+            }],
             "scene",
         );
         let out = d
             .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, 8, "out")
             .unwrap();
         let root = upload(
-            bytemuck::bytes_of(&triangle_at::Root {
-                scene: scene.gpu().cast(),
+            &[triangle_at::Root {
+                scene: scene.gpu(),
                 view: [0.0, 0.0, -1.0, 0.0],
                 out: out.gpu().cast(),
                 color0: [1.0; 4],
@@ -16196,11 +16367,11 @@ fn a_coat_frame_follows_a_uv_set_of_its_own() {
                 point: [0.25, 0.5, 1.0, 1.0],
                 shows: !0,
                 ..bytemuck::Zeroable::zeroed()
-            }),
+            }],
             "root",
         );
         let mut list = render.command_list().unwrap();
-        list.dispatch(&p, root.gpu().cast::<triangle_at::Root>(), [1, 1, 1]);
+        list.dispatch(&p, root.gpu(), [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         wait(render.submit(vec![list], &[]).unwrap());
         let rows = out.as_slice().unwrap();
@@ -16240,12 +16411,12 @@ fn a_hit_shows_a_material_in_the_frames_it_would_have_itself() {
         })
         .collect();
     let count = records.len() as u32;
-    let materials = upload(bytemuck::cast_slice(&records), "materials");
+    let materials = upload(&records, "materials");
     let scene = upload(
-        bytemuck::bytes_of(&SceneRoot {
-            materials: materials.gpu().cast(),
+        &[SceneRoot {
+            materials: materials.gpu(),
             ..bytemuck::Zeroable::zeroed()
-        }),
+        }],
         "scene",
     );
     // By the mesh's tangents, the ray's side, the hit's own material and the one it shows.
@@ -16261,7 +16432,7 @@ fn a_hit_shows_a_material_in_the_frames_it_would_have_itself() {
         .iter()
         .enumerate()
         .map(|(k, &(tangents, toward, own, shows))| triangle_at::Root {
-            scene: scene.gpu().cast(),
+            scene: scene.gpu(),
             view: [0.0, 0.0, toward, own as f32],
             out: out.gpu().offset((ROWS * k) as u64),
             point: [0.25, 0.5, 1.0, 1.0],
@@ -16270,12 +16441,12 @@ fn a_hit_shows_a_material_in_the_frames_it_would_have_itself() {
             ..bytemuck::Zeroable::zeroed()
         })
         .collect();
-    let roots = upload(bytemuck::cast_slice(&roots), "roots");
+    let roots = upload(&roots, "roots");
     let p = pipeline(&triangle_at::MODULE, "main");
     let render = d.queue(QueueKind::Render).unwrap();
     let mut list = render.command_list().unwrap();
     for k in 0..cases.len() {
-        let root = roots.gpu().cast::<triangle_at::Root>().offset(k as u64);
+        let root = roots.gpu().offset(k as u64);
         list.dispatch(&p, root, [1, 1, 1]);
     }
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());

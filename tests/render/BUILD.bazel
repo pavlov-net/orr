@@ -33,7 +33,10 @@ area_test(
 area_test(
     name = "quick_test",
     srcs = glob(["gpu/**/*.rs"]),
-    areas = ["render"],
+    areas = [
+        "render",
+        "gpu",
+    ],
     crate_root = "gpu/main.rs",
     data = [
         "//crates/orr_cook",
@@ -63,17 +66,17 @@ area_test(
     ],
 )
 
-# Every scene, with all of its frames. Its scenes take a download and it takes long, so `//...` leaves
-# it out.
-rerun_test(
-    name = "complete_test",
+# Every scene with all of its frames, and every still scene denoised. The scenes take a download and
+# the runs take long, so `//...` leaves them out.
+[rerun_test(
+    name = kind + "_test",
     timeout = "eternal",
     data = [
         "@render_playlists_complete//:files",
         "@render_playlists_complete//:playlists",
     ],
     env = data_env({"ORR_RELEASED_PLAYLISTS": "@render_playlists_complete//:playlists"}) | {
-        "ORR_RENDER_COMPLETE": "1",
+        "ORR_RENDER_RUN": kind,
     },
     exec_properties = GPU_EXEC_PROPERTIES,
     tags = [
@@ -81,4 +84,7 @@ rerun_test(
         "manual",
     ],
     test = ":quick_test",
-)
+) for kind in [
+    "complete",
+    "denoised",
+]]

@@ -13,7 +13,6 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{
@@ -22,9 +21,9 @@ use orr::gpu::{
 };
 use orr::scene::{
     Budgets, FocusPoint, FrameStats, FrameTime, GroupKind, GroupWriter, InstanceFlags,
-    InstanceRange, InstancesDesc, Lens, LoadState, Loading, ModelId, MountId, PackSource,
-    Projection, RasterView, RendererDesc, SceneDesc, SceneId, TextureFilter, TransformGroupDesc,
-    ViewDesc, ViewHistoryId,
+    InstanceRange, InstancesDesc, Lens, LoadState, ModelId, MountId, PackSource, Projection,
+    RasterView, RendererDesc, SceneDesc, SceneId, TextureFilter, TransformGroupDesc, ViewDesc,
+    ViewHistoryId,
 };
 use orr::{FrameDesc, Renderer};
 use orr_cook::{
@@ -34,7 +33,9 @@ use orr_cook::{
 use orr_math::{Affine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
 use orr_pack::{AssetId, Span, Target};
-use orr_scene::testing::read_buffer_on;
+use test_util::rng::Rng;
+use tests::gpu::read_buffer_on;
+use tests::renderer::Workers;
 use tests::scene::shaders::trace;
 
 const SPECIES: u32 = 4;
@@ -102,25 +103,6 @@ impl Args {
 }
 
 // --- Content ----------------------------------------------------------------------------------
-
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
-    }
-
-    fn next(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 40) as f32 / (1u64 << 24) as f32
-    }
-
-    fn range(&mut self, lo: f32, hi: f32) -> f32 {
-        lo + (hi - lo) * self.next()
-    }
-}
 
 /// A mesh under construction: one index list per section, a part per vertex.
 #[derive(Default)]
@@ -562,7 +544,7 @@ fn copies(args: &Args) -> Vec<Placed> {
         let (gx, gz) = ((i % per_row) as f32, (i / per_row) as f32);
         let x = (gx + 0.5) * TREE_SPACING + rng.range(-4.0, 4.0);
         let z = (gz + 0.5) * TREE_SPACING + rng.range(-4.0, 4.0);
-        let pick = (rng.next() * (SPECIES * VARIANTS) as f32) as usize;
+        let pick = (rng.f32() * (SPECIES * VARIANTS) as f32) as usize;
         let m = Mat3::from_rotation_y(rng.range(0.0, std::f32::consts::TAU)) * rng.range(0.8, 1.2);
         let cell = cell_of(x, z);
         out.push(Placed {
@@ -578,8 +560,8 @@ fn copies(args: &Args) -> Vec<Placed> {
     let cols = (side / GRASS_SPACING) as u32;
     for r in 0..rows {
         for c in 0..cols {
-            let x = (c as f32 + rng.next()) * GRASS_SPACING;
-            let z = mid - GRASS_HALF_WIDTH + (r as f32 + rng.next()) * GRASS_SPACING;
+            let x = (c as f32 + rng.f32()) * GRASS_SPACING;
+            let z = mid - GRASS_HALF_WIDTH + (r as f32 + rng.f32()) * GRASS_SPACING;
             let m = Mat3::from_rotation_y(rng.range(0.0, std::f32::consts::TAU));
             let cell = cell_of(x, z);
             out.push(Placed {
@@ -606,31 +588,6 @@ fn copies(args: &Args) -> Vec<Placed> {
     }
     out.sort_by_key(|c| (c.cell, !c.tree));
     out
-}
-
-/// Threads lent to the loading side until dropped.
-struct Workers {
-    loading: Arc<Loading>,
-    threads: Vec<JoinHandle<()>>,
-}
-
-impl Workers {
-    fn new(loading: Arc<Loading>) -> Self {
-        let threads = Vec::from_fn(4, |_| {
-            let l = Arc::clone(&loading);
-            std::thread::spawn(move || l.run_worker())
-        });
-        Self { loading, threads }
-    }
-}
-
-impl Drop for Workers {
-    fn drop(&mut self) {
-        self.loading.stop_workers();
-        for t in self.threads.drain(..) {
-            t.join().unwrap();
-        }
-    }
 }
 
 fn time(frame: u64) -> FrameTime {
@@ -687,7 +644,7 @@ fn mount(r: &mut Renderer, pack: &Arc<[u8]>) -> MountId {
 impl Forest {
     fn new(device: &'static Device, desc: RendererDesc, pack: &Arc<[u8]>, args: &Args) -> Self {
         let mut r = Renderer::new(device, desc).unwrap();
-        let workers = Workers::new(r.loading());
+        let workers = Workers::with_loading(r.loading(), 4);
         // Earlier forests' memory goes first, so the mount's own shows.
         device.collect_garbage();
         let before = device.memory_report().kind(MemoryKind::DeviceLocal).bytes;
@@ -931,7 +888,7 @@ fn view_desc(
         history,
         position: shot.eye.as_dvec3(),
         rotation: look(shot.eye, shot.target),
-        projection: Projection {
+        projection: Projection::Centered {
             fov_y: FOV_Y,
             near: 0.1,
         },

@@ -2,13 +2,25 @@
 
 use std::env;
 
-/// Whether `ORR_DENOISER` asks for Open Image Denoise on a device that has the platform's denoiser
-/// too: `oidn`, or `oidn-pruned` for the smaller network.
-pub fn asks_for_oidn() -> bool {
+/// A denoiser a run can ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Denoiser {
+    /// The platform's: DLSS, or MetalFX on Apple.
+    Platform,
+    /// Open Image Denoise's, on a device that has the platform's too.
+    Oidn,
+    /// ANR's, on a device that has the platform's too.
+    Anr,
+}
+
+/// The denoiser `ORR_DENOISER` asks for: `oidn`, `oidn-pruned` for its smaller network, `anr`, or
+/// the platform's where it is not set.
+pub fn asked() -> Denoiser {
     match env::var("ORR_DENOISER").as_deref() {
-        Ok("oidn" | "oidn-pruned") => true,
-        Ok("") | Err(_) => false,
-        Ok(other) => panic!("ORR_DENOISER {other}: expected oidn or oidn-pruned"),
+        Ok("oidn" | "oidn-pruned") => Denoiser::Oidn,
+        Ok("anr") => Denoiser::Anr,
+        Ok("") | Err(_) => Denoiser::Platform,
+        Ok(other) => panic!("ORR_DENOISER {other}: expected oidn, oidn-pruned or anr"),
     }
 }
 

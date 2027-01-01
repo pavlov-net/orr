@@ -30,9 +30,10 @@ use orr_math::{Affine3, DVec3, Mat3, Mat4, Quat, UVec2, Vec2, Vec3};
 use orr_pack::groom::{GroomInfo, Strands};
 use orr_pack::mesh::oct_decode;
 use orr_scene::SceneRoot;
-use orr_scene::testing::{assert_clean, device, read_buffer, renderer_desc, wait};
+use tests::gpu::{assert_clean, device, read_buffer, wait};
 use tests::pack::read;
-use tests::scene::{Workers, mount_pack, texels, time};
+use tests::renderer::{Workers, renderer_desc, time};
+use tests::scene::{mount_pack, texels};
 
 /// A wall that stands still 3 m behind a crate that flies to the right, a step's 0.1 m at a time,
 /// and one that rests.
@@ -293,7 +294,7 @@ const NAME: &str = "stage";
 const EXTENT: u32 = 256;
 /// The camera looks down -Z from here.
 const EYE: DVec3 = DVec3::new(0.0, 0.0, 10.0);
-const PROJECTION: Projection = Projection {
+const PROJECTION: Projection = Projection::Centered {
     fov_y: 0.9,
     near: 0.1,
 };
@@ -1099,7 +1100,7 @@ impl Render {
 
     /// How far along the view the surface there is.
     fn distance(&self, at: Vec2) -> f32 {
-        PROJECTION.near / self.depth[Self::pixel(at)]
+        PROJECTION.near() / self.depth[Self::pixel(at)]
     }
 
     /// The surface in front of the camera at `at`, on the plane at `z`, was at `at + from` the
@@ -1122,7 +1123,7 @@ impl Render {
     /// A strand passes through `at`.
     #[track_caller]
     fn shows_strand(&self, at: Vec3) {
-        let z = EYE.z as f32 - PROJECTION.near / self.depth[Self::pixel_of(at)];
+        let z = EYE.z as f32 - PROJECTION.near() / self.depth[Self::pixel_of(at)];
         assert!((z - at.z).abs() < STRAND_WIDTH, "{at} is at {z}");
     }
 
@@ -1143,7 +1144,7 @@ impl Render {
     fn shows_surface(&self, now: Vec3, before: Vec3, normal: Vec3) {
         let pixel = Self::pixel_of(now);
         let (z, a) = (
-            EYE.z as f32 - PROJECTION.near / self.depth[pixel],
+            EYE.z as f32 - PROJECTION.near() / self.depth[pixel],
             self.a[pixel],
         );
         assert!((z - now.z).abs() < 0.02, "{now} is at {z}");

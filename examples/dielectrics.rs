@@ -27,8 +27,7 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec3, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, HookPass, Screenshot, ScreenshotRequest,
-    ViewOutput,
+    Accumulator, DisplayRequest, HookPass, Screenshot, ScreenshotRequest, ViewOutput,
 };
 use orr::pack::material::{Material, slot};
 use orr::pack::{AssetId, Target};
@@ -264,13 +263,8 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     } else {
         ViewLighting::default()
     };
-    let mut average = Accumulator::new(
-        gpu,
-        desc.frames_in_flight,
-        ACCUMULATE_AFTER,
-        AccumulatedImage::Mean,
-    )
-    .expect("accumulator");
+    let mut average =
+        Accumulator::new(gpu, desc.frames_in_flight, ACCUMULATE_AFTER).expect("accumulator");
     let frames = options
         .frames
         .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
@@ -326,7 +320,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             history,
             position: eye.as_dvec3(),
             rotation: view::look_at_quat(eye, target, Vec3::Y).inverse(),
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: FOV_Y,
                 near: 0.05,
             },

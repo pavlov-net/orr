@@ -1,0 +1,23 @@
+package(default_visibility = ["//visibility:public"])
+
+# The directory `ANR_SDK` names.
+exports_files(["sdk"])
+
+# What compiling orr_anr reads.
+filegroup(
+    name = "build",
+    srcs = glob(["sdk/include/**"]),
+)
+
+# What running it loads.
+filegroup(
+    name = "runtime",
+    srcs = glob(
+        ["sdk/bin/**"],
+        # For Direct3D 12.
+        exclude = [
+            "sdk/bin/D3D12/**",
+            "sdk/bin/kernels-d3d12/**",
+        ],
+    ),
+)

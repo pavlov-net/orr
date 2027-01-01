@@ -1,6 +1,6 @@
 // A scene's PTLAS work for one frame. `clear` resets the frame's marks, and on a new PTLAS the pool
-// of run instances and the zone tree; `recycle` returns the runs released last frame to their free
-// lists; `want` decides each slot's operation (a write, a null write, a BLAS update, taking,
+// of run instances and the zone tree; `find_free` lists the stretches of the pool that no run holds;
+// `want` decides each slot's operation (a write, a null write, a BLAS update, taking,
 // rewriting or releasing runs, or nothing) from its record, its transform, its pose, its distance
 // from the nearest focus, the cut the traversal gave it and what its PTLAS instances hold, charges
 // a copy of a cell partition to the distance bucket of its partition, counts a copy of the zone
@@ -37,11 +37,10 @@
 // quadtree. Their work is mandatory, as the paper rewrites every animated and newly placed instance
 // each frame.
 //
-// The zone copies no node's partition holds, those outside the grid, in a leaf over what a
-// partition takes or under a node whose probe found no partition, take spill partitions, placed
-// relative to the render origin. An instance's index names its spill partition (`slot_spill`,
-// `run_partition`), and the CPU keeps enough of them for every slot and the whole pool
-// (`Budget::tree`), so each always finds room and a copy at rest stays where it is.
+// The zone copies no node's partition holds, those outside the grid or under a node whose probe
+// found no partition, take the spill partition, placed relative to the render origin. A partition
+// holds any number of the scene's instances (`Ptlas::limits`), so each always finds room and a copy
+// at rest stays where it is.
 //
 // What a copy traces beyond its own instance it holds in runs of pool instances (`HeldRun`): a
 // traced copy whose cut holds shapes traces one instance per element of its mesh, its shape's BLAS
@@ -62,8 +61,8 @@
 // first level that holds them in its clusters (`MeshGpu.whole_cut`).
 //
 // Runs come in the size classes the CPU derives from the scene's meshes, each the smallest class
-// that holds what the copy's current cut traces, from a free list per class filled from a bump
-// pointer; a run released in a frame is reused from the next. A copy whose run's class no longer
+// that holds what the copy's current cut traces, wherever the pool has as many free instances in a
+// row (`grant`); those a run frees are free from the next frame. A copy whose run's class no longer
 // fits what it traces asks for one of the class that does, and keeps its run, where that still
 // holds what it traces, until the pool grants it.
 //
@@ -137,7 +136,7 @@ static const uint ZONE_FREE = 0xffffffff;
 // in i32. A kernel may place them anywhere.
 [Host] static const uint ZONE_REACH = 1 << 28;
 // In place of a node's partition where it has none, and of the leaf of a copy outside the grid:
-// the copies take spill partitions.
+// the copies take the spill partition.
 static const uint ZONE_NONE = 0xfffffffe;
 // `ZoneGpu.flags`.
 static const uint ZONE_OWNS = 1;           // a node of the cut, which holds its partition
@@ -159,31 +158,30 @@ static const uint COUNTER_BELOW = 11;      // budget the buckets before the cuto
 static const uint COUNTER_GLOBAL_CLAIMS = 12;
 [Host] static const uint COUNTER_RUNS_REFUSED = 13; // runs not taken: no grant
 [Host] static const uint COUNTER_POOL_REFUSED = 14; // pool instances the runs refused would have taken
-[Host] static const uint COUNTER_POOL_BUMP = 15;  // pool instances the bump pointer has handed out
-[Host] static const uint COUNTER_ZONE_SPILLED = 16; // zone instances in spill partitions
-[Host] static const uint COUNTER_ZONE_WIDEST = 17; // instances of the fullest node the cut holds
-[Host] static const uint COUNTER_ZONES_FAILED = 18; // nodes the probe found no zone partition for
-[Host] static const uint COUNTER_STATES_REFUSED = 19; // copies that found no run state: the table was full
-[Host] static const uint COUNTER_ZONE_PARTITIONS = 20; // zone partitions the cut holds
-static const uint COUNTER_RUN_JOBS = 21;   // jobs in `run_jobs`
-static const uint COUNTER_MOVERS = 22;     // copies that would sit in the global partition while they move
+[Host] static const uint COUNTER_POOL_BUMP = 15;  // pool instances before the pool's unlisted rest (POOL_BUMP)
+[Host] static const uint COUNTER_ZONE_SPILLED = 16; // zone instances in the spill partition
+[Host] static const uint COUNTER_ZONES_FAILED = 17; // nodes the probe found no zone partition for
+[Host] static const uint COUNTER_STATES_REFUSED = 18; // copies that found no run state: the table was full
+[Host] static const uint COUNTER_ZONE_PARTITIONS = 19; // zone partitions the cut holds
+static const uint COUNTER_RUN_JOBS = 20;   // jobs in `run_jobs`
+static const uint COUNTER_MOVERS = 21;     // copies that would sit in the global partition while they move
 // The box of the zone copies' positions within ZONE_REACH of the zone grid's corner, m from it, as
 // `ordered` floats; then the grid's corner as `ZoneGridGpu.cell` and `corner`.
-[Host] static const uint COUNTER_BOX_LO = 23;
-[Host] static const uint COUNTER_BOX_HI = 26;
-[Host] static const uint COUNTER_ZONE_CELL = 29;
-[Host] static const uint COUNTER_ZONE_ORIGIN = 32;
-static const uint COUNTERS_CLEARED = 35;
-[Host] static const uint COUNTER_GLOBAL = 35;     // movers in the global partition
-[Host] static const uint COUNTER_PARTS = 36;      // instances the held runs trace
-static const uint COUNTER_PRODUCERS = 37;  // producer instances, all in the global partition
-[Host] static const uint COUNTER_POOL_HELD = 38;  // pool instances the held runs take, by their classes' sizes
-[Host] static const uint COUNTER_ZONED = 39;      // copies whose instance is in a zone or spill partition
-static const uint COUNTER_ZONE_SPILLED_LAST = 40; // COUNTER_ZONE_SPILLED of the frame before
+[Host] static const uint COUNTER_BOX_LO = 22;
+[Host] static const uint COUNTER_BOX_HI = 25;
+[Host] static const uint COUNTER_ZONE_CELL = 28;
+[Host] static const uint COUNTER_ZONE_ORIGIN = 31;
+static const uint COUNTERS_CLEARED = 34;
+[Host] static const uint COUNTER_GLOBAL = 34;     // movers in the global partition
+[Host] static const uint COUNTER_PARTS = 35;      // instances the held runs trace
+static const uint COUNTER_PRODUCERS = 36;  // producer instances, all in the global partition
+[Host] static const uint COUNTER_POOL_HELD = 37;  // pool instances the held runs take, by their classes' sizes
+[Host] static const uint COUNTER_ZONED = 38;      // copies whose instance is in a zone partition or the spill partition
+static const uint COUNTER_ZONE_SPILLED_LAST = 39; // COUNTER_ZONE_SPILLED of the frame before
 // COUNTER_MOVERS of the frame before; of a new PTLAS more than its global partition takes.
-static const uint COUNTER_MOVERS_LAST = 41;
-[Host] static const uint COUNTER_STATES = 42;     // run states the copies hold
-[Host] static const uint COUNTERS = 43;
+static const uint COUNTER_MOVERS_LAST = 40;
+[Host] static const uint COUNTER_STATES = 41;     // run states the copies hold
+[Host] static const uint COUNTERS = 42;
 
 // `PtlasRoot.flags`.
 [Host] static const uint PTLAS_REBASE = 1;        // the render origin moved: mandatory work only
@@ -197,13 +195,25 @@ static const uint COUNTER_MOVERS_LAST = 41;
 // share.
 [Host] static const uint PTLAS_ZONES_REGRID = 16;
 
-// `PtlasGpu.pool_state`.
-static const uint POOL_BUMP = 0;           // pool instances handed out from the bump pointer
-static const uint POOL_RELEASED = 1;       // runs in `part_released`
-static const uint POOL_TRANSLATES = 2;     // zone partition translations this frame writes
-static const uint POOL_TOPS = 3;           // one free-list size per class
+// `PtlasGpu.pool_state`: the first pool instance of the pool's free rest, which no run holds and
+// `find_free` does not look through, then what counts for one frame.
+static const uint POOL_BUMP = 0;
+static const uint POOL_TRANSLATES = 1;     // zone partition translations this frame writes
+static const uint POOL_TAIL = 2;           // free pool instances right before POOL_BUMP, which `grant` moves back over them
 [Host] static const uint MAX_CLASSES = 32;
-[Host] static const uint POOL_STATE = POOL_TOPS + MAX_CLASSES;
+// Per class: the free stretches `find_free` found, those of them `grant` has its own runs take,
+// the cuts it makes for it in others, and the runs taken.
+static const uint POOL_FOUND = 3;
+static const uint POOL_OWN = POOL_FOUND + MAX_CLASSES;
+static const uint POOL_CUTS = POOL_OWN + MAX_CLASSES;
+static const uint POOL_TAKEN = POOL_CUTS + MAX_CLASSES;
+[Host] static const uint POOL_STATE = POOL_TAKEN + MAX_CLASSES;
+// Free stretches of a class a frame lists at most, and cuts it makes for one.
+[Host] static const uint FREE_RUNS = 1 << 14;
+[Host] static const uint RUN_CUTS = 128;
+// Words of `PtlasGpu.part_free` a thread of `find_free` reads at most, about, for a free stretch:
+// each read waits for the one before.
+static const uint FREE_SPAN = 128;
 // A run's class where no class holds it.
 static const uint NO_CLASS = 0xff;
 
@@ -321,11 +331,28 @@ struct ZoneAnchorGpu
     uint _pad1;
 }
 
-// A size class of runs, and the first entry of its free list in `part_free`.
+// A size class of runs, and the entries of `free_runs` for the free stretches that hold one of its
+// runs and none of the next class.
 struct PoolClassGpu
 {
     uint size;
     uint free;
+    uint room;
+}
+
+// `count` pool instances that no run holds, from `start` on.
+struct FreeRunGpu
+{
+    uint start;
+    uint count;
+}
+
+// Pool instances from `start` on that one class takes, a run after the other; its first is the
+// class's `before`-th of the frame's cuts.
+struct RunCutGpu
+{
+    uint start;
+    uint before;
 }
 
 // A partition translation to write this frame.
@@ -395,19 +422,19 @@ static const uint JOB_BOUNDS = 4;          // write none
 struct PtlasGpu
 {
     PartitionGpu* partitions;
-    uint* partition_state; // per cell partition, then the global partition, then the zone and spill partitions
+    uint* partition_state; // per cell partition, then the global partition, then the zone partitions and the spill partition
     uint* buckets;         // DISTANCE_BUCKETS costs in rebuilt instances
     uint* counters;        // COUNTER_*
-    uint8_t* writes;
-    uint8_t* updates;      // the last `update_capacity` records of `writes`' memory, filled from its end:
-                           // an instance is written or updated in a frame, never both
+    uint* instances;       // where the PTLAS keeps its instances, which `store` then writes in place
+                           // and `PtlasRoot.writes` and `updates` only name; or null
     uint8_t* translates;   // the CPU's jobs, then the zone partitions'
     uint8_t* commands;
     uint* command_count;
     uint* pool_state;      // POOL_*
     PoolClassGpu* classes; // `class_count` entries, smallest first
-    uint* part_free;       // per class, from its `free` entry: free run starts
-    uint* part_released;   // runs released this frame: first pool instance | class << 24
+    uint* part_free;       // a bit per pool instance: no run holds it
+    FreeRunGpu* free_runs; // per class, from its `free` entry: the free stretches found this frame
+    RunCutGpu* run_cuts;   // RUN_CUTS per class
     uint* demand;          // per class and row (GRANT_ROWS): the runs this frame asks for
     uint* granted;         // the runs `grant` grants of those
     uint* claimed;         // the runs copies have taken of those
@@ -416,19 +443,21 @@ struct PtlasGpu
     RunJobGpu* run_jobs;
     uint* run_args;        // the grid of `write_runs`
     uint zone_pool;        // zone partitions
-    uint zone_capacity;    // instances a zone or spill partition holds at most, at least twice what a run takes
     uint partition_count;  // cell partitions
-    uint write_capacity;
-    uint update_capacity;
     uint global_capacity;  // movers the global partition takes
     uint class_count;
-    uint spill_pool;       // spill partitions
 }
 
 struct PtlasRoot
 {
     SceneRoot* scene;
     PtlasGpu* ptlas;
+    uint8_t* writes;       // room for a record of every slot of the frame's awake blocks and of every
+                           // instance that is no slot's
+    uint8_t* updates;      // the last `update_capacity` records of `writes`' memory, filled from its end:
+                           // an instance is written or updated in a frame, never both
+    uint write_capacity;
+    uint update_capacity;
     uint slots;            // slots to walk
     uint budget;           // rebuilt instances beyond mandatory work
     uint flags;            // PTLAS_*
@@ -448,6 +477,7 @@ struct PtlasRoot
     ZoneGpu* zones_before; // with PTLAS_ZONES_REGRID: the last grid's nodes
     ZoneGridGpu* grid;     // of no node where the scene has no zone copy
     ZoneGridGpu* grid_before; // with PTLAS_ZONES_REGRID
+    uint64_t _pad0;
 }
 ORR_ROOT(PtlasRoot);
 
@@ -456,36 +486,16 @@ uint global_partition()
     return root.ptlas.partition_count;
 }
 
-// Whether partition `p` is a zone or spill partition.
+// Whether partition `p` is a zone partition or the spill partition.
 bool zone_partition(uint p)
 {
     return p > global_partition();
 }
 
-// Whether partition `p` is a spill partition, which come after the zone partitions.
-bool spill_partition(uint p)
+// The spill partition, which comes after the zone partitions.
+uint spill_partition()
 {
-    return may2(MAY2_ZONES) && p > global_partition() + root.ptlas.zone_pool;
-}
-
-// The spill partition of slot `slot`'s own instance: each takes the slots of as many instances as it
-// holds.
-uint slot_spill(uint slot)
-{
-    PtlasGpu* t = root.ptlas;
-    return global_partition() + 1 + t.zone_pool + slot / t.zone_capacity;
-}
-
-// The partition of a run from pool instance `start` on whose copy's own instance is in `partition`:
-// the same, or where that is a spill partition the one of the run's place in the pool. Those come
-// after the slots', and each takes the runs that start in half as many pool instances as it holds,
-// so the last fits too, as no run is longer (`Ptlas::wanted`).
-uint run_partition(uint partition, uint start)
-{
-    PtlasGpu* t = root.ptlas;
-    if (!spill_partition(partition))
-        return partition;
-    return slot_spill(root.scene.part_base + t.zone_capacity - 1) + start / (t.zone_capacity / 2);
+    return global_partition() + 1 + root.ptlas.zone_pool;
 }
 
 // The entry of `PtlasGpu.zone_table` and `zone_anchors` of zone partition `p`.
@@ -506,8 +516,8 @@ uint partition_cost(uint p)
     PtlasGpu* t = root.ptlas;
     if (p < t.partition_count)
         return t.partitions[p].count;
-    if (spill_partition(p))
-        return max(min(t.zone_capacity, t.counters[COUNTER_ZONE_SPILLED_LAST]), 1u);
+    if (p == spill_partition())
+        return max(t.counters[COUNTER_ZONE_SPILLED_LAST], 1u);
     if (may2(MAY2_ZONES) && zone_partition(p))
     {
         uint node = t.zone_table[zone_slot(p)];
@@ -539,12 +549,12 @@ uint partition_bucket(uint p)
 }
 
 // The world point the instances of partition `p` are placed relative to, as a cell and `offset`
-// in m from it: the render origin for the global partition and the spill partitions, a cell
+// in m from it: the render origin for the global partition and the spill partition, a cell
 // partition's cell, and the corner of the node that holds a zone partition.
 int3 partition_anchor(SceneRoot* s, PtlasGpu* t, uint p, out float3 offset)
 {
     offset = float3(0.0);
-    if (p == global_partition() || spill_partition(p))
+    if (p == global_partition() || p == spill_partition())
         return s.origin_cell.xyz;
     if (p < global_partition())
         return t.partitions[p].cell;
@@ -738,22 +748,16 @@ void charge_write(uint p, bool mandatory)
         InterlockedAdd(t.buckets[partition_bucket(p)], partition_cost(p));
 }
 
-// Charges the partition held run `r` is in and the one it goes to with its copy's instance in
-// `partition`, but where that is `partition`, which the copy charges. The spill partition of a run
-// `emit` has yet to take is not known here, and goes uncharged.
+// Charges the partition held run `r` is in where that is another than `partition`, which it goes to
+// with its copy's instance and which the copy charges.
 void charge_run(HeldRun r, uint partition)
 {
-    if (r.count == 0)
-        return;
-    uint to = run_partition(partition, r.start & RUN_START);
-    if (r.partition != to)
+    if (r.count != 0 && r.partition != partition)
         charge_write(r.partition, true);
-    if (to != partition)
-        charge_write(to, true);
 }
 
-// Partition `p` of these kernels as the PTLAS numbers it: the cell partitions, then the zone and
-// spill partitions, and the global partition apart.
+// Partition `p` of these kernels as the PTLAS numbers it: the cell partitions, then the zone
+// partitions and the spill partition, and the global partition apart.
 uint ptlas_partition(uint p)
 {
     return p == global_partition() ? PTLAS_GLOBAL_PARTITION : p < global_partition() ? p : p - 1;
@@ -781,7 +785,7 @@ void clear(uint3 id: SV_DispatchThreadID)
     SceneRoot* s = root.scene;
     bool anew = (root.flags & (PTLAS_FIRST | PTLAS_REBUILD)) != 0;
     uint i = grid_thread(id);
-    if (i <= t.partition_count + t.zone_pool + t.spill_pool)
+    if (i <= spill_partition())
         t.partition_state[i] = 0;
     if (i < DISTANCE_BUCKETS)
         t.buckets[i] = 0;
@@ -800,8 +804,8 @@ void clear(uint3 id: SV_DispatchThreadID)
         s.part_pixels[i] = 0;
     if (i < root.grid.nodes)
         root.zone_counts[i] = 0;
-    if (i == 0)
-        t.pool_state[POOL_TRANSLATES] = 0;
+    if (i < POOL_STATE && (anew || i != POOL_BUMP))
+        t.pool_state[i] = 0;
     if (i < 6)
         s.interior[i < 3 ? i : i + 1] = ordered(asfloat(i < 3 ? 0x7f800000u : 0xff800000u));
     // A new grid starts with no node in the cut and every zone partition free; one that replaces
@@ -815,8 +819,8 @@ void clear(uint3 id: SV_DispatchThreadID)
     if (!anew)
         return;
     // A new PTLAS starts with the pool empty and no run seen.
-    if (i < POOL_STATE && i != POOL_TRANSLATES)
-        t.pool_state[i] = 0;
+    if (i < (s.part_capacity + 31) / 32)
+        t.part_free[i] = ~0u;
     if (i < s.part_capacity)
         root.last_pixels[i] = 0;
     if (s.zone_frames != nullptr && i < s.part_base)
@@ -896,26 +900,94 @@ uint run_capacity(HeldRun r)
     return root.ptlas.classes[run_class(r)].size;
 }
 
-// One workgroup: puts the runs released last frame on their free lists.
+// Marks the `n` pool instances from `start` on as free, or with `free` false as held.
+void mark_free(PtlasGpu* t, uint start, uint n, bool free)
+{
+    uint end = start + n;
+    for (uint at = start; at < end;)
+    {
+        uint bit = at % 32;
+        uint bits = min(32 - bit, end - at);
+        if (bits == 32)
+            t.part_free[at / 32] = free ? ~0u : 0;
+        else if (free)
+            InterlockedOr(t.part_free[at / 32], ((1u << bits) - 1) << bit);
+        else
+            InterlockedAnd(t.part_free[at / 32], ~(((1u << bits) - 1) << bit));
+        at += bits;
+    }
+}
+
+// The class of the largest runs `n` free instances hold, or NO_CLASS.
+uint free_class(PtlasGpu* t, uint n)
+{
+    uint c = 0;
+    while (c < t.class_count && t.classes[c].size <= n)
+        c++;
+    return c == 0 ? NO_CLASS : c - 1;
+}
+
+// The bits of word `w` of `part_free` before the first pool instance of the pool's free rest,
+// `bump`.
+uint free_word(PtlasGpu* t, uint w, uint bump)
+{
+    uint free = t.part_free[w];
+    return bump >= 32 * (w + 1) ? free : free & ((1u << (bump % 32)) - 1);
+}
+
+// Per word of `part_free`: lists the free stretches of the pool that start in it by the largest
+// class they hold, for `grant`, but for the one that ends at the pool's free rest and joins it
+// (POOL_TAIL). A stretch ends every `span` words of the pool where all of them before are free, so
+// none takes a thread long and each piece still holds a run of any class.
 [shader("compute")]
-[numthreads(256, 1, 1)]
-void recycle(uint i: SV_GroupThreadID)
+[numthreads(64, 1, 1)]
+void find_free(uint3 id: SV_DispatchThreadID)
 {
     PtlasGpu* t = root.ptlas;
-    if ((root.flags & (PTLAS_FIRST | PTLAS_REBUILD)) != 0)
+    uint w = grid_thread(id);
+    uint bump = t.pool_state[POOL_BUMP];
+    uint words = (bump + 31) / 32;
+    if (w >= words)
         return;
-    uint n = t.pool_state[POOL_RELEASED];
-    for (uint k = i; k < n; k += 256)
+    uint span = max(FREE_SPAN, (t.classes[t.class_count - 1].size + 31) / 32);
+    uint free = free_word(t, w, bump);
+    bool follows = w > 0 && (t.part_free[w - 1] >> 31) != 0;
+    uint starts = free & ~((free << 1) | uint(follows));
+    if (follows && w % span == 0 && (free & 1) != 0)
     {
-        uint e = t.part_released[k];
-        uint c = e >> RUN_CLASS_SHIFT;
-        uint at;
-        InterlockedAdd(t.pool_state[POOL_TOPS + c], 1, at);
-        t.part_free[t.classes[c].free + at] = e & RUN_START;
+        uint v = w;
+        while (v > w - span && t.part_free[v - 1] == ~0u)
+            v--;
+        if (v == w - span)
+            starts |= 1;
     }
-    AllMemoryBarrierWithGroupSync();
-    if (i == 0)
-        t.pool_state[POOL_RELEASED] = 0;
+    while (starts != 0)
+    {
+        uint bit = firstbitlow(starts);
+        starts &= starts - 1;
+        uint start = 32 * w + bit;
+        uint held = ~(free >> bit);
+        uint count = held == 0 ? 32 : firstbitlow(held);
+        for (uint v = w + 1; 32 * v == start + count && v < words; v++)
+        {
+            if (v % span == 0 && count >= 32 * span)
+                break;
+            uint next = free_word(t, v, bump);
+            count += next == ~0u ? 32 : firstbitlow(~next);
+        }
+        if (start + count == bump)
+        {
+            t.pool_state[POOL_TAIL] = count;
+            continue;
+        }
+        uint c = free_class(t, count);
+        if (c == NO_CLASS)
+            continue;
+        uint at;
+        InterlockedAdd(t.pool_state[POOL_FOUND + c], 1, at);
+        if (at < t.classes[c].room)
+            t.free_runs[t.classes[c].free + at] = { start, count };
+    }
 }
 
 // The row of run demand a zone copy of record `base` asks in: KEPT_ROW for one that held a run of
@@ -1334,8 +1406,7 @@ int3 zone_corner_of(uint k, uint3 c, out float3 offset)
 // cut where it holds instances, no more than ZONE_INSTANCES or it is a leaf, and its parent holds
 // more, or where it is at the top level and holds no more. A node of the cut without a zone
 // partition takes one from the pool by its index, hashed, with linear probing, and places it at its
-// corner; one leaving the cut, or a leaf grown past what a partition holds, gives its partition
-// back.
+// corner; one leaving the cut gives its partition back.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void zone_allocate(uint3 id: SV_DispatchThreadID)
@@ -1359,10 +1430,8 @@ void zone_allocate(uint3 id: SV_DispatchThreadID)
     bool need = count > 0 && (count <= ZONE_INSTANCES || k == 0) && above > ZONE_INSTANCES;
 
     ZoneGpu z = root.zones[n];
-    // A leaf holding more than a partition takes spills until a PTLAS whose partitions hold it
-    // (COUNTER_ZONE_WIDEST), as does every node of a PTLAS the device's partitions leave no zone
-    // partition.
-    bool holds = need && count <= t.zone_capacity && t.zone_pool > 0;
+    // Every node spills in a PTLAS the device's partitions leave no zone partition.
+    bool holds = need && t.zone_pool > 0;
     bool held = (z.flags & ZONE_OWNS) != 0 && z.partition != ZONE_NONE;
     z.flags = need ? ZONE_OWNS : 0;
     if (held && !holds)
@@ -1396,8 +1465,6 @@ void zone_allocate(uint3 id: SV_DispatchThreadID)
         }
     }
 
-    if (need)
-        InterlockedMax(t.counters[COUNTER_ZONE_WIDEST], count);
     if (z.partition != ZONE_NONE)
     {
         InterlockedAdd(t.counters[COUNTER_ZONE_PARTITIONS], 1);
@@ -1453,7 +1520,7 @@ void zone_regrid(uint3 id: SV_DispatchThreadID)
     root.zones[n] = z;
 }
 
-// Gives each zone copy the partition of the node of the cut over its leaf, or its spill partitions
+// Gives each zone copy the partition of the node of the cut over its leaf, or the spill partition
 // where that has none, and has every instance of it written into the partition it now takes where it
 // holds another or the node took it this frame; charges the work of zone copies, of copies leaving
 // the tree and of runs, all of it mandatory, by the partitions' costs, which the counts of the cut
@@ -1483,16 +1550,16 @@ void settle(uint3 id: SV_DispatchThreadID)
         if (op.partition != ZONE_NONE)
             target = zone_partition_of(zone_place_of(op.partition, root.grid.dims), updated);
         if (target == ZONE_NONE)
-            target = slot_spill(slot);
+            target = spill_partition();
         // Instances placed relative to another anchor than the partition's are written anew: a
-        // node's corner, and the render origin for a spill partition.
-        bool anchored = updated || (spill_partition(target) && (root.flags & PTLAS_REBASE) != 0);
+        // node's corner, and the render origin for the spill partition.
+        bool anchored = updated || (target == spill_partition() && (root.flags & PTLAS_REBASE) != 0);
         if (written && (pt.partition != target || anchored))
             op.op = (op.op & ~OP_UPDATE) | OP_WRITE;
         HeldRun held = (op.op & OP_SWAP) != 0 ? far_held : near_held;
-        if (held.count != 0 && (op.op & OP_RELEASE) == 0 && (held.partition != run_partition(target, held.start & RUN_START) || anchored))
+        if (held.count != 0 && (op.op & OP_RELEASE) == 0 && (held.partition != target || anchored))
             op.op = (op.op & ~OP_SEEN) | OP_POSE;
-        if ((op.op & OP_SWAP) == 0 && far_held.count != 0 && (op.op & OP_FAR_RELEASE) == 0 && (far_held.partition != run_partition(target, far_held.start & RUN_START) || anchored))
+        if ((op.op & OP_SWAP) == 0 && far_held.count != 0 && (op.op & OP_FAR_RELEASE) == 0 && (far_held.partition != target || anchored))
             op.op |= OP_FAR_WRITE;
         op.partition = target;
     }
@@ -1519,17 +1586,38 @@ void settle(uint3 id: SV_DispatchThreadID)
 }
 
 // One thread: grants the runs `want` asked for, those held before a rebuild first and then the
-// nearest bucket first, each class from its free list and then from what the bump pointer has
-// left, and counts what the pool refuses.
+// nearest bucket first, and counts what the pool refuses. A class's runs take the free stretches
+// that hold none of the next, one each; then they are cut from others, from the smallest that holds
+// all a row still asks for or else the largest; then from the pool's free rest. Without a focus no
+// copy is nearer than another, and those granted a run would keep it: where the pool hasn't room for
+// all, only runs held before a rebuild are granted.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void grant(uint3 id: SV_DispatchThreadID)
 {
     PtlasGpu* t = root.ptlas;
-    uint space = root.scene.part_capacity - t.pool_state[POOL_BUMP];
+    uint capacity = root.scene.part_capacity;
+    uint bump = t.pool_state[POOL_BUMP] - t.pool_state[POOL_TAIL];
     uint listed[MAX_CLASSES];
+    uint own[MAX_CLASSES];
+    uint cuts[MAX_CLASSES];
+    uint cut_runs[MAX_CLASSES];
     for (uint c = 0; c < t.class_count; c++)
-        listed[c] = t.pool_state[POOL_TOPS + c];
+    {
+        listed[c] = min(t.pool_state[POOL_FOUND + c], t.classes[c].room);
+        own[c] = 0;
+        cuts[c] = 0;
+        cut_runs[c] = 0;
+    }
+    uint rows = GRANT_ROWS;
+    if (root.scene.focus_count == 0)
+    {
+        uint wanted = t.counters[COUNTER_POOL_HELD];
+        for (uint i = 0; i < t.class_count * GRANT_ROWS; i++)
+            wanted += t.demand[i] * t.classes[i / GRANT_ROWS].size;
+        if (wanted > capacity)
+            rows = 1;
+    }
     uint refused = 0;
     for (uint k = 0; k < GRANT_ROWS; k++)
     {
@@ -1537,16 +1625,63 @@ void grant(uint3 id: SV_DispatchThreadID)
         for (uint c = 0; c < t.class_count; c++)
         {
             uint at = c * GRANT_ROWS + b;
-            uint asked = t.demand[at];
             uint size = t.classes[c].size;
-            uint listed_runs = min(asked, listed[c]);
-            listed[c] -= listed_runs;
-            uint bumped = min(asked - listed_runs, space / size);
-            space -= bumped * size;
-            t.granted[at] = listed_runs + bumped;
-            refused += (asked - listed_runs - bumped) * size;
+            uint left = t.demand[at];
+            if (k >= rows)
+            {
+                t.granted[at] = 0;
+                refused += left * size;
+                continue;
+            }
+            uint owned = min(left, listed[c] - own[c]);
+            own[c] += owned;
+            left -= owned;
+            while (left > 0 && cuts[c] < RUN_CUTS)
+            {
+                uint asked = min(left, capacity / size) * size;
+                uint from = NO_CLASS;
+                for (uint o = c + 1; o < t.class_count && (from == NO_CLASS || t.classes[from].size < asked); o++)
+                {
+                    if (listed[o] > own[o])
+                        from = o;
+                }
+                FreeRunGpu f = { bump, capacity - bump };
+                if (from != NO_CLASS)
+                {
+                    listed[from]--;
+                    f = t.free_runs[t.classes[from].free + listed[from]];
+                }
+                uint runs = min(left, f.count / size);
+                if (runs == 0)
+                    break;
+                t.run_cuts[c * RUN_CUTS + cuts[c]] = { f.start, cut_runs[c] };
+                cuts[c]++;
+                cut_runs[c] += runs;
+                left -= runs;
+                f.start += runs * size;
+                f.count -= runs * size;
+                if (from == NO_CLASS)
+                {
+                    bump = f.start;
+                    continue;
+                }
+                uint rest = free_class(t, f.count);
+                if (rest != NO_CLASS && listed[rest] < t.classes[rest].room)
+                {
+                    t.free_runs[t.classes[rest].free + listed[rest]] = f;
+                    listed[rest]++;
+                }
+            }
+            t.granted[at] = t.demand[at] - left;
+            refused += left * size;
         }
     }
+    for (uint c = 0; c < t.class_count; c++)
+    {
+        t.pool_state[POOL_OWN + c] = own[c];
+        t.pool_state[POOL_CUTS + c] = cuts[c];
+    }
+    t.pool_state[POOL_BUMP] = bump;
     t.counters[COUNTER_POOL_REFUSED] += refused;
 }
 
@@ -1727,20 +1862,17 @@ uint run_copy(uint slot, uint which)
 bool null_parts(PtlasGpu* t, uint start, uint n, uint partition)
 {
     uint index;
-    if (!reserve(COUNTER_WRITES, t.write_capacity, n, index))
+    if (!reserve(COUNTER_WRITES, root.write_capacity, n, index))
         return false;
     push_run(t, JOB_NULL, partition, start, n, index);
     return true;
 }
 
-// Null-writes run `r` and releases its pool instances to the free list of its class from the next
-// frame.
+// Null-writes run `r` and frees its pool instances for the runs of the next frame.
 void release_run(PtlasGpu* t, HeldRun r)
 {
     null_parts(t, r.start & RUN_START, r.count, r.partition);
-    uint at;
-    InterlockedAdd(t.pool_state[POOL_RELEASED], 1, at);
-    t.part_released[at] = r.start;
+    mark_free(t, r.start & RUN_START, run_capacity(r), true);
     InterlockedAdd(t.counters[COUNTER_PARTS], uint(-int(r.count)));
     InterlockedAdd(t.counters[COUNTER_POOL_HELD], uint(-int(run_capacity(r))));
 }
@@ -1753,8 +1885,9 @@ void drop_run(PtlasGpu* t, RunStateGpu* rs, uint which)
 }
 
 // Takes a run of class `c` in `r` for slot copy `copy` to trace `n` instances in `partition`, as
-// the copy asked in row `row`: where `grant` granted one, from the class's free list or else the
-// bump pointer. False when refused, or where `c` is NO_CLASS: a copy that found no run state.
+// the copy asked in row `row`: where `grant` granted one, in a free stretch of the class's own or
+// else in the frame's cuts for it. False when refused, or where `c` is NO_CLASS: a copy that found
+// no run state.
 bool take_run(PtlasGpu* t, uint copy, uint row, uint c, uint n, uint partition, out HeldRun r)
 {
     r = HeldRun();
@@ -1768,18 +1901,33 @@ bool take_run(PtlasGpu* t, uint copy, uint row, uint c, uint n, uint partition, 
         return false;
     }
     uint size = t.classes[c].size;
-    // The grants leave each class no more runs than its free list and the bump pointer's room.
-    uint top;
-    InterlockedAdd(t.pool_state[POOL_TOPS + c], uint(-1), top);
+    uint taken;
+    InterlockedAdd(t.pool_state[POOL_TAKEN + c], 1, taken);
+    uint own = t.pool_state[POOL_OWN + c];
     uint start;
-    if (int(top) > 0)
-        start = t.part_free[t.classes[c].free + top - 1];
+    if (taken < own)
+        start = t.free_runs[t.classes[c].free + taken].start;
     else
-        InterlockedAdd(t.pool_state[POOL_BUMP], size, start);
+    {
+        taken -= own;
+        // The last cut whose first run comes no later.
+        uint lo = c * RUN_CUTS;
+        uint hi = lo + t.pool_state[POOL_CUTS + c];
+        while (hi - lo > 1)
+        {
+            uint mid = (lo + hi) / 2;
+            if (t.run_cuts[mid].before <= taken)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        start = t.run_cuts[lo].start + (taken - t.run_cuts[lo].before) * size;
+    }
+    mark_free(t, start, size, false);
     push_run(t, JOB_NAME, copy, start, size, 0);
     r.start = start | (c << RUN_CLASS_SHIFT);
     r.count = n;
-    r.partition = run_partition(partition, start);
+    r.partition = partition;
     r.flags = RUN_STALE;
     InterlockedAdd(t.counters[COUNTER_PARTS], n);
     InterlockedAdd(t.counters[COUNTER_POOL_HELD], size);
@@ -1846,14 +1994,14 @@ bool write_run(SceneRoot* s, PtlasGpu* t, RunStateGpu* rs, uint which, uint slot
     uint n = far ? 1 + elements : r.count;
     uint writes = max(n, r.count);
     uint index = 0;
-    if (!seen && !reserve(COUNTER_WRITES, t.write_capacity, writes, index))
+    if (!seen && !reserve(COUNTER_WRITES, root.write_capacity, writes, index))
     {
         rs.runs[which].flags |= RUN_STALE;
         return false;
     }
     InterlockedAdd(t.counters[COUNTER_PARTS], n - r.count);
     r.count = n;
-    r.partition = run_partition(partition, r.start & RUN_START);
+    r.partition = partition;
     r.model = inst.model;
     r.run = copy_run(s, inst);
     // Its writes set RUN_INTERIOR; those of the pose alone leave the instances they skip as they
@@ -2065,7 +2213,7 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     }
     if (kind == JOB_NULL)
     {
-        store((uint64_t)t.writes, record, null_write(s.part_base + i, job.copy));
+        store((uint64_t)root.writes, record, null_write(s.part_base + i, job.copy), t.instances);
         return;
     }
     uint slot = copy_slot(job.copy);
@@ -2090,7 +2238,7 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
             if (!written)
                 rs.behind = 1;
         }
-        if (written && !reserve(COUNTER_WRITES, t.write_capacity, 1, record))
+        if (written && !reserve(COUNTER_WRITES, root.write_capacity, 1, record))
         {
             InterlockedOr(rs.runs[which].flags, RUN_STALE);
             written = false;
@@ -2101,7 +2249,7 @@ void write_runs(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     PtlasWrite w = run_write(s, t, st, base, job.copy, r, i, written ? kind : JOB_BOUNDS);
     if (written)
     {
-        store((uint64_t)t.writes, record, w);
+        store((uint64_t)root.writes, record, w, t.instances);
         InterlockedOr(rs.runs[which].flags, RUN_MOVED);
     }
     if (w.blas == 0 || (w.mask & MASK_INTERIOR) == 0)
@@ -2229,13 +2377,13 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
         uint index;
         bool rebuilt = cut == RT_CUT_BUILT;
         bool changed = blas != pt.blas || rebuilt;
-        if (written && changed && reserve(COUNTER_UPDATES, t.update_capacity, 1, index))
+        if (written && changed && reserve(COUNTER_UPDATES, root.update_capacity, 1, index))
         {
             PtlasUpdate u;
             u.blas = blas;
             u.instance_index = slot;
             u.hit_group = contribution(pt.run);
-            store((uint64_t)t.updates, t.update_capacity - 1 - index, u);
+            store((uint64_t)root.updates, root.update_capacity - 1 - index, u, t.instances);
             pt.blas = blas;
             st.rt_lod = uint8_t(cut);
         }
@@ -2247,7 +2395,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
     else
     {
         uint index;
-        if (!reserve(COUNTER_WRITES, t.write_capacity, 1, index))
+        if (!reserve(COUNTER_WRITES, root.write_capacity, 1, index))
             return 0;
         bool was_global = written && (st.rt_flags & RT_GLOBAL) != 0;
         bool was_zoned = written && zone_partition(pt.partition);
@@ -2266,7 +2414,7 @@ uint emit_slot(SceneRoot* s, PtlasGpu* t, SlotStateGpu* st, uint slot, PendingGp
             if (fading)
                 w.flags |= INSTANCE_FORCE_NO_OPAQUE;
         }
-        store((uint64_t)t.writes, index, w);
+        store((uint64_t)root.writes, index, w, t.instances);
         if (global != was_global)
             InterlockedAdd(t.counters[COUNTER_GLOBAL], global ? 1 : uint(-1));
         if (zoned != was_zoned)
@@ -2410,7 +2558,7 @@ void producer_emit(uint3 id: SV_DispatchThreadID)
         return;
     }
     uint index;
-    if (!reserve(COUNTER_WRITES, t.write_capacity, 1, index))
+    if (!reserve(COUNTER_WRITES, root.write_capacity, 1, index))
         return;
     ProducerGpu p = s.producers[e];
     PtlasWrite w = PtlasWrite();
@@ -2427,7 +2575,7 @@ void producer_emit(uint3 id: SV_DispatchThreadID)
         st.rt_key = key;
         merge_interior(s, t, w, global_partition());
     }
-    store((uint64_t)t.writes, index, w);
+    store((uint64_t)root.writes, index, w, t.instances);
     if (write && !was)
         InterlockedAdd(t.counters[COUNTER_PRODUCERS], 1);
     if (!write && was)
@@ -2498,7 +2646,7 @@ void proxy_write(uint3 id: SV_DispatchThreadID)
         charge_write(global_partition(), true);
     uint e = root.proxy_jobs[i];
     uint index;
-    if (!reserve(COUNTER_WRITES, t.write_capacity, 1, index))
+    if (!reserve(COUNTER_WRITES, root.write_capacity, 1, index))
         return;
     PtlasWrite w = PtlasWrite();
     w.partition = PTLAS_GLOBAL_PARTITION;
@@ -2509,7 +2657,7 @@ void proxy_write(uint3 id: SV_DispatchThreadID)
         Placement pl;
         if (light_placement(s.lights[light], pl))
             w = instance_write(w.instance_index, global_partition(), pl, float3(-1.0), float3(1.0), root.proxy_blas, CLASS_LIGHT, MASK_LIGHT, RUN_LIGHT);
-        store((uint64_t)t.writes, index, w);
+        store((uint64_t)root.writes, index, w, t.instances);
         return;
     }
     MediumProxyGpu p = s.proxies[e];
@@ -2522,7 +2670,7 @@ void proxy_write(uint3 id: SV_DispatchThreadID)
         pl.scale = max(length(p.axis_x), max(length(p.axis_y), length(p.axis_z)));
         w = instance_write(w.instance_index, global_partition(), pl, float3(-1.0), float3(1.0), root.proxy_blas, CLASS_MEDIUM, MASK_MEDIUM, RUN_MEDIUM);
     }
-    store((uint64_t)t.writes, index, w);
+    store((uint64_t)root.writes, index, w, t.instances);
 }
 
 [shader("compute")]
@@ -2547,40 +2695,34 @@ void commands(uint3 id: SV_DispatchThreadID)
     PtlasGpu* t = root.ptlas;
     uint* c = t.counters;
     uint n = 0;
-    // Pops past an empty free list took from the bump pointer.
-    for (uint k = 0; k < t.class_count; k++)
-    {
-        if (int(t.pool_state[POOL_TOPS + k]) < 0)
-            t.pool_state[POOL_TOPS + k] = 0;
-    }
     c[COUNTER_POOL_BUMP] = t.pool_state[POOL_BUMP];
     uint* free = root.scene.run_state_free;
     c[COUNTER_STATES] = free[RUN_STATE_BUMP] - uint(max(int(free[RUN_STATE_TOP]), 0));
-    uint writes = min(c[COUNTER_WRITES], t.write_capacity);
-    uint updates = min(c[COUNTER_UPDATES], t.update_capacity);
+    uint writes = min(c[COUNTER_WRITES], root.write_capacity);
+    uint updates = min(c[COUNTER_UPDATES], root.update_capacity);
     uint translates = root.translate_count + t.pool_state[POOL_TRANSLATES];
     c[COUNTER_TRANSLATES] = translates;
     PtlasCommand cmd;
     if (writes > 0)
     {
-        cmd.args = (uint64_t)t.writes;
+        cmd.args = (uint64_t)root.writes;
         cmd.op = PTLAS_WRITE;
         cmd.count = writes;
-        store((uint64_t)t.commands, n++, cmd);
+        store((uint64_t)t.commands, n++, cmd, t.instances);
     }
     if (updates > 0)
     {
-        cmd.args = (uint64_t)t.updates + uint64_t(t.update_capacity - updates) * PTLAS_UPDATE_STRIDE;
+        cmd.args = (uint64_t)root.updates + uint64_t(root.update_capacity - updates) * ptlas_stride(PTLAS_UPDATE, t.instances);
         cmd.op = PTLAS_UPDATE;
         cmd.count = updates;
-        store((uint64_t)t.commands, n++, cmd);
+        store((uint64_t)t.commands, n++, cmd, t.instances);
     }
     if (translates > 0)
     {
         cmd.args = (uint64_t)t.translates;
         cmd.op = PTLAS_TRANSLATE;
         cmd.count = translates;
-        store((uint64_t)t.commands, n++, cmd);
+        store((uint64_t)t.commands, n++, cmd, t.instances);
     }
     *t.command_count = n;
 }

@@ -1,8 +1,9 @@
 //! The ocean area: a scene with one ocean and frames that advance it.
 
+use crate::gpu::{device, wait};
+use crate::renderer::renderer_desc;
 use orr::{Frame, FrameDesc, Renderer};
 use orr_math::{DVec3, Quat, UVec2, Vec2};
-use orr_scene::testing::{device, renderer_desc, wait};
 use orr_scene::{
     FocusPoint, FrameTime, Lens, Projection, RasterView, RendererDesc, SceneCompute, SceneDesc,
     SceneId, TextureFilter, ViewDesc, ViewHistoryId,
@@ -106,7 +107,7 @@ impl Rig {
                 position: eye,
                 // Down, with -z up the image.
                 rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
-                projection: Projection {
+                projection: Projection::Centered {
                     fov_y: FOV_Y,
                     near: 0.05,
                 },
@@ -131,7 +132,7 @@ impl Rig {
 pub fn read(t: &orr::gpu::Texture, level: u32, channels: usize) -> Vec<f32> {
     use orr::gpu::{Format, TextureRegion};
     let size = t.desc().extent[0] >> level;
-    let bytes = orr_scene::testing::read_texture(
+    let bytes = crate::gpu::read_texture(
         t,
         &TextureRegion {
             mip: level,

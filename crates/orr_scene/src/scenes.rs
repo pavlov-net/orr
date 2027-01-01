@@ -23,6 +23,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{AccelKernels, AccelLimits, AccelShared};
 use crate::arena::{ArenaReport, ArenaRequest, ViewArena, ViewStep};
+use crate::awake::most_room;
 use crate::clusters::ClusterTable;
 use crate::decals::{self, build_bins};
 use crate::detail::{Detail, Sample};
@@ -54,10 +55,10 @@ use crate::raster::{
 };
 #[cfg(feature = "hot-reload")]
 use crate::reload::Reloader;
-use crate::residency::{HOLD_FRAMES, RequestSource, ResidencyStats, response_period};
+use crate::residency::{HOLD_FRAMES, ResidencyStats, response_period};
 use crate::scene::{
     GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId,
-    SceneWriter, Tables, page_records,
+    SceneWriter, Tables,
 };
 use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED, SLOT_BLOCK};
@@ -68,6 +69,7 @@ use crate::shaders::{
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
 use crate::splats::SplatField;
 use crate::stream::pool_block;
+use crate::table::Landing;
 use crate::tessellate::{self, Patterns, TessKernels, TessellationStats};
 use crate::time::FrameTime;
 use crate::transparency::TransparencyPass;
@@ -76,6 +78,7 @@ use crate::upload::{Record, scatter};
 use crate::view::{
     EXPOSURE_SLOTS, RasterView, ViewDesc, ViewHistory, ViewHistoryId, view_constants,
 };
+use crate::wanted_pages::WantedPages;
 use crate::work::{DetailTarget, Floors};
 use crate::world::{WorldPos, needs_rebase, origin_for};
 use orr_pack::AffineRows;
@@ -219,7 +222,7 @@ pub struct Budgets {
     /// long, and mounts' reads: their stored bytes, and the decoded bytes of those that stage
     /// writes, from the read's start until it is placed, then the bytes it staged until their
     /// copies complete. Loads start while fewer are in flight, so the last one started may
-    /// pass it. Each [`RequestSource`], the requested blobs and the mounts share it equally
+    /// pass it. Each [`RequestSource`](crate::RequestSource), the requested blobs and the mounts share it equally
     /// while they all have loads waiting; a share one leaves unused goes to the others. A mount
     /// larger than it loads in pieces. Twice this sizes the arena archive reads and streamed
     /// units' staging take, which the system's ring registers and, where the device imports
@@ -333,7 +336,8 @@ pub struct RendererDesc {
     /// Where no view saw a group's bounds in its last render of the scene (outside its
     /// frustum or behind the depth it drew), raster and ray tracing take this many times
     /// their thresholds, times [`DetailStats::hidden_scale`]; so do the ray-tracing thresholds
-    /// of copies no view drew last frame. At least 1.
+    /// of copies no view drew last frame. A skinned copy has one cut for both, which takes this
+    /// scale where no view saw the copy. At least 1.
     pub culled_error_scale: f32,
     /// How far the mesh page pool's detail scale ([`DetailStats::memory_scale`]) coarsens
     /// hidden geometry before visible geometry: hidden thresholds take up to this much of it
@@ -796,6 +800,7 @@ struct Core {
     /// Frames begun now time their passes exactly.
     exact_timing: bool,
     mounts: Mounts,
+    wanted_pages: WantedPages,
     ptlas: PtlasPipelines,
     /// Scratch of every scene's PTLAS build; the builds of a frame run one after another.
     ptlas_scratch: Mutex<Option<Allocation<u8>>>,
@@ -984,6 +989,7 @@ impl Scenes {
                 high_water: 0,
                 exact_timing: false,
                 mounts,
+                wanted_pages: WantedPages::default(),
                 ptlas,
                 ptlas_scratch: Mutex::new(None),
                 proxy_blas: None,
@@ -1135,10 +1141,11 @@ impl Scenes {
             scene.empty_copies(&gone, holds, frame, &core.seq);
             scene.empty_mount(m, &materials, &textures, &splats, frame, &core.seq);
         }
-        for page in core.mounts.pages_of(m) {
-            core.land_page(page, 0);
-        }
+        let pages = core.mounts.pages_of(m);
+        core.land_pages(pages.into_iter().map(|page| (page, 0)));
         core.mounts.unmount(m, frame, &mut core.forms);
+        // Pages of models that another mount holds stay placed.
+        core.wanted_pages.stale = true;
         // Chains that name a model of the mount end; their copies take their model again.
         let ended: Vec<ModelId> = core
             .chains
@@ -1221,7 +1228,8 @@ impl Scenes {
     /// where the swing the model loses standing still is within `switch.motion` pixels, 15% farther
     /// once swaying. With `switch.posed`, steps whose mesh has the model's parts take the copy's
     /// pose. Past the last step, an instance page's aggregate stands in for the page's copies past
-    /// its cooked start. Otherwise as [`Self::set_chain`].
+    /// its cooked start. Before a scene's first focus its copies count as past every distance.
+    /// Otherwise as [`Self::set_chain`].
     pub fn set_pixel_chain(
         &mut self,
         model: ModelId,
@@ -1616,8 +1624,8 @@ impl Scenes {
         self.core.mounts.streaming.lower_budget(class, bytes);
     }
 
-    /// What the streamed pools, the CLAS pool and the frames' upload windows hold, gathered
-    /// on demand; it can wait for a streamed CLAS build to submit.
+    /// What the streamed pools, the CLAS pool, the frames' upload windows and the scenes' tables
+    /// hold, gathered on demand; it can wait for a streamed CLAS build to submit.
     pub fn memory(&self) -> SceneMemory {
         let mut out = SceneMemory {
             windows: self.core.windows.iter().map(UploadWindow::fill).collect(),
@@ -1625,6 +1633,15 @@ impl Scenes {
         };
         self.core.mounts.streaming.memory(&mut out);
         out.pools.push(self.core.mounts.clusters().fill());
+        out.tables.extend(self.core.mounts.table_fills());
+        out.tables.push(self.core.materials.table.fill(None));
+        for (i, scene) in self.core.scenes.iter().enumerate() {
+            let Some(scene) = scene else { continue };
+            let id = Some(SceneId(i as u32));
+            out.tables.extend(scene.tables.fills(id));
+            out.tables
+                .extend(scene.cpu.lock().unwrap().ptlas.table_fills(id));
+        }
         out
     }
 
@@ -1637,94 +1654,6 @@ impl Scenes {
     /// [`SceneWriter::producer_entry`] gives it.
     pub fn producer_entry(&self, scene: SceneId, id: ProducerId) -> Result<Option<u32>> {
         Ok(self.core.scene(scene)?.producer_entry(id))
-    }
-
-    /// Holds back the binds that finish tile moves, as a loading thread busy binding does, or
-    /// lets them go.
-    #[cfg(feature = "test-hooks")]
-    pub fn hold_tile_binds(&mut self, hold: bool) {
-        self.core.mounts.streaming.hold_tile_binds(hold);
-    }
-
-    /// Fails the scratch allocations of tile moves as a device out of memory does, or lets
-    /// them be.
-    #[cfg(feature = "test-hooks")]
-    pub fn fail_tile_scratch(&mut self, fail: bool) {
-        self.core.mounts.streaming.fail_tile_scratch(fail);
-    }
-
-    /// Holds back the binds that move CLAS pool pages to other memory, as a loading side
-    /// holding the pool does, or lets them go.
-    #[cfg(feature = "test-hooks")]
-    pub fn hold_clas_binds(&mut self, hold: bool) {
-        self.core.mounts.streaming.hold_clas_binds(hold);
-    }
-
-    /// Has the memory of the CLAS pool's pages empty every block the others have room for,
-    /// as it does while its heap is over its mark, or lets the heap decide.
-    #[cfg(feature = "test-hooks")]
-    pub fn plan_clas_memory_tight(&mut self, tight: bool) {
-        self.core.mounts.streaming.plan_clas_memory_tight(tight);
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn texture_object(&self, m: MountId, id: AssetId) -> Option<Arc<orr_gpu::Texture>> {
-        self.core.mounts.texture_object(m, id)
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn model_materials(&self) -> GpuPtr<u32> {
-        self.core.mounts.model_materials.gpu()
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn models_of(&self, m: MountId) -> Vec<ModelId> {
-        self.core.mounts.models_of(m)
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn mesh_page_tables(&self) -> (GpuPtr<u64>, GpuPtr<u32>, u32) {
-        let pages = &self.core.mounts.mesh_pages;
-        (pages.table.gpu(), pages.bases.gpu(), pages.entries())
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn global_table_entries(&self) -> crate::testing::GlobalTableEntries {
-        let m = &self.core.mounts;
-        crate::testing::GlobalTableEntries {
-            models: m.models.capacity(),
-            meshes: m.meshes.capacity(),
-            materials: self.core.materials.table.capacity(),
-            model_materials: m.model_materials.capacity(),
-        }
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn table_entries(&self, scene: SceneId) -> Result<crate::testing::TableEntries> {
-        let t = &self.core.scene(scene)?.tables;
-        Ok(crate::testing::TableEntries {
-            slots: t.copies.capacity(),
-            groups: t.groups.capacity(),
-            material_sets: t.material_sets.capacity(),
-            page_material_sets: t.page_sets.capacity(),
-            skinned: t.skinned.capacity(),
-        })
-    }
-
-    #[cfg(feature = "testing")]
-    pub(crate) fn tables(
-        &self,
-    ) -> (
-        GpuPtr<crate::ModelGpu>,
-        GpuPtr<crate::MeshGpu>,
-        GpuPtr<crate::MaterialGpu>,
-    ) {
-        let m = &self.core.mounts;
-        (
-            m.models.gpu(),
-            m.meshes.gpu(),
-            self.core.materials.table.gpu(),
-        )
     }
 
     /// The device the scenes are on.
@@ -1747,6 +1676,7 @@ impl Scenes {
             let counted = std::mem::take(&mut scene.cpu.lock().unwrap().masks_counted);
             let counted: Vec<_> = counted.into_iter().collect();
             self.core.mounts.count_masks(&[], &counted);
+            self.core.wanted_pages.stale = true;
         }
     }
 
@@ -2067,7 +1997,12 @@ impl Scenes {
             core.windows[core.window].reset();
             core.window_open = true;
         }
-        core.request_pages();
+        core.wanted_pages.request(
+            &core.scenes,
+            &mut core.mounts,
+            core.cell_log2,
+            core.next_frame,
+        );
         // Scenes report what they hold in their updates; a skipped scene's last one bounds it.
         let settled = core
             .scenes
@@ -2125,10 +2060,8 @@ impl Scenes {
             .extend(core.mounts.clusters().bind(&self.device)?);
         drop(binding);
         core.mounts.begin_edits(core.budgets.edit_triangles);
-        let events = core.mounts.streaming.take_page_events();
-        for (page, records) in events {
-            core.land_page(page, records);
-        }
+        let landed = core.mounts.streaming.take_page_events();
+        core.land_pages(landed);
         for (page, window, at) in core.mounts.streaming.take_window_events() {
             if let Some(p) = core.mounts.page_mut(page) {
                 p.windows[window as usize] = at;
@@ -2429,6 +2362,9 @@ impl Core {
         if cpu.environment_drawn {
             features |= SceneFeatures::DRAWN_ENVIRONMENT;
         }
+        if cpu.medium_layered {
+            features |= SceneFeatures::MEDIUM_LAYER;
+        }
         features
     }
 
@@ -2497,99 +2433,36 @@ impl Core {
         records.push(Record::fill(seq, flags_at, 1, switch.flags));
     }
 
-    /// Wants the records of every placed page and the windows of rows its clock needs for this
-    /// step, nearest a focus first, as far as the instance page budget holds them; the others
-    /// are left to leave after their hold.
-    fn request_pages(&mut self) {
-        let mut wanted: FxHashMap<PageId, f64> = FxHashMap::default();
-        let edge = f64::from(1u32 << self.cell_log2);
-        let mut windows: FxHashMap<(PageId, u32), f64> = FxHashMap::default();
+    /// Points the page groups of each page of `landed` in every scene at its records, or hides
+    /// their copies. An event that outlived the page's pack names memory already given back.
+    fn land_pages(&mut self, landed: impl IntoIterator<Item = (PageId, u64)>) {
+        let mut at = FxHashMap::default();
+        for (page, records) in landed {
+            if let Some(p) = self.mounts.page_mut(page) {
+                // SAFETY: the records stay resident until the event that writes this null.
+                p.records = unsafe { GpuPtr::from_address(GpuAddress(records)) };
+                at.insert(page, records);
+            }
+        }
+        if at.is_empty() {
+            return;
+        }
         for scene in self.scenes.iter().flatten() {
-            let cpu = scene.cpu.lock().unwrap();
-            let skinned = cpu.skinned_pages.iter().map(|p| (p.page, p.group));
-            for (page, group) in cpu.pages.iter().map(|p| (p.page, p.group)).chain(skinned) {
-                let Some((center, radius)) = self.mounts.page_sphere(page, self.cell_log2) else {
-                    continue;
-                };
-                // The sphere is the rest pose: only the GPU knows where a joint has a page now.
-                let moves = self
-                    .mounts
-                    .page(page)
-                    .is_some_and(|p| !p.info.motion_times.is_empty());
-                let hung = moves
-                    || cpu.groups[group.0 as usize]
-                        .as_ref()
-                        .is_some_and(|g| g.frame.is_some());
-                let distance = if hung {
-                    0.0
-                } else {
-                    cpu.foci
-                        .iter()
-                        .map(|f| (f.position.distance(center) - radius).max(0.0))
-                        .reduce(f64::min)
-                        .unwrap_or(0.0)
-                };
-                let e = wanted.entry(page).or_insert(f64::INFINITY);
-                *e = e.min(distance / edge);
-            }
-            for m in &cpu.page_motions {
-                let Some(p) = self.mounts.page(m.page) else {
-                    continue;
-                };
-                for (window, rank) in m.windows(p.info.header.motion_window) {
-                    let e = windows.entry((m.page, window)).or_insert(f64::INFINITY);
-                    *e = e.min(rank);
-                }
-            }
+            scene.cpu.lock().unwrap().groups.land_pages(&at);
         }
-        // Records and windows in one order: what stands now comes before what lies ahead.
-        let records = wanted.into_iter().map(|(page, at)| (at, page, None));
-        let rows = windows
-            .into_iter()
-            .map(|((page, window), rank)| (rank, page, Some(window)));
-        let mut units: Vec<(f64, PageId, Option<u32>)> = records.chain(rows).collect();
-        units.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-        let budget = self.mounts.streaming.instance_page_budget();
-        let mut bytes = 0;
-        let mut over = 0;
-        let source = RequestSource::InstancePages;
-        for (at, page, window) in units {
-            let size = match window {
-                Some(w) => self.mounts.window_bytes(page, w),
-                None => self.mounts.page_bytes(page),
-            };
-            if bytes + size > budget {
-                over += u32::from(window.is_none() || at == 0.0);
-                continue;
-            }
-            bytes += size;
-            match window {
-                Some(w) => self.mounts.request_window(page, w, at as u32, source),
-                None => self.mounts.request_page(page, at as u32, source),
-            }
-        }
-        self.mounts.streaming.note_pages_over_budget(over);
     }
 
-    /// Points the page groups of `page` in every scene at its records, or hides their copies.
-    /// An event that outlived the page's pack names memory already given back.
-    fn land_page(&mut self, page: PageId, records: u64) {
-        let Some(p) = self.mounts.page_mut(page) else {
-            return;
-        };
-        // SAFETY: the records stay resident until the event that writes this null.
-        p.records = unsafe { GpuPtr::from_address(GpuAddress(records)) };
-        for scene in self.scenes.iter().flatten() {
-            let mut cpu = scene.cpu.lock().unwrap();
-            for g in cpu.groups.iter_mut().flatten() {
-                if let Some(q) = &mut g.page
-                    && q.page == page
-                {
-                    q.records = records;
-                    q.changed = true;
-                }
-            }
+    /// Brings up the tables that grew since the last upload, those of the scenes `listed` with them:
+    /// see [`Column::land`](crate::table::Column::land).
+    fn land(&self, listed: &[SceneId], to: &mut Landing<'_>) -> Result<()> {
+        self.materials.table.land(to)?;
+        self.mounts.land(to)?;
+        for &id in listed {
+            let scene = self.scene(id)?;
+            let cpu = scene.cpu.lock().unwrap();
+            scene.land(&cpu, to)?;
         }
+        Ok(())
     }
 
     fn scene(&self, id: SceneId) -> Result<&Scene> {
@@ -2904,11 +2777,11 @@ impl<'a> Frame<'a> {
             let work = cpu.work(&core.model_cpu, &core.chains);
             let run_copies = u32::try_from(work.run_copies).unwrap_or(u32::MAX);
             let period = response_period(core.fif);
+            cpu.ptlas.set_classes(&core.run_classes.1);
             match (cpu.ptlas).follow_copies(device, run_copies, self.id, period) {
                 Err(e) if e.is_out_of_memory() => short.push(e),
                 r => r?,
             }
-            cpu.ptlas.set_classes(&core.run_classes.1);
             let tlas = cpu.ptlas.tlas(device, core.fif, producers)?;
             let layout = cpu.ptlas.layout();
             let detail = DetailTarget {
@@ -2945,6 +2818,7 @@ impl<'a> Frame<'a> {
             }
             short.extend(cpu.wake_landed(device, self.id, period)?);
             let cuts = cpu.cuts.as_mut().expect("made above");
+            cpu.ptlas.fit_list(device, cuts.blocks())?;
             cuts.follow_models(device, table_size)?;
             cuts.follow_entries(device, core.mounts.mesh_pages.entries())?;
             match cuts.fit(device, self.id, period, floors) {
@@ -2967,14 +2841,10 @@ impl<'a> Frame<'a> {
             }
             let skin_work = cpu.skin_frame.as_ref().map(|f| f.work);
             records.append(&mut cpu.ptlas.partition_records(device, window, &core.seq)?);
-            for (index, g) in cpu.groups.iter_mut().enumerate() {
-                let Some(g) = g else { continue };
-                if !g.turns() {
-                    continue;
-                }
-                let before = g.record(index as u32);
+            for (index, g) in cpu.groups.turning() {
+                let before = g.record(index);
                 let update = cpu.update.as_mut().expect("begun above");
-                update.groups.push(g.before_turn(index as u32));
+                update.groups.push(g.before_turn(index));
                 let fresh = g.fresh;
                 // `before` already holds a move's new anchor: a moved group's record goes up
                 // whatever the comparison below finds.
@@ -3048,11 +2918,11 @@ impl<'a> Frame<'a> {
                         });
                     }
                 }
-                let after = g.record(index as u32);
+                let after = g.record(index);
                 let changed = bytemuck::bytes_of(&before) != bytemuck::bytes_of(&after);
                 if g.page_changed() || moved_from.is_some() || changed {
                     let src = window.put(device, &after)?;
-                    let dst = scene.tables.groups.entry(index as u32);
+                    let dst = scene.tables.groups.entry(index);
                     records.push(Record::values(core.next_seq(), dst, src, 1));
                 }
             }
@@ -3259,14 +3129,21 @@ impl<'a> Frame<'a> {
         let upload = orr_gpu::zone!("upload");
         list.begin_pass("upload", true);
         // Tables that grew move before the records that write them.
-        let mut moves = Vec::new();
-        core.materials.table.land(&mut moves, &mut records);
-        core.mounts.land(&mut moves, &mut records);
-        for &id in &self.listed {
-            let scene = core.scene(id)?;
-            let cpu = scene.cpu.lock().unwrap();
-            scene.land(&cpu, &mut moves, &mut records);
-        }
+        let mut landing = Landing {
+            device,
+            copies: Vec::new(),
+            records: &mut records,
+            binds: Vec::new(),
+        };
+        let landed = core.land(&self.listed, &mut landing);
+        let Landing {
+            copies: moves,
+            binds,
+            ..
+        } = landing;
+        // The next submit waits for the binds even where this frame fails.
+        core.loading.extend(binds);
+        landed?;
         if !moves.is_empty() {
             list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
         }
@@ -3347,7 +3224,7 @@ impl<'a> Frame<'a> {
                 if p.expanded {
                     continue;
                 }
-                let records = page_records(&cpu.groups, p);
+                let records = cpu.groups.page_records(p.group);
                 if records == 0 || p.waits {
                     continue;
                 }
@@ -3389,10 +3266,7 @@ impl<'a> Frame<'a> {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
             for m in &mut cpu.page_motions {
-                let records = cpu.groups[m.records.0 as usize]
-                    .as_ref()
-                    .and_then(|g| g.page.as_ref())
-                    .map_or_default(|g| g.records);
+                let records = cpu.groups.page_records(m.records);
                 let page = core.mounts.page(m.page);
                 let row_size = size_of::<orr_pack::instance::MotionRow>() as u64;
                 // The address of interval `k`'s rows, 0 while its window is not resident.
@@ -3495,7 +3369,7 @@ impl<'a> Frame<'a> {
             let (slots, zones, runs, room, open) = {
                 let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
                 let held = cpu.cuts.as_ref().expect("made with the root").blocks();
-                let open = cpu.awake.open(self.id, held, cpu.slot_blocks());
+                let open = cpu.awake.open(self.id, held, cpu.most_room());
                 let room = cpu.awake.most().min(held);
                 let ptlas = &cpu.ptlas;
                 let (zones, runs) = (ptlas.has_zones(), ptlas.holds_runs());
@@ -3512,7 +3386,7 @@ impl<'a> Frame<'a> {
                 last,
                 room,
                 open,
-                _pad0: 0,
+                most: most_room(slots),
                 _pad1: 0,
             };
             animated.push(Animated {
@@ -3524,7 +3398,7 @@ impl<'a> Frame<'a> {
                 runs,
             });
         }
-        // Page aggregates, whose blocks never sleep, decide before the decision wakes the blocks of
+        // Page aggregates, which are always walked, decide before the decision wakes the blocks of
         // their copies and those read it.
         for a in &animated {
             list.dispatch(self.pipelines.get(own.awake_blocks), a.root, a.blocks);
@@ -3563,8 +3437,10 @@ impl<'a> Frame<'a> {
         }
         list.end_pass();
         list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
-        for &(id, root, ..) in &roots {
-            let cpu = &mut *core.scene(id)?.cpu.lock().unwrap();
+        for &(id, .., views) in &roots {
+            let scene = core.scene(id)?;
+            let cpu = &mut *scene.cpu.lock().unwrap();
+            let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.high_water, views, self.id);
             let Some(skin) = &mut cpu.skin_frame else {
                 continue;
             };
@@ -3574,10 +3450,8 @@ impl<'a> Frame<'a> {
                 &mut list,
                 self.pipelines,
                 &core.skin,
-                root,
-                core.raster_error_pixels * core.detail_scales().0,
+                &inputs,
                 cpu.skinned_high_water,
-                self.id,
             )?;
         }
         drop(animate);
@@ -4069,6 +3943,7 @@ impl<'a> Frame<'a> {
         if !self.listed.contains(&view.scene) {
             return Err(Error::NotListed(view.scene));
         }
+        view.projection.check()?;
         let candidates = if traced {
             (GpuPtr::NULL, 0)
         } else {
@@ -4094,18 +3969,21 @@ impl<'a> Frame<'a> {
                 core.cell_log2,
             )
             .to_array();
-        let (slots, slot_capacity, smoke, features, light_tables, producers, sized) = {
+        let (slots, slot_capacity, smoke, features, light_tables, [producers, particles], sized) = {
             let cpu = &mut *scene.cpu.lock().unwrap();
             cpu.keeps_before |= asks_for_turns(requests);
             let features = core.scene_features(cpu, self.kernels.environment);
             let smoke = features.contains(SceneFeatures::SMOKE);
-            let producers: Vec<(u32, u32)> = (0..)
-                .zip(&cpu.producers)
-                .filter_map(|(entry, p)| Some((entry, p.as_ref()?)))
-                // Camera rays find the rest themselves.
-                .filter(|(_, p)| p.raster_clusters > 0 && (!traced || p.particle))
-                .map(|(entry, p)| (entry, p.raster_clusters))
-                .collect();
+            let mut producers = [Vec::new(), Vec::new()];
+            for (entry, p) in (0..).zip(&cpu.producers) {
+                // Camera rays find the clusters of the other entries themselves.
+                if let Some(p) = p
+                    && p.raster_clusters > 0
+                    && (p.particle || !traced)
+                {
+                    producers[usize::from(p.particle)].push((entry, p.raster_clusters));
+                }
+            }
             (
                 cpu.ptlas.high_water,
                 cpu.slot_capacity(),
@@ -4169,7 +4047,11 @@ impl<'a> Frame<'a> {
         }
         self.exclusive |= history.laid_out > core.ended_frame;
         self.copies.extend(history.arena.copies_read());
-        let produced = producers.iter().map(|&(_, n)| u64::from(n)).sum();
+        let produced = producers
+            .iter()
+            .chain(&particles)
+            .map(|&(_, n)| u64::from(n))
+            .sum();
         let pixels = u64::from(view.render_extent.x) * u64::from(view.render_extent.y);
         // A traced view's pixels each name a visible cluster of their own, which no list holds.
         let own = if traced { pixels as u32 } else { 0 };
@@ -4250,6 +4132,7 @@ impl<'a> Frame<'a> {
             awake,
             candidates,
             &producers,
+            &particles,
             features,
             constants,
             core.software_raster_pixels,
@@ -4841,39 +4724,8 @@ impl<'f> HitTableWriter<'f> {
         pipeline: &RayPipeline,
         groups: &HitGroups,
     ) -> Result<HitTable> {
-        self.write_table(
-            &mut self.scene.cpu.lock().unwrap().hits,
-            list,
-            pipeline,
-            groups,
-        )
-    }
-
-    /// Writes a complete table independent of the scene's cached tables for this list.
-    #[cfg(feature = "testing")]
-    pub fn fresh_table(
-        &self,
-        list: &mut CommandList<'_>,
-        pipeline: &RayPipeline,
-        groups: &HitGroups,
-    ) -> Result<HitTable> {
-        self.write_table(
-            &mut crate::hits::HitTables::default(),
-            list,
-            pipeline,
-            groups,
-        )
-    }
-
-    fn write_table(
-        &self,
-        tables: &mut crate::hits::HitTables,
-        list: &mut CommandList<'_>,
-        pipeline: &RayPipeline,
-        groups: &HitGroups,
-    ) -> Result<HitTable> {
         let s = self.scene;
-        tables.table(
+        s.cpu.lock().unwrap().hits.table(
             self.device,
             list,
             self.window,

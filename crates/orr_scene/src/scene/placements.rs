@@ -101,9 +101,7 @@ impl InitialPlacements {
             if extent == Aabb::EMPTY {
                 continue;
             }
-            let group = cpu.groups[id.0 as usize]
-                .as_mut()
-                .expect("live placement group");
+            let group = cpu.groups.get_mut(id).expect("live placement group");
             group.extent = Some((extent.min.into(), extent.max.into()));
             let anchor = group.anchor;
             for &(range, first, model, _) in &batch.copies {

@@ -18,8 +18,8 @@ use orr_output::{
     CalibrationPattern, ComposePass, ComposeRoot, ComposeSource, Display, DisplayRequest,
     OutputKernels, ResolvedDisplay,
 };
-use orr_scene::testing::{assert_clean, device};
 use tests::gpu::window::Window;
+use tests::gpu::{assert_clean, device};
 
 const FRAMES_IN_FLIGHT: u32 = 2;
 

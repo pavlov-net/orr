@@ -43,7 +43,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -85,7 +84,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0f2a1bb052857d5dd49572219344a7332b31b76405648eabac5bc68978251bcd"
 dependencies = [
  "android-properties",
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "cc",
  "jni",
  "libc",
@@ -94,7 +93,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -102,6 +101,12 @@ name = "android-properties"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc7eb209b1518d6bb87b283c20095f5228ecda460da70b44f0802523dea6da04"
+
+[[package]]
+name = "anstyle"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "anyhow"
@@ -198,7 +203,7 @@ dependencies = [
  "num-traits",
  "pastey",
  "rayon",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "v_frame",
  "y4m",
 ]
@@ -282,7 +287,7 @@ version = "0.73.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "787ef8ef523575546b106a58213d6e6b06198a05c2f757258c68a74273670cfa"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "cexpr",
  "clang-sys",
  "proc-macro2",
@@ -290,7 +295,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -307,9 +312,9 @@ checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 
 [[package]]
 name = "bitflags"
-version = "2.13.2"
+version = "2.13.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+checksum = "c2d47281998f4d2ec3a63acf067df95af90e24463102b0e318f2bc3a979722cf"
 
 [[package]]
 name = "bitstream-io"
@@ -439,7 +444,7 @@ version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b99da2f8558ca23c71f4fd15dc57c906239752dd27ff3c00a1d56b685b7cbfec"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "log",
  "polling",
  "rustix 0.38.44",
@@ -512,6 +517,45 @@ dependencies = [
  "libc",
  "libloading 0.8.9",
 ]
+
+[[package]]
+name = "clap"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
+dependencies = [
+ "clap_builder",
+ "clap_derive",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
+dependencies = [
+ "anstyle",
+ "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "clap_lex"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cmake"
@@ -673,6 +717,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctrlc"
+version = "3.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e3856ec917bc75acd6f710368fe26b352b5d274c20642d2c0a3ee620e27f818"
+dependencies = [
+ "dispatch2",
+ "nix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ctt"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -693,7 +748,7 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "profiling",
  "rayon",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "zstd 0.14.6",
 ]
 
@@ -703,7 +758,7 @@ version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b356b7c701bb207749f7c06cb7c22aa75b55815e0d582917839b851943c22cf2"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "cc",
  "paste",
  "rayon",
@@ -735,7 +790,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37ed3d6075f0b2641e25873f4b8d84e3c7a1eb6a48bbe47fd991ba67f08c7492"
 dependencies = [
  "cc",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -776,7 +831,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8be425797f9962624aba78dee473dad28c15999e6ee6feb28ad3ee7928a3bc5b"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "byteorder",
  "enum-primitive-derive",
  "num-traits",
@@ -826,8 +881,9 @@ version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -902,7 +958,7 @@ checksum = "45edb9465240e7d8b3837bacfeb690bce8bf9d8a63a02de7e6c1f8ae7285db26"
 dependencies = [
  "accesskit 0.25.2",
  "ahash",
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "emath",
  "epaint",
  "itertools 0.15.0",
@@ -1131,7 +1187,7 @@ dependencies = [
  "cfg-if",
  "document-features",
  "num-traits",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1533,7 +1589,7 @@ dependencies = [
  "async-channel",
  "async-task",
  "backtrace",
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "derive_more",
  "etagere 0.2.15",
  "futures",
@@ -1575,7 +1631,7 @@ dependencies = [
  "spin 0.10.1",
  "strum",
  "taffy",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "tiny-skia-path",
  "ttf-parser",
  "unicode-segmentation",
@@ -1713,7 +1769,7 @@ version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "bytemuck",
  "read-fonts 0.41.0",
  "smallvec",
@@ -1725,7 +1781,7 @@ version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "865dcc4105d51c323d8fedbb2d75b5e9c8ecddf5613f74c82f851d0afbc97114"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "bytemuck",
  "read-fonts 0.46.0",
  "smallvec",
@@ -2044,7 +2100,7 @@ version = "0.7.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42a8b27af47f173c8ccb750868620435d2afc8190ca314356f9dc29470274123"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "cfg-if",
  "libc",
 ]
@@ -2148,7 +2204,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "walkdir",
  "windows-link 0.2.1",
 ]
@@ -2251,7 +2307,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d50be8a24c37debdf3170be6ca396d5b5b165f37f94837891adac735ca416b8"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
 ]
 
 [[package]]
@@ -2345,7 +2401,7 @@ version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "libc",
  "plain",
  "redox_syscall 0.9.5",
@@ -2353,7 +2409,7 @@ dependencies = [
 
 [[package]]
 name = "lighting_math"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "openpbr_ref",
  "orr_color",
@@ -2363,6 +2419,7 @@ dependencies = [
  "orr_pack",
  "orr_shaders",
  "shader_math",
+ "test_util",
 ]
 
 [[package]]
@@ -2530,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "memory_layer"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "libc",
  "lye",
@@ -2542,10 +2599,10 @@ version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a403c16e3ca5752600e1d4c5ba3ba2a6496f407ded66e767f05279514363f461"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "cc",
  "float-cmp 0.10.0",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2650,7 +2707,7 @@ version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3f42e7bbe13d351b6bead8286a43aac9534b82bd3cc43e47037f012ebfd62d4"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "jni-sys 0.3.1",
  "log",
  "ndk-sys",
@@ -2686,7 +2743,7 @@ version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "cfg-if",
  "cfg_aliases",
  "libc",
@@ -2874,7 +2931,7 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4e89ad9e3d7d297152b17d39ed92cd50ca8063a89a9fa569046d41568891eff"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.5.1",
  "libc",
  "objc2 0.5.3",
@@ -2890,7 +2947,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
@@ -2903,7 +2960,7 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "74dd3b56391c7a0596a295029734d3c1c5e7e510a4cb30245f8221ccea96b009"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-core-location",
@@ -2927,7 +2984,7 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "617fbf49e071c178c0b24c080767db52958f716d9eabdf0890523aeae54773ef"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
@@ -2939,7 +2996,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "dispatch2",
  "objc2 0.6.5",
 ]
@@ -2986,7 +3043,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "objc2-core-foundation",
 ]
 
@@ -3002,7 +3059,7 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ee638a5da3799329310ad4cfa62fbf045d5f56e3ef5ba4149e7452dcf89d5a8"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.5.1",
  "dispatch",
  "libc",
@@ -3015,7 +3072,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.6.2",
  "libc",
  "objc2 0.6.5",
@@ -3028,7 +3085,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -3051,7 +3108,7 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd0cba1276f6023976a406a14ffa85e1fdd19df6b0f737b063b95f6c8c7aadd6"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
@@ -3063,7 +3120,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
@@ -3088,7 +3145,7 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e42bee7bff906b14b167da2bac5efe6b6a07e6f7c0a21a7308d40c960242dc7a"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
@@ -3101,7 +3158,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -3125,7 +3182,7 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8bb46798b20cd6b91cbd113524c490f1686f4c4e8f49502431415f3512e2b6f"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-cloud-kit",
@@ -3146,7 +3203,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d87d638e33c06f577498cbcc50491496a3ed4246998a7fbba7ccb98b1e7eab22"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
@@ -3169,7 +3226,7 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76cfcbf642358e8689af64cee815d139339f3ed8ad05103ed5eaf73db8d84cb3"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-core-location",
@@ -3199,7 +3256,7 @@ checksum = "893ecc7598fa4d925728f9389678f06d85c82cf43b31bfae2c0f7d5f580757c9"
 
 [[package]]
 name = "openpbr_ref"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "env_logger",
  "orr_color",
@@ -3226,7 +3283,7 @@ version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caf1d3030ab9442f205c20a6c551754f4bc4b8e6727e49f915c4f482345c7dc5"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "bytemuck",
  "derive_more",
  "half",
@@ -3238,7 +3295,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "strum",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "windows-sys 0.61.2",
  "zip",
  "zmij",
@@ -3257,7 +3314,7 @@ dependencies = [
  "serde_json",
  "syn 3.0.10",
  "textwrap",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3266,11 +3323,11 @@ version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb4814d6ad33935128eb8e28027ccbdcabd5343768d0a80b712988cf7f56e9af"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "derive_more",
  "openusd",
  "openusd-build",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3285,7 +3342,7 @@ dependencies = [
 
 [[package]]
 name = "orr"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "log",
  "orr_gpu",
@@ -3295,29 +3352,67 @@ dependencies = [
  "orr_pack",
  "orr_scene",
  "orr_shaders",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "orr_animation"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "orr",
  "orr_shaders",
 ]
 
 [[package]]
-name = "orr_atmosphere"
-version = "0.0.3"
+name = "orr_anr"
+version = "0.0.4"
 dependencies = [
+ "bindgen",
+ "libloading 0.9.1",
+ "log",
+ "lye",
+ "orr_gpu",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "orr_atmosphere"
+version = "0.0.4"
+dependencies = [
+ "blake3",
+ "half",
+ "log",
  "orr",
  "orr_color",
  "orr_shaders",
 ]
 
 [[package]]
+name = "orr_cli"
+version = "0.0.4"
+dependencies = [
+ "bytemuck",
+ "clap",
+ "ctrlc",
+ "egui",
+ "env_logger",
+ "exr",
+ "image",
+ "log",
+ "nv-flip",
+ "orr",
+ "orr_atmosphere",
+ "orr_color",
+ "orr_cook",
+ "orr_examples",
+ "orr_jolt",
+ "serde_json",
+ "test_util",
+]
+
+[[package]]
 name = "orr_color"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "num-bigint 0.5.1",
  "orr_math",
@@ -3326,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "orr_cook"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "base64",
  "bcdec_rs",
@@ -3363,7 +3458,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "tiff",
  "toml",
  "tracy-client",
@@ -3374,21 +3469,20 @@ dependencies = [
 
 [[package]]
 name = "orr_dlss"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bindgen",
- "half",
  "log",
  "lye",
  "orr_gpu",
  "orr_math",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "uuid",
 ]
 
 [[package]]
 name = "orr_egui"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "egui",
@@ -3398,7 +3492,7 @@ dependencies = [
 
 [[package]]
 name = "orr_examples"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "egui",
@@ -3435,10 +3529,10 @@ dependencies = [
 
 [[package]]
 name = "orr_gpu"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bindgen",
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "blake3",
  "block2 0.6.2",
  "bytemuck",
@@ -3459,7 +3553,7 @@ dependencies = [
  "orr_shaders",
  "raw-window-handle",
  "raw-window-metal",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "tracy-client",
  "tracy-client-sys",
  "windows-link 0.101.0",
@@ -3467,7 +3561,7 @@ dependencies = [
 
 [[package]]
 name = "orr_gpui"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3479,7 +3573,7 @@ dependencies = [
 
 [[package]]
 name = "orr_io"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "block2 0.6.2",
  "io-uring",
@@ -3493,7 +3587,7 @@ dependencies = [
 
 [[package]]
 name = "orr_jolt"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "joltphysics-rs",
@@ -3501,12 +3595,12 @@ dependencies = [
  "orr",
  "orr_shaders",
  "rustc-hash",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "orr_lighting"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "log",
@@ -3516,33 +3610,33 @@ dependencies = [
  "orr_pack",
  "orr_scene",
  "orr_shaders",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "orr_math"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "glam 0.34.4",
 ]
 
 [[package]]
 name = "orr_memory"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "log",
  "lye",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "vulkan-memory-allocator-sys",
 ]
 
 [[package]]
 name = "orr_metalfx"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "half",
@@ -3551,24 +3645,24 @@ dependencies = [
  "objc2-metal-fx",
  "orr_gpu",
  "orr_math",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "orr_oidn"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "half",
  "orr_color",
  "orr_gpu",
  "orr_shaders",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "orr_output"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "cc",
@@ -3576,6 +3670,7 @@ dependencies = [
  "half",
  "log",
  "moxcms 0.9.3",
+ "orr_anr",
  "orr_color",
  "orr_dlss",
  "orr_gpu",
@@ -3587,12 +3682,12 @@ dependencies = [
  "orr_window",
  "png",
  "raw-window-handle",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "orr_pack"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3603,13 +3698,13 @@ dependencies = [
  "orr_color",
  "orr_io",
  "orr_math",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "zstd 0.14.6",
 ]
 
 [[package]]
 name = "orr_scene"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "half",
@@ -3621,12 +3716,12 @@ dependencies = [
  "orr_pack",
  "orr_shaders",
  "rustc-hash",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "orr_shaders"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3637,23 +3732,23 @@ dependencies = [
  "orr_color",
  "serde",
  "serde_json",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "orr_terrain"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "orr",
  "orr_color",
  "orr_math",
  "orr_shaders",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
 name = "orr_window"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3663,7 +3758,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "orr_color",
  "raw-window-handle",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "windows-core 0.101.0",
  "windows-future 0.101.0",
  "windows-link 0.101.0",
@@ -3779,7 +3874,7 @@ version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "crc32fast",
  "fdeflate",
  "flate2",
@@ -4019,7 +4114,7 @@ dependencies = [
  "rand",
  "rand_chacha",
  "simd_helpers",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "v_frame",
  "wasm-bindgen",
 ]
@@ -4117,7 +4212,7 @@ version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
 ]
 
 [[package]]
@@ -4126,7 +4221,7 @@ version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
 ]
 
 [[package]]
@@ -4267,7 +4362,7 @@ version = "0.38.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fdb5bc1ae2baa591800df16c9ca78619bf65c0488b41b96ccec5d11220d8c154"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
@@ -4280,7 +4375,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
@@ -4490,7 +4585,7 @@ dependencies = [
 
 [[package]]
 name = "shader_math"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "env_logger",
@@ -4500,6 +4595,7 @@ dependencies = [
  "orr_math",
  "orr_pack",
  "orr_shaders",
+ "test_util",
 ]
 
 [[package]]
@@ -4607,7 +4703,7 @@ version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3457dea1f0eb631b4034d61d4d8c32074caa6cd1ab2d59f2327bd8461e2c0016"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "calloop",
  "calloop-wayland-source",
  "cursor-icon",
@@ -4676,6 +4772,12 @@ checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 dependencies = [
  "float-cmp 0.9.0",
 ]
+
+[[package]]
+name = "strsim"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "strum"
@@ -4779,7 +4881,7 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "test_util"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "nv-flip",
  "orr_shaders",
@@ -4788,9 +4890,8 @@ dependencies = [
 
 [[package]]
 name = "tests"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
- "blake3",
  "bytemuck",
  "cc",
  "egui",
@@ -4857,11 +4958,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.24"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
 dependencies = [
- "thiserror-impl 2.0.24",
+ "thiserror-impl 2.0.27",
 ]
 
 [[package]]
@@ -4877,13 +4978,14 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.24"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -5246,7 +5348,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ddd7c7f05c3fffea2ea595d9645b81ca7c0fc53c739992b1145ed478cd01f400"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "bitvec",
  "blosc-src",
  "bytemuck",
@@ -5271,7 +5373,7 @@ dependencies = [
  "log",
  "peniko",
  "smallvec",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -5410,7 +5512,7 @@ version = "0.31.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3c36a0f861ad76d0901f2800b46321410d9f73f2ea88aac0650d86c32688073"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "rustix 1.1.6",
  "wayland-backend",
  "wayland-scanner",
@@ -5422,7 +5524,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "625c5029dbd43d25e6aa9615e88b829a5cad13b2819c4ae129fdbb7c31ab4c7e"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "cursor-icon",
  "wayland-backend",
 ]
@@ -5444,7 +5546,7 @@ version = "0.32.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23d0c813de3daa2ed6520af85a3bd49b0e722a3078506899aa9686fea58dc4b6"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
@@ -5456,7 +5558,7 @@ version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b6d8cf1eb2c1c31ed1f5643c88a6e53538129d4af80030c8cabd1f9fa884d91"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
@@ -5469,7 +5571,7 @@ version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb04e52f7836d7c7976c78ca0250d61e33873c34156a2a1fc9474828ec268234"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
@@ -5891,7 +5993,7 @@ dependencies = [
  "ahash",
  "android-activity",
  "atomic-waker",
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "block2 0.5.1",
  "bytemuck",
  "calloop",
@@ -6007,7 +6109,7 @@ version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d039de8032a9a8856a6be89cea3e5d12fdd82306ab7c94d74e6deab2460651c5"
 dependencies = [
- "bitflags 2.13.2",
+ "bitflags 2.13.4",
  "dlib",
  "log",
  "once_cell",
@@ -6028,7 +6130,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "junction",
  "orr_gpu",

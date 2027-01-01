@@ -852,7 +852,7 @@ impl Device {
             creation_flags: vk::PipelineCreateFlags2::empty(),
         };
         device.empty_tlas = Some(Arc::new(build_empty_tlas(&device)?));
-        if let Some(hooks) = desc.hooks {
+        for hooks in desc.hooks {
             hooks.device_created(&device.shared.raw_device());
         }
         log::info!(
@@ -974,7 +974,9 @@ fn create_instance(
         );
         ext_names.extend(surface_extensions.iter().map(|name| name.as_ptr()));
     }
-    let hooked = desc.hooks.map_or_default(|h| h.instance_extensions(entry));
+    let hooked: Vec<CString> = (desc.hooks.iter())
+        .flat_map(|h| h.instance_extensions(entry))
+        .collect();
     #[cfg(feature = "nsight-perf")]
     let hooked = [hooked, perf_extensions.to_vec()].concat();
     for name in &hooked {
@@ -1134,23 +1136,18 @@ fn create_device(
             extensions.push(ext.clone());
         }
     }
-    let _hooked_features = match desc.hooks {
-        Some(hooks) => {
-            for ext in hooks.device_extensions(instance, physical) {
-                if !selection.offers(&ext) {
-                    return Err(features::unsupported(
-                        &name,
-                        ext.to_string_lossy().into_owned(),
-                    ));
-                }
-                if !extensions.contains(&ext) {
-                    extensions.push(ext);
-                }
-            }
-            selection.enable.hook(hooks, physical)
+    for ext in (desc.hooks.iter()).flat_map(|h| h.device_extensions(instance, physical)) {
+        if !selection.offers(&ext) {
+            return Err(features::unsupported(
+                &name,
+                ext.to_string_lossy().into_owned(),
+            ));
         }
-        None => Vec::new(),
-    };
+        if !extensions.contains(&ext) {
+            extensions.push(ext);
+        }
+    }
+    let _hooked_features = selection.enable.hook(desc.hooks, physical);
     let ext_names: Vec<_> = extensions.iter().map(|n| n.as_ptr()).collect();
     let mut info = vk::DeviceCreateInfo::default()
         .queue_create_infos(&queue_infos)

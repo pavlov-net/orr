@@ -3,6 +3,7 @@
 
 use super::shortage::{Shortages, shortage, with_shortages, with_takes};
 use super::*;
+use test_util::rng::Rng;
 
 /// Copies a scene holds at most.
 const COPIES: u32 = 32;
@@ -280,7 +281,7 @@ fn asset(w: &World, mount: MountId, kind: Kind) -> Asset {
 }
 
 struct Changes {
-    rng: Lcg,
+    rng: Rng,
     copies: Vec<Copy>,
     /// Transforms no copy takes.
     free: Vec<u32>,
@@ -288,13 +289,13 @@ struct Changes {
 
 impl Changes {
     fn below(&mut self, n: usize) -> usize {
-        (self.rng.next() * n as f32) as usize
+        self.rng.below(n)
     }
 
     fn place(&mut self) -> Affine3 {
-        let at = (self.rng.rgb() - 0.5) * Vec3::new(5.0, 2.5, 4.0);
-        let turn = Quat::from_axis_angle(self.rng.unit(), self.rng.next() * 6.0);
-        let scale = 0.3 + 0.5 * self.rng.next();
+        let at = (Vec3::from(rgb(&mut self.rng)) - 0.5) * Vec3::new(5.0, 2.5, 4.0);
+        let turn = Quat::from_axis_angle(self.rng.unit().into(), self.rng.f32() * 6.0);
+        let scale = 0.3 + 0.5 * self.rng.f32();
         Affine3::from_scale_rotation_translation(Vec3::splat(scale), turn, at)
     }
 
@@ -352,7 +353,7 @@ impl Changes {
                 source,
                 index: self.free.pop().unwrap(),
                 place: self.place(),
-                pose: self.rng.next(),
+                pose: self.rng.f32(),
                 flags: self.flags(),
                 set,
                 mask,
@@ -393,7 +394,7 @@ impl Changes {
                 }
             }
             4 => {
-                self.copies[i].pose = self.rng.next();
+                self.copies[i].pose = self.rng.f32();
                 stage.write_pose(s, &self.copies[i]);
             }
             _ => {
@@ -511,12 +512,12 @@ fn assert_shows(w: &mut World, stage: &Stage, g: &Frame, eye: DVec3, copies: &[C
 /// as its table holds leave the table as it is.
 fn assert_slots_free(w: &mut World, stage: &Stage, ball: ModelId) {
     settle(w);
-    let before = table_entries(&w.scenes, stage.placed.scene);
+    let before = table_entries(&w.scenes, stage.placed.scene, "instances");
     let shot = Shot::at(DVec3::Z, DVec3::ZERO, 1);
     shoot_with(w, &stage.placed.placed(), &shot, |s| {
         let transforms = s
             .create_transform_group(&TransformGroupDesc {
-                count: before.slots,
+                count: before,
                 writer: GroupWriter::Cpu,
                 kind: GroupKind::Placements,
                 anchor: DVec3::ZERO,
@@ -524,7 +525,7 @@ fn assert_slots_free(w: &mut World, stage: &Stage, ball: ModelId) {
             .unwrap();
         s.add_instances(&InstancesDesc {
             model: ball,
-            copies: before.slots,
+            copies: before,
             transforms,
             first: 0,
             pose: None,
@@ -536,16 +537,15 @@ fn assert_slots_free(w: &mut World, stage: &Stage, ball: ModelId) {
         })
         .unwrap();
     });
-    let after = table_entries(&w.scenes, stage.placed.scene);
-    assert_eq!(
-        before.slots, after.slots,
-        "slots of removed copies stay taken"
-    );
+    let after = table_entries(&w.scenes, stage.placed.scene, "instances");
+    assert_eq!(before, after, "slots of removed copies stay taken");
 }
 
-/// Runs frames until what they and the ones before let go of is free.
+/// Runs frames until what they and the ones before let go of is free: a mesh's finer cut goes 30
+/// frames after its last use or a build that ends late, and a page of the CLAS pool or the cluster
+/// table after 64 without use.
 fn settle(w: &mut World) {
-    for _ in 0..8 {
+    for _ in 0..128 {
         wait(try_empty_frame(&mut w.scenes).unwrap());
     }
 }
@@ -554,7 +554,8 @@ fn settle(w: &mut World) {
 fn source(w: &mut World, c: &mut Changes, edit: bool) -> Option<Source> {
     if !edit {
         let m = mounted(&mut w.scenes, pack());
-        load_meshes(&mut w.scenes, m, empty_frame);
+        let archive = Archive::from_memory(Arc::clone(pack())).unwrap();
+        load_meshes(&mut w.scenes, m, &archive, empty_frame);
         return Some(Source {
             held: Held::Mount(m),
             assets: assets(w, m),
@@ -619,7 +620,7 @@ fn change_scene(w: &mut World, seed: u64) {
     const ROUNDS: u32 = 10;
     let mut stage = Stage::new(w);
     let mut c = Changes {
-        rng: Lcg(seed),
+        rng: Rng::new(seed),
         copies: Vec::new(),
         free: (0..COPIES).collect(),
     };
@@ -694,56 +695,59 @@ fn change_scene(w: &mut World, seed: u64) {
     stage.destroy(w);
 }
 
-/// Copies placed in a frame that is dropped before it updates their scene, with their group, stand
-/// in the next one as in a frame that wasn't.
+/// Copies placed in a frame that is dropped, before or after it updates their scene, with their
+/// group, stand in the next one as in a frame that wasn't, and rays soon meet them and those there
+/// were before them. Each frame places so many that the scene takes another PTLAS.
 #[test]
 fn copies_placed_in_a_dropped_frame_stay() {
     let _serial = serial();
-    let mut w = World::new(&KernelSet::NONE);
-    let copies: Vec<Item> = (0..3)
-        .map(|i| Item {
-            model: "ball",
-            linear: Mat3::IDENTITY,
-            at: Vec3::new(i as f32 - 1.0, 0.0, 0.0),
-        })
-        .collect();
-    let models = vec![w.model("ball"); copies.len()];
-    let shown = [false, true].map(|dropped| {
+    let mut w = finest_world();
+    let ball = w.model("ball");
+    let shown = [None, Some(0), Some(1)].map(|dropped| {
         let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
         let history = w.scenes.create_view_history().unwrap();
-        let mut placed = Placed {
+        let placed = Placed {
             scene,
             ranges: Vec::new(),
             group: TransformGroupId(0),
             history,
-            count: copies.len() as u32,
+            count: 0,
         };
-        let shot = Shot::at(DVec3::new(0.3, 1.0, 4.0), DVec3::ZERO, 1);
-        let mut made = None;
-        let f = begin_shot(&mut w, &placed, &shot, |s| {
-            made = Some(place_copies(
-                s,
-                &copies,
-                &models,
-                DVec3::ZERO,
-                REACH,
-                None,
-                None,
-            ));
-        });
-        if dropped {
-            drop(f);
+        // `n` copies side by side, of which the camera sees the first few.
+        let row = |s: &mut SceneWriter<'_>, at: f32, n: u32| {
+            let copies: Vec<Item> = (0..n)
+                .map(|i| Item {
+                    model: "ball",
+                    linear: Mat3::from_diagonal(Vec3::splat(0.5)),
+                    at: Vec3::new(i as f32 - 1.0, at, 0.0),
+                })
+                .collect();
+            let models = vec![ball; copies.len()];
+            place_copies(s, &copies, &models, DVec3::ZERO, REACH, None, None);
+        };
+        let shot = |frame| Shot::at(DVec3::new(0.3, 1.0, 4.0), DVec3::ZERO, frame);
+        shoot_with(&mut w, &placed, &shot(1), |s| row(s, -1.0, 3));
+        let grow = |s: &mut SceneWriter<'_>| row(s, 0.0, 200);
+        if let Some(ends) = dropped {
+            lose_frame(&mut w, &placed, &shot(2), grow, ends);
         } else {
-            wait(f.end(&[]).unwrap());
+            shoot_with(&mut w, &placed, &shot(2), grow);
         }
-        (placed.group, placed.ranges) = made.expect("the frame wrote the scene");
         let at = EXTENT.map(|n| n / 2);
-        let (shown, probe) = shoot_probed(&mut w, &placed, &shot, |_| {}, |_| {}, &[at]);
+        let more = |s: &mut SceneWriter<'_>| row(s, 1.0, 1000);
+        let (shown, probe) = shoot_probed(&mut w, &placed, &shot(3), more, |_| {}, &[at]);
         assert_probe(&shown, &probe[0]);
+        for frame in 4..7 {
+            shoot(&mut w, &placed, &shot(frame));
+        }
+        let last = shoot(&mut w, &placed, &shot(7));
+        let rays = rays(&last.view, &trace::MODULE, "pixels", 0);
+        assert_parity(&last, &rays, 0.999, &format!("dropped {dropped:?}"));
         (shown.ids, shown.depth)
     });
-    assert!(shown[0].0.iter().any(|&id| id != 0), "nothing shows");
-    assert!(shown[0] == shown[1], "the renders differ");
+    for dropped in &shown[1..] {
+        assert!(*dropped == shown[0], "the renders differ");
+    }
     assert_clean();
 }
 
@@ -766,6 +770,9 @@ fn a_scene_changed_at_random_shows_what_a_fresh_one_does_and_gives_back_all_it_t
     for seed in [0, 1, 1] {
         change_scene(&mut w, seed);
         settle(&mut w);
+        // The device keeps what builds worked in for a while, in as many blocks as work had at once,
+        // which differs from run to run.
+        device().reclaim_workspaces();
         // Without the upload windows' blocks, which stay for the next frames.
         let kinds = [
             MemoryKind::DeviceLocal,

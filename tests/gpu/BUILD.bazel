@@ -3,7 +3,8 @@ load("//tests:area.bzl", "area_package", "area_test")
 area_package(
     gpu_srcs = [
         "clusters.rs",
-        "g1.rs",
+        "commands.rs",
+        "compute.rs",
         "interop.rs",
         "loading.rs",
         "mesh.rs",
@@ -11,7 +12,9 @@ area_package(
         "pipeline_cache.rs",
         "pipeline_jobs.rs",
         "ray_pipeline.rs",
+        "resources.rs",
         "rtas.rs",
+        "tlas.rs",
         "vertex.rs",
     ],
 )

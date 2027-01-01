@@ -360,6 +360,31 @@ impl Device {
             PtlasArgs::Translate => records::PTLAS_TRANSLATE_STRIDE,
         }
     }
+
+    /// Where the PTLAS of `d` at `ptlas` keeps its instances, for kernels to write them in place with
+    /// `rtas` `store`. The arrays of writes and updates then hold only the instances' names, at
+    /// [`Self::ptlas_named_stride`]. `None` with the device's own cluster structures
+    /// ([`Variant::cluster_structures`](crate::Variant::cluster_structures)), whose builds take
+    /// whole records.
+    ///
+    /// Kernels can write there from [`CommandList::clear_ptlas`] on. An instance written has to be
+    /// named in the next build.
+    pub fn ptlas_instances(&self, d: &RtasOpDesc, ptlas: GpuAddress) -> Option<GpuPtr<u32>> {
+        let RtasLimits::Ptlas(limits) = d.limits else {
+            panic!("{:?} makes no PTLAS", d.op)
+        };
+        #[cfg(not(target_vendor = "apple"))]
+        if self.shared.native_clusters.is_some() {
+            return None;
+        }
+        Some(clusters::ptlas_instances(&self.shared, limits, ptlas))
+    }
+
+    /// Bytes per record of the arrays that name instances written in place
+    /// ([`Self::ptlas_instances`]).
+    pub fn ptlas_named_stride(&self) -> u32 {
+        records::PTLAS_NAMED_STRIDE
+    }
 }
 
 impl Shared {
@@ -428,6 +453,15 @@ impl CommandList<'_> {
             return;
         }
         clusters::execute(self, ops);
+    }
+
+    /// Empties the PTLAS of `d` at `ptlas`, so that kernels recorded later can write its instances in
+    /// place ([`Device::ptlas_instances`]). Its first build updates it: [`RtasIo::src`] is `ptlas`.
+    pub fn clear_ptlas(&mut self, d: &RtasOpDesc, ptlas: GpuAddress) {
+        let RtasLimits::Ptlas(limits) = d.limits else {
+            panic!("{:?} makes no PTLAS", d.op)
+        };
+        clusters::clear_ptlas(self, limits, ptlas);
     }
 
     fn check_rtas(&mut self, d: &RtasOpDesc, io: &RtasIo) {

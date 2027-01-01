@@ -55,6 +55,6 @@ void expand(uint3 id: SV_DispatchThreadID)
     c.own = r.rank;
     // The copies an aggregate stands in for sleep until it has them come in.
     if ((p.page_flags & PAGE_COPY_AGGREGATED) == 0)
-        *block_state(s, slot / SLOT_BLOCK) = BLOCK_AWAKE;
+        *block_work(s, slot / SLOT_BLOCK) = 2 * BLOCK_WORK;
     write_entries(s, slot);
 }

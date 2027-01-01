@@ -108,16 +108,17 @@ program of every GPU test `gpu_test`, and runs one at a time.
 Without a GPU, on x86-64 Linux, `//tests:gpu_software_test` runs the backend's tests on Mesa's
 software driver, with validation, as CI does for each push. The others are slow there, so CI runs
 them each night, as targets that run only when you name them, such as
-`//tests:lighting_software_slow_test`. Those that trace paths can take 10 GB of memory.
+`//tests:lighting_software_slow_test`. Those that trace paths can take 16 GB of memory.
 
 A failing test's log is in `bazel-testlogs/<package>/<test>/test.log`, with any files it wrote
 beside it in `test.outputs`. After a GPU run, `cargo run -p xtask -- compiles` lists the pipelines
 that took the driver longest to compile.
 
 A test's label is its directory and what it tests, as in `//tests/render:quick_test`. The few tests
-that need a large download run only when you name them. One is `//tests/render:complete_test`, which
-renders every scene in place of the quick set. On Windows and Linux, `--dlss` downloads NVIDIA's DLSS
-SDK and builds with it. The frame generation test runs only on Windows with it.
+that need a large download run only when you name them. `//tests/render:complete_test` renders every
+scene in place of the quick set, and `//tests/render:denoised_test` renders them with DLSS or MetalFX
+and reports how far from their references they are. On Windows and Linux, `--dlss` downloads NVIDIA's
+DLSS SDK and builds with it. The frame generation test runs only on Windows with it.
 
 A feature that needs an SDK you download yourself is tested with Cargo, as in
 `cargo test -p tests --features nsight-perf --test gpu_counters`.

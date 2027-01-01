@@ -43,6 +43,9 @@ import orr_lighting.specialize;
 // A view launch runs its pixels' paths or their companion wavelengths.
 [Host] static const uint COMPANIONS_NONE = 0;
 [Host] static const uint COMPANIONS_RUN = 1;
+// Or its groups may leave their last paths (`leaves_paths`), and a launch over those takes them on.
+[Host] public static const uint PATHS_LEFT = 2;
+[Host] public static const uint PATHS_RESUMED = 3;
 
 // A companion entry's first word (`CompanionList`): its hero's item (bits 0-28), whether it is its
 // pixel's first (bit 29), and its pixel's companions, less one (bits 30-31).
@@ -233,6 +236,13 @@ public Sampler path_sampler(PathRoot r, uint2 pixel)
 {
     bool shots = from_photon(r) && !maps_photons(r.caustics);
     return Sampler(pixel, shots ? r.caustics.source.shots : r.frame, path_stream(r));
+}
+
+// The jitter `pixel`'s environment marches with.
+public float sky_jitter(PathRoot r, uint2 pixel)
+{
+    Sampler rng = Sampler(pixel, r.frame, path_stream(r) ^ SKY_STREAM);
+    return rng.next();
 }
 
 // Whether `pixel` lies on a tile the view's layer guides traced.

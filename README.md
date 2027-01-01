@@ -30,8 +30,9 @@ no legacy raster path carried along.
 
 - **Geometry:** Cluster LOD DAGs, traced camera rays into a visibility buffer, cluster acceleration
   structures and partitioned TLAS, opacity micromaps, GPU skinning, skeletal animation
-  (`orr_animation`), Catmull-Clark subdivision, linear swept sphere strands, terrain, fields of
-  grass and an FFT ocean (`orr_terrain`), projected decals, and large-world origin rebasing.
+  (`orr_animation`), Catmull-Clark subdivision, hair and fur strands, forests that sway in the wind,
+  terrain, fields of grass and an FFT ocean (`orr_terrain`), Gaussian splats, projected decals, and
+  large-world origin rebasing.
 - **Physics:** Rigid bodies, joints, and collision shapes cooked from USD and simulated with
   [Jolt](https://github.com/jrouwe/JoltPhysics), cloth made in code, and cooked hair simulated on
   the GPU, with blended poses and motion vectors (`orr_jolt`).
@@ -41,12 +42,13 @@ no legacy raster path carried along.
 - **Lighting:** Verified real-time OpenPBR BSDF with shader execution reordering and an unbiased
   accumulation reference mode, feedback-guided many-light sampling and world radiance cache,
   dispersive glass with manifold next-event estimation and caustics, random-walk subsurface
-  scattering, volumetric media, and a spectral planetary sky (`orr_atmosphere`).
+  scattering, volumetric media, and a spectral planetary sky with wind and clouds
+  (`orr_atmosphere`).
 - **Output:** Linear Rec.2020 rendering with Gran Turismo 7's tone mapping, live OS HDR/EDR
   adaptation, NVIDIA DLSS (ray reconstruction, super resolution, DLAA, frame generation, and
   Reflex), Apple MetalFX (ray reconstruction, temporal upscaling, and frame interpolation), Open
   Image Denoise 3 (denoising and temporal upscaling on other Vulkan GPUs), auto exposure, depth of
-  field, motion blur, glare, and `orr_egui` / `orr_gpui` UI overlays.
+  field, motion blur, glare, film and image export, and `orr_egui` / `orr_gpui` UI overlays.
 - **Architecture:** Following Sebastian Aaltonen's
   [No Graphics API](https://www.sebastianaaltonen.com/blog/no-graphics-api): plain GPU-addressed
   structs, direct mapped uploads in a fixed frame order, compile-time linked Slang shaders, and
@@ -64,6 +66,13 @@ With [Bazelisk](https://github.com/bazelbuild/bazelisk) installed:
 
 ```sh
 bazelisk run //examples:viewer
+```
+
+[The `orr` command](https://orr.graphics/start/cli/) plays your own USD or glTF scene in a window, or
+renders it to a film or an image:
+
+```sh
+bazelisk run --config=release //cli:orr -- render boat.usd --out boat.mp4
 ```
 
 [Setup](https://orr.graphics/start/setup/) covers prerequisites (including DLSS on Windows and

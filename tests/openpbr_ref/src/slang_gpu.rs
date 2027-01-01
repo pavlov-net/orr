@@ -16,8 +16,7 @@ use crate::{Bsdf, Eval, Inputs, Lobe, Sample, V3, Volume};
 const CHUNK: usize = 1 << 18;
 
 /// `orr_lighting.openpbr` in a Vulkan compute kernel (`gpu/openpbr_cases.slang`) with the tables in
-/// eight heap slots. Every instance shares one device, created by the first
-/// [`SlangGpu::new`]; batch calls run in dispatches of up to 262,144 cases, one at a
+/// eight heap slots. Batch calls run in dispatches of up to 262,144 cases on [`device`], one at a
 /// time across threads.
 pub struct SlangGpu {
     context: &'static Context,
@@ -26,7 +25,6 @@ pub struct SlangGpu {
 }
 
 struct Context {
-    device: Device,
     pipeline: ComputePipeline,
     _luts: Luts,
     staging: Mutex<Staging>,
@@ -48,11 +46,6 @@ impl SlangGpu {
         }
     }
 
-    /// The shared device, for its validation count.
-    pub fn device() -> &'static Device {
-        &context().device
-    }
-
     /// The homogeneous interior medium of the prepared material.
     pub fn volume(&self) -> Volume {
         let r = self.at_view(&[UP], &[HALF])[0];
@@ -70,7 +63,7 @@ impl SlangGpu {
 
     fn run(&self, cases: &[Case]) -> Vec<CaseResult> {
         let c = self.context;
-        let queue = c.device.queue(QueueKind::Render).expect("render queue");
+        let queue = device().queue(QueueKind::Render).expect("render queue");
         let mut s = c.staging.lock().unwrap();
         s.material.as_mut_slice().expect("mapped")[0] = self.inputs;
         let mut out = Vec::with_capacity(cases.len());
@@ -187,23 +180,31 @@ impl Bsdf for SlangGpu {
     }
 }
 
-fn context() -> &'static Context {
-    static CONTEXT: OnceLock<Context> = OnceLock::new();
-    CONTEXT.get_or_init(|| {
+/// The process's device, with the validation and diagnostics the environment asks for.
+pub fn device() -> &'static Device {
+    static DEVICE: OnceLock<Device> = OnceLock::new();
+    DEVICE.get_or_init(|| {
         log_to_stderr();
-        let device = Device::new(&DeviceDesc {
+        Device::new(&DeviceDesc {
             name: "openpbr_ref",
             ..DeviceDesc::from_env().expect("device settings")
         })
-        .expect("Vulkan device");
-        let luts = Luts::upload(&device);
+        .expect("Vulkan device")
+    })
+}
+
+fn context() -> &'static Context {
+    static CONTEXT: OnceLock<Context> = OnceLock::new();
+    CONTEXT.get_or_init(|| {
+        let device = device();
+        let luts = Luts::upload(device);
         let spec = Spec {
             lighting_table_slot: luts.first_slot,
             ..Spec::default()
         };
         let bytes = spec.bytes();
         let stage = ShaderStage::new(
-            &device,
+            device,
             &MODULE,
             "main",
             SpecData {
@@ -215,10 +216,10 @@ fn context() -> &'static Context {
         let pipeline = device
             .create_compute_pipeline(&stage, "openpbr_cases")
             .expect("openpbr_cases pipeline");
-        let material = malloc(&device, MemoryKind::Upload, 1, "openpbr material");
-        let cases = malloc(&device, MemoryKind::Upload, CHUNK, "openpbr cases");
-        let results = malloc(&device, MemoryKind::Readback, CHUNK, "openpbr results");
-        let mut root = malloc(&device, MemoryKind::Upload, 1, "openpbr root");
+        let material = malloc(device, MemoryKind::Upload, 1, "openpbr material");
+        let cases = malloc(device, MemoryKind::Upload, CHUNK, "openpbr cases");
+        let results = malloc(device, MemoryKind::Readback, CHUNK, "openpbr results");
+        let mut root = malloc(device, MemoryKind::Upload, 1, "openpbr root");
         root.as_mut_slice().expect("mapped")[0] = Root {
             materials: material.gpu(),
             cases: cases.gpu(),
@@ -235,7 +236,6 @@ fn context() -> &'static Context {
                 cases,
                 results,
             }),
-            device,
         }
     })
 }
@@ -319,7 +319,7 @@ impl Drop for Luts {
 
 /// Logs warnings and errors, validation messages among them, to stderr, with `RUST_LOG`
 /// adding to or overriding that.
-pub fn log_to_stderr() {
+fn log_to_stderr() {
     let _ = env_logger::Builder::new()
         .parse_filters("warn")
         .parse_default_env()

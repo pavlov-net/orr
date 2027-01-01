@@ -15,7 +15,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
 
 use orr_cook::{
     ArchiveSpec, AssetSpec, CageColor, CageInput, CageUv, CageValues, Corner, Crease, FaceVarying,
@@ -32,27 +31,28 @@ use orr_pack::AffineRows;
 use orr_pack::AssetId;
 use orr_pack::groom::{GroomInfo, Strands as GroomStrands};
 use orr_pack::subd::{Page as SubdPage, SubdInfo};
-use orr_scene::testing::{
-    ORIGIN_STRAND, VISIBLE_BY_SIZE, assert_clean, assert_clean_on, device, read_buffer,
-    read_texture, renderer_desc, visible_clusters, wait, wait_on,
-};
 use orr_scene::{
-    ClusterTopology, FocusPoint, Frame, FrameDesc, FrameTime, GeneratedClusterGpu, GroomDesc,
-    GroomPose, GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, LoadState, MaterialGpu,
-    MaterialId, ModelId, MountId, Opacity, OpaquePass, OriginPolicy, PackSource, ProducerBatch,
-    ProducerClusterGpu, ProducerDesc, ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate,
-    Projection, RasterView, RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes,
-    SubdDesc, TessellationStats, TextureFilter, TransformGroupDesc, TransformGroupId,
-    TransparencyPass, ViewDesc, ViewHistoryId, material_flags, tessellation,
+    ClusterTopology, FocusPoint, Frame, FrameDesc, GeneratedClusterGpu, GroomDesc, GroomPose,
+    GroupKind, GroupWriter, InstanceFlags, InstancesDesc, Lens, MaterialGpu, MaterialId, ModelId,
+    MountId, Opacity, OpaquePass, OriginPolicy, ProducerBatch, ProducerClusterGpu, ProducerDesc,
+    ProducerId, ProducerStateGpu, ProducerStats, ProducerUpdate, Projection, RasterView,
+    RendererDesc, SceneCompute, SceneDesc, SceneId, SceneWriter, Scenes, SubdDesc,
+    TessellationStats, TextureFilter, TransformGroupDesc, TransformGroupId, TransparencyPass,
+    ViewDesc, ViewHistoryId, material_flags, tessellation,
 };
 use orr_shaders::bytemuck::Zeroable;
 use test_util::images::{Image, Pixels, flip};
+use tests::gpu::{
+    assert_clean, assert_clean_on, device, pipeline, read_buffer, read_texture, wait, wait_on,
+};
+use tests::renderer::{Workers, mounted, renderer_desc, time};
+use tests::scene::shaders::orr_scene::gbuffer::{ORIGIN_STRAND, VISIBLE_BY_SIZE};
 use tests::scene::shaders::types::BladeField;
 use tests::scene::shaders::{
     blades, cage_colors, drawn_blades, particle_draw, patches, producer_rays, strand_rays, strands,
     tess_rays,
 };
-use tests::scene::{Workers, linked, pipeline};
+use tests::scene::{linked, visible_clusters};
 
 const EXTENT: [u32; 2] = [160, 96];
 const FIELD: ProducerId = ProducerId(1);
@@ -76,17 +76,11 @@ const DRAWN_GROUP: u32 = 8;
 /// The field's camera, whose projection `Plane::frame` renders with too.
 const EYE: Vec3 = Vec3::new(0.0, 0.3, 1.0);
 const TARGET: Vec3 = Vec3::new(-0.1, 0.1, -2.0);
-const PROJECTION: Projection = Projection {
-    fov_y: 0.9,
+const FOV_Y: f32 = 0.9;
+const PROJECTION: Projection = Projection::Centered {
+    fov_y: FOV_Y,
     near: 0.05,
 };
-
-fn time(frame: u32) -> FrameTime {
-    FrameTime {
-        absolute: f64::from(frame) / 60.0,
-        delta: 1.0 / 60.0,
-    }
-}
 
 /// Vertex `k` of blade `i` at `t`, as `blades.slang` places it.
 fn blade_vertex(i: u32, k: usize, t: f32, z0: f32) -> Vec3 {
@@ -1373,7 +1367,7 @@ impl Plane {
             for &at in self.before.iter().chain([&focus]) {
                 f.add_focus(
                     self.scene,
-                    FocusPoint::new(at.as_dvec3(), EXTENT[1] as f32 / PROJECTION.fov_y),
+                    FocusPoint::new(at.as_dvec3(), EXTENT[1] as f32 / FOV_Y),
                 )
                 .unwrap();
             }
@@ -1813,13 +1807,13 @@ fn few_diced_triangles_are_much_blunter_than_even_ones() {
                 let p = t.map(|c| g.positions[k.first_vertex as usize + usize::from(c)] - eye);
                 let middle = (p[0] + p[1] + p[2]) / 3.0;
                 let away = middle.length();
-                if middle.angle_between(target - eye) > 0.5 * PROJECTION.fov_y {
+                if middle.angle_between(target - eye) > 0.5 * FOV_Y {
                     continue;
                 }
                 let sides = [0, 1, 2].map(|e| p[e].distance(p[(e + 1) % 3]));
                 let twice = (p[1] - p[0]).cross(p[2] - p[0]).length();
                 let solid = 0.5 * twice * eye.y / away.powi(3);
-                let segment = away * dice_pixels * PROJECTION.fov_y / EXTENT[1] as f32;
+                let segment = away * dice_pixels * FOV_Y / EXTENT[1] as f32;
                 seen += solid;
                 // The circle's radius is the product of the sides over twice `twice`.
                 if sides.iter().product::<f32>() > 2.0 * twice * 2.0 * segment {
@@ -1979,7 +1973,7 @@ fn pixel_ray(eye: Vec3, target: Vec3, i: usize) -> Vec3 {
         (px + 0.5) / EXTENT[0] as f32 * 2.0 - 1.0,
         1.0 - (py + 0.5) / EXTENT[1] as f32 * 2.0,
     );
-    let t = (PROJECTION.fov_y * 0.5).tan();
+    let t = (FOV_Y * 0.5).tan();
     look(eye, target) * Vec3::new(ndc.x * t * aspect, ndc.y * t, -1.0).normalize()
 }
 
@@ -3469,26 +3463,7 @@ impl CageScene {
     fn with(desc: &RendererDesc) -> Self {
         let mut scenes = Scenes::new(device(), desc).unwrap();
         let workers = Workers::start(&scenes, 2);
-        let mount = scenes.mount(PackSource::Memory(Arc::clone(cage_pack())));
-        let start = Instant::now();
-        while matches!(scenes.mount_state(mount), LoadState::Pending) {
-            let f = scenes
-                .begin_frame(&FrameDesc {
-                    time: time(0),
-                    scenes: &[],
-                    low_latency: None,
-                })
-                .unwrap();
-            f.end(&[]).unwrap();
-            assert!(
-                start.elapsed() < tests::gpu::load_patience(),
-                "mount pending"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        if let LoadState::Failed(e) = scenes.mount_state(mount) {
-            panic!("mount failed: {e}");
-        }
+        let mount = mounted(&mut scenes, cage_pack());
         let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
         let history = scenes.create_view_history().unwrap();
         Self {
@@ -3542,7 +3517,7 @@ impl CageScene {
                 history: self.history,
                 position: eye.as_dvec3(),
                 rotation: look(eye, target),
-                projection: Projection { fov_y, near: 0.05 },
+                projection: Projection::Centered { fov_y, near: 0.05 },
                 lens: Lens::default(),
                 render_extent: UVec2::from(EXTENT),
                 output_extent: UVec2::from(EXTENT),
@@ -4604,7 +4579,7 @@ impl<'d> Strands<'d> {
                 history,
                 position: eye.as_dvec3(),
                 rotation: look(eye, Vec3::new(0.0, 0.2, -0.7)),
-                projection: Projection {
+                projection: Projection::Centered {
                     fov_y: 0.9,
                     near: 0.05,
                 },

@@ -17,9 +17,10 @@ use orr::output::{Reconstruction, UpscaleMode, UpscaleQuality};
 use orr::pack::layout::{CameraFrame, CameraSource};
 use orr::scene::{Light, LightId, PartitionId, ResidencyStats, ViewHistoryId};
 use orr::{Renderer, SceneWriter};
+use test_util::denoiser::{self, Denoiser};
 use tests::render::scene::Scene;
 use tests::render::shot::{
-    COLD_RUNS, ColdRuns, Frozen, RATE, Shot, State, Trace, WINDOW, luminances,
+    COLD_RUNS, ColdRuns, Event, Frozen, RATE, Shot, State, Trace, WINDOW, luminances,
 };
 
 use crate::scene::{
@@ -59,7 +60,7 @@ struct Placement<'a> {
     baseline: ResidencyStats,
     scene: orr::scene::SceneId,
     partitions: &'a [PartitionId],
-    /// The first camera, under `None`, and the ones events cut to.
+    /// The first camera, under `None`, and the ones events cut or travel to.
     cameras: BTreeMap<Option<String>, CameraSource>,
     lights: Vec<Scaled>,
     /// The time code the scene's pages are at.
@@ -94,12 +95,23 @@ impl Placement<'_> {
         Ok(())
     }
 
-    fn camera(&self, state: &State) -> &CameraSource {
-        &self.cameras[&state.camera]
+    fn camera(&self, state: &State) -> CameraSource {
+        let mut camera = self.cameras[&state.camera].clone();
+        if let Some((to, share)) = &state.travel {
+            let to = &self.cameras[to];
+            camera.position = camera.position.lerp(to.position, *share);
+            camera.rotation = camera.rotation.slerp(to.rotation, *share as f32);
+        }
+        camera
     }
 
     fn reference(&self, f: u32) -> &Frozen {
         &self.refs[self.of[f as usize]]
+    }
+
+    /// The reference of the frame before `f`, where a motion has moved the scene or the view since.
+    fn reference_before(&self, f: u32) -> Option<&Frozen> {
+        self.shot.moved(f).then(|| self.reference(f - 1))
     }
 }
 
@@ -224,9 +236,9 @@ impl Stage {
 
         // The real-time path pipelines compile, and what frame 0 streams lands, before any run.
         let state = shot.state(0);
-        let first = at.camera(&state).clone();
+        let first = at.camera(&state);
         let view = shot_view(&at, &first, false);
-        self.settle(&view, Mode::RealTime, budget, None, &baseline, &mut |w| {
+        self.settle(&view, Mode::RealTime, None, &baseline, &mut |w| {
             at.apply(w, &state)
         })?;
 
@@ -294,7 +306,7 @@ impl Stage {
         seed: u32,
         (from, to): (u32, u32),
     ) -> Result<Trace, String> {
-        let lighting = lighting(Mode::RealTime, seed, at.budget, None);
+        let lighting = lighting(Mode::RealTime, seed, None);
         let warmup = if from == 0 { at.budget.warmup } else { 0 };
         let mut trace = Trace::new(from, at.extent[0]);
         let mut pending: Vec<(u32, u64)> = Vec::new();
@@ -304,9 +316,9 @@ impl Stage {
             let state = at.shot.state(f);
             let event = at.shot.events.iter().find(|e| e.frame == f && measured);
             let first = n == 0;
-            let camera = at.camera(&state).clone();
+            let camera = at.camera(&state);
             let mut view = shot_view(at, &camera, measured);
-            view.cut = first || event.is_some_and(|e| e.camera.is_some());
+            view.cut = first || event.is_some_and(Event::cut);
             let reset = first || event.is_some_and(|e| e.reset);
             let rendered = self.frame(
                 &view,
@@ -350,7 +362,7 @@ impl Stage {
                         ));
                     }
                     let rgb = s.rgba.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]);
-                    trace.add(luminances(rgb), at.reference(f))?;
+                    trace.add(luminances(rgb), at.reference(f), at.reference_before(f))?;
                 }
                 pending.clear();
             }
@@ -394,38 +406,40 @@ pub(crate) const PROJECT_ID: orr_output::dlss::Uuid =
     orr_output::dlss::Uuid::from_u128(0xa7d5_5611_a5e0_435a_ad62_11f4_3976_3c56);
 
 /// Gives `renderer` the platform's ray reconstruction, DLSS recording the preset of each feature
-/// it makes, or MetalFX on Apple; or Open Image Denoise's where `ORR_DENOISER` asks for it; or says
-/// why it has none.
+/// it makes, or MetalFX on Apple; or Open Image Denoise's or ANR's where `ORR_DENOISER` asks for it;
+/// or says why it has none.
 pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
     let rr = Arc::new(Rr::default());
-    let none = || "this device runs no ray reconstruction".to_owned();
     #[cfg(all(feature = "oidn", not(target_vendor = "apple")))]
-    if test_util::denoiser::asks_for_oidn() {
-        let weights =
-            test_util::denoiser::oidn_weights().ok_or("the weights' variable is not set")?;
+    if denoiser::asked() == Denoiser::Oidn {
+        let weights = denoiser::oidn_weights().ok_or("the weights' variable is not set")?;
         let inner = orr::output::Oidn::new(renderer.device(), &weights)
             .map_err(|e| format!("Open Image Denoise: {e}"))?;
-        let on = renderer.set_reconstruction(controlled::Controlled {
-            inner,
-            rr: Arc::clone(&rr),
-        });
-        return on.then_some(rr).ok_or_else(none);
+        return controlled::give(renderer, inner, rr);
+    }
+    if denoiser::asked() == Denoiser::Anr {
+        return cfg_select! {
+            all(feature = "anr", not(target_vendor = "apple")) => {{
+                let inner = orr::output::Anr::new(renderer.device())
+                    .map_err(|e| format!("ANR: {e}"))?;
+                controlled::give(renderer, inner, rr)
+            }}
+            _ => Err("orr is built without ANR".into()),
+        };
     }
     cfg_select! {
         all(feature = "dlss", not(target_vendor = "apple")) => {{
             let sdk = orr::output::dlss::DlssSdk::new(renderer.device(), PROJECT_ID)
                 .map_err(|e| format!("no DLSS: {e}"))?;
             let inner = dlss::Recording { sdk, rr: Arc::clone(&rr) };
-            let on = renderer.set_reconstruction(controlled::Controlled { inner, rr: Arc::clone(&rr) });
-            on.then_some(rr).ok_or_else(none)
+            controlled::give(renderer, inner, rr)
         }}
         all(feature = "metalfx", target_vendor = "apple") => {{
             let inner = orr::output::MetalFx::new(renderer.device());
-            let on = renderer.set_reconstruction(controlled::Controlled { inner, rr: Arc::clone(&rr) });
-            on.then_some(rr).ok_or_else(none)
+            controlled::give(renderer, inner, rr)
         }}
         _ => {{
-            let _ = (renderer, rr, none);
+            let _ = (renderer, rr);
             Err("orr is built without ray reconstruction".into())
         }}
     }
@@ -433,13 +447,17 @@ pub(crate) fn reconstruct(renderer: &mut Renderer) -> Result<Arc<Rr>, String> {
 
 /// A backend whose features drop their history on every frame while [`Rr`]'s `reset` is set.
 #[cfg(any(
-    all(any(feature = "dlss", feature = "oidn"), not(target_vendor = "apple")),
+    all(
+        any(feature = "anr", feature = "dlss", feature = "oidn"),
+        not(target_vendor = "apple")
+    ),
     all(feature = "metalfx", target_vendor = "apple")
 ))]
 mod controlled {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
+    use orr::Renderer;
     use orr::output::{
         Error as OutputError, GuideReads, ReconstructionBackend, ReconstructionFeature,
         ReconstructionInputs, ReconstructionMode, ReconstructionSupport, UpscaleQuality,
@@ -448,9 +466,23 @@ mod controlled {
 
     use super::Rr;
 
-    pub(super) struct Controlled<B> {
-        pub(super) inner: B,
-        pub(super) rr: Arc<Rr>,
+    struct Controlled<B> {
+        inner: B,
+        rr: Arc<Rr>,
+    }
+
+    /// Gives `renderer` ray reconstruction by `inner`, under the control of the state it returns.
+    pub(super) fn give(
+        renderer: &mut Renderer,
+        inner: impl ReconstructionBackend + 'static,
+        rr: Arc<Rr>,
+    ) -> Result<Arc<Rr>, String> {
+        let on = renderer.set_reconstruction(Controlled {
+            inner,
+            rr: Arc::clone(&rr),
+        });
+        on.then_some(rr)
+            .ok_or_else(|| "this device runs no ray reconstruction".to_owned())
     }
 
     impl<B: ReconstructionBackend> Controlled<B> {

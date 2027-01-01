@@ -4,16 +4,16 @@
 use half::f16;
 use orr_gpu::{
     Allocation, ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, OutputFormat, QueueKind,
-    ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+    Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion,
+    TextureUsage, ViewDesc,
 };
 use orr_output::{
     ChainImages, DisplayRequest, DistortionField, Exposure, ExposurePass, HookInputsPass, HookPass,
     HookPoint, Hooks, OutputKernels, OutputView, ResolvedDisplay, TonemapImages, TonemapPass,
     ViewOutput, hook_requests,
 };
-use orr_scene::testing::{assert_clean, device, read_buffer, wait};
 use orr_scene::{ExposureState, LensDistortion, SkyStats, ViewArena, ViewConstants};
+use tests::gpu::{assert_clean, device, pipeline, read_buffer, wait};
 use tests::output::read_rgba16f;
 use tests::output::shaders::{dump, field_offset, hook_line, swirl};
 
@@ -66,11 +66,6 @@ fn rgba16f_bytes(c: &[[f32; 4]]) -> Vec<u8> {
         .flatten()
         .flat_map(|&v| f16::from_f32(v).to_le_bytes())
         .collect()
-}
-
-fn pipeline(module: &'static orr_shaders::ShaderModule, name: &str) -> ComputePipeline {
-    let stage = ShaderStage::new(device(), module, "main", SpecData::default()).unwrap();
-    device().create_compute_pipeline(&stage, name).unwrap()
 }
 
 fn groups(extent: [u32; 2]) -> [u32; 3] {
@@ -354,7 +349,7 @@ fn dump_texture(t: TextureIndex, extent: [u32; 2]) -> Vec<[f32; 4]> {
         _pad1: 0,
         _pad2: 0,
     });
-    let p = pipeline(&dump::MODULE, "dump");
+    let p = pipeline(&dump::MODULE, "main");
     let queue = gpu.queue(QueueKind::Render).unwrap();
     let mut list = queue.command_list().unwrap();
     list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
@@ -401,7 +396,7 @@ fn line_visible(p: [u32; 2]) -> bool {
 #[test]
 fn debug_line_is_hidden_by_nearer_geometry() {
     let mut v = View::new();
-    let p = pipeline(&hook_line::MODULE, "line");
+    let p = pipeline(&hook_line::MODULE, "main");
     let mut root = Root::new();
     let mut seen = None;
 
@@ -506,7 +501,7 @@ fn assert_within_10_bit(image: &[[f32; 4]], reference: &[[f64; 4]], what: &str) 
 #[test]
 fn swirl_warp_reads_its_source() {
     let mut v = View::new();
-    let p = pipeline(&swirl::MODULE, "swirl");
+    let p = pipeline(&swirl::MODULE, "main");
     let mut root = Root::new();
 
     v.frame(None, Some(&mut swirl_hook(&p, &mut root)), None);
@@ -538,7 +533,7 @@ fn no_hooks_records_and_holds_nothing() {
     assert_eq!(base, ["adapt", "tonemap"]);
     assert_eq!(v.arena.report().bytes, 0);
 
-    let p = pipeline(&hook_line::MODULE, "line");
+    let p = pipeline(&hook_line::MODULE, "main");
     let mut root = Root::new();
     let mut seen = None;
     let mut hook = line_hook(&p, &mut root, &mut seen);
@@ -594,7 +589,7 @@ fn distortion_field_clears_and_composes() {
     let mut v = View::new();
     let mut field = DistortionField::new(device(), OUT).unwrap();
     assert_eq!(field.extent(), [120, 68]);
-    let p = pipeline(&field_offset::MODULE, "field offset");
+    let p = pipeline(&field_offset::MODULE, "main");
     let (mut a, mut b) = (Root::new(), Root::new());
     let near =
         |got: [f32; 4], want: [f32; 4]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-3);
@@ -673,7 +668,7 @@ fn lens_distortion_composes_into_the_field() {
     let mut v = View::new();
     v.lens = Some(LENS);
     let mut field = DistortionField::new(device(), OUT).unwrap();
-    let p = pipeline(&field_offset::MODULE, "field offset");
+    let p = pipeline(&field_offset::MODULE, "main");
     let mut root = Root::new();
 
     // After a scene-referred warp, tonemap composes the lens into the hook's field.

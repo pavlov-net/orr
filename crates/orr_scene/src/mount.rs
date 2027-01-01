@@ -55,7 +55,7 @@ use crate::loading::{
 };
 use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
-use crate::memory::{Block, RangeAllocator, UploadWindow};
+use crate::memory::{Block, RangeAllocator, TableFill, UploadWindow};
 use crate::neural::{self, NeuralLink, Precision};
 use crate::producer::ModelForms;
 use crate::residency::{Key, PlacedBytes, RequestSource, ResidencyClass, Start, UnitDesc};
@@ -71,7 +71,7 @@ use crate::stream::{
     Streaming,
 };
 use crate::subd::{CageShape, CageTables, ModelCage};
-use crate::table::{Column, Table, TableCopy, grow};
+use crate::table::{Column, Landing, Table, grow};
 use crate::tiles::{TexStream, TileGrid};
 use crate::traverse::{PAGED_DEPTH, PageFeedback};
 use crate::upload::Record;
@@ -3615,9 +3615,10 @@ impl MeshPages {
     }
 
     /// As [`Column::land`].
-    fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
-        self.table.land(copies, records);
-        self.bases.land(copies, records);
+    fn land(&self, to: &mut Landing<'_>) -> Result<()> {
+        self.table.land(to)?;
+        self.bases.land(to)?;
+        Ok(())
     }
 
     /// As [`Column::submitted`].
@@ -3681,7 +3682,7 @@ pub(crate) struct Mounts {
     pub(crate) mesh_pages: Arc<MeshPages>,
     pages: Vec<Option<InstancePage>>,
     /// By page: the mount and unit of its records, which its windows of rows follow.
-    page_keys: Vec<Option<(MountId, u32)>>,
+    page_keys: Vec<Option<Key>>,
     /// Per slot of `pages`, the generation of the page it holds or holds next.
     page_generations: Vec<u32>,
     retired: Vec<(u64, Resident)>,
@@ -5253,16 +5254,15 @@ impl Mounts {
             .map_or_default(|p| u64::from(p.bytes).next_multiple_of(256))
     }
 
-    /// The mount and records unit of page `id`.
-    fn page_key(&self, id: PageId) -> Option<(MountId, u32)> {
+    /// The records unit of page `id`.
+    pub(crate) fn page_key(&self, id: PageId) -> Option<Key> {
         self.page_keys[self.page_slot(id)?]
     }
 
     /// Requests the records of page `id` for the next step, from `source`.
     pub(crate) fn request_page(&mut self, id: PageId, cell_distance: u32, source: RequestSource) {
-        if let Some((mount, unit)) = self.page_key(id) {
-            self.streaming
-                .request_unit(mount, unit, cell_distance, source);
+        if let Some(k) = self.page_key(id) {
+            self.streaming.request_unit(k, cell_distance, source);
         }
     }
 
@@ -5281,9 +5281,10 @@ impl Mounts {
         cell_distance: u32,
         source: RequestSource,
     ) {
-        if let Some((mount, unit)) = self.page_key(id) {
+        if let Some(Key { mount, unit }) = self.page_key(id) {
+            let unit = unit + 1 + window;
             self.streaming
-                .request_unit(mount, unit + 1 + window, cell_distance, source);
+                .request_unit(Key { mount, unit }, cell_distance, source);
         }
     }
 
@@ -5488,6 +5489,19 @@ impl Mounts {
         }
     }
 
+    /// What each table that all scenes read holds, but the materials'.
+    pub(crate) fn table_fills(&self) -> [TableFill; 7] {
+        [
+            self.models.fill(None),
+            self.meshes.fill(None),
+            self.model_materials.fill(None),
+            self.elements.fill(None),
+            self.card_sets.fill(None),
+            self.mesh_pages.table.fill(None),
+            self.mesh_pages.bases.fill(None),
+        ]
+    }
+
     /// The models of ready mount `m`, and of the edits of its meshes; none for other mounts.
     pub(crate) fn models_of(&self, m: MountId) -> Vec<ModelId> {
         let own = self.resident(m).map(|r| r.models.values().copied());
@@ -5519,14 +5533,6 @@ impl Mounts {
                 mount: m,
                 asset: id,
             })
-    }
-
-    /// The texture object of a cooked texture of a ready mount.
-    #[cfg(feature = "testing")]
-    pub(crate) fn texture_object(&self, m: MountId, id: AssetId) -> Option<Arc<Texture>> {
-        let r = self.resident(m).ok()?;
-        let t = r.placed_textures.iter().find(|t| t.id == id)?;
-        Some(Arc::clone(&t.texture))
     }
 
     /// Unmounts `m`: a pending mount is canceled, a ready one is freed once `frame` has
@@ -5565,13 +5571,14 @@ impl Mounts {
 
     /// Moves the model, mesh, section-material, element, card set and mesh page tables that grew
     /// since the last upload: see [`Table::land`].
-    pub(crate) fn land(&self, copies: &mut Vec<TableCopy>, records: &mut Vec<Record>) {
-        self.models.land(copies, records);
-        self.meshes.land(copies, records);
-        self.model_materials.land(copies, records);
-        self.elements.land(copies, records);
-        self.card_sets.land(copies, records);
-        self.mesh_pages.land(copies, records);
+    pub(crate) fn land(&self, to: &mut Landing<'_>) -> Result<()> {
+        self.models.land(to)?;
+        self.meshes.land(to)?;
+        self.model_materials.land(to)?;
+        self.elements.land(to)?;
+        self.card_sets.land(to)?;
+        self.mesh_pages.land(to)?;
+        Ok(())
     }
 
     /// Frees the mounts unmounted at or before `completed`.
@@ -5965,16 +5972,17 @@ impl Mounts {
             self.put_row(id, start, own.chain(shown).collect());
         }
         let mut page_entries = Vec::with_capacity(pages.len());
+        let mut i = 0;
         for p in &pages {
-            let i = match self.pages.iter().position(Option::is_none) {
-                Some(i) => i,
-                None => {
-                    self.pages.push(None);
-                    self.page_keys.push(None);
-                    self.page_generations.push(0);
-                    self.pages.len() - 1
-                }
-            };
+            // The slots before the last one taken stay taken.
+            while self.pages.get(i).is_some_and(Option::is_some) {
+                i += 1;
+            }
+            if i == self.pages.len() {
+                self.pages.push(None);
+                self.page_keys.push(None);
+                self.page_generations.push(0);
+            }
             self.pages[i] = Some(InstancePage {
                 info: p.info.clone(),
                 records: GpuPtr::NULL,
@@ -6006,7 +6014,7 @@ impl Mounts {
             &page_entries,
         )?;
         for (&(id, _), &unit) in page_entries.iter().zip(&units.page_units) {
-            self.page_keys[id.slot as usize] = Some((mount, unit));
+            self.page_keys[id.slot as usize] = Some(Key { mount, unit });
         }
         let neural: Vec<(u32, &NeuralLink)> = res
             .placed_textures

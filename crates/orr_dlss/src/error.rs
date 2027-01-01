@@ -1,7 +1,7 @@
 /// An orr_dlss failure.
 #[derive(Debug, thiserror::Error)]
 pub enum DlssError {
-    /// The crate was built without `DLSS_SDK` and without the `mock` feature.
+    /// The crate was built without `DLSS_SDK`.
     #[error("orr_dlss was built without the DLSS SDK")]
     NoSdk,
     /// NGX does not offer the feature on this device.

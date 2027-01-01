@@ -4,11 +4,12 @@
 use orr_cook::FoliageSettings;
 use orr_gpu::Allocation;
 use orr_pack::instance::InstancePageInfo;
-use orr_scene::testing::{
-    MARK_STANDS, REST_LOOKS, RT_ANIMATED, RT_STOOD_IN, TREES_LAG, renderer_desc,
-};
 use orr_scene::{EmissiveGpu, PixelSwitch, Swaying, Wake, Wind, WindField};
+use test_util::rng::Rng;
+use tests::renderer::renderer_desc;
 use tests::scene::shaders::air_over;
+use tests::scene::shaders::orr_scene::air::TREES_LAG;
+use tests::scene::shaders::orr_scene::tables::{MARK_STANDS, RT_ANIMATED, RT_STOOD_IN};
 
 use super::*;
 
@@ -96,11 +97,8 @@ struct Leaflets {
 impl Leaflets {
     /// `n` of them within `reach` m of the origin along each axis.
     fn new(n: u32, reach: f32) -> Self {
-        let mut seed = 11u32;
-        let mut next = move || {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            seed as f32 / u32::MAX as f32 * 2.0 - 1.0
-        };
+        let mut rng = Rng::new(11);
+        let mut next = || rng.range(-1.0, 1.0);
         let mut out = Self {
             positions: Vec::new(),
             normals: Vec::new(),
@@ -430,7 +428,7 @@ fn aggregate_stands_in(posed: bool) {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let (placed, aggregate_start) = place_forest(&mut w, pack, posed, 1, DVec3::ZERO);
     let range = placed.ranges[0];
     let aggregate = range.first + range.count - 1;
@@ -489,15 +487,19 @@ fn aggregate_stands_in(posed: bool) {
             drawn.iter().all(|&slot| slot == aggregate || !stands),
             "frame {frame}: copies drawn beside the aggregate: {drawn:?}"
         );
-        let blocks: Vec<u32> = read_buffer(
-            root.blocks,
-            u64::from(BLOCK_FIRST + 2 * (placed.count / SLOT_BLOCK)),
-        );
-        let middle = (range.first + range.count / 2) / SLOT_BLOCK;
-        let asleep = blocks[(BLOCK_FIRST + 2 * middle) as usize] & BLOCK_STATE == BLOCK_ASLEEP;
-        slept |= asleep;
+        let blocks = Blocks::read(&root, placed.count);
+        let walked = |slot: u32| blocks.place(slot).is_some();
+        assert!(walked(aggregate), "frame {frame}: the aggregate sleeps");
+        if !copies.clone().any(walked) {
+            slept = true;
+            let taken = cut_tables(&g.view).1[33];
+            assert_eq!(
+                taken, 1,
+                "frame {frame}: the aggregate takes a block's room alone"
+            );
+        }
         assert!(
-            stands || !asleep,
+            stands || copies.clone().all(walked),
             "frame {frame}: copies asleep beside no aggregate"
         );
         // Two frames on one side settle the PTLAS.
@@ -514,7 +516,7 @@ fn aggregate_stands_in(posed: bool) {
             }
         }
     }
-    assert!(slept, "a block of the copies sleeps under the aggregate");
+    assert!(slept, "every copy sleeps under the aggregate");
     assert_clean();
 }
 
@@ -523,12 +525,10 @@ fn aggregate_stands_in(posed: bool) {
 fn stood_aside(g: &Frame, placed: &Placed) -> Vec<bool> {
     let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
     let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(placed.count));
-    let words = BLOCK_FIRST + 2 * placed.count.div_ceil(SLOT_BLOCK);
-    let words: Vec<u32> = read_buffer(root.blocks, u64::from(words));
+    let blocks = Blocks::read(&root, placed.count);
     (0..placed.count)
         .map(|slot| {
-            let block = words[(BLOCK_FIRST + 2 * (slot / SLOT_BLOCK)) as usize];
-            block & BLOCK_STATE == BLOCK_ASLEEP || states[slot as usize].rt_flags & RT_STOOD_IN != 0
+            blocks.place(slot).is_none() || states[slot as usize].rt_flags & RT_STOOD_IN != 0
         })
         .collect()
 }
@@ -541,7 +541,7 @@ fn a_page_aggregate_stands_beside_the_copies_it_lacks() {
     let _serial = serial();
     let pack = cook_forest(&PACK, true);
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let near = DVec3::new(8.0, 2.0, 8.0);
     let far = near + DVec3::Z * f64::from(0.9 * RT_RANGE);
     let (placed, _) = place_forest(&mut w, pack, false, 1, far);
@@ -597,7 +597,7 @@ fn pages_without_room_for_their_copies_keep_their_aggregate() {
     let _serial = serial();
     const PAGES: u32 = 400;
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let near = DVec3::new(8.0, 2.0, 8.0);
     let far = near + DVec3::Z * f64::from(0.9 * RT_RANGE);
     let (placed, _) = place_forest(&mut w, forest_pack(), false, PAGES, far);
@@ -643,7 +643,7 @@ fn pages_without_room_for_their_copies_keep_their_aggregate() {
 fn placed_trees_sit_in_zone_partitions_from_their_first_frame() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let tree = w.model("tree");
     let steps = [w.model("tree/cards"), w.model("tree/proxy")];
     w.scenes
@@ -795,11 +795,17 @@ fn steady(velocity: Vec2) -> Wind {
 /// far from it.
 fn place_tree(w: &mut World, range: f32, wind: &Wind) -> SwayingTree {
     let others = [500.0, 520.0, 540.0].map(|x| Vec3::X * x);
-    place_tree_among(w, range, wind, &others)
+    place_tree_among(w, range, wind, &others, Some(DVec3::ZERO))
 }
 
-/// [`place_tree`] with the others at `others`.
-fn place_tree_among(w: &mut World, range: f32, wind: &Wind, others: &[Vec3]) -> SwayingTree {
+/// [`place_tree`] with the others at `others`, in a frame of focus `focus`.
+fn place_tree_among(
+    w: &mut World,
+    range: f32,
+    wind: &Wind,
+    others: &[Vec3],
+    focus: Option<DVec3>,
+) -> SwayingTree {
     let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
     let info = |name: &str| {
         let e = a.find(AssetId::from_name(name)).expect(name);
@@ -849,7 +855,9 @@ fn place_tree_among(w: &mut World, range: f32, wind: &Wind, others: &[Vec3]) -> 
         .unwrap();
     let mut s = f.scene(scene).unwrap();
     s.set_wind(wind);
-    f.add_focus(scene, focus_at(DVec3::ZERO)).unwrap();
+    if let Some(at) = focus {
+        f.add_focus(scene, focus_at(at)).unwrap();
+    }
     let mut plant = |at: &[Vec3]| {
         let count = at.len() as u32;
         let mut group = |count, writer, kind| {
@@ -958,7 +966,7 @@ fn a_part_that_keeps_its_pose_shades_where_the_rays_meet_it() {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let wind = steady(Vec2::new(0.0, 32.0));
     let t = place_tree(&mut w, 1e4, &wind);
     let copies = t.placed.ranges[0];
@@ -1038,7 +1046,7 @@ fn parts_no_view_met_trace_where_the_wind_left_them() {
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let wind = steady(Vec2::new(0.0, 32.0));
     let t = place_tree(&mut w, 1e4, &wind);
     let blow = |c: &mut SceneCompute<'_, '_>| {
@@ -1048,7 +1056,8 @@ fn parts_no_view_met_trace_where_the_wind_left_them() {
     let last = 12;
     // The tree's one side at the edge of the view. Its clock stands still from frame `last` on, for
     // longer than a copy goes between two looks at whether it rests.
-    for frame in 1..=last + 2 + REST_LOOKS {
+    let still = 32;
+    for frame in 1..=last + still {
         let shot = Shot::at(eye, DVec3::new(2.3, 2.5, 0.7), frame.min(last));
         let mut f = begin_shot(&mut w, &t.placed, &shot, |s| {
             s.set_wind(&wind);
@@ -1092,7 +1101,7 @@ fn parts_no_view_met_trace_where_the_wind_left_them() {
 fn parts_keep_the_pose_of_two_frames_ago_where_a_view_blurs_motion() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let wind = steady(Vec2::new(23.0, 0.0));
     let t = place_tree(&mut w, 1e4, &wind);
     let turns = orr_scene::turn_requests(EXTENT);
@@ -1134,22 +1143,54 @@ fn parts_keep_the_pose_of_two_frames_ago_where_a_view_blurs_motion() {
 fn trees_that_wait_for_a_run_state_take_as_few_parts_as_the_others() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let wind = Vec2::new(12.0, 0.0);
     let others: Vec<Vec3> = (0..5000)
         .map(|i| Vec3::new(0.02 * (i % 50) as f32, 0.0, 49.0 + 0.015 * (i / 50) as f32))
         .collect();
-    let t = place_tree_among(&mut w, 1e4, &steady(wind), &others);
+    let t = place_tree_among(&mut w, 1e4, &steady(wind), &others, Some(DVec3::ZERO));
     let focus = DVec3::new(0.0, 2.0, 40.0);
-    let room = [1, 2].map(|frame| sway_frame(&mut w, &t, frame, focus, wind).0.part_capacity);
-    let rt = last_rt(&mut w, 2);
-    assert_eq!((rt.run_states, rt.parts_refused), (5001, 0), "{rt:?}");
-    assert!(rt.parts < 2 * rt.run_states, "{rt:?}");
+    let mut figures = vec![last_rt(&mut w, 1)];
+    for frame in [2, 4] {
+        sway_frame(&mut w, &t, frame, focus, wind);
+        figures.push(last_rt(&mut w, frame + 1));
+    }
+    assert!(figures[0].run_states_refused > 0, "{figures:?}");
+    let few = |parts, states| parts <= 2 * states;
     assert!(
-        room.iter().all(|&r| r <= rt.parts + rt.parts / 4),
-        "room for {room:?} instances, {} held",
-        rt.parts
+        figures
+            .iter()
+            .all(|rt| few(rt.parts_refused, rt.run_states_refused)),
+        "{figures:?}"
     );
+    let rt = figures[2];
+    assert_eq!((rt.run_states, rt.parts_refused), (5001, 0), "{rt:?}");
+    assert!(few(rt.parts, rt.run_states), "{rt:?}");
+    assert_clean();
+}
+
+/// Trees that no view has seen yet stand still at their last step. The first frame seen from among
+/// them gives them the step of their distance at once, and their parts.
+#[test]
+fn trees_take_no_parts_before_a_scenes_first_focus() {
+    let _serial = serial();
+    let mut w = World::with_pack(&renderer_desc(), forest_pack());
+    w.load_meshes();
+    let wind = Vec2::new(12.0, 0.0);
+    let others: Vec<Vec3> = (0..64).map(|i| Vec3::X * (3.0 + i as f32)).collect();
+    let t = place_tree_among(&mut w, 1e4, &steady(wind), &others, None);
+    let unseen = last_rt(&mut w, 1);
+    assert_eq!(
+        (unseen.run_states, unseen.parts, unseen.parts_refused),
+        (0, 0, 0),
+        "{unseen:?}"
+    );
+    let near = DVec3::new(0.0, 2.0, 6.0);
+    let (_, state, _, _) = sway_frame(&mut w, &t, 2, near, wind);
+    assert_eq!(state.chain_step, CHAIN_SEEN, "the first step");
+    assert!(state.rt_flags & RT_ANIMATED != 0, "{:#x}", state.rt_flags);
+    let seen = last_rt(&mut w, 3);
+    assert!(seen.parts > 0 && seen.parts_refused == 0, "{seen:?}");
     assert_clean();
 }
 
@@ -1161,7 +1202,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let wind = Vec2::new(23.0, 0.0);
     let [still, t] = [Vec2::ZERO, wind].map(|wind| place_tree(&mut w, 1e4, &steady(wind)));
     let near = DVec3::new(0.0, 2.0, 6.0);
@@ -1246,7 +1287,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
         z *= rate;
         let (root, state, level, poses) =
             sway_frame(&mut w, &t, next(), DVec3::new(0.0, 2.0, z), wind);
-        let m = model_record(&w, w.model("tree"));
+        let m = model_record(&root, w.model("tree"));
         let step = usize::from(state.chain_step & 3);
         let narrow = t.narrowest(&m, step, (level & 0x3f) as usize);
         rate = 1.0 + f64::from(narrow / 8.0).clamp(2e-4, 0.0025);
@@ -1285,7 +1326,7 @@ fn wind_sways_a_trees_parts_rigidly_downwind_and_without_a_jump_across_its_level
 fn a_gentle_breeze_only_stirs_a_tree() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let mut frame = 0;
     let [breeze, storm] = [5.0, 25.0].map(|speed| {
         let t = place_tree(&mut w, 1e4, &steady(Vec2::new(speed, 0.0)));
@@ -1311,7 +1352,7 @@ fn a_gentle_breeze_only_stirs_a_tree() {
 fn a_tree_sways_by_the_wind_of_the_field_at_its_place() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let mut cells = device()
         .gpu_malloc::<[f32; 2]>(MemoryKind::Upload, 4, "wind field")
         .unwrap();
@@ -1361,7 +1402,7 @@ const NEAR_TREE: DVec3 = DVec3::new(0.0, 2.0, 6.0);
 fn a_tree_takes_up_a_sudden_wind_as_a_spring() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let mut cells = field_cells();
     // The wind `at_tree` at the tree, everywhere or by a field that lies about the tree another way
     // each frame and over which the wind grows evenly.
@@ -1421,7 +1462,7 @@ fn moving_corner(frame: u32) -> Vec2 {
 fn a_tree_stands_in_the_wind_of_a_field_that_moves() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let mut cells = field_cells();
     // Ten cells from one crest to the next, one of them at the tree.
     let crests = std::f32::consts::TAU / (10.0 * CELL);
@@ -1826,11 +1867,12 @@ fn trees_trail_gusts_as_a_spring() {
 fn a_swaying_tree_comes_to_rest_by_the_end_of_its_animation_range() {
     let _serial = serial();
     let mut w = World::with_pack(&renderer_desc(), forest_pack());
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let range = 30.0;
     let wind = Vec2::new(23.0, 0.0);
     let t = place_tree(&mut w, range, &steady(wind));
-    let m = model_record(&w, w.model("tree"));
+    let tree = w.model("tree");
+    let m = model_record(&empty_root(&mut w.scenes), tree);
     let [lo, hi] = [m.bounds_min, m.bounds_max].map(Vec3::from);
     // The center of the tree's box, and where the focus is `share` of its range from the sphere
     // around it.
@@ -1881,7 +1923,7 @@ fn a_body_beside_a_branch_turns_it_across_its_push_and_leaves_the_far_side_still
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let t = place_tree(&mut w, 1e4, &Wind::default());
     // The first branch runs along +x to its twig, whose shaft runs on along +x. The body stands
     // beside the twig's pivot, where both shafts meet, and pushes them along +z; the focus is
@@ -1935,6 +1977,52 @@ fn a_body_beside_a_branch_turns_it_across_its_push_and_leaves_the_far_side_still
     assert_clean();
 }
 
+/// m per pixel past which each farther step of the tree stands in.
+fn tree_switches() -> [f32; 2] {
+    let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
+    ["tree/cards/mesh", "tree/proxy/mesh"].map(|name| {
+        let e = a.find(AssetId::from_name(name)).unwrap();
+        let m = MeshInfo::parse(&blob(&a, e, 0)).unwrap();
+        let motion = m.motion_levels.first().map_or(0.0, |l| l.error);
+        m.levels[0].error.max(motion / MOTION_PIXELS)
+    })
+}
+
+/// A pixel chain's copy behind the camera leaves the step it took before any view was drawn, by
+/// which none is out of view, for the step of a copy out of view.
+#[test]
+fn a_copy_behind_the_camera_leaves_the_step_of_the_first_frame() {
+    let _serial = serial();
+    let pack = forest_pack();
+    let mut w = World::with_pack(&renderer_desc(), pack);
+    w.load_meshes();
+    let t = place_tree(&mut w, 1e4, &steady(Vec2::ZERO));
+    let tree = w.model("tree");
+    let m = model_record(&empty_root(&mut w.scenes), tree);
+    // As far off as the tree itself is traced in view, and its next step out of view.
+    let [next, last] = tree_switches();
+    let away = f64::from((next * last).sqrt() / 8.0 * PIXELS_PER_RADIAN);
+    let eye = DVec3::new(0.0, 2.0, f64::from(m.bounds_max[2]) + away);
+    let mut step = |target: DVec3, frame: u32| {
+        let shot = Shot::at(eye, target, frame);
+        let copies = t.placed.ranges[0];
+        let g = shoot_computed(
+            &mut w,
+            &t.placed,
+            &shot,
+            |_| {},
+            |c| t.sway(c, &[t.others, copies], None),
+        );
+        let root: SceneRoot = read_buffer(g.view.scene, 1)[0];
+        let states: Vec<SlotStateGpu> = read_buffer(root.slot_state, u64::from(t.placed.count));
+        states[copies.first as usize].chain_step & 3
+    };
+    let behind = eye + DVec3::Z;
+    let steps = [1, 2, 3].map(|frame| step(behind, frame));
+    assert_eq!([steps[0], steps[2]], [0, 1], "{steps:?}");
+    assert_clean();
+}
+
 /// A pixel chain's copy takes each farther step as soon as that step's cooked error, its
 /// geometry over a pixel or its lost swing over the motion budget, spans no more than the
 /// copy's nearest point does per pixel at the focus, and switches without a fade.
@@ -1943,19 +2031,9 @@ fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets()
     let _serial = serial();
     let pack = forest_pack();
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let t = place_tree(&mut w, 1e4, &steady(Vec2::ZERO));
-    let a = Archive::from_memory(Arc::clone(forest_pack())).unwrap();
-    // m per pixel past which each farther step stands in.
-    let switches: Vec<f32> = ["tree/cards/mesh", "tree/proxy/mesh"]
-        .iter()
-        .map(|name| {
-            let e = a.find(AssetId::from_name(name)).unwrap();
-            let m = MeshInfo::parse(&blob(&a, e, 0)).unwrap();
-            let motion = m.motion_levels.first().map_or(0.0, |l| l.error);
-            m.levels[0].error.max(motion / MOTION_PIXELS)
-        })
-        .collect();
+    let switches = tree_switches();
     assert!(switches[0] < switches[1], "{switches:?}");
     let (mut frame, mut z) = (0, 4.0f64);
     let mut taken = BTreeSet::new();
@@ -1964,7 +2042,7 @@ fn a_pixel_chain_takes_each_step_where_its_cooked_error_fits_the_pixel_budgets()
         z *= 1.03;
         let at = DVec3::new(0.0, 2.0, z);
         let (root, state, _, _) = sway_frame(&mut w, &t, frame, at, Vec2::ZERO);
-        let m = model_record(&w, w.model("tree"));
+        let m = model_record(&root, w.model("tree"));
         let lo = Vec3::from(m.bounds_min);
         let hi = Vec3::from(m.bounds_max);
         let center = ((lo + hi) * 0.5).as_dvec3();
@@ -2118,7 +2196,7 @@ fn family_members_trace_their_shared_cards_where_the_raster_draws_them_in_their_
     );
 
     let mut w = World::with_pack(&renderer_desc(), pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let items = [
         Item {
             model: "d/cards",
@@ -2203,7 +2281,7 @@ fn a_part_pool_shrinks_once_when_copies_leave() {
         .memory
         .remove(0);
     let mut w = World::with_pack(&renderer_desc(), &pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let model = w.model("sprigged");
     let placed = place_models_in(&mut w, &SceneDesc::default(), &[model; 16]);
     let list = [placed.scene];
@@ -2251,11 +2329,173 @@ fn a_part_pool_shrinks_once_when_copies_leave() {
     assert_clean();
 }
 
-/// Copies that hold runs trace the same surfaces in the frame that takes them all outside the zone
-/// grid, where they and their runs fill more than one spill partition, as in their zone partitions
-/// before, and are back in zone partitions once a grid holds them.
+/// Pool instances that runs of one size held take runs of another, larger or smaller, though the
+/// pool has room for no more.
 #[test]
-fn copies_moved_outside_the_zone_grid_trace_from_spill_partitions() {
+fn runs_of_another_size_take_the_room_runs_leave() {
+    const SMALL: usize = 8;
+    const LARGE: usize = 24;
+    const COPIES: usize = 12;
+    /// Frames the pool takes at most to pass from the runs of some copies to those of others.
+    const SETTLE: u32 = 32;
+    let _serial = serial();
+    let leaf = Material::default;
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![
+                sprigged("small", &[1.0; SMALL], None, leaf()),
+                sprigged("large", &[1.0; LARGE], None, leaf()),
+            ],
+        )],
+    };
+    let pack = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory
+        .remove(0);
+    let mut w = World::with_pack(&renderer_desc(), &pack);
+    w.load_meshes();
+    let small = COPIES * LARGE / SMALL;
+    let mut models = vec![w.model("small"); small];
+    models.extend([w.model("large"); COPIES]);
+    let desc = SceneDesc {
+        part_instances: Some((COPIES * LARGE) as u32),
+        ..SceneDesc::default()
+    };
+    let placed = place_models_in(&mut w, &desc, &models);
+    let mut frame = 0;
+    for shown in [0..small, small..models.len(), 0..small] {
+        let (start, first) = (Instant::now(), frame);
+        loop {
+            frame += 1;
+            let eye = DVec3::new(0.0, 1.5, 3.0);
+            let mut shot = Shot::at(eye, DVec3::new(0.0, 1.45, 0.0), frame);
+            shot.focus = Some(DVec3::ZERO);
+            shot.moved = (0..placed.count).map(|k| (k, Affine3::IDENTITY)).collect();
+            shoot_with(&mut w, &placed, &shot, |s| {
+                for (k, &r) in placed.ranges.iter().enumerate() {
+                    let flags = if shown.contains(&k) {
+                        InstanceFlags::RASTER | InstanceFlags::RAY
+                    } else {
+                        InstanceFlags(0)
+                    };
+                    s.set_instance_flags(r, flags);
+                }
+            });
+            let rt = last_rt(&mut w, frame);
+            if rt.parts as usize == COPIES * LARGE && rt.parts_refused == 0 {
+                break;
+            }
+            assert!(
+                if first == 0 {
+                    start.elapsed() < tests::gpu::load_patience()
+                } else {
+                    frame - first < SETTLE
+                },
+                "copies {shown:?}: {rt:?}"
+            );
+        }
+    }
+    assert_clean();
+}
+
+/// Where a few of a scene's many copies take runs, all in one leaf of the zone grid, the PTLAS of its
+/// first frame has room for them, and for a few copies more.
+#[test]
+fn the_first_runs_of_many_copies_need_no_second_ptlas() {
+    const ELEMENTS: usize = 24;
+    const SHOWN: usize = 48;
+    /// Within the slots the PTLAS has ahead.
+    const MORE: u32 = 32;
+    /// Frames until the CPU has read what those before took.
+    const READ: usize = 4;
+    let _serial = serial();
+    let manifest = Manifest {
+        archives: vec![ArchiveSpec::new(
+            Target::Memory,
+            vec![sprigged(
+                "sprigged",
+                &[1.0; ELEMENTS],
+                None,
+                Material::default(),
+            )],
+        )],
+    };
+    let pack = orr_cook::cook(&manifest, &Default::default())
+        .unwrap()
+        .memory
+        .remove(0);
+    let mut w = World::with_pack(&renderer_desc(), &pack);
+    w.load_meshes();
+    let model = w.model("sprigged");
+    let placed = place_models_in(
+        &mut w,
+        &SceneDesc::default(),
+        &[model; SHOWN * 2 * ELEMENTS],
+    );
+    let mut bytes = BTreeSet::new();
+    let mut held = 0;
+    let start = Instant::now();
+    for frame in 1.. {
+        assert!(start.elapsed() < tests::gpu::load_patience(), "no run held");
+        let mut shot = Shot::at(DVec3::new(0.0, 1.5, 3.0), DVec3::new(0.0, 1.45, 0.0), frame);
+        shot.focus = Some(DVec3::ZERO);
+        shot.moved = (0..placed.count).map(|k| (k, Affine3::IDENTITY)).collect();
+        shoot_with(&mut w, &placed, &shot, |s| {
+            for &r in &placed.ranges[SHOWN..] {
+                s.set_instance_flags(r, InstanceFlags(0));
+            }
+        });
+        let rt = last_rt(&mut w, frame);
+        assert_eq!(rt.parts_refused, 0, "{rt:?}");
+        bytes.insert(rt.bytes);
+        held += usize::from(rt.parts as usize >= SHOWN * ELEMENTS);
+        if held > READ {
+            break;
+        }
+    }
+    assert_eq!(bytes.len(), 1, "PTLASes of {bytes:?} bytes");
+    let partitions = || {
+        let labels = device().memory_breakdown().labels;
+        labels
+            .iter()
+            .find(|l| &*l.label == "zone partition table")
+            .map(|l| l.bytes)
+    };
+    let before = partitions();
+    for frame in 0..READ as u32 + 2 {
+        let mut shot = Shot::at(
+            DVec3::new(0.0, 1.5, 3.0),
+            DVec3::new(0.0, 1.45, 0.0),
+            1000 + frame,
+        );
+        shot.focus = Some(DVec3::ZERO);
+        shoot_with(&mut w, &placed, &shot, |s| {
+            if frame == 0 {
+                s.add_instances(&InstancesDesc {
+                    model,
+                    copies: MORE,
+                    transforms: placed.group,
+                    first: 0,
+                    pose: None,
+                    material_set: None,
+                    flags: InstanceFlags::RAY,
+                    rt_range: 1000.0,
+                    animation_range: 0.0,
+                    user_tag: 0,
+                })
+                .unwrap();
+            }
+        });
+    }
+    assert_eq!(partitions(), before, "partitions for {MORE} copies more");
+    assert_clean();
+}
+
+/// Copies that hold runs trace the same surfaces in the frame that takes them all outside the zone
+/// grid as in their zone partitions before, and are back in zone partitions once a grid holds them.
+#[test]
+fn copies_moved_outside_the_zone_grid_trace_from_the_spill_partition() {
     const SIDE: u32 = 10;
     const ELEMENTS: usize = 24;
     // m: past the grid, and exact beside the copies' places.
@@ -2277,7 +2517,7 @@ fn copies_moved_outside_the_zone_grid_trace_from_spill_partitions() {
         .memory
         .remove(0);
     let mut w = World::with_pack(&renderer_desc(), &pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let models = [w.model("sprigged"); (SIDE * SIDE) as usize];
     let placed = place_models_in(&mut w, &SceneDesc::default(), &models);
     let instances = placed.count * (1 + ELEMENTS as u32);
@@ -2357,7 +2597,7 @@ fn a_foliage_copy_refused_its_run_traces_its_stand_in_until_the_pool_has_room() 
         .memory
         .remove(0);
     let mut w = World::with_pack(&renderer_desc(), &pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let (model, cards) = (w.model("sprigged"), w.model("sprigged/cards"));
     let capped = SceneDesc {
         part_instances: Some(COPIES as u32 + COPIES as u32 / 2),
@@ -2494,7 +2734,7 @@ fn a_foliage_mesh_of_elements_alone_traces_where_the_raster_draws_it() {
     let info = MeshInfo::parse(&blob(&a, mesh, 0)).unwrap();
     assert!(info.pages.is_empty(), "no cluster of its own");
     let mut w = World::with_pack(&renderer_desc(), &pack);
-    load_meshes(&mut w.scenes, w.mount, empty_frame);
+    w.load_meshes();
     let (model, cards) = (w.model("sprigs"), w.model("sprigs/cards"));
     let none = SceneDesc {
         part_instances: Some(1),

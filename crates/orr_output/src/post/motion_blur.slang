@@ -124,14 +124,20 @@ struct Lens
     float2 center;    // pixels
     float2 per_slope; // pixels per unit of view-space slope
     float2 zoom;      // what the image scales by per frame
+    float2 shift;     // what `center` moves by per frame, view-space slope now
 
     __init()
     {
         ViewConstants* view = root.view;
-        float2 scale = float2(view.clip_from_view[0][0], view.clip_from_view[1][1]);
-        center = 0.5 * float2(root.width, root.height);
-        per_slope = center * scale;
-        zoom = 1.0 - float2(view.prev_clip_from_view[0][0], view.prev_clip_from_view[1][1]) / scale;
+        float4x4 now = view.clip_from_view;
+        float4x4 before = view.prev_clip_from_view;
+        float2 scale = float2(now[0][0], now[1][1]);
+        float2 middle = float2(now[0][2], now[1][2]);
+        float2 half_size = 0.5 * float2(root.width, root.height);
+        center = half_size * (1.0 - middle);
+        per_slope = half_size * scale;
+        zoom = 1.0 - float2(before[0][0], before[1][1]) / scale;
+        shift = (float2(before[0][2], before[1][2]) - middle) / scale;
     }
 
     // The view-space point at depth 1 seen at output position `x`, pixels, now.
@@ -143,7 +149,13 @@ struct Lens
     // The output position, pixels, of the view-space point `x` at `time`.
     float2 screen(float3 x, float time)
     {
-        return center + x.xy / max(-x.z, 1e-6) * per_slope * (1.0 + zoom * time);
+        return center + (x.xy / max(-x.z, 1e-6) * (1.0 + zoom * time) + shift * time) * per_slope;
+    }
+
+    // The view-space point as deep as `x` that is seen at `time` where `x` is now.
+    float3 seen_at(float3 x, float time)
+    {
+        return float3((x.xy + x.z * shift * time) / (1.0 + zoom * time), x.z);
     }
 }
 
@@ -155,7 +167,7 @@ float turn_reach(Lens lens, float2 p, Turn t)
     float furthest = min(root.scale, PI / length(t.rate));
     float reach = max(distance(lens.screen(x + turn_offset(t, furthest), furthest), p),
                       distance(lens.screen(x + turn_offset(t, -furthest), -furthest), p));
-    return reach + length(t.drift.xy * lens.per_slope) * (root.scale - furthest);
+    return reach + length((t.drift.xy + lens.shift) * lens.per_slope) * (root.scale - furthest);
 }
 
 // The larger, the nearer.
@@ -253,7 +265,8 @@ void sweep(uint3 id: SV_DispatchThreadID)
     float3 x = lens.seen(p);
     // One turn covers the circle; the drift goes on.
     float2 slope = lens.per_slope;
-    float speed = length(t.rate) * length(t.arm) * max(abs(slope.x), abs(slope.y)) + length(t.drift.xy * slope);
+    float speed = length(t.rate) * length(t.arm) * max(abs(slope.x), abs(slope.y))
+                + (length(t.drift.xy * slope) + length(lens.shift * slope));
     uint steps = clamp(uint(ceil(speed * root.scale / float(TILE))), 1, SWEEP_STEPS);
     int2 last = int2(root.tiles_x, root.tiles_y) - 1;
     for (int i = -int(steps); i <= int(steps); i++)
@@ -382,7 +395,7 @@ float2 source_of(Lens lens, Body b, float2 p, float time, out float3 arm)
     if (!b.turning)
         return p - b.v * (time / root.scale);
     // What the lens shows at `p` then lies along another ray.
-    float3 at = b.at * float3(1.0 / (1.0 + lens.zoom * time), 1.0);
+    float3 at = lens.seen_at(b.at, time);
     float3 y = turn_source(b.pivot, b.drift, b.axis, b.speed, at, time, arm);
     float unit = 1.0 / max(-y.z, 1e-6);
     arm *= unit;

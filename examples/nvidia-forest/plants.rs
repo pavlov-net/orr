@@ -26,7 +26,7 @@ use rayon::prelude::*;
 use crate::config::Config;
 use crate::cover::{Cover, Kind};
 use crate::ground::Ground;
-use crate::planting::{self, Copy, Lattice, bits};
+use crate::planting::{self, Copy, EYE_STEP, Lattice, bits};
 
 /// log2 m of the pages' cells.
 pub(crate) const CELL_LOG2: u8 = 7;
@@ -620,8 +620,8 @@ impl Stock<'_> {
 
 impl Plants<'_> {
     /// Plants what stands around `eye`, and takes away what no longer does; at most `most` patches
-    /// of trees and of each layer of the others, the nearest first.
-    pub(crate) fn update(&mut self, w: &mut SceneWriter<'_>, eye: DVec3, most: usize) {
+    /// of trees and of each layer of the others, the nearest first. Returns whether anything changed.
+    pub(crate) fn update(&mut self, w: &mut SceneWriter<'_>, eye: DVec3, most: usize) -> bool {
         let Self {
             stock,
             pages,
@@ -632,14 +632,16 @@ impl Plants<'_> {
         const TREES: [Size; 2] = [Size::Medium, Size::Large];
         // Past these a tree is out of its range wherever on a square it stands.
         let [.., medium, large] = stock.spread;
-        let sway = TREES_SWAY + medium.max(large);
+        let sway = TREES_SWAY + medium.max(large) + EYE_STEP;
         let cell = (CELL / SQUARE) as i32;
         let squares = |[x, z]: [i32; 2]| {
             (0..cell * cell).map(move |i| [x * cell + i % cell, z * cell + i / cell])
         };
-        let near = (ground.near(eye, CELL, sway).into_keys().flat_map(squares))
+        let cells = ground.near(eye, CELL, sway).into_iter();
+        let mut near: Vec<_> = (cells.flat_map(|(at, _)| squares(at)))
             .map(|at| (at, ground.distance(eye, SQUARE, at)))
             .collect();
+        near.sort_unstable_by_key(|&(at, _)| at);
 
         let planted = trees.update(
             w,
@@ -683,10 +685,11 @@ impl Plants<'_> {
         }
 
         let near = [0, 1].map(|size| ground.near(eye, PATCH[size], COVER_REACH[size][1]));
+        let mut changed = planted;
         for layer in cover {
             let (size, reach, edge) = (layer.size, layer.reach, PATCH[layer.size as usize]);
-            let sway = COVER_SWAY + stock.spread[size as usize];
-            layer.patches.update(
+            let sway = COVER_SWAY + stock.spread[size as usize] + EYE_STEP;
+            changed |= layer.patches.update(
                 w,
                 &near[size as usize],
                 most,
@@ -699,6 +702,7 @@ impl Plants<'_> {
                 |&sways| sways.then_some(COVER_SWAY as f32),
             );
         }
+        changed
     }
 
     /// Sways the copies planted by hand.

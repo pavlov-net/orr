@@ -25,7 +25,7 @@ use tests::lighting::shaders::{
 };
 use tests::lighting::{
     TestScene, add_light_at, assert_clean, compute_barrier, copy_back, finish, kernels,
-    linear_clamp, patience, pipeline, read, readback, render, texture, upload,
+    linear_clamp, pipeline, read_buffer, readback, render, texture, upload, wait,
 };
 
 const BAKE: &str = "orr_lighting.environment.bake";
@@ -1154,7 +1154,7 @@ fn directional_share_matches_the_lights_weights() {
     run_nee_probe(&scene, &mut lighting, root.gpu(), threads);
 
     let table = scene.lights();
-    let states = read(
+    let states = read_buffer(
         lighting.directional_states(),
         u64::from(scene.tables.lights),
     );
@@ -1295,11 +1295,11 @@ fn selection_probabilities_follow_power_and_sum_to_one() {
         (2, 3, 1, 5)
     );
 
-    let set: LightSetGpu = read(lighting.light_set(), 1)[0];
-    let light_p = read(set.light_probability, u64::from(scene.tables.lights));
+    let set: LightSetGpu = read_buffer(lighting.light_set(), 1)[0];
+    let light_p = read_buffer(set.light_probability, u64::from(scene.tables.lights));
     let entries = u64::from(scene.tables.entries);
-    let emissive_p: Vec<EmissiveSelection> = read(set.emissive, entries);
-    let power: Vec<EmissiveGpu> = read(scene.root_value().emissive, entries);
+    let emissive_p: Vec<EmissiveSelection> = read_buffer(set.emissive, entries);
+    let power: Vec<EmissiveGpu> = read_buffer(scene.root_value().emissive, entries);
     let env = f64::from(set.environment_probability);
     assert_eq!(env, 0.25);
     let lights = scene.lights();
@@ -1345,9 +1345,9 @@ fn check_power(
     what: &str,
 ) {
     scene_pass(scene, lighting, scene.frame);
-    let set: LightSetGpu = read(lighting.light_set(), 1)[0];
-    let selection: EmissiveSelection = read(set.emissive, 1)[0];
-    let entry: EmissiveGpu = read(scene.root_value().emissive, 1)[0];
+    let set: LightSetGpu = read_buffer(lighting.light_set(), 1)[0];
+    let selection: EmissiveSelection = read_buffer(set.emissive, 1)[0];
+    let entry: EmissiveGpu = read_buffer(scene.root_value().emissive, 1)[0];
     let luminance = [
         y2020([1.0, 0.6, 0.3]) * 400.0,
         0.0,
@@ -1365,7 +1365,7 @@ fn check_power(
     assert_eq!(selection.count, quads.count, "{what}: clusters in the CDF");
     // Each cluster's fixed-point step follows its share of the power, a cluster that emits
     // nothing keeps a step of 0, and the last value is the top.
-    let cdf: Vec<u32> = read(selection.cdf, u64::from(quads.count));
+    let cdf: Vec<u32> = read_buffer(selection.cdf, u64::from(quads.count));
     assert_eq!(*cdf.last().unwrap(), u32::MAX, "{what}: last CDF value");
     let mut below = 0u32;
     for (c, &v) in (0..).zip(&cdf) {
@@ -1479,13 +1479,13 @@ fn producer_cluster_cdfs_follow_the_producers_set() {
     scene_pass(&scene, &mut lighting, scene.frame);
     let stats = lighting.stats(scene.frame).unwrap();
     assert_eq!((stats.emissive_entries, stats.emissive_clusters), (3, 96));
-    let set: LightSetGpu = read(lighting.light_set(), 1)[0];
+    let set: LightSetGpu = read_buffer(lighting.light_set(), 1)[0];
     let entries = u64::from(scene.tables.entries);
-    let selections: Vec<EmissiveSelection> = read(set.emissive, entries);
+    let selections: Vec<EmissiveSelection> = read_buffer(set.emissive, entries);
     let mut runs: Vec<u64> = Vec::new();
     for s in selections.iter().filter(|s| s.count > 0) {
         assert_eq!(s.count, 32);
-        let cdf: Vec<u32> = read(s.cdf, 32);
+        let cdf: Vec<u32> = read_buffer(s.cdf, 32);
         assert_eq!(*cdf.last().unwrap(), u32::MAX, "a run's last CDF value");
         assert!(cdf.is_sorted(), "a run's CDF falls");
         runs.push(s.cdf.address().0);
@@ -1547,15 +1547,16 @@ fn producer_cluster_cdfs_step_by_each_cluster_across_blocks() {
     );
     let mut lighting = scene.lighting();
     scene_pass(&scene, &mut lighting, scene.frame);
-    let set: LightSetGpu = read(lighting.light_set(), 1)[0];
-    let selections: Vec<EmissiveSelection> = read(set.emissive, u64::from(scene.tables.entries));
+    let set: LightSetGpu = read_buffer(lighting.light_set(), 1)[0];
+    let selections: Vec<EmissiveSelection> =
+        read_buffer(set.emissive, u64::from(scene.tables.entries));
     let list = selections.iter().find(|s| s.count > 0).unwrap();
     assert_eq!(list.count, count);
-    let cdf: Vec<u32> = read(list.cdf, u64::from(count));
+    let cdf: Vec<u32> = read_buffer(list.cdf, u64::from(count));
     // Clusters land in the batch in any order; each one's word is the quad it is, whose
     // material is the quad's index modulo 3.
-    let batch: ProducerBatch = read(scene.root_value().batches, 1)[0];
-    let clusters: Vec<ProducerClusterGpu> = read(batch.clusters, u64::from(count));
+    let batch: ProducerBatch = read_buffer(scene.root_value().batches, 1)[0];
+    let clusters: Vec<ProducerClusterGpu> = read_buffer(batch.clusters, u64::from(count));
     let materials: Vec<u32> = clusters.iter().map(|k| k.user % 3).collect();
     let last = materials.iter().rposition(|&m| m != 1).unwrap();
     let mut steps: [Vec<u64>; 3] = Default::default();
@@ -1617,7 +1618,7 @@ fn a_scene_without_lights_gives_empty_candidates_and_no_nan() {
     assert_eq!((c[1], c[2]), (0, 0), "non-finite or non-empty candidates");
     assert_eq!(histogram.as_slice().unwrap(), &[0, threads * 4]);
     assert_eq!(totals.as_slice().unwrap()[0], [0.0; 4]);
-    let set: LightSetGpu = read(lighting.light_set(), 1)[0];
+    let set: LightSetGpu = read_buffer(lighting.light_set(), 1)[0];
     assert_eq!(
         (set.candidate_total, set.environment_probability),
         (0.0, 0.0)
@@ -1675,9 +1676,9 @@ fn light_feedback_blends_into_the_selection_and_clears_on_a_reset() {
     let share = f64::from(SceneLightingSettings::default().feedback_share);
     let mut frame = scene.frame;
     scene_pass(&scene, &mut lighting, frame);
-    let set: LightSetGpu = read(lighting.light_set(), 1)[0];
+    let set: LightSetGpu = read_buffer(lighting.light_set(), 1)[0];
     let probabilities = |set: &LightSetGpu| {
-        let p = read(set.light_probability, 4);
+        let p = read_buffer(set.light_probability, 4);
         [p[0], p[1], set.environment_probability].map(f64::from)
     };
     let power = probabilities(&set);
@@ -1709,7 +1710,7 @@ fn light_feedback_blends_into_the_selection_and_clears_on_a_reset() {
         );
     };
     check(probabilities(&set), "after feedback");
-    assert_eq!(read(set.light_probability, 4)[3], 0.0);
+    assert_eq!(read_buffer(set.light_probability, 4)[3], 0.0);
 
     // Without new feedback the weights decay together, so the blend holds.
     frame += 1;
@@ -1769,13 +1770,13 @@ fn grow_tables(in_flight: bool) -> (Vec<Passed>, LightTables, [[f64; 3]; 2]) {
     );
     let mut lighting = scene.lighting();
     scene_pass(&scene, &mut lighting, scene.frame);
-    let set: LightSetGpu = read(lighting.light_set(), 1)[0];
+    let set: LightSetGpu = read_buffer(lighting.light_set(), 1)[0];
     let probabilities = |lighting: &SceneLighting, tables: LightTables| {
-        let set: LightSetGpu = read(lighting.light_set(), 1)[0];
+        let set: LightSetGpu = read_buffer(lighting.light_set(), 1)[0];
         assert_eq!(set.candidate_count, tables.lights + tables.entries);
         [
-            read(set.light_probability, 1)[0],
-            read(set.emissive, 1)[0].probability,
+            read_buffer(set.light_probability, 1)[0],
+            read_buffer(set.emissive, 1)[0].probability,
             set.environment_probability,
         ]
         .map(f64::from)
@@ -1844,7 +1845,7 @@ fn grow_tables(in_flight: bool) -> (Vec<Passed>, LightTables, [[f64; 3]; 2]) {
         });
         // The frames that grow the table are in flight together; the third is waited for.
         if !in_flight || k >= 2 {
-            render().wait_while_completing(point, patience()).unwrap();
+            wait(point);
         }
         // The first frame takes the feedback counted before the table grew, and no frame
         // after it finds any.

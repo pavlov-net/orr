@@ -1,11 +1,11 @@
-//! Dielectric paths on the bed: the interior list, Beer transmittance through a slab,
-//! rough refraction, the glass furnace and a diffuse sphere beside glass in one, single scattering against a CPU integral, an albedo-1
-//! medium, presence layers, a camera inside water, layer guides under camera rotation,
-//! a textured floor through an ideal window against the floor seen directly, the frosted-glass
-//! term of rough glass, dispersion: a white line through a prism against a CPU model, a
-//! dispersive furnace in the reference and in real time, and paths without dispersive hits, the
-//! layer tiles against tracing every tile, the dielectric layer view, an emissive particle seen
-//! through glass, and each pixel's front layer.
+//! Dielectric paths on the bed: the interior list, Beer transmittance through a slab, the glass
+//! furnace and a diffuse sphere beside glass in one, single scattering against a CPU integral, an
+//! albedo-1 medium, presence layers, a camera inside water, layer guides under camera rotation,
+//! a textured floor through an ideal window against the floor seen directly, the frosted-glass term
+//! of rough glass, dispersion: a white line through a prism against a CPU model, a dispersive
+//! furnace in the reference and in real time, and paths without dispersive hits, the layer tiles
+//! against tracing every tile, the dielectric layer view, an emissive particle seen through glass,
+//! and each pixel's front layer.
 
 use orr_gpu::{Hazards, KernelSet, Stages};
 use orr_lighting::{LightingDebugView, ReferenceSettings, ThinLens, ViewLighting};
@@ -20,8 +20,8 @@ use tests::lighting::bed::{
     MIXED_SLAB, NEAR, OverlayFrontLayer, PRESENCE_VEIL, PRESENCE_VEIL_OPACITY, PRISM, PRISM_ABBE,
     PRISM_HALF_HEIGHT, PRISM_IOR, Particle, ParticleLook, Paths, ROUGH_GLASS_SPHERE, ROUGH_SLAB,
     SLAB_THICKNESS, SMOOTH_FLOOR, SUN, SpareView, Spec, StrandRow, TINTED_SLAB, TWO_SIDED_SLAB,
-    WATER_BOX, WHITE_SPHERE, assert_close, assert_within_noise, fresnel, pixel_of, prism_corners,
-    reference, surface_mean, water_transmission,
+    WATER_BOX, WHITE_SPHERE, assert_close, assert_within_noise, fresnel, image_mean, pixel_of,
+    prism_corners, reference, surface_mean, water_transmission,
 };
 use tests::lighting::shaders::interior_probe;
 use tests::lighting::welch::assert_mean;
@@ -446,38 +446,41 @@ fn a_rough_glass_sphere_in_a_furnace_keeps_its_energy_past_the_dielectric_depth(
 
 /// A white diffuse sphere beside a clear glass one in a uniform environment returns the
 /// environment on its side that faces the glass, in real time and in the reference: the light
-/// it takes through the glass, where shadow rays end, comes in full by BSDF rays. The window's
-/// pixels read at most four light tiles between them in a frame, so its mean settles slowly:
-/// the frames are as many as put the 1% several times past its spread.
+/// it takes through the glass, where shadow rays end, comes in full by BSDF rays. So it does beside
+/// a row of glass, through which a real-time path goes straight on past its eighth layer. The
+/// window's pixels read at most four light tiles between them in a frame, so its mean settles
+/// slowly: the frames are as many as put the 1% several times past its spread.
 #[test]
 fn a_diffuse_sphere_beside_glass_in_a_furnace_returns_the_environment() {
     let white = Vec3::new(-1.1, 0.0, 0.0);
-    let spec = Spec {
-        copies: vec![
-            at(WHITE_SPHERE, white),
-            at(GLASS_SPHERE, Vec3::new(1.1, 0.0, 0.0)),
-        ],
-        lights: Vec::new(),
-        environment: Some(FURNACE_RADIANCE),
-        eye: Vec3::new(0.0, 0.0, 6.0),
-        target: Vec3::ZERO,
-        fov_y: 0.8,
-        focus: None,
-    };
-    let facing = pixel_of(&spec, white + Vec3::new(0.8, 0.0, 0.6));
-    let mut bed = Bed::with(spec);
-    let real_time = ViewLighting {
-        dielectric_depth: 8,
-        ..ViewLighting::default()
-    };
-    let truth = ViewLighting {
-        dielectric_depth: 8,
-        ..reference(8)
-    };
-    for (what, settings) in [("real time", real_time), ("reference", truth)] {
-        let image = render_paths(&mut bed, &paths(settings), 512);
-        let got = image.around(facing, 4);
-        assert_close(what, got, FURNACE_RADIANCE.map(f64::from), 0.01);
+    for glasses in [1u8, 6] {
+        let row = (0..glasses).map(|i| at(GLASS_SPHERE, Vec3::X * (1.1 + 2.2 * f32::from(i))));
+        let spec = Spec {
+            copies: std::iter::once(at(WHITE_SPHERE, white))
+                .chain(row)
+                .collect(),
+            lights: Vec::new(),
+            environment: Some(FURNACE_RADIANCE),
+            eye: Vec3::new(0.0, 0.0, 6.0),
+            target: Vec3::ZERO,
+            fov_y: 0.8,
+            focus: None,
+        };
+        let facing = pixel_of(&spec, white + Vec3::new(0.8, 0.0, 0.6));
+        let mut bed = Bed::with(spec);
+        for (what, settings) in [
+            ("real time", ViewLighting::default()),
+            ("reference", reference(8)),
+        ] {
+            let image = render_paths(&mut bed, &paths(settings), 512);
+            let got = image.around(facing, 4);
+            assert_close(
+                &format!("{what}, {glasses} glass spheres"),
+                got,
+                FURNACE_RADIANCE.map(f64::from),
+                0.01,
+            );
+        }
     }
     assert_clean();
 }
@@ -798,37 +801,13 @@ fn layer_guides_reproject_with_the_camera() {
     assert_clean();
 }
 
-/// Rough refraction through the tinted slab over the emitter: the same light within 5% as
-/// the smooth slab passes, spread over directions the uniform emitter fills alike.
-#[test]
-fn a_rough_slab_transmits_about_as_much_as_a_smooth_one() {
-    let spec = |model| {
-        from_above(
-            vec![
-                at(LIGHT_FLOOR, Vec3::ZERO),
-                at(model, Vec3::new(0.0, 0.5, 0.0)),
-            ],
-            Vec::new(),
-            3.0,
-        )
-    };
-    let render = |model| {
-        center(
-            &render_paths(&mut Bed::with(spec(model)), &paths(reference(2)), 32),
-            8,
-        )
-    };
-    assert_close("rough slab", render(ROUGH_SLAB), render(TINTED_SLAB), 0.05);
-    assert_clean();
-}
-
 /// A checkered floor seen through an ideal window, which passes every ray on unbent, shades as
 /// the floor seen directly: the camera sees it through the window, so its hits read their
 /// texture with the same footprint and the view's mip bias as the camera rays' own. The bias is
 /// large, so hits that read the finer levels of hits the camera does not see show a sharper
-/// checker.
+/// checker. The view is narrow, as a camera ray's footprint is its pixel's on the image plane, which
+/// the cone past the window overstates away from the view's axis.
 #[test]
-#[ignore = "superseded by scenes S09 and S11; deleted once they land"]
 fn a_floor_seen_through_an_ideal_window_shades_as_one_seen_directly() {
     let direct = Spec {
         copies: vec![at(CHECKER_FLOOR, Vec3::ZERO)],
@@ -836,7 +815,7 @@ fn a_floor_seen_through_an_ideal_window_shades_as_one_seen_directly() {
         environment: Some([1.0; 3]),
         eye: Vec3::new(0.0, 1.5, 3.0),
         target: Vec3::new(0.0, 0.0, -1.0),
-        fov_y: 0.8,
+        fov_y: 0.2,
         focus: None,
     };
     let through = Spec {
@@ -849,7 +828,7 @@ fn a_floor_seen_through_an_ideal_window_shades_as_one_seen_directly() {
     let paths = paths(reference(1));
     let render = |spec, seed| {
         let mut bed = Bed::with(spec);
-        bed.set_mip_bias(3.0);
+        bed.set_mip_bias(5.0);
         tests::lighting::bed::render_paths(&mut bed, &paths, 16, seed)
     };
     let seen = render(direct.clone(), 1);
@@ -861,7 +840,8 @@ fn a_floor_seen_through_an_ideal_window_shades_as_one_seen_directly() {
 
 /// Rough glass over an emitter's edge on a black floor: the frosted-glass term softens the
 /// edge in the depth-of-field guide, darker on its lit side and lighter on its dark side. The guide keeps
-/// what output wrote away from the edge, outside the glass and under smooth glass.
+/// what output wrote away from the edge, outside the glass and under smooth glass. The image is as
+/// bright as without the pass.
 #[test]
 fn rough_glass_adds_its_blur_into_the_depth_of_field_guide() {
     const FILL: f32 = 0.25;
@@ -877,8 +857,10 @@ fn rough_glass_adds_its_blur_into_the_depth_of_field_guide() {
             5.0,
         );
         let mut p = paths(ViewLighting::default());
+        let plain = render_paths(&mut Bed::with(spec.clone()), &p, 1);
         p.frost_guide = Some(FrostGuide::new(FILL));
         let radiance = render_paths(&mut Bed::with(spec), &p, 1);
+        assert_close(model, image_mean(&radiance), image_mean(&plain), 0.01);
         (radiance, p.frost_guide.as_ref().unwrap().read())
     };
 

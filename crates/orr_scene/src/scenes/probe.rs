@@ -77,7 +77,7 @@ impl Frame<'_> {
             view: ProbeView {
                 position: desc.position,
                 rotation: desc.rotation,
-                fov_y: desc.projection.fov_y,
+                projection: desc.projection,
                 render_extent: desc.render_extent.to_array(),
                 output_extent: desc.output_extent.to_array(),
                 jitter: desc.jitter.to_array(),

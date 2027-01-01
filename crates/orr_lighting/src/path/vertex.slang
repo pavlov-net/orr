@@ -163,6 +163,13 @@ public uint4* path_bounce(PathRoot r, uint slot)
     return r.launch.bounces + slot * PATH_BOUNCE_WORDS;
 }
 
+// The words the slice's `slot`th path keeps where its group of threads leaves it for another launch
+// (PATH_PACKED_WORDS).
+public uint4* path_packed(PathRoot r, uint slot)
+{
+    return r.launch.bounces + slot * PATH_PACKED_WORDS;
+}
+
 // The spectral words of the slice's `slot`th path (`PathSpectral`), where its paths may split by
 // wavelength.
 public uint4* path_spectral(PathRoot r, uint slot)
@@ -631,6 +638,12 @@ interface IVertexKind
     {
         return 0.0;
     }
+    // Whether a layer of BSDF `b` is glass alone, with nothing over it that reflects: going straight
+    // on then leaves none of its light out.
+    bool all_glass(Shading b)
+    {
+        return false;
+    }
     BsdfDraw straight_on(Shading b, float3 dir, inout float stray)
     {
         return BsdfDraw();
@@ -758,6 +771,11 @@ struct OnLayer : IVertexKind
     override float glass(Bsdf b)
     {
         return b.glass;
+    }
+
+    override bool all_glass(Bsdf b)
+    {
+        return b.glass >= 0.99 && all(b.layer >= 0.99);
     }
 
     override BsdfDraw straight_on(Bsdf b, float3 dir, inout float stray)
@@ -1326,7 +1344,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     if (inside && !(photon && first))
         throughput *= weighed ? float3(1.0) : beer(sigma, inside_length(at, dir, t));
     else if (!first && !weighed)
-        throughput *= medium_transmittance<M>(r.scene.medium, asfloat(w0.xyz), dir, t);
+        throughput *= clear_transmittance<M>(r.scene.medium, asfloat(w0.xyz), dir, t, path_flies(r));
     // A camera ray whose segment the froxels hold took none of the medium of the interiors around
     // the eye, but its vertex lies in them.
     if (may(MAY_INTERIORS) && may(MAY_FROXELS) && (flags & HOT_INTERIOR_HELD) != 0)
@@ -1387,7 +1405,13 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
         {
             uint layers = met_layers(cold) + 1;
             store_met_layers(cold, layers);
-            if (layers > r.dielectric_depth && !first)
+            uint depth = r.dielectric_depth;
+            // A ray that went straight on within a walk's reach does so at the next face too, whatever
+            // the face is made of: the walk takes the lights past it.
+            if (scattered > 0 && cone.y >= BLURRED_SPREAD && !thin_walled(g) && !photon && !path_reference(r)
+                && (on.all_glass(b) || walked_ray(asfloat(load_coherent(at + 3)).w)))
+                depth = min(depth, BLURRED_DIELECTRIC_DEPTH);
+            if (layers > depth && !first)
             {
                 straight_on = !photon && on.glass(b) > 0.0;
                 split = split && !straight_on;
@@ -1592,9 +1616,11 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     rng.dimension += 2;
     // A second job takes the directional light whole and through the linked medium alone. A chain
     // vertex's is in part the photons', inside an interior its medium's, and in a launch whose jobs
-    // walk (`path_manifolds`) it needs the words of a walk.
+    // walk (`path_manifolds`) it needs the words of a walk. Light through a strand of hair leaves
+    // from its far side, and the second job's packed offset (`pack_signed9e5`) rounds an origin that
+    // far from the first's to inside the strand, whose own surface then blocks the ray.
     bool weighs_chain = owns && chains;
-    bool apart = directional_apart() && FIRST == 1 && !LAYER && !inside && !weighs_chain && from_view(r) && !path_reference(r) && !path_manifolds(r);
+    bool apart = directional_apart() && FIRST == 1 && !LAYER && !inside && !weighs_chain && !shades_hair(g) && from_view(r) && !path_reference(r) && !path_manifolds(r);
     LightPick k = resample_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, run, mode.one_technique, local, rng, given, apart);
     // The last lane of the scatter's draw says whether a chain vertex's path goes on by its diffuse
     // lobes or as a chain.
@@ -1890,8 +1916,17 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
             bool through = LAYER && on.on_face() && (s.lobe & LOBE_TRANSMISSION) != 0;
             if (strays || gathered.w == PDF_STRAY)
                 ray_pdf = PDF_STRAY;
-            else if (through && (gathered.w == PDF_WALKED || (straight_on && walks_took(r, slot, at, gathered.w))))
-                ray_pdf = PDF_WALKED;
+            else if (through)
+            {
+                // Past a walk's reach the ray meets the lights itself, as one tracked so far does.
+                uint faces = MANIFOLD_CROSSINGS;
+                if (walked_ray(gathered.w))
+                    faces = uint((PDF_WALKED - gathered.w) / PDF_WALKED_FACE);
+                else if (straight_on && walks_took(r, slot, at, gathered.w))
+                    faces = faces_crossed(r, slot, at);
+                if (faces < MANIFOLD_CROSSINGS)
+                    ray_pdf = PDF_WALKED - float(faces + 1) * PDF_WALKED_FACE;
+            }
         }
         // An ideal window passes the ray on as it reached it, weighed against next-event
         // estimation as the vertex before it left it, which took the lights past the window
@@ -2612,7 +2647,7 @@ public bool path_photon_start<M : IMedium>(PathRoot r, uint slot, out float reac
     }
     PathWords at = path_hot(r, slot);
     float scale;
-    float3 flux = p.flux * exp(-straight_depth(r.scene, p.interior, light.t_max, false, scale)) * medium_transmittance<M>(r.scene.medium, light.origin, light.dir, light.t_max);
+    float3 flux = p.flux * exp(-straight_depth(r.scene, p.interior, light.t_max, false, scale)) * medium_transmittance<M>(r.scene.medium, light.origin, light.dir, light.t_max, path_flies(r));
     if (may(MAY_EMISSIVE) && may2(MAY2_COATED_EMITTERS) && c.view && any(flux > 0.0))
     {
         LightPick k = {};
@@ -2833,21 +2868,28 @@ float2 face_slope(PathVertex x, Bsdf b, float3 wi)
     return facet_slope(x.surface.normal, normalize(x.view + b.eta_refraction * wi)) / b.alpha_iso;
 }
 
+// The surfaces a manifold walk crosses that the ray of `slot`'s path in hot words `at` is tracked
+// past: none where a vertex's scatter drew it, and MANIFOLD_CROSSINGS where nothing tracks it.
+uint faces_crossed(PathRoot r, uint slot, PathWords at)
+{
+    if (mode_counts(r).one_technique)
+        return MANIFOLD_CROSSINGS;
+    float pdf = asfloat(load_coherent(at + 3)).w;
+    if (pdf > 0.0)
+        return 0;
+    if (!(pdf <= PDF_TRACKED))
+        return MANIFOLD_CROSSINGS;
+    if (path_manifolds(r))
+        return track_crossed(load_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 1));
+    return apart_crossed(apart_track(r, slot));
+}
+
 // Whether the ray of `slot`'s path in hot words `at` that reached a surface a manifold walk
 // crosses goes on tracked where the surface passes it on by transmission (`manifold_track`): a
 // vertex's scatter drew it, or it is tracked past fewer than MANIFOLD_CROSSINGS surfaces.
 bool face_tracks(PathRoot r, uint slot, PathWords at)
 {
-    if (mode_counts(r).one_technique)
-        return false;
-    float pdf = asfloat(load_coherent(at + 3)).w;
-    if (pdf > 0.0)
-        return true;
-    if (!(pdf <= PDF_TRACKED))
-        return false;
-    if (path_manifolds(r))
-        return track_crossed(load_coherent(path_manifold(r, slot) + MANIFOLD_TRACK_WORD + 1)) < MANIFOLD_CROSSINGS;
-    return apart_crossed(apart_track(r, slot)) < MANIFOLD_CROSSINGS;
+    return faces_crossed(r, slot, at) < MANIFOLD_CROSSINGS;
 }
 
 // Whether an estimate takes the directional, sphere and rect lights past the solid glass that the
@@ -2982,11 +3024,11 @@ public Walk load_walk(uint4* cold, uint frame, out uint owner)
 // (`path_flies`), a ray that misses flies the stretch to the scene's `near_range` first.
 float3 linked_toward<M : IMedium>(PathRoot r, float3 origin, LightPick k)
 {
-    if (k.kind != LIGHT_SAMPLE_ENVIRONMENT)
-        return medium_transmittance<M>(r.scene.medium, origin, k.dir, k.distance);
-    if (path_flies(r))
-        return medium_transmittance<M>(r.scene.medium, origin, k.dir, r.scene.near_range);
-    return float3(1.0);
+    bool environment = k.kind == LIGHT_SAMPLE_ENVIRONMENT;
+    bool flies = path_flies(r);
+    if (environment && !flies)
+        return float3(1.0);
+    return medium_transmittance<M>(r.scene.medium, origin, k.dir, environment ? r.scene.near_range : k.distance, flies);
 }
 
 // Whether the light of pick `k` may come through the surfaces of solid glass, which a manifold walk
@@ -3203,13 +3245,13 @@ bool linked_flight<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
     float u = rng.next();
     uint channel = min(uint(rng.next() * 3.0), 2u);
-    float s = M.distance(data, origin, dir, t, channel, -log(1.0 - u));
+    float3 tr;
+    float s = M.flight(data, origin, dir, t, channel, u, rng.next_bits(), tr);
     bool scattered = s < t;
-    float3 tr = M.transmittance(data, origin, dir, scattered ? s : t);
     float3 throughput = hot_throughput(w1);
     if (scattered)
     {
-        MediumPoint m = M.sample(data, origin + dir * s);
+        MediumPoint m = M.flight_point(data, origin + dir * s);
         float density = dot(m.sigma_t * tr, float3(1.0 / 3.0));
         if ((w0.w & HOT_COUNTED) != 0 && density > 0.0 && any(m.emission > 0.0))
         {
@@ -3326,7 +3368,7 @@ public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 w
     float anisotropy = 0.0;
     MediumPoint at_point = MediumPoint();
     if (linked)
-        at_point = M.sample(r.scene.medium, point);
+        at_point = M.flight_point(r.scene.medium, point);
     else
         anisotropy = asfloat(load_coherent(cold + cold_scatter_word()).w);
     float ior = 1.0;
@@ -4766,7 +4808,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
             pending = uint4(asuint(p.throughput * weight), SKY_PENDING);
         else
         {
-            e = weight * (camera ? E.radiance(set.scene.environment, p.dir, r.view.eye_render.xyz) + scene_domes(set.scene, p.dir) : environment_map(set.environment, p.dir));
+            e = weight * (camera ? E.radiance(set.scene.environment, p.dir, r.view.eye_render.xyz, sky_jitter(r, slot_pixel(r, slot))) + scene_domes(set.scene, p.dir) : environment_map(set.environment, p.dir));
             path_feedback(r, slot, feedback_environment(set), luminance_rec2020(p.throughput * e));
         }
         if (may(MAY_DIRECTIONAL))
@@ -4779,7 +4821,7 @@ public uint4 path_miss<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, boo
             for (uint k = 0; k < set.directional_count; k++)
             {
                 uint id = set.directional_ids[k];
-                float3 d = directional_disc<M>(set, id, p.origin, p.dir);
+                float3 d = directional_disc<M>(set, id, p.origin, p.dir, camera && !path_flies(r), path_flies(r));
                 if (!any(d > 0.0) || lit)
                     continue;
                 float pdf = p.pdf;
@@ -4852,7 +4894,7 @@ public void path_splat<M : IMedium>(PathRoot r, uint slot, inout uint4 payload, 
             if (may(MAY_INTERIORS) && (flags & HOT_INTERIOR) != 0)
                 light *= beer(interior_sigma(path_cold(r, slot)), inside_length(at, dir, h.t()));
             else if (!camera)
-                light *= medium_transmittance<M>(r.scene.medium, asfloat(w0.xyz), dir, h.t());
+                light *= clear_transmittance<M>(r.scene.medium, asfloat(w0.xyz), dir, h.t(), path_flies(r));
         }
         float4 gathered = asfloat(load_coherent(at + 3));
         store_coherent(at + 3, asuint(float4(gathered.xyz + light, gathered.w)));
@@ -4936,12 +4978,13 @@ struct FrontLayers<S : ISurfaces, M : IMedium> : ITranslucent
     bool drawn;
     float3 sigma_t;
     PathWords at;
+    bool flies;
 
     float4 layer(inout Candidate c)
     {
         float4 l = emission.layer(c);
         if (!inside)
-            return float4(l.rgb * medium_transmittance<M>(medium, emission.origin, emission.dir, c.t), l.a);
+            return float4(l.rgb * clear_transmittance<M>(medium, emission.origin, emission.dir, c.t, flies), l.a);
         float3 tr = beer(sigma_t, inside_length(at, emission.dir, c.t));
         return float4(l.rgb * (drawn ? tr / dot(tr, float3(1.0 / 3.0)) : tr), l.a);
     }
@@ -5051,7 +5094,7 @@ public bool path_front<S : ISurfaces, M : IMedium, E : IEnvironment>(PathRoot r,
         if (may(MAY_LOCAL) && ran_local(run))
             local = pixel_local_lights(r, slot_pixel(r, slot));
         PathEmission<S> pe = { r.scene, r.set, local, origin, dir, from, left_normal(flags, w1), mode.one_technique ? 0.0 : density, abs(run), end, own, adds, tracked, owned, decided.x, decided.y, lights_only };
-        FrontLayers<S, M> f = { pe, r.scene.medium, inside, drawn, sigma_t, at };
+        FrontLayers<S, M> f = { pe, r.scene.medium, inside, drawn, sigma_t, at, path_flies(r) };
         trace_resolve_translucent(scene_traced(r.scene), path_ray(origin, dir, end), mask, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, f, PARTICLE_CANDIDATES, layers, cover);
     }
     float3 throughput = hot_throughput(w1);
@@ -5063,7 +5106,7 @@ public bool path_front<S : ISurfaces, M : IMedium, E : IEnvironment>(PathRoot r,
         return true;
     }
     if (may2(MAY2_SPARSE_PATHS) && march == MARCH_TRANSMIT)
-        throughput *= medium_transmittance<M>(r.scene.medium, origin, dir, t);
+        throughput *= clear_transmittance<M>(r.scene.medium, origin, dir, t);
     else if (may(MAY_MEDIUM) && march == MARCH_SKY)
     {
         // Where the miss adds the environment (`path_miss`).
@@ -5076,7 +5119,7 @@ public bool path_front<S : ISurfaces, M : IMedium, E : IEnvironment>(PathRoot r,
             bool reference = path_reference(r);
             float range = reference ? positive_infinity() : r.froxels.shadow_range;
             uint scatters = reference ? REFERENCE_SKY_SCATTERS : SKY_SCATTERS;
-            w3.xyz -= throughput * (1.0 - layers.a) * sky_blocked<S, M, E>(r.view, r.set, origin, dir, range, r.segment_steps, scatters, rng);
+            w3.xyz -= throughput * (1.0 - layers.a) * sky_blocked<S, M, E>(r.view, r.set, origin, dir, range, r.segment_steps, scatters, path_flies(r), rng);
         }
     }
     else if (may(MAY_MEDIUM) && march != MARCH_NONE)

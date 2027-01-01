@@ -13,7 +13,7 @@ use orr_gpu::{
     ROOT_ALIGN, TimelinePoint,
 };
 
-use crate::{Error, Result};
+use crate::{Error, Result, SceneId};
 
 pub use orr_io::RangeAllocator;
 
@@ -245,7 +245,20 @@ pub struct WindowFill {
     pub used: u64,
 }
 
-/// Where the scenes' streamed and per-frame memory goes, from
+/// One of the tables kernels read the scenes from, from [`Scenes::memory`](crate::Scenes::memory).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableFill {
+    /// The table's name, which its allocations carry too.
+    pub name: &'static str,
+    /// The scene it belongs to; `None` for one that every scene reads.
+    pub scene: Option<SceneId>,
+    /// Entries it holds room for.
+    pub entries: u32,
+    /// Bytes of its device memory.
+    pub bytes: u64,
+}
+
+/// Where the scenes' memory goes, from
 /// [`Scenes::memory`](crate::Scenes::memory).
 #[derive(Clone, Debug, Default)]
 pub struct SceneMemory {
@@ -255,6 +268,8 @@ pub struct SceneMemory {
     pub clas: Option<ClasPages>,
     /// Each frame's upload window, by frame slot.
     pub windows: Vec<WindowFill>,
+    /// The tables every scene reads, then each scene's.
+    pub tables: Vec<TableFill>,
 }
 
 /// A streamed class's memory: blocks of one kind, sub-allocated in units of a fixed size. A

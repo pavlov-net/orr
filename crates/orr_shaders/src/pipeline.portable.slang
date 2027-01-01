@@ -439,6 +439,11 @@ public bool group_any(bool live)
     return live;
 }
 
+public uint group_count(bool live)
+{
+    return live ? 1 : 0;
+}
+
 // What only a form with UNIFORM_REORDER holds something in.
 public struct KeptTraced
 {

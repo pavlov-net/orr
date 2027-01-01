@@ -319,7 +319,11 @@ impl Settings {
             trees: 10_000,
             species: 4,
             grass: true,
-            blades: GrassSettings::default(),
+            // The rasters answer as fast as what the field would keep of them.
+            blades: GrassSettings {
+                kept_blades: 0,
+                ..GrassSettings::default()
+            },
             dlss: false,
             upscale: UpscaleQuality::Auto,
             parts: Parts::All,
@@ -428,7 +432,7 @@ impl Settings {
                 "--merge-resident" => s.merge_resident = true,
                 "--stream-load" => s.stream_load = true,
                 "--no-chain" => s.chain = false,
-                "--extent" => s.extent = crate::parse_extent(value()),
+                "--extent" => s.extent = crate::parse_extent(value()).expect("--extent"),
                 "--script" => s.scripts = vec![Script::parse(value())],
                 "--script-frames" => s.script_frames = Some(number(value()) as u64),
                 "--exact-frame" => s.exact_frame = Some(number(value()) as u64),
@@ -1735,6 +1739,7 @@ impl DenseVegetation {
                 over_sky: SUN_OVER_SKY,
             },
             site: self.meadow,
+            site_version: 0,
         };
         let field = grass.write(materials, w, &input).expect("grass");
         w.set_surface_data(field.address());
@@ -2020,7 +2025,7 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
                     (None, Some((_, extent))) => (ViewTarget::Display, extent),
                     (None, None) => break 'frame f.end().expect("end frame"),
                 };
-                let projection = Projection {
+                let projection = Projection::Centered {
                     fov_y: FOV_Y,
                     near: 0.1,
                 };

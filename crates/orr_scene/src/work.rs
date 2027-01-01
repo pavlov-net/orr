@@ -103,18 +103,51 @@ pub(crate) struct Work {
 }
 
 impl Work {
-    pub(crate) fn add(&mut self, w: CopyWork, copies: u32) {
+    /// What one copy asks that asks `w` of the lists.
+    pub(crate) fn of_copy(w: CopyWork) -> Self {
+        Self {
+            nodes: w.nodes.into(),
+            items: w.items.into(),
+            clusters: w.clusters.into(),
+            rt_clusters: w.rt_clusters.into(),
+            rt_blas: w.rt_blas.into(),
+            rt_nodes: w.rt_nodes.into(),
+            rt_first_nodes: w.rt_first_nodes.into(),
+            rt_copies: u64::from(w.rt_blas > 0),
+            first_nodes: w.first_nodes.into(),
+            first_items: w.first_items.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Counts `copies` more that ask `each`.
+    pub(crate) fn add(&mut self, each: &Self, copies: u32) {
         let n = u64::from(copies);
-        self.nodes += n * u64::from(w.nodes);
-        self.items += n * u64::from(w.items);
-        self.clusters += n * u64::from(w.clusters);
-        self.rt_clusters += n * u64::from(w.rt_clusters);
-        self.rt_blas += n * u64::from(w.rt_blas);
-        self.rt_nodes += n * u64::from(w.rt_nodes);
-        self.rt_first_nodes += n * u64::from(w.rt_first_nodes);
-        self.rt_copies += if w.rt_blas > 0 { n } else { 0 };
-        self.first_nodes += n * u64::from(w.first_nodes);
-        self.first_items += n * u64::from(w.first_items);
+        *self = self.with(each, |sum, w| sum + n * w);
+    }
+
+    /// Takes back `copies` of those counted that ask `each`.
+    pub(crate) fn remove(&mut self, each: &Self, copies: u32) {
+        let n = u64::from(copies);
+        *self = self.with(each, |sum, w| sum - n * w);
+    }
+
+    fn with(&self, other: &Self, f: impl Fn(u64, u64) -> u64) -> Self {
+        Self {
+            nodes: f(self.nodes, other.nodes),
+            items: f(self.items, other.items),
+            clusters: f(self.clusters, other.clusters),
+            rt_clusters: f(self.rt_clusters, other.rt_clusters),
+            rt_blas: f(self.rt_blas, other.rt_blas),
+            rt_nodes: f(self.rt_nodes, other.rt_nodes),
+            rt_first_nodes: f(self.rt_first_nodes, other.rt_first_nodes),
+            rt_copies: f(self.rt_copies, other.rt_copies),
+            first_nodes: f(self.first_nodes, other.first_nodes),
+            first_items: f(self.first_items, other.first_items),
+            caster_copies: f(self.caster_copies, other.caster_copies),
+            opaque_caster_copies: f(self.opaque_caster_copies, other.opaque_caster_copies),
+            run_copies: f(self.run_copies, other.run_copies),
+        }
     }
 }
 
@@ -239,7 +272,7 @@ mod tests {
         let sphere = 125_663.7f64;
         let mut small = Work::default();
         small.add(
-            CopyWork {
+            &Work::of_copy(CopyWork {
                 nodes: 7,
                 items: 3,
                 clusters: 40,
@@ -249,7 +282,7 @@ mod tests {
                 rt_first_nodes: 2,
                 first_nodes: 2,
                 first_items: 1,
-            },
+            }),
             5,
         );
         let f = d.floors(&small);
@@ -270,7 +303,7 @@ mod tests {
 
         let mut large = Work::default();
         large.add(
-            CopyWork {
+            &Work::of_copy(CopyWork {
                 nodes: 1000,
                 items: 500,
                 clusters: 4000,
@@ -280,7 +313,7 @@ mod tests {
                 rt_first_nodes: 2,
                 first_nodes: 2,
                 first_items: 1,
-            },
+            }),
             1000,
         );
         let f = d.floors(&large);
@@ -300,7 +333,7 @@ mod tests {
         // Copies of more clusters than the sphere has pixels still each ask their roots.
         let mut many = Work::default();
         many.add(
-            CopyWork {
+            &Work::of_copy(CopyWork {
                 nodes: 9,
                 items: 4,
                 clusters: 64,
@@ -310,7 +343,7 @@ mod tests {
                 rt_first_nodes: 1,
                 first_nodes: 1,
                 first_items: 1,
-            },
+            }),
             2_000_000,
         );
         let f = d.floors(&many);

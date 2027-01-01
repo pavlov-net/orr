@@ -7,7 +7,6 @@ use orr::{FrameDesc, Renderer};
 use orr_gpu::{Allocation, Hazards, MemoryKind, QueueKind, Stages};
 use orr_math::{DVec2, DVec3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
-use orr_scene::testing::{assert_clean, device, read_buffer, renderer_desc, wait};
 use orr_scene::{
     Lens, ProducerClusterGpu, Projection, RasterView, RendererDesc, SceneId, TextureFilter,
     ViewDesc, tessellation,
@@ -15,7 +14,8 @@ use orr_scene::{
 use orr_terrain::ground::{
     Beds, FrameInput, Ground, GroundDesc, GroundSettings, LandData, Layer, Pipelines,
 };
-use tests::scene::{pipeline, time};
+use tests::gpu::{assert_clean, device, pipeline, read_buffer, wait};
+use tests::renderer::{renderer_desc, time};
 use tests::terrain::linked_ground;
 use tests::terrain::shaders::ground_rays::{self, Seen};
 
@@ -232,7 +232,7 @@ impl Site {
                     history: self.history,
                     position: at,
                     rotation: rotation(eye, target),
-                    projection: Projection { fov_y, near: 0.05 },
+                    projection: Projection::Centered { fov_y, near: 0.05 },
                     lens: Lens::default(),
                     render_extent: UVec2::from(EXTENT),
                     output_extent: UVec2::from(EXTENT),

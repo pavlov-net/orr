@@ -20,8 +20,8 @@ use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
 use orr::math::{Affine3, DVec2, DVec3, Vec2, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, AutoExposure, DisplayRequest, Exposure, HookPass, Screenshot,
-    ScreenshotRequest, ViewOutput,
+    Accumulator, AutoExposure, DisplayRequest, Exposure, HookPass, Screenshot, ScreenshotRequest,
+    ViewOutput,
 };
 use orr::pack::material::Material;
 use orr::pack::{AssetId, Target};
@@ -297,13 +297,8 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         direction([pitch, azimuth].map(|a| a.parse().expect("--look takes degrees")))
     });
     let lens = LensSwitches::new(options).lens();
-    let mut average = Accumulator::new(
-        gpu,
-        desc.frames_in_flight,
-        ACCUMULATE_AFTER,
-        AccumulatedImage::Mean,
-    )
-    .expect("accumulator");
+    let mut average =
+        Accumulator::new(gpu, desc.frames_in_flight, ACCUMULATE_AFTER).expect("accumulator");
     let lighting = if options.has("--reference") {
         ViewLighting {
             max_bounces: REFERENCE_DEPTH,
@@ -400,7 +395,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             history,
             position,
             rotation: view::look_at_quat(Vec3::ZERO, toward, Vec3::Y).inverse(),
-            projection: Projection { fov_y, near: 0.05 },
+            projection: Projection::Centered { fov_y, near: 0.05 },
             lens,
             camera_cut: false,
             not_rendering_scene: false,

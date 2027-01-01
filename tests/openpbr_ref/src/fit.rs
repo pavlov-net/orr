@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use shader_math::stats::Rng;
+use test_util::rng::Rng;
 
 use crate::materials::{Material, VIEW_COSINES, grid, view};
 use crate::{Bsdf, Inputs, V3, in_parallel};

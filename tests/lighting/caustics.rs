@@ -1768,9 +1768,7 @@ fn a_ball_across_the_sun_s_way_to_a_mirror_ends_the_photons_pause() {
         match group {
             Some(group) => {
                 for step in 1..=8 {
-                    let Item { linear, at, .. } = ball(step as f32 / 8.0);
-                    let moved = Affine3::from_mat3_translation(linear, at);
-                    bed.write(|w| w.transforms(group, 0, 1).unwrap()[0] = moved.into());
+                    bed.place(group, ball(step as f32 / 8.0));
                     render(&mut bed, 1, 10 + step);
                 }
             }

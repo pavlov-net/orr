@@ -25,6 +25,9 @@ dlss-debug-overlay = ["orr_output/dlss-debug-overlay"]
 metalfx = ["orr_output/metalfx"]
 # orr_output's `oidn`: Open Image Denoise's ray reconstruction where the target has Vulkan.
 oidn = ["orr_output/oidn"]
+# orr_output's `anr`: ANR's ray reconstruction, upscaling and frame generation where the target has
+# Vulkan.
+anr = ["orr_output/anr"]
 # Recompiles kernels whose sources change and swaps their pipelines at step 1, for dev builds.
 hot-reload = ["orr_scene/hot-reload"]
 # orr_output's `pcl-stats`: PCL Stats events for every display.

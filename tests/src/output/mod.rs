@@ -3,6 +3,7 @@
 
 use std::sync::LazyLock;
 
+use crate::gpu::{device, read_buffer, read_texture, wait};
 use half::f16;
 use orr_color::{Chromaticity, RgbPrimaries};
 use orr_gpu::{
@@ -16,12 +17,17 @@ use orr_output::{
     GlareComposite, GlareMethod, GlarePass, OutputKernels, OutputView, ResolvedDisplay,
     SceneCapturePass, Screenshot, ScreenshotRequest, TonemapImages, TonemapPass, ViewOutput,
 };
-use orr_scene::testing::{device, read_buffer, read_texture, wait};
 use orr_scene::{ExposureState, Glare, SkyStats, ViewConstants};
+use test_util::rng::Rng;
 
+pub mod bar;
+#[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
+pub mod dlss;
 pub mod glare_model;
 pub mod math;
+pub mod pan;
 pub mod ui;
+pub mod wall;
 
 pub mod shaders {
     include!(concat!(env!("OUT_DIR"), "/output/orr_shaders.rs"));
@@ -451,16 +457,10 @@ pub fn read_rgba16f(t: &Texture) -> Vec<[f32; 4]> {
 /// A deterministic image of `n` pixels whose EV100 is normal around `ev100` with `sigma`
 /// stops, cut at four sigma.
 pub fn natural_image(n: usize, ev100: f32, sigma: f32) -> Vec<f32> {
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-    let mut uniform = || {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (state >> 40) as f32 / (1u64 << 24) as f32
-    };
+    let mut rng = Rng::new(7);
     Vec::from_fn(n, |_| {
         // Irwin-Hall: 12 uniforms less 6 have unit variance.
-        let z = ((0..12).map(|_| uniform()).sum::<f32>() - 6.0).clamp(-4.0, 4.0);
+        let z = ((0..12).map(|_| rng.f32()).sum::<f32>() - 6.0).clamp(-4.0, 4.0);
         orr_output::luminance_from_ev100(ev100 + sigma * z)
     })
 }

@@ -21,16 +21,13 @@ NGX for x86-64 Windows and Linux.
 
 Without `DLSS_SDK` the crate builds without NGX and reports DLSS unavailable at run time. For
 targets where orr_gpu has no Vulkan backend the crate is empty.
-Features:
 
-- `mock`: no SDK needed. Every feature reports unsupported, and ray reconstruction and super
-  resolution copy their color input to the output with a bilinear upscale.
-- `debug-overlay`: loads the SDK's `dev` libraries, which draw the DLSS debug overlay. Never ship
-  these.
+The `debug-overlay` feature loads the SDK's `dev` libraries, which draw the DLSS debug overlay. Never
+ship these.
 
 ## Use
 
-Create the orr_gpu device with `DeviceDesc::hooks` set to `DlssSdk::device_hooks(project_id)`,
+Create the orr_gpu device with `DlssSdk::device_hooks(project_id)` in `DeviceDesc::hooks`,
 then `DlssSdk::new` on it. `RayReconstruction::record`, `SuperResolution::record` and
 `FrameGeneration::record` record into an orr command list. Ray reconstruction upscales path
 traced views; super resolution upscales views that are not path traced, such as raster debug

@@ -9,9 +9,7 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::Mutex;
 
 use orr_atmosphere::presets::solar_disc;
-use orr_atmosphere::reference::{
-    Channels, Geometry, Light as ReferenceLight, Precision, Reference, Run,
-};
+use orr_atmosphere::reference::{Channels, Light as ReferenceLight, Precision, Reference, Run};
 use orr_atmosphere::spectrum::SOLAR_ILLUMINANCE;
 use orr_atmosphere::{Atmosphere, AtmosphereState};
 use orr_color::luminance;
@@ -19,7 +17,6 @@ use orr_lighting::{LightingDebugView, MediaSettings, ReferenceSettings, ViewLigh
 use orr_math::{DVec3, Mat3, Quat, Vec2, Vec3};
 use orr_scene::Light;
 use orr_scene::RendererDesc;
-use orr_scene::testing::renderer_desc;
 use tests::atmosphere::linked::KERNELS;
 use tests::atmosphere::{dir, earth, foggy};
 use tests::gpu::at_first_use;
@@ -27,6 +24,7 @@ use tests::lighting::bed::{
     BLACK_SPHERE, Bed, Item, MIRROR, Paths, Spec, WHITE_SPHERE, pixel_of, pixel_ray, render_paths,
 };
 use tests::lighting::{assert_clean, device};
+use tests::renderer::renderer_desc;
 
 const EYE: Vec3 = Vec3::new(0.0, 2.0, 0.0);
 /// A little above the horizon, so the direct view of every surface stays above the ground.
@@ -94,7 +92,7 @@ fn sphere_hit(o: DVec3, ray: DVec3, center: Vec3, radius: f32) -> f64 {
 /// transmittance over the segment.
 fn segment(run: &Run<'_>, o: DVec3, ray: DVec3, t: f64, sun: DVec3) -> ([f64; 3], [f64; 3]) {
     let source = ReferenceLight::solar(sun);
-    let s = run.segment(o, ray, t, &source, Geometry::Plane, &PRECISION);
+    let s = run.segment(o, ray, t, &source, &PRECISION);
     let inscatter = run
         .rec2020(&s.inscatter.values)
         .map(|v| v * SOLAR_ILLUMINANCE);

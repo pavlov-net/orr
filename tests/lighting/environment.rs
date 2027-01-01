@@ -10,14 +10,15 @@ use orr_pack::AffineRows;
 use orr_pack::texture::octahedral;
 use orr_scene::{DirectionalLight, DiscProfile, Light, LightId};
 use orr_scene::{Dome, DomeGpu, LightGpu, MediumData, SceneDesc, SceneWriter};
-use shader_math::stats::{Rng, chi_square_p};
+use shader_math::stats::chi_square_p;
+use test_util::rng::Rng;
 use tests::lighting::shaders::{
     disc_probe, env_probe, fog_probe, glint, octahedral as mapping, slab_directional,
     textured_probe,
 };
 use tests::lighting::{
     TestScene, TestTexture, assert_clean, compute_barrier, copy_back, finish, kernels,
-    linear_clamp, pipeline, read, readback, render, texture, upload,
+    linear_clamp, pipeline, read_buffer, readback, render, texture, upload,
 };
 
 const DIRECTIONAL: &str = "orr_lighting.light_sampling.directional";
@@ -323,10 +324,13 @@ fn scene_domes_add_to_the_environment_and_sample_as_their_sum() {
         let mut list = render().command_list().unwrap();
         lighting.record(&mut list, &scene.pass([0.0; 3])).unwrap();
         finish(list);
-        let e = read(lighting.environment(), 1)[0];
+        let e = read_buffer(lighting.environment(), 1)[0];
         let mean: [f32; 4] = bytemuck::cast(e.mean);
         let size = u64::from(ENVIRONMENT_SIZE).pow(2);
-        (v3([mean[0], mean[1], mean[2]]), read(e.pyramid, size))
+        (
+            v3([mean[0], mean[1], mean[2]]),
+            read_buffer(e.pyramid, size),
+        )
     };
     let (map_mean, map_texels) = bake(&scene, &mut lighting);
 
@@ -438,7 +442,7 @@ fn sky_stats_match_a_uniform_environment_and_a_slab() {
         .expect("this frame's statistics");
     assert!(lighting.stats(scene.frame + 1).is_none());
     assert_eq!(stats.directional_lights, 3);
-    let sky = read(scene.root_value().sky_stats, 1)[0];
+    let sky = read_buffer(scene.root_value().sky_stats, 1)[0];
     assert_eq!(
         bytemuck::bytes_of(&sky),
         bytemuck::bytes_of(&stats.sky),

@@ -16,14 +16,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::FocusPoint;
 use crate::air::{Air, HeldCells, Wind};
-use crate::awake::{Awake, blocks_of};
+use crate::awake::{Awake, blocks_of, most_room};
 use crate::decals::{Bins, Decal, DecalChannels, DecalId, Listing, decal_gpu, listing};
 use crate::domes::{Dome, DomeId};
 use crate::groom::{self, GroomDesc, GroomPose};
 use crate::lights::{EMISSIVE_PRODUCER, GatheredList, Light, LightId, LightTables, light_gpu};
 use crate::material::{MaterialId, MaterialTable};
 use crate::medium_proxy::{MediumProxy, MediumProxyId, proxy_gpu};
-use crate::memory::{RangeAllocator, UploadWindow};
+use crate::memory::{RangeAllocator, TableFill, UploadWindow};
 use crate::mount::{InstancePage, ModelRow, MountId, Mounts, PageId, PagePrototype, RowRun};
 use crate::producer::{
     self, CopyForm, ModelCopy, ModelForms, Opacity, Palette, Producer, ProducerDesc, ProducerId,
@@ -38,15 +38,15 @@ use crate::shaders::runs::{
     ROW_PRODUCER, ROW_SET, ROW_SLOT_SHIFT, ROW_SOLID,
 };
 use crate::shaders::tables::{
-    BLOCK_ARGS, BLOCK_FIRST, CHAIN_RUNS, CHAIN_STILL_RUNS, COPY_CHOSEN, COPY_PAGED, COPY_PLACED,
-    PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED, SLOT_BLOCK,
+    BLOCK_ARGS, BLOCK_FIRST, BLOCK_WORDS, CHAIN_RUNS, CHAIN_STILL_RUNS, COPY_CHOSEN, COPY_PAGED,
+    COPY_PLACED, PAGE_COPY_AGGREGATED, PAGE_COPY_FLAGGED, SLOT_BLOCK,
 };
 use crate::shaders::types::{FocusGpu, RunGpu};
 use crate::shares::scene_malloc;
 use crate::skin::{CopyArrays, SkinFrame, SkinnedDesc};
 use crate::splats::{SplatField, SplatsDesc};
 use crate::subd::{self, SubdDesc};
-use crate::table::{Column, Table, TableCopy, grow, grow_large, grown, grown_to_hold};
+use crate::table::{Column, Landing, Table, TableRoom, grow, grow_large, grown, grown_to_hold};
 use crate::tessellate::Patterns;
 use crate::time::FrameTime;
 use crate::traverse::Cuts;
@@ -127,8 +127,10 @@ impl Default for SceneDesc {
 
 use orr_pack::{AffineRows, AssetId};
 
+mod copies;
 mod placed;
 mod placements;
+use copies::Copies;
 pub(crate) use placed::{Placed, PlacedRows};
 pub(crate) use placements::InitialPlacements;
 
@@ -445,7 +447,7 @@ pub struct ChosenInstancesDesc<'a> {
 
 /// Words of `SceneRoot.blocks` for `slots` instance slots.
 fn block_words(slots: u32) -> u32 {
-    BLOCK_FIRST + 2 * slots.div_ceil(SLOT_BLOCK)
+    BLOCK_FIRST + BLOCK_WORDS * slots.div_ceil(SLOT_BLOCK)
 }
 
 pub(crate) struct Tables {
@@ -502,6 +504,64 @@ pub(crate) struct Tables {
 }
 
 impl Tables {
+    /// What each holds.
+    pub(crate) fn fills(&self, scene: Option<SceneId>) -> [TableFill; 23] {
+        // Every field by name, so that this names each table.
+        let Self {
+            root: _,
+            copies,
+            placed,
+            slot_state,
+            slot_ptlas,
+            blocks,
+            groups,
+            material_sets,
+            page_sets,
+            choices,
+            runs,
+            model_runs,
+            lights,
+            emissive,
+            emissive_lists,
+            producers,
+            batches,
+            patches,
+            tess_state,
+            producer_state,
+            sky_stats: _,
+            interior: _,
+            skinned,
+            skin_state,
+            decals,
+            proxies,
+        } = self;
+        [
+            copies.fill(scene),
+            placed.fill(scene),
+            slot_state.fill(scene),
+            slot_ptlas.fill(scene),
+            blocks.fill(scene),
+            groups.fill(scene),
+            material_sets.fill(scene),
+            page_sets.fill(scene),
+            choices.fill(scene),
+            runs.fill(scene),
+            model_runs.fill(scene),
+            lights.fill(scene),
+            emissive.fill(scene),
+            emissive_lists.fill(scene),
+            producers.fill(scene),
+            batches.fill(scene),
+            patches.fill(scene),
+            tess_state.fill(scene),
+            producer_state.fill(scene),
+            skinned.fill(scene),
+            skin_state.fill(scene),
+            decals.fill(scene),
+            proxies.fill(scene),
+        ]
+    }
+
     /// The grid over the scene's awake blocks of slots, as this frame's animation pass sizes it.
     pub(crate) fn awake(&self) -> GpuPtr<DispatchArgs> {
         self.blocks.entry(BLOCK_ARGS).cast()
@@ -549,6 +609,8 @@ pub(crate) struct Group {
     pub(crate) spins: Option<Allocation<SpinGpu>>,
     /// The frame wrote it without memory for last frame's transforms.
     pub(crate) anew: bool,
+    /// [`Groups::listed`] holds its id, as it does while an update has anything to do for it.
+    listed: bool,
     /// The first frame that may try [`Self::make_previous`] again after one found no memory for it.
     pub(crate) motion_retry: u64,
     pub(crate) created_frame: u64,
@@ -654,8 +716,15 @@ fn transform_buffer(device: &Device, bytes: u64) -> Result<Allocation<u8>> {
 }
 
 impl Group {
+    /// Lists it, which is group `id`, among the `listed` unless it is there.
+    fn list(&mut self, id: u32, listed: &mut Vec<u32>) {
+        if !std::mem::replace(&mut self.listed, true) {
+            listed.push(id);
+        }
+    }
+
     /// Whether an update has anything to do for it.
-    pub(crate) fn turns(&self) -> bool {
+    fn turns(&self) -> bool {
         self.fresh
             || self.written
             || self.moved_from.is_some()
@@ -817,6 +886,7 @@ impl Group {
             order: BufferOrder::FIRST,
             spins: None,
             anew: false,
+            listed: false,
             motion_retry: 0,
             created_frame: frame,
             fresh: true,
@@ -995,13 +1065,99 @@ pub(crate) struct PagePlacement {
     pub(crate) waits: bool,
 }
 
-/// Where the records of placed page `p` lie, whose group is in `groups`: 0 while they are not
-/// resident.
-pub(crate) fn page_records(groups: &[Option<Group>], p: &PagePlacement) -> u64 {
-    groups[p.group.0 as usize]
-        .as_ref()
-        .and_then(|g| g.page.as_ref())
-        .map_or_default(|g| g.records)
+/// A scene's transform groups by id. None is the null group's, 0.
+pub(crate) struct Groups {
+    all: Vec<Option<Group>>,
+    /// Every id below it but 0 holds a group.
+    free_from: u32,
+    /// The ids of the groups with [`Group::listed`], and of some since taken, in any order.
+    listed: Vec<u32>,
+}
+
+impl Groups {
+    fn new() -> Self {
+        Self {
+            all: vec![None],
+            free_from: 1,
+            listed: Vec::new(),
+        }
+    }
+
+    pub(crate) fn get(&self, id: TransformGroupId) -> Option<&Group> {
+        self.all.get(id.0 as usize)?.as_ref()
+    }
+
+    pub(crate) fn get_mut(&mut self, id: TransformGroupId) -> Option<&mut Group> {
+        let group = self.all.get_mut(id.0 as usize)?.as_mut()?;
+        group.list(id.0, &mut self.listed);
+        Some(group)
+    }
+
+    /// The lowest id no group holds.
+    fn free(&mut self) -> u32 {
+        while matches!(self.all.get(self.free_from as usize), Some(Some(_))) {
+            self.free_from += 1;
+        }
+        self.free_from
+    }
+
+    /// Puts `group` at `id`, which [`Self::free`] gave.
+    fn put(&mut self, id: u32, mut group: Group) {
+        group.list(id, &mut self.listed);
+        let at = id as usize;
+        if at == self.all.len() {
+            self.all.push(Some(group));
+        } else {
+            self.all[at] = Some(group);
+        }
+    }
+
+    fn take(&mut self, id: TransformGroupId) -> Option<Group> {
+        self.free_from = self.free_from.min(id.0);
+        self.all[id.0 as usize].take()
+    }
+
+    /// The groups an update has anything to do for ([`Group::turns`]), by rising id.
+    pub(crate) fn turning(&mut self) -> impl Iterator<Item = (u32, &mut Group)> {
+        self.listed.sort_unstable();
+        self.listed.dedup();
+        let all = &mut self.all;
+        self.listed.retain(|&id| {
+            let group = all[id as usize].as_mut();
+            group.is_some_and(|g| {
+                g.listed = g.turns();
+                g.listed
+            })
+        });
+        let (mut rest, mut first) = (&mut self.all[..], 0);
+        self.listed.iter().filter_map(move |&id| {
+            let (_, from_id) = std::mem::take(&mut rest).split_at_mut((id - first) as usize);
+            let (group, after) = from_id.split_first_mut()?;
+            (rest, first) = (after, id + 1);
+            Some((id, group.as_mut()?))
+        })
+    }
+
+    /// Where the records of the page lie whose transforms group `id` holds: 0 while they are not
+    /// resident.
+    pub(crate) fn page_records(&self, id: TransformGroupId) -> u64 {
+        let page = self.get(id).and_then(|g| g.page.as_ref());
+        page.map_or_default(|p| p.records)
+    }
+
+    /// Points the groups of each page of `at` at its records there.
+    pub(crate) fn land_pages(&mut self, at: &FxHashMap<PageId, u64>) {
+        for (id, group) in (0..).zip(&mut self.all) {
+            if let Some(g) = group
+                && let Some(p) = &mut g.page
+                && let Some(&records) = at.get(&p.page)
+            {
+                p.records = records;
+                p.changed = true;
+                g.list(id, &mut self.listed);
+            }
+        }
+    }
 }
 
 impl PagePlacement {
@@ -1059,7 +1215,7 @@ pub(crate) struct EntryGrowth {
 /// table does not, and the entries of that table.
 struct GroupRoom {
     id: u32,
-    table: Option<Allocation<GroupGpu>>,
+    table: Option<TableRoom<GroupGpu>>,
     capacity: u32,
 }
 
@@ -1077,11 +1233,11 @@ struct ProducerRoom {
 /// has none.
 struct ProducerTables {
     entries: u32,
-    producers: Option<Allocation<ProducerGpu>>,
-    batches: Option<Allocation<ProducerBatch>>,
-    patches: Option<Allocation<ProducerBatch>>,
-    tess_state: Option<Allocation<TessStateGpu>>,
-    producer_state: Option<Allocation<ProducerStateGpu>>,
+    producers: Option<TableRoom<ProducerGpu>>,
+    batches: Option<TableRoom<ProducerBatch>>,
+    patches: Option<TableRoom<ProducerBatch>>,
+    tess_state: Option<TableRoom<TessStateGpu>>,
+    producer_state: Option<TableRoom<ProducerStateGpu>>,
 }
 
 /// What a slot's copy shows.
@@ -1092,6 +1248,17 @@ pub(crate) enum Shown {
     Model(ModelId),
     /// The model a kernel chooses of a list of `SceneCpu::choices`.
     OneOf(u32),
+}
+
+impl Shown {
+    /// The models a copy that shows this may show.
+    fn models<'a>(&'a self, choices: &'a BTreeMap<u32, Choice>) -> &'a [ModelId] {
+        match self {
+            Self::Nothing => &[],
+            Self::Model(model) => std::slice::from_ref(model),
+            Self::OneOf(list) => &choices[list].models,
+        }
+    }
 }
 
 /// What a copy shows and whether it takes a pose or a palette.
@@ -1162,6 +1329,11 @@ impl<K: Copy + Eq + std::hash::Hash> Counts<K> {
 
     pub(crate) fn contains(&self, key: K) -> bool {
         self.0.contains_key(&key)
+    }
+
+    /// How many hold `key`.
+    fn count(&self, key: K) -> u32 {
+        self.0.get(&key).copied().unwrap_or(0)
     }
 
     pub(crate) fn keys(&self) -> impl Iterator<Item = K> + '_ {
@@ -1249,11 +1421,9 @@ pub(crate) struct SceneCpu {
     /// What the copies share.
     pub(crate) placed: PlacedRows,
     /// The copies placed by hand and on pages.
-    copies: Counts<CopyKey>,
+    copies: Copies,
     /// The lists of models that copies show one of, by their first entry in `Tables::choices`.
     choices: BTreeMap<u32, Choice>,
-    /// What the copies ask of the work lists; none while it is to be summed.
-    work: Option<Work>,
     /// What the scene's last update sized its work lists from, which its views' lists follow
     /// that frame.
     pub(crate) sized: Option<(Work, DetailTarget)>,
@@ -1300,8 +1470,7 @@ pub(crate) struct SceneCpu {
     pub(crate) producer_cluster_room: u32,
     /// Producer figures copied back each frame; made at the first update.
     pub(crate) producer_readback: Option<producer::Readback>,
-    /// Index = TransformGroupId; entry 0 is the null group.
-    pub(crate) groups: Vec<Option<Group>>,
+    pub(crate) groups: Groups,
     pub(crate) records: Vec<Record>,
     /// The focus set the last update took, the render origin's anchor first.
     pub(crate) foci: Vec<FocusPoint>,
@@ -1316,6 +1485,8 @@ pub(crate) struct SceneCpu {
     /// The environment's data is for a type whose exact radiance is drawn
     /// ([`EnvironmentData::DRAWN`]).
     pub(crate) environment_drawn: bool,
+    /// The medium's data is [`MediumData::LAYERED`].
+    pub(crate) medium_layered: bool,
     /// `None` until `set_medium`: a data-free type's call sets null.
     pub(crate) medium: Option<u64>,
     pub(crate) surface_data: u64,
@@ -1385,9 +1556,14 @@ pub(crate) struct SceneCpu {
     pub(crate) update: Option<Update>,
     /// Cooked pages placed in the scene.
     pub(crate) pages: Vec<PagePlacement>,
+    /// The first slot, count and index of each of `pages`. Pages without copies share a range.
+    page_at: BTreeSet<(u32, u32, usize)>,
     /// Pages removed in a frame, freed once that frame has completed.
     pub(crate) pages_removed: Vec<(u64, PagePlacement)>,
     pub(crate) skinned_pages: Vec<SkinnedPage>,
+    /// A page has come to `pages` or `skinned_pages`, or gone from them, since the wanted pages
+    /// were last gathered.
+    pub(crate) pages_changed: bool,
     /// Animated pages, which a kernel poses every frame.
     pub(crate) page_motions: Vec<PageMotion>,
     /// Groups removed in a frame, whose memory that frame's records may still write.
@@ -1455,7 +1631,7 @@ impl SceneCpu {
         self.entry_jobs = Vec::new();
         self.placed.submitted();
         for turned in update.groups {
-            if let Some(g) = &mut self.groups[turned.id as usize] {
+            if let Some(g) = self.groups.get_mut(TransformGroupId(turned.id)) {
                 g.submitted();
             }
         }
@@ -1487,7 +1663,7 @@ impl SceneCpu {
         };
         self.awake.lost(frame);
         for turned in update.groups {
-            if let Some(g) = &mut self.groups[turned.id as usize] {
+            if let Some(g) = self.groups.get_mut(TransformGroupId(turned.id)) {
                 // What fills one it made was lost too.
                 g.buffers.truncate(turned.buffers);
                 g.order = turned.order;
@@ -1604,29 +1780,11 @@ fn words(bytes: usize) -> u32 {
 }
 
 impl SceneCpu {
-    /// Counts `n` new copies as `copy`.
-    fn hold_copies(&mut self, copy: CopyKey, n: u32) {
-        if n == 0 {
-            return;
-        }
-        self.copies.hold(copy, n);
-        self.work = None;
-    }
-
-    /// The models a copy that shows `shown` may show.
-    fn models_of<'a>(&'a self, shown: &'a Shown) -> &'a [ModelId] {
-        match shown {
-            Shown::Nothing => &[],
-            Shown::Model(model) => std::slice::from_ref(model),
-            Shown::OneOf(list) => &self.choices[list].models,
-        }
-    }
-
     /// Frees the lists of `table` that no copy has shown a model of since a frame at or before
     /// `completed`, as `frame` begins.
     pub(crate) fn retire_choices(&mut self, table: &Table<ModelId>, frame: u64, completed: u64) {
         self.choices.retain(|&first, list| {
-            if self.copies.contains((Shown::OneOf(first), false)) {
+            if self.copies.held.contains((Shown::OneOf(first), false)) {
                 list.unused = None;
                 return true;
             }
@@ -1644,8 +1802,8 @@ impl SceneCpu {
         &self,
         which: impl Fn(ModelId) -> bool,
     ) -> impl Iterator<Item = (InstanceRange, u32)> {
-        let shows = |shown: &Shown| self.models_of(shown).iter().any(|&m| which(m));
-        let shown = self.copies.keys().map(|(shown, _)| shown);
+        let shows = |shown: &Shown| shown.models(&self.choices).iter().any(|&m| which(m));
+        let shown = self.copies.held.keys().map(|(shown, _)| shown);
         let shown: FxHashSet<Shown> = shown.filter(shows).collect();
         let holds = if shown.is_empty() {
             &[]
@@ -1690,7 +1848,7 @@ impl SceneCpu {
     /// Tells the zone tree where group `group` places the copies of slots `first..first + count`,
     /// where the CPU knows.
     fn bound_zone(&mut self, first: u32, count: u32, group: u32) {
-        let g = self.groups.get(group as usize).and_then(Option::as_ref);
+        let g = self.groups.get(TransformGroupId(group));
         if let Some((anchor, (lo, hi))) = g.and_then(|g| Some((g.anchor, g.extent?))) {
             let bounds = (anchor.offset + lo, anchor.offset + hi);
             self.ptlas.bound_zone(first, count, anchor.cell, bounds);
@@ -1734,32 +1892,19 @@ impl SceneCpu {
         (added, gone)
     }
 
-    /// Counts `n` copies held as `copy` removed.
-    fn leave_copies(&mut self, copy: CopyKey, n: u32) {
-        if n == 0 {
-            return;
-        }
-        self.copies.leave(copy, n);
-        self.work = None;
-    }
-
-    /// The most the scene's copies ask of its work lists in a frame, summed when the copies, a
-    /// chain or what is mounted have changed. A copy of a model with a chain asks what two of its
-    /// steps do, and one that shows one of several models what the most demanding of them does.
+    /// The most the scene's copies ask of its work lists in a frame. A copy of a model with a
+    /// chain asks what two of its steps do, and one that shows one of several models what the
+    /// most demanding of them does.
     pub(crate) fn work(
         &mut self,
         models: &[ModelCpu],
         chains: &BTreeMap<ModelId, Vec<ModelId>>,
     ) -> Work {
-        if let Some(work) = self.work {
-            return work;
-        }
-        let mut work = Work::default();
-        #[expect(clippy::iter_over_hash_type, reason = "sums are the same in any order")]
-        for (&(shown, posed), &c) in &self.copies.0 {
+        let choices = &self.choices;
+        self.copies.work(|(shown, posed)| {
             let mut most = CopyWork::default();
             let (mut casts, mut opaque_casts, mut runs) = (false, false, false);
-            for model in self.models_of(&shown) {
+            for model in shown.models(choices) {
                 let own = &models[model.0 as usize];
                 let mut steps = [own.work; 1 + crate::scenes::MAX_CHAIN];
                 let mut n = 1;
@@ -1776,32 +1921,18 @@ impl SceneCpu {
                 }
                 most = most.or(CopyWork::fading(&steps[..n]));
             }
-            work.add(most, c);
-            if casts {
-                work.caster_copies += u64::from(c);
+            Work {
+                caster_copies: casts.into(),
+                opaque_caster_copies: opaque_casts.into(),
+                run_copies: runs.into(),
+                ..Work::of_copy(most)
             }
-            if opaque_casts {
-                work.opaque_caster_copies += u64::from(c);
-            }
-            if runs {
-                work.run_copies += u64::from(c);
-            }
-        }
-        self.work = Some(work);
-        work
+        })
     }
 
-    /// A chain or the models that are live have changed, so what the copies ask is summed
-    /// anew.
+    /// A chain or the models that are live have changed, so what the copies ask has too.
     pub(crate) fn models_changed(&mut self) {
-        self.work = None;
-    }
-
-    /// The lowest id no group holds; 0 means none.
-    fn free_group(&self) -> usize {
-        (1..self.groups.len())
-            .find(|&i| self.groups[i].is_none())
-            .unwrap_or(self.groups.len())
+        self.copies.recount();
     }
 
     /// Gives the bin table and run list room for `bins`, each grown as [`grown`] says when it
@@ -1828,27 +1959,30 @@ impl SceneCpu {
         Ok(())
     }
 
-    /// Blocks of the instance slots the scene's tables hold room for.
-    pub(crate) fn slot_blocks(&self) -> u32 {
-        self.slot_capacity().div_ceil(SLOT_BLOCK)
+    /// The most blocks' room that the instance slots the scene's tables hold can take.
+    pub(crate) fn most_room(&self) -> u32 {
+        most_room(self.slot_capacity())
     }
 
     /// Whether the tables of the awake blocks, once the scene has them, have room for every block
     /// that can be awake and `more`.
     fn awake_fits(&self, more: u32) -> bool {
-        let total = self.slot_blocks();
+        let total = self.most_room();
         (self.cuts.as_ref()).is_none_or(|cuts| self.awake.fits(cuts.blocks(), total, more))
     }
 
     /// As [`Awake::fit`], once the scene has the tables of the awake blocks.
     fn fit_awake(&mut self, device: &Device, more: u32) -> Result<Option<Error>> {
-        let total = self.slot_blocks();
+        let total = self.most_room();
         let Some(cuts) = &mut self.cuts else {
             return Ok(None);
         };
         let held = cuts.blocks();
-        self.awake
-            .fit(held, total, more, |blocks| cuts.fit_blocks(device, blocks))
+        let ptlas = &mut self.ptlas;
+        self.awake.fit(held, total, more, |blocks| {
+            ptlas.fit_list(device, blocks)?;
+            cuts.fit_blocks(device, blocks)
+        })
     }
 
     /// Gives the tables of the awake blocks the room that `frame` wants, and has the pages whose
@@ -1862,7 +1996,7 @@ impl SceneCpu {
         period: u64,
     ) -> Result<Option<Error>> {
         let landed: Vec<usize> = (self.pages.iter().enumerate())
-            .filter(|(_, p)| !p.expanded && page_records(&self.groups, p) != 0)
+            .filter(|(_, p)| !p.expanded && self.groups.page_records(p.group) != 0)
             .map(|(i, _)| i)
             .collect();
         let mut short = None;
@@ -1906,7 +2040,7 @@ impl SceneCpu {
     /// `groups`; 0 names none.
     fn count_users(&mut self, groups: impl IntoIterator<Item = u32>, delta: i32) {
         for id in groups {
-            if let Some(g) = self.groups.get_mut(id as usize).and_then(Option::as_mut) {
+            if let Some(g) = self.groups.get_mut(TransformGroupId(id)) {
                 g.users = g.users.checked_add_signed(delta).expect("counted users");
             }
         }
@@ -1918,7 +2052,7 @@ impl SceneCpu {
             return;
         }
         for id in groups {
-            if let Some(g) = self.groups.get_mut(id as usize).and_then(Option::as_mut) {
+            if let Some(g) = self.groups.get_mut(TransformGroupId(id)) {
                 g.slots.insert(first, n);
             }
         }
@@ -1983,7 +2117,7 @@ impl Scene {
             .grow_with(device, blocks, block_words(slots), records);
         cpu.ptlas.grow_slots(device, partitions, slots, records);
         cpu.slot_holds.resize(slots as usize, SlotHold::FREE);
-        cpu.awake.grow(held.div_ceil(SLOT_BLOCK));
+        cpu.awake.grow(most_room(held));
         cpu.slots.grow(held, slots);
         Ok(cpu
             .slots
@@ -2011,8 +2145,8 @@ impl Scene {
     /// The id a new group takes and, where the group table holds no entry for it, the
     /// memory of a table that does, grown as [`grown`] says. Fails past what the table can hold
     /// or without device memory, changing nothing.
-    fn group_room(&self, cpu: &SceneCpu, device: &Device) -> Result<GroupRoom> {
-        let id = cpu.free_group() as u32;
+    fn group_room(&self, cpu: &mut SceneCpu, device: &Device) -> Result<GroupRoom> {
+        let id = cpu.groups.free();
         let groups = &self.tables.groups;
         let held = groups.capacity();
         let (capacity, table) = if id < held {
@@ -2033,12 +2167,7 @@ impl Scene {
         self.tables.groups.grow(room.table, room.capacity);
         cpu.hung |= group.frame.is_some();
         cpu.count_users(group.frame.map(|f| f.palette.0), 1);
-        let id = room.id as usize;
-        if id == cpu.groups.len() {
-            cpu.groups.push(Some(group));
-        } else {
-            cpu.groups[id] = Some(group);
-        }
+        cpu.groups.put(room.id, group);
     }
 
     /// Gives the consumer's material sets every entry below `end`, growing the table as
@@ -2300,36 +2429,32 @@ impl Scene {
     }
 
     /// Moves the scene's tables that grew since its last update: see [`Column::land`].
-    pub(crate) fn land(
-        &self,
-        cpu: &SceneCpu,
-        copies: &mut Vec<TableCopy>,
-        records: &mut Vec<Record>,
-    ) {
-        self.tables.copies.land(copies, records);
-        self.tables.placed.land(copies, records);
-        self.tables.slot_state.land(copies, records);
-        self.tables.slot_ptlas.land(copies, records);
-        self.tables.blocks.land(copies, records);
-        cpu.ptlas.land(copies, records);
-        self.tables.groups.land(copies, records);
-        self.tables.material_sets.land(copies, records);
-        self.tables.page_sets.land(copies, records);
-        self.tables.choices.land(copies, records);
-        self.tables.runs.land(copies, records);
-        self.tables.model_runs.land(copies, records);
-        self.tables.decals.land(copies, records);
-        self.tables.skinned.land(copies, records);
-        self.tables.skin_state.land(copies, records);
-        self.tables.proxies.land(copies, records);
-        self.tables.lights.land(copies, records);
-        self.tables.emissive.land(copies, records);
-        self.tables.emissive_lists.land(copies, records);
-        self.tables.producers.land(copies, records);
-        self.tables.batches.land(copies, records);
-        self.tables.patches.land(copies, records);
-        self.tables.tess_state.land(copies, records);
-        self.tables.producer_state.land(copies, records);
+    pub(crate) fn land(&self, cpu: &SceneCpu, to: &mut Landing<'_>) -> Result<()> {
+        self.tables.copies.land(to)?;
+        self.tables.placed.land(to)?;
+        self.tables.slot_state.land(to)?;
+        self.tables.slot_ptlas.land(to)?;
+        self.tables.blocks.land(to)?;
+        cpu.ptlas.land(to)?;
+        self.tables.groups.land(to)?;
+        self.tables.material_sets.land(to)?;
+        self.tables.page_sets.land(to)?;
+        self.tables.choices.land(to)?;
+        self.tables.runs.land(to)?;
+        self.tables.model_runs.land(to)?;
+        self.tables.decals.land(to)?;
+        self.tables.skinned.land(to)?;
+        self.tables.skin_state.land(to)?;
+        self.tables.proxies.land(to)?;
+        self.tables.lights.land(to)?;
+        self.tables.emissive.land(to)?;
+        self.tables.emissive_lists.land(to)?;
+        self.tables.producers.land(to)?;
+        self.tables.batches.land(to)?;
+        self.tables.patches.land(to)?;
+        self.tables.tess_state.land(to)?;
+        self.tables.producer_state.land(to)?;
+        Ok(())
     }
 
     /// Ends the work of its update in `frame`, whose list was submitted.
@@ -2379,7 +2504,7 @@ impl Scene {
 
     /// Empties group `id` and its record.
     fn clear_group(&self, cpu: &mut SceneCpu, frame: u64, id: TransformGroupId, seq: u64) {
-        let group = cpu.groups[id.0 as usize].take();
+        let group = cpu.groups.take(id);
         cpu.count_users(
             group.as_ref().and_then(|g| g.frame).map(|f| f.palette.0),
             -1,
@@ -2410,11 +2535,22 @@ impl Scene {
         cpu.records
             .push(Record::fill(seq, self.copy_word(range.first, 0), n, 0));
         let mut entries: Vec<(u32, u32)> = Vec::new();
-        if let Some(i) = cpu.pages.iter().position(|p| p.range == range) {
+        let key = |r: InstanceRange, i| (r.first, r.count, i);
+        let held = (cpu.page_at.range(key(range, 0)..=key(range, usize::MAX)))
+            .next()
+            .copied();
+        if let Some(held) = held {
+            let i = held.2;
             let p = cpu.pages.swap_remove(i);
+            cpu.pages_changed = true;
+            cpu.page_at.remove(&held);
+            if let Some(moved) = cpu.pages.get(i) {
+                cpu.page_at.remove(&key(moved.range, cpu.pages.len()));
+                cpu.page_at.insert(key(moved.range, i));
+            }
             for (&placed, e) in p.placed.iter().zip(&p.entries) {
                 let alike = *cpu.placed.get(placed);
-                cpu.leave_copies(alike.copy(), e.records);
+                cpu.copies.leave(alike.copy(), e.records);
                 cpu.leave_mask(alike.model(), alike.page_mask(), 1);
                 self.leave_placed(cpu, seq, placed, e.records, frame);
             }
@@ -2432,6 +2568,7 @@ impl Scene {
         }
         if let Some(i) = cpu.skinned_pages.iter().position(|p| p.range == range) {
             let p = cpu.skinned_pages.swap_remove(i);
+            cpu.pages_changed = true;
             self.clear_group(cpu, frame, p.group, seq);
             cpu.skinned_sets_removed.push((frame, p.sets));
         }
@@ -2489,11 +2626,11 @@ impl Scene {
         for (placed, count) in gone {
             let alike = *cpu.placed.get(placed);
             left.extend(alike.groups());
-            cpu.leave_copies(alike.copy(), count);
+            cpu.copies.leave(alike.copy(), count);
             self.leave_placed(cpu, seq, placed, count, frame);
         }
         for id in left {
-            if let Some(g) = cpu.groups.get_mut(id as usize).and_then(Option::as_mut) {
+            if let Some(g) = cpu.groups.get_mut(TransformGroupId(id)) {
                 g.leave_slots(range.first, end);
             }
         }
@@ -3080,9 +3217,8 @@ impl Scene {
                 slots: RangeAllocator::new(0),
                 slot_holds: Vec::new(),
                 placed,
-                copies: Counts::default(),
+                copies: Copies::default(),
                 choices: BTreeMap::new(),
-                work: None,
                 sized: None,
                 masks: Counts::default(),
                 masks_counted: FxHashSet::default(),
@@ -3105,7 +3241,7 @@ impl Scene {
                 producer_clusters: 0,
                 producer_cluster_room: 0,
                 producer_readback: None,
-                groups: vec![None],
+                groups: Groups::new(),
                 records,
                 foci: Vec::new(),
                 pending_foci: Vec::new(),
@@ -3113,6 +3249,7 @@ impl Scene {
                 origin_cell: IVec3::ZERO,
                 environment: None,
                 environment_drawn: false,
+                medium_layered: false,
                 medium: None,
                 surface_data: 0,
                 air: Air::default(),
@@ -3151,8 +3288,10 @@ impl Scene {
                 last_update: 0,
                 update: None,
                 pages: Vec::new(),
+                page_at: BTreeSet::new(),
                 pages_removed: Vec::new(),
                 skinned_pages: Vec::new(),
+                pages_changed: false,
                 page_motions: Vec::new(),
                 groups_removed: Vec::new(),
                 skinned_sets_removed: Vec::new(),
@@ -3182,6 +3321,9 @@ pub trait MediumData: 'static {
     /// `TYPE` is safe on a null pointer, as it reads no data or checks for null, so
     /// [`SceneWriter::set_medium`] takes one.
     const NULL_SAFE: bool = false;
+    /// The medium holds a layer that view rays march (`IMedium::layer`). Two records of one `TYPE`
+    /// may differ in it: a scene given the one without compiles none of the layer's code.
+    const LAYERED: bool = false;
 }
 
 /// Writes one scene's changes into this frame's upload window. Returned slices are
@@ -3276,6 +3418,7 @@ impl<'f> SceneWriter<'f> {
             order: BufferOrder::FIRST,
             spins: None,
             anew: false,
+            listed: false,
             motion_retry: 0,
             created_frame: self.frame,
             fresh: true,
@@ -3349,7 +3492,7 @@ impl<'f> SceneWriter<'f> {
         self.check_groups([(group, GroupKind::Placements)]);
         let to = WorldPos::new(anchor, self.cell_log2);
         let cpu = &mut *self.scene.cpu.lock().unwrap();
-        let g = cpu.groups[group.0 as usize].as_ref().expect("checked");
+        let g = cpu.groups.get(group).expect("checked");
         assert!(
             !matches!(g.writer, GroupWriter::Page),
             "{group:?} holds page records, which have no anchor to move"
@@ -3388,7 +3531,7 @@ impl<'f> SceneWriter<'f> {
                 ));
             }
         }
-        let g = cpu.groups[group.0 as usize].as_mut().expect("checked");
+        let g = cpu.groups.get_mut(group).expect("checked");
         g.moved_from.get_or_insert(from);
         g.anchor = to;
         Ok(())
@@ -3406,7 +3549,7 @@ impl<'f> SceneWriter<'f> {
         // Found under the lock and raised after it, so a refused call leaves the scene usable.
         let refused = {
             let cpu = &mut *self.scene.cpu.lock().unwrap();
-            let held = cpu.groups.get(group.0 as usize).and_then(Option::as_ref);
+            let held = cpu.groups.get(group);
             match held {
                 Some(g) if g.kind.is_some() && (g.users > 0 || !g.slots.is_empty()) => {
                     let copies: u32 = g.slots.values().sum();
@@ -3441,8 +3584,7 @@ impl<'f> SceneWriter<'f> {
             let mut cpu = self.scene.cpu.lock().unwrap();
             let g = cpu
                 .groups
-                .get_mut(group.0 as usize)
-                .and_then(Option::as_mut)
+                .get_mut(group)
                 .unwrap_or_else(|| panic!("{group:?} does not exist"));
             assert_eq!(
                 g.writer,
@@ -3494,8 +3636,7 @@ impl<'f> SceneWriter<'f> {
         cpu.spins = true;
         let g = cpu
             .groups
-            .get_mut(group.0 as usize)
-            .and_then(Option::as_mut)
+            .get_mut(group)
             .unwrap_or_else(|| panic!("{group:?} does not exist"));
         assert_ne!(g.writer, GroupWriter::Page, "{group:?} holds page records");
         assert!(
@@ -3624,10 +3765,7 @@ impl<'f> SceneWriter<'f> {
                 None => Shown::Model(desc.model),
                 Some(models) => Shown::OneOf(self.choice(cpu, models)?),
             };
-            let group = cpu
-                .groups
-                .get(desc.transforms.0 as usize)
-                .and_then(Option::as_ref);
+            let group = cpu.groups.get(desc.transforms);
             let cell = group.map_or(IVec3::ZERO, |g| g.anchor.cell);
             let initial = group
                 .is_some_and(|g| g.created_frame == self.frame && g.writer == GroupWriter::Cpu);
@@ -3680,7 +3818,7 @@ impl<'f> SceneWriter<'f> {
                     return Err(e);
                 }
             };
-            cpu.hold_copies(alike.copy(), desc.copies);
+            cpu.copies.hold(alike.copy(), desc.copies);
             cpu.slot_holds[first as usize..(first + desc.copies) as usize]
                 .fill(SlotHold { placed, mask: 0 });
             cpu.hold_slots(groups, first, desc.copies);
@@ -3960,7 +4098,7 @@ impl<'f> SceneWriter<'f> {
         cpu.ptlas.place_runs(first, &runs, cell, bounds, zone);
         for (&held, e) in placed.iter().zip(&entries) {
             let alike = *cpu.placed.get(held);
-            cpu.hold_copies(alike.copy(), e.records);
+            cpu.copies.hold(alike.copy(), e.records);
             cpu.hold_mask(alike.model(), alike.page_mask(), 1);
         }
         let mut group = Group::of_page(r.page, page, self.frame);
@@ -3984,6 +4122,8 @@ impl<'f> SceneWriter<'f> {
             .push(Record::fill(seq, self.scene.copy_word(first, 0), n, 0));
         let slot_table = cpu.ptlas.slot_table.gpu();
         let poses: Vec<u32> = r.poses.iter().map(|(_, pose)| pose.group.0).collect();
+        (cpu.page_at).insert((range.first, range.count, cpu.pages.len()));
+        cpu.pages_changed = true;
         cpu.pages.push(PagePlacement {
             range,
             group: TransformGroupId(group_id),
@@ -4029,8 +4169,7 @@ impl<'f> SceneWriter<'f> {
     ) -> Result<GroupFrame> {
         let anchor = cpu
             .groups
-            .get(palette.0 as usize)
-            .and_then(Option::as_ref)
+            .get(palette)
             .filter(|g| g.page.is_none() && index < g.count)
             .ok_or(Error::NoFrameJoint(palette, index))?
             .anchor;
@@ -4244,7 +4383,9 @@ impl<'f> SceneWriter<'f> {
             page: r.page,
             sets,
         };
-        self.scene.cpu.lock().unwrap().skinned_pages.push(placement);
+        let mut cpu = self.scene.cpu.lock().unwrap();
+        cpu.skinned_pages.push(placement);
+        cpu.pages_changed = true;
         Ok((range, id))
     }
 
@@ -4379,7 +4520,7 @@ impl<'f> SceneWriter<'f> {
             }
             cpu.hold_mask(Some(desc.model), section_mask, desc.copies);
             cpu.ptlas.place_skinned(first, desc.copies);
-            cpu.hold_copies(alike.copy(), desc.copies);
+            cpu.copies.hold(alike.copy(), desc.copies);
             (range, entry, placed)
         };
         let first = range.first;
@@ -4468,7 +4609,7 @@ impl<'f> SceneWriter<'f> {
                 if group.0 == 0 {
                     return None;
                 }
-                match cpu.groups.get(group.0 as usize).and_then(Option::as_ref) {
+                match cpu.groups.get(group) {
                     Some(g) if g.kind == Some(kind) => None,
                     Some(Group { kind: Some(k), .. }) => {
                         Some(format!("{group:?} is a {k:?} group, not {kind:?}"))
@@ -5304,7 +5445,9 @@ impl<'f> SceneWriter<'f> {
     pub fn set_medium<T: MediumData>(&mut self, data: GpuPtr<T>) {
         let linked = self.kernels.medium;
         check_data(LinkPoint::Medium, linked, T::TYPE, T::NULL_SAFE, data);
-        self.scene.cpu.lock().unwrap().medium = Some(data.address().0);
+        let mut cpu = self.scene.cpu.lock().unwrap();
+        cpu.medium = Some(data.address().0);
+        cpu.medium_layered = T::LAYERED;
     }
 
     /// The frame's time.

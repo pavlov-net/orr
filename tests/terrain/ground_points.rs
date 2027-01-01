@@ -2,13 +2,10 @@
 
 use bytemuck::Zeroable;
 use orr_gpu::{Hazards, MemoryKind, QueueKind, Stages};
-use orr_scene::testing::{assert_clean, device, wait};
 use orr_terrain::gpu::{Beds, GroundGpu, GroundLayer};
-use tests::scene::pipeline;
+use tests::gpu::{assert_clean, device, pipeline, upload, wait};
 use tests::terrain::linked_ground;
 use tests::terrain::shaders::ground_points::{self, ABOUT, Lies, Root};
-
-use super::upload;
 
 /// Points along a line, whole workgroups of them.
 const POINTS: u32 = 1 << 14;
@@ -24,30 +21,36 @@ fn line(
     up: f32,
 ) -> Vec<Lies> {
     let d = device();
-    let place = upload(&[[0.0, 0.0, 0.0, mixed]]);
-    let table = upload(layers);
-    let ground = upload(&[GroundGpu {
-        land: place.gpu().address().0,
-        layers: table.gpu(),
-        origin_y: high,
-        soft: 0.002,
-        broad: 1.0,
-        stands: 2.0,
-        ..GroundGpu::zeroed()
-    }]);
+    let place = upload(&[[0.0, 0.0, 0.0, mixed]], "place");
+    let table = upload(layers, "layers");
+    let ground = upload(
+        &[GroundGpu {
+            land: place.gpu().address().0,
+            layers: table.gpu(),
+            origin_y: high,
+            soft: 0.002,
+            broad: 1.0,
+            stands: 2.0,
+            ..GroundGpu::zeroed()
+        }],
+        "ground",
+    );
     let points: Vec<[f32; 4]> = (0..POINTS)
         .map(|i| [from + along * i as f32, 3.3, 0.002, up * i as f32])
         .collect();
-    let points = upload(&points);
+    let points = upload(&points, "points");
     let out = d
         .gpu_malloc::<Lies>(MemoryKind::Readback, u64::from(POINTS), "lies")
         .unwrap();
-    let root = upload(&[Root {
-        ground: ground.gpu(),
-        points: points.gpu(),
-        out: out.gpu(),
-        _pad: 0,
-    }]);
+    let root = upload(
+        &[Root {
+            ground: ground.gpu(),
+            points: points.gpu(),
+            out: out.gpu(),
+            _pad: 0,
+        }],
+        "root",
+    );
     let module = linked_ground::KERNELS
         .module(&ground_points::MODULE)
         .unwrap();

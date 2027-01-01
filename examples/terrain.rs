@@ -33,8 +33,8 @@ use orr::gpu::{
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{DVec3, Mat4, UVec2, Vec3};
 use orr::output::{
-    AccumulatedImage, Accumulator, DisplayRequest, Exposure, HookPass, Reconstruction, Screenshot,
-    ScreenshotRequest, ViewOutput,
+    Accumulator, DisplayRequest, Exposure, HookPass, Reconstruction, Screenshot, ScreenshotRequest,
+    ViewOutput,
 };
 use orr::pack::material::{Material, TextureBinding, slot};
 use orr::pack::{AssetId, Target};
@@ -491,13 +491,8 @@ fn run(options: &Options) -> Option<Screenshot> {
         .expect("headless target")
     });
     let capture = options.headless || options.out.is_some();
-    let mut average = Accumulator::new(
-        gpu,
-        desc.frames_in_flight,
-        ACCUMULATE_AFTER,
-        AccumulatedImage::Mean,
-    )
-    .expect("accumulator");
+    let mut average =
+        Accumulator::new(gpu, desc.frames_in_flight, ACCUMULATE_AFTER).expect("accumulator");
     let lighting = if reference {
         ViewLighting {
             max_bounces: REFERENCE_DEPTH,
@@ -568,7 +563,7 @@ fn run(options: &Options) -> Option<Screenshot> {
             }
         };
         let eye = camera.position;
-        let projection = Projection {
+        let projection = Projection::Centered {
             fov_y: camera.fov_y,
             near: 0.05,
         };
@@ -598,6 +593,7 @@ fn run(options: &Options) -> Option<Screenshot> {
                     over_sky: SUN_OVER_SKY,
                 },
                 site: land(1, grass.origin(eye), ground.address(id).0),
+                site_version: 0,
             };
             let scene = &mut f.scene(scene).expect("scene writer");
             grass

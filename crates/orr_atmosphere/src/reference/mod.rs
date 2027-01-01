@@ -13,12 +13,12 @@
 //! Light transmittance at scattering points comes from a column table on the spherical
 //! planet.
 //!
-//! Positions are in a local frame: the ground plane is $y = 0$ with +y up and the planet's center
-//! is at (0, -planet_radius, 0). [`Atmosphere::planet_top`] and [`Atmosphere::up`] are not
-//! used. Lights are directional and have no disc.
+//! Positions are in the world of [`Atmosphere::planet_top`], anywhere around the planet, inside
+//! its atmosphere or out in space; altitude is height above the planet's sphere. Lights are
+//! directional and have no disc.
 
 mod medium;
-mod phase;
+pub(crate) mod phase;
 
 use std::sync::LazyLock;
 
@@ -29,6 +29,7 @@ use self::medium::{COMPONENTS, Columns, Densities, Leg, Profile, Ray};
 use self::phase::{FogPhase, Rng};
 use crate::Atmosphere;
 use crate::block::ozone_peak;
+use crate::parallel::parallel;
 use crate::spectrum::{self, Bands, rgb_at};
 
 static REC2020_TO_XYZ: LazyLock<DMat3> = LazyLock::new(|| RgbPrimaries::REC2020.rgb_to_xyz());
@@ -41,16 +42,6 @@ const PATHS_PER_ROUND: u32 = 2048;
 const UNIFORM_SPAN: f64 = 300_000.0;
 /// Lowest elevation of the light lobe's axis, radians.
 const LOBE_FLOOR: f64 = 0.035;
-
-/// How altitude follows from position.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Geometry {
-    /// Altitude above the spherical planet; the zenith points away from its center.
-    Sphere,
-    /// Altitude above the flat ground plane, zenith +y everywhere: the medium's model.
-    /// Light transmittance still comes from the spherical planet at that altitude.
-    Plane,
-}
 
 /// Spectral resolution of a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,25 +206,6 @@ impl Reference {
     }
 }
 
-/// `f` over `0..n` on the machine's threads, in index order.
-fn parallel<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let chunk = n.div_ceil(threads).max(1);
-    let f = &f;
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..n)
-            .step_by(chunk)
-            .map(|first| {
-                scope.spawn(move || (first..n.min(first + chunk)).map(f).collect::<Vec<_>>())
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap())
-            .collect()
-    })
-}
-
 struct Chan {
     ext: Densities,
     sca: Densities,
@@ -273,21 +245,21 @@ impl Run<'_> {
 
     /// Transmittance from `origin` along `dir` over `t` meters (infinite: to space, zero
     /// when the ray reaches the ground), by numerical integration of the optical depth.
-    pub fn transmittance(&self, origin: DVec3, dir: DVec3, t: f64, geometry: Geometry) -> Vec<f64> {
+    pub fn transmittance(&self, origin: DVec3, dir: DVec3, t: f64) -> Vec<f64> {
         let p = &self.reference.profile;
-        let ray = Ray::new(origin, dir, geometry, p.radius);
-        let (exit, ground) = ray.exit(p.thickness());
-        if t > exit && ground {
+        let ray = Ray::new(origin, dir, p);
+        let span = ray.span();
+        if t > span.end && span.ground {
             return vec![0.0; self.chans.len()];
         }
-        let column = p.column(&ray, 0.0, t.min(exit));
+        let column = p.column(&ray, span.start, t.min(span.end));
         self.chans
             .iter()
             .map(|ch| (-dot(&ch.ext, &column)).exp())
             .collect()
     }
 
-    /// Sky radiance seen from `eye` along `dir` on the spherical planet, arriving at the
+    /// Sky radiance seen from `eye` along `dir`, arriving at the
     /// point `start` meters along the ray, from the medium beyond it. Below the horizon it
     /// includes the virtual ground and the medium in front of it.
     pub fn sky(
@@ -299,9 +271,10 @@ impl Run<'_> {
         precision: &Precision,
     ) -> Radiance {
         let p = &self.reference.profile;
-        let ray = Ray::new(eye, dir, Geometry::Sphere, p.radius);
-        let (exit, ground) = ray.exit(p.thickness());
-        self.inscatter(&ray, start.min(exit), exit, ground, light, precision)
+        let ray = Ray::new(eye, dir, p);
+        let span = ray.span();
+        let start = start.max(span.start).min(span.end);
+        self.inscatter(&ray, start, span.end, span.ground, light, precision)
             .0
     }
 
@@ -313,13 +286,14 @@ impl Run<'_> {
         dir: DVec3,
         length: f64,
         light: &Light,
-        geometry: Geometry,
         precision: &Precision,
     ) -> Segment {
         let p = &self.reference.profile;
-        let ray = Ray::new(origin, dir, geometry, p.radius);
-        let end = length.min(ray.exit(p.thickness()).0);
-        let (inscatter, transmittance) = self.inscatter(&ray, 0.0, end, false, light, precision);
+        let ray = Ray::new(origin, dir, p);
+        let span = ray.span();
+        let end = length.clamp(span.start, span.end);
+        let (inscatter, transmittance) =
+            self.inscatter(&ray, span.start, end, false, light, precision);
         Segment {
             inscatter,
             transmittance,
@@ -529,10 +503,10 @@ impl Run<'_> {
                 }
                 throughput.iter_mut().for_each(|b| *b /= survive);
             }
-            ray = Ray::new(pos, dir, first.geometry(), p.radius);
-            let (exit, g) = ray.exit(p.thickness());
-            ends_on_ground = g;
-            later = Some(Leg::new(p, &ray, 0.0, exit));
+            ray = Ray::new(pos, dir, p);
+            let span = ray.span();
+            ends_on_ground = span.ground;
+            later = Some(Leg::new(p, &ray, span.start, span.end));
         }
         sum
     }

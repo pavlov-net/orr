@@ -13,6 +13,7 @@ use orr_lighting::{
 use orr_math::{DVec3, Mat3, Vec3};
 use orr_scene::{DirectionalLight, DiscProfile, Light};
 use orr_scene::{SceneDesc, SceneWriter};
+use test_util::rng::Rng;
 use tests::lighting::bed::{
     Accumulated, Analytic, Bed, CLEAR_POOL, CLOUD_SPHERE, CONVERGES, CORNELL, Converges, EMITTER,
     FLOOR, GRASS, GROOVES, Item, Paths, SKIN_SLAB, SKY, Spec, WHITE_SPHERE, assert_blocks_agree,
@@ -249,13 +250,8 @@ fn key64(k: &cache_probe::KeyOut) -> u64 {
 fn keys_hold_across_render_origins() {
     let cache = Cache::new(settings(4, 10));
     let origins = [[0, 0, 0], [2, -4, 6], [-118, 40, 2], [64, 116, -90]];
-    let mut seed = 0x2545_f491u32;
-    let mut next = |range: i64| {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        i64::from(seed) % (2 * range) - range
-    };
+    let mut rng = Rng::new(1);
+    let mut next = |range: i64| i64::from(rng.next_u32()) % (2 * range) - range;
     let normals = [
         ([0.0f32, 1.0, 0.0], 3u64),
         ([0.0, -1.0, 0.0], 4),
@@ -854,13 +850,7 @@ fn a_cell_under_skewed_static_noise_stays_unbiased() {
     ] {
         let mut cache = Cache::new(settings(11, 10));
         let keys = spread_keys(&cache, 512);
-        let mut seed = 0x1357_9bdfu32;
-        let mut next_u32 = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            seed
-        };
+        let mut rng = Rng::new(1);
         let mut resolved_sum = 0.0f64;
         let mut sample_sum = 0.0f64;
         let mut count = 0u64;
@@ -872,7 +862,11 @@ fn a_cell_under_skewed_static_noise_stays_unbiased() {
             let mut frame_sum = 0.0f64;
             for k in &keys {
                 for _ in 0..per_frame {
-                    let v = if next_u32() % mod_n == 0 { hi } else { lo };
+                    let v = if rng.next_u32().is_multiple_of(mod_n) {
+                        hi
+                    } else {
+                        lo
+                    };
                     frame_sum += f64::from(v);
                     batch.push((key64(k), [v; 3]));
                 }

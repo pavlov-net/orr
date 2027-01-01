@@ -1,0 +1,397 @@
+---
+title: Terrain and grass
+description: Show your own land under your own materials with orr_terrain, and grow fields of grass on it.
+sidebar:
+  order: 10
+---
+
+import Renders from "../../../components/Renders.astro";
+
+[`orr_terrain`](/rust/orr_terrain/) shows an outdoor world. Its ground is one surface around the
+camera, from the stones at your feet to the mountains, and its grass is made of real blades that sway
+in the wind. Both are made on the GPU each frame, so there is nothing to cook but your textures, and
+land that changes shows at once.
+
+You bring the materials, and a small [Slang](https://shader-slang.org/) type that says how high the
+land is at a point and what lies there. This guide starts with the ground and then plants grass on
+it. For the sea, see [Oceans and lakes](/guides/ocean/).
+
+<Renders
+  shots={[
+    { name: "terrain", alt: "A grassy slope below a dark rocky hill, with green land stepping away to a pale ridge." },
+  ]}
+  caption="The terrain example: ground and grass on mountains that come from a formula. Ground textures by Poly Haven (CC0)."
+/>
+
+## Describe the land
+
+Add `orr_terrain` and [`orr_shaders`](/rust/orr_shaders/) to your dependencies, `orr_shaders` with its
+`build` feature to your build dependencies, and [`bytemuck`](https://crates.io/crates/bytemuck) with
+its `derive` feature for the record below.
+
+Then write a type that implements [`ILand`](/slang/orr_terrain/ground/land_inputs/iland/). These are
+rolling hills from a formula, with rock where they are steep:
+
+```slang
+// shaders/hills.slang
+module hills;
+
+import orr_terrain;
+
+// The app's layers, in the order Rust lists them.
+static const uint SOIL = 0;
+static const uint ROCK = 1;
+
+// The record Rust writes each frame.
+public struct HillsData
+{
+    public int origin_x; // m: where the ground's origin lies in the world
+    public int origin_y;
+    public int origin_z;
+    public uint pad;
+}
+
+public struct Hills : ILand
+{
+    static LandHeight height(uint64_t data, float2 xz, float step)
+    {
+        HillsData* d = (HillsData*)data;
+        float2 at = (xz + float2(d.origin_x, d.origin_z)) / 40.0;
+        LandHeight h;
+        h.height = 12.0 * sin(at.x) * cos(at.y) - float(d.origin_y);
+        h.slope = 12.0 / 40.0 * float2(cos(at.x) * cos(at.y), -sin(at.x) * sin(at.y));
+        return h;
+    }
+
+    static LandCover cover(uint64_t data, LandPoint p)
+    {
+        LandCover c = bare_cover();
+        float rock = 1.0 - smoothstep(0.96, 0.98, p.normal.y);
+        c.layers = { SOIL, ROCK, 0, 0 };
+        c.shares = { 1.0 - rock, rock, 0.0, 0.0 };
+        return c;
+    }
+}
+```
+
+- `height` gives the height at a point, and how much the land rises per meter along x and z. Leave out
+  anything finer than `step`, so that distant land doesn't flicker.
+- `cover` says which of your materials lie at a point, up to four of them, and how much of each. It
+  can also tint them, make them damp, or fill hollows with water:
+  [`LandCover`](/slang/orr_terrain/ground/land_inputs/landcover/) has all of it.
+- `data` is the address of a record that you write each frame. Points are in meters from an origin
+  that follows the camera, so that they stay precise in a large world. The record says where that
+  origin is.
+
+If your heights are in a grid, such as a height map, put them in a
+[`HeightMap`](/rust/orr_terrain/ground/heightmap/) and read them with `height_surface`.
+[`HeightGrid::surface`](/rust/orr_terrain/ground/heightgrid/) gives the same surface on the CPU, for
+whatever has to stand on it.
+
+## Link it into orr's kernels
+
+In `build.rs`, link your land together with the ground's surface and displacement:
+
+```rust
+// build.rs
+use orr_shaders::build::{Build, LinkPoint};
+
+fn main() {
+    Build::new()
+        .dep("orr_terrain")
+        .include("shaders")
+        .link(LinkPoint::Land, "hills", "hills", "Hills")
+        .link(LinkPoint::Surface, "ground", "orr_terrain.ground.ground_surface", "GroundSurface")
+        .link(LinkPoint::Displacement, "ground", "orr_terrain.ground.ground_height", "GroundHeight")
+        .compile()
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+```
+
+Add these links to the same `Build` as any others you have, such as
+[the sky's](/guides/sky-and-environment/). Then include the generated kernels as `linked` and give
+them to the renderer, as [Custom Slang shaders](/guides/custom-shaders/) shows.
+
+In Rust, the record has the same fields as in Slang, and names the type that reads it:
+
+```rust
+use orr_terrain::ground::LandData;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Hills {
+    origin: [i32; 3],
+    pad: u32,
+}
+
+impl LandData for Hills {
+    const TYPE: &'static str = "Hills";
+}
+```
+
+## Create the ground
+
+A [`Layer`](/rust/orr_terrain/ground/layer/) is one of your cooked materials and the size of its
+textures on the ground. List them in the order your land numbers them:
+
+```rust
+use orr::gpu::{Allocation, MemoryKind};
+use orr::scene::ProducerId;
+use orr_terrain::ground::{Beds, Ground, GroundDesc, GroundSettings, Layer, Pipelines};
+
+let material = |name| renderer.material(mount, AssetId::from_name(name));
+let layers = [
+    // 2 m of ground to a repeat of the textures.
+    Layer::new(material("soil")?, 2.0),
+    Layer { beds: Some(Beds::default()), ..Layer::new(material("rock")?, 3.0) },
+];
+let pipelines = Pipelines::new(&mut renderer)?;
+let mut ground = Ground::new(
+    &renderer,
+    &GroundDesc {
+        scene,
+        producer: ProducerId(0),
+        pipelines,
+        surface: linked::surface::GROUND,
+        displacement: linked::displacement::GROUND,
+        settings: GroundSettings::default(),
+        frames_in_flight: desc.frames_in_flight,
+    },
+    &layers,
+)?;
+
+// A record for each frame the GPU may still be reading, and one to write.
+let records = u64::from(desc.frames_in_flight) + 1;
+let mut lands: Allocation<Hills> = gpu.gpu_malloc(MemoryKind::Upload, records, "land")?;
+```
+
+You don't have to hide the seams or the repeats of your textures: the ground shifts and turns them as
+it goes. The other fields of a `Layer` give it more shape:
+
+- `relief` makes it stand out by the heights in its material's displacement texture, so that pebbles
+  cast shadows. [`Relief::scale`](/rust/orr_terrain/ground/relief/) and `Relief::measure` work out the
+  numbers from the height and normal images.
+- `beds` breaks bedrock into ledges and blocks.
+- `stones` scatters pieces of one layer over another, such as rocks on a meadow.
+- `breakup` and `variation` roughen its borders and vary its brightness.
+
+## Draw it each frame
+
+Write the land's record and the ground before `update_scenes`, and record the ground in it:
+
+```rust
+use orr_terrain::ground::FrameInput;
+
+let origin = ground.origin(eye).as_ivec3();
+let at = f.id() % records;
+lands.as_mut_slice().expect("upload memory")[at as usize] = Hills {
+    origin: origin.to_array(),
+    pad: 0,
+};
+let input = FrameInput { frame: f.id(), eye, land: lands.gpu().offset(at), grass: None };
+ground.write(&mut f.materials(), &mut f.scene(scene)?, &input)?;
+
+f.update_scenes(&mut |cx| {
+    if cx.scene == scene {
+        ground.record(cx).expect("ground");
+    }
+})?;
+```
+
+`render_view` then draws the ground like everything else in the scene. Rays meet the same triangles
+that the camera sees, so its slopes cast shadows and bounce light.
+
+## Grow grass on it
+
+The grass asks where it grows through a second Slang type, which implements
+[`ISite`](/slang/orr_terrain/grass/inputs/isite/). When it grows on `orr_terrain`'s ground, that type
+can pass most questions on to your land. First, have the land say what grows there, by adding this to
+`Hills.cover`:
+
+```slang
+// Full cover, blades as tall as the settings say, the first palette, neither wet nor dry.
+c.grass = { 1.0 - rock, 1.0, 0.0, 0.5 };
+```
+
+Then add the address of the ground to the end of `HillsData`, for the grass to find out where stones
+lie, as `public uint64_t ground;` in Slang and `ground: u64` in Rust. The site is now short:
+
+```slang
+// shaders/meadow.slang
+module meadow;
+
+import hills;
+import orr_terrain;
+import orr_terrain.ground.layers;
+
+static const float STEP = 0.05; // m: how finely the land under the blades is read
+
+public struct Meadow : ISite
+{
+    static float height(uint64_t data, float2 xz)
+    {
+        return Hills.height(data, xz, STEP).height;
+    }
+
+    static float2 height_span(uint64_t data, float2 lo, float2 hi)
+    {
+        // The hills rise at most 0.3 m per m, and blades also stand on stones.
+        float middle = height(data, 0.5 * (lo + hi));
+        float off = 0.5 * length(hi - lo) * 0.3;
+        float stones = ((GroundGpu*)((HillsData*)data).ground).stands;
+        return middle + float2(-off, off + stones);
+    }
+
+    static float3 normal(uint64_t data, float2 xz)
+    {
+        return Hills.height(data, xz, STEP).normal();
+    }
+
+    static Cover cover(uint64_t data, float2 xz)
+    {
+        HillsData* d = (HillsData*)data;
+        return ground_grass((GroundGpu*)d.ground, int2(d.origin_x, d.origin_z), xz, STEP);
+    }
+
+    static float most(uint64_t data, float2 lo, float2 hi)
+    {
+        return 1.0;
+    }
+}
+```
+
+`height_span` has to hold every height in the square, because blades outside it disappear. Blades
+also grow on stones, so it adds the ground's `stands`.
+
+In `build.rs`, change the ground's surface to the one that takes on the color of the grass where it is
+too far away for blades, and link the site and the blades:
+
+```rust
+let blades = "orr_terrain.grass.blade_surface";
+Build::new()
+    // As before, with GrownGroundSurface in place of GroundSurface:
+    .link(LinkPoint::Surface, "ground", "orr_terrain.ground.grown_surface", "GrownGroundSurface")
+    .link(LinkPoint::Site, "meadow", "meadow", "Meadow")
+    .link(LinkPoint::Drawn, "grass", blades, "BladeGeometry")
+    .link(LinkPoint::Surface, "grass", blades, "BladeSurface")
+    .link(LinkPoint::Surface, "traced_grass", blades, "TracedBladeSurface")
+```
+
+### Create the field
+
+The same record can serve both types, so implement
+[`SiteData`](/rust/orr_terrain/grass/sitedata/) for it too:
+
+```rust
+impl SiteData for Hills {
+    const TYPE: &'static str = "Meadow";
+}
+```
+
+Then create the field. [`GrassSettings`](/rust/orr_terrain/grass/grasssettings/) sets the size of the
+blades, how many there are and how far they reach, and each
+[`Palette`](/rust/orr_terrain/grass/palette/) is a kind of grass that the land's cover can choose:
+
+```rust
+use orr::scene::ProducerId;
+use orr_terrain::grass::{self, Grass, GrassDesc, GrassSettings, Palette};
+
+let pipelines = grass::Pipelines::new(&mut renderer)?;
+let mut grass = Grass::new(
+    gpu,
+    &GrassDesc {
+        scene,
+        producer: ProducerId(1),
+        surface: linked::surface::GRASS,
+        traced_surface: Some(linked::surface::TRACED_GRASS),
+        drawn: linked::drawn::GRASS,
+        pipelines,
+        settings: GrassSettings::default(),
+        frames_in_flight: desc.frames_in_flight,
+        profile_capacity: 0,
+    },
+)?;
+grass.set_palettes(&[Palette { dead_share: 0.1, color_jitter: 0.1, ..Palette::default() }])?;
+```
+
+### Write and draw it
+
+The ground and the grass each have an origin of their own, so make room for two records per frame
+(`2 * records` in the allocation above). Write the grass first, because the ground needs the field that
+it returns:
+
+```rust
+use orr_terrain::grass::Sun;
+
+let id = f.id();
+let mut land = |which: u64, origin: DVec3, ground: u64| {
+    let at = 2 * (id % records) + which;
+    lands.as_mut_slice().expect("upload memory")[at as usize] = Hills {
+        origin: origin.as_ivec3().to_array(),
+        pad: 0,
+        ground,
+    };
+    lands.gpu().offset(at)
+};
+let input = grass::FrameInput {
+    frame: id,
+    eye,
+    forward: view.rotation * Vec3::NEG_Z,
+    clip_from_eye: view.projection.clip_from_view(extent)
+        * Mat4::from_quat(view.rotation.inverse()),
+    sun: Sun { direction: sun_direction, over_sky: 6.0 },
+    site: land(1, grass.origin(eye), ground.address(id).0),
+    site_version: 0,
+};
+let field = grass.write(&mut f.materials(), &mut f.scene(scene)?, &input)?;
+let input = ground::FrameInput {
+    frame: id,
+    eye,
+    land: land(0, ground.origin(eye), 0),
+    grass: Some(field),
+};
+ground.write(&mut f.materials(), &mut f.scene(scene)?, &input)?;
+
+f.update_scenes(&mut |cx| {
+    if cx.scene == scene {
+        ground.record(cx).expect("ground");
+        grass.record(cx).expect("grass");
+    }
+})?;
+```
+
+[`Sun`](/rust/orr_terrain/grass/sun/) is where the sun stands, and how much brighter its light is than
+the sky's on level ground. Grass that is too far away to trace blade by blade is lit by it. Change
+`site_version` whenever the land under the grass changes, because the field remembers where its blades
+stand.
+
+The camera sees the blades through a hook of the view:
+
+```rust
+use orr::ViewHooks;
+use orr::scene::OpaquePass;
+
+let pipeline = f.mesh_pipeline(grass.pipeline());
+let mut blades = |pass: &mut OpaquePass<'_, '_>| {
+    grass.draw(pass, pipeline).expect("grass");
+};
+let mut hooks = ViewHooks { opaque: Some(&mut blades), ..ViewHooks::default() };
+f.render_view(&view, &lighting, &output, &mut hooks)?;
+```
+
+A field serves one view in each frame, the one whose camera it was written with. Its blades move in the
+scene's wind, which [Trees, foliage, and wind](/guides/foliage/#sway-trees-in-the-wind) explains.
+
+## See it all together
+
+`examples/terrain.rs` is a complete program with four layers, rocks and grass, and
+`examples/terrain/` holds its Slang types. `examples/nvidia-forest.rs` adds a forest, on land that
+comes from height maps.
+
+```sh
+bazelisk run //examples:terrain
+```
+
+## Next step
+
+Put water beside the land in [Oceans and lakes](/guides/ocean/).

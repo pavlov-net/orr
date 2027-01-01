@@ -790,7 +790,7 @@ impl Bench {
             history: self.history,
             position: eye,
             rotation,
-            projection: Projection {
+            projection: Projection::Centered {
                 fov_y: FOV_Y,
                 near: 0.05,
             },

@@ -28,8 +28,6 @@
 //! the crate still compiles and [`raw::Ngx::new`] returns [`DlssError::NoSdk`]. At run time,
 //! NGX searches for its feature libraries in the executable's directory, then in `DLSS_SDK`.
 //!
-//! - `mock` — needs no SDK; reports all features unsupported and falls back to a bilinear copy
-//!   for ray reconstruction and super resolution.
 //! - `debug-overlay` — loads NGX development libraries that draw the DLSS on-screen overlay.
 //!
 //! The crate is empty for targets where `orr_gpu` has no Vulkan backend.
@@ -42,10 +40,10 @@ mod error;
 pub mod raw;
 mod sdk;
 
-#[cfg(not(ngx))]
-mod mock;
 #[cfg(ngx)]
 mod ngx;
+#[cfg(not(ngx))]
+mod no_sdk;
 #[cfg(ngx)]
 mod sys;
 

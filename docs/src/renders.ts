@@ -1,6 +1,6 @@
-// Renders the docs' illustrations with orr itself: `bun run renders [--frames N] [NAME...]`.
-// Each stage is written here as USD and rendered headless by the scene-viewer example under
-// orr_atmosphere's sky, all of its images in one run, then saved as WebP in docs/renders/,
+// Renders the docs' illustrations with orr itself: `bun run renders [--settle N] [NAME...]`.
+// Each stage is written here as USD and rendered by `orr render` under orr_atmosphere's sky, then
+// saved as WebP in docs/renders/,
 // for `bun run pictures:add` to upload.
 // Rendering needs a GPU and orr's setup.
 
@@ -234,7 +234,7 @@ ${[...blocks, ...more].join("\n")}
  * `direction` has it) and height fog's density per meter at the ground and falloff height. */
 type Shot = { name: string; sun: [number, number]; fog?: [number, number] };
 
-/** Stages and the images rendered from each, every image of a stage in one scene-viewer run. */
+/** Stages and the images rendered from each. */
 const scenes: { name: string; usd: string; shots: Shot[] }[] = [
   {
     name: "plain",
@@ -254,11 +254,11 @@ const scenes: { name: string; usd: string; shots: Shot[] }[] = [
   },
 ];
 
-// `--frames N` renders each image in N frames rather than scene-viewer's default, for a quick
-// draft; any other arguments name the images to render.
+// `--settle N` renders each image after N frames, fewer for a quick draft; any other arguments name
+// the images to render.
 const args = process.argv.slice(2);
-const at = args.indexOf("--frames");
-const frames = at >= 0 ? args.splice(at, 2)[1] : undefined;
+const at = args.indexOf("--settle");
+const settle = (at >= 0 && args.splice(at, 2)[1]) || "240";
 const only = args;
 const work = mkdtempSync(join(tmpdir(), "orr-renders-"));
 mkdirSync(out, { recursive: true });
@@ -268,41 +268,23 @@ try {
     if (!shots.length) continue;
     const stage = join(work, `${scene.name}.usda`);
     writeFileSync(stage, scene.usd);
-    const list = join(work, `${scene.name}.shots`);
-    writeFileSync(
-      list,
-      shots
-        .map((s) =>
-          [
-            `${s.name}.png`,
-            "--sun",
-            s.sun.join(","),
-            ...(s.fog ? ["--fog", s.fog.join(",")] : []),
-          ].join(" "),
-        )
-        .join("\n"),
-    );
-    execFileSync(
-      "cargo",
-      [
-        "run",
-        "--release",
-        "-p",
-        "orr_examples",
-        "--example",
-        "scene-viewer",
-        "--",
-        stage,
-        "--headless",
-        "--width",
-        "3200",
-        "--shots",
-        list,
-        ...(frames ? ["--frames", frames] : []),
-      ],
-      { cwd: repo, stdio: "inherit" },
-    );
     for (const s of shots) {
+      const options = {
+        out: join(work, `${s.name}.png`),
+        size: "3200x1800",
+        settle,
+        sun: s.sun.join(","),
+        reconstruction: "native",
+        ...(s.fog && { fog: s.fog.join(",") }),
+      };
+      execFileSync(
+        "cargo",
+        [
+          ...["run", "--release", "-p", "orr_cli", "--", "render", stage],
+          ...Object.entries(options).flatMap(([name, value]) => [`--${name}`, value]),
+        ],
+        { cwd: repo, stdio: "inherit" },
+      );
       await sharp(join(work, `${s.name}.png`))
         // Twice the size it is shown at, for smooth edges, less a rim that ray reconstruction blurs.
         .extract({ left: 16, top: 9, width: 3168, height: 1782 })
