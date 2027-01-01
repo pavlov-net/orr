@@ -143,20 +143,6 @@ impl HeapClock {
     }
 }
 
-/// Bytes of a list's command memory above which no later list takes it: more than a frame's lists
-/// need. Large uploads take many times this, which their queue would then hold on to.
-const LARGE_LIST: u64 = 16 << 20;
-
-/// Frees what lists that the GPU is done with encoded with, on a thread of its own: Metal takes
-/// milliseconds over a large allocator. Without a thread it is freed here.
-fn free_lists(resources: Vec<ListResources>) {
-    if !resources.is_empty() {
-        let _ = std::thread::Builder::new()
-            .name("orr metal release".into())
-            .spawn(move || drop(resources));
-    }
-}
-
 /// What a list encoded with, for a later list.
 struct LeftByList {
     resources: ListResources,
@@ -230,22 +216,28 @@ impl Queue {
     }
 
     /// The resources last left that the GPU is done with, so the ones more than the queue needs
-    /// stay unused and [`Self::free_unused_lists`] frees them.
+    /// stay unused and [`Self::free_unused_list`] frees them.
     pub(super) fn reuse_list(&self, completed: u64) -> Option<ListResources> {
         let mut left = lock(&self.list_resources);
         let i = left.iter().rposition(|l| l.after <= completed)?;
         Some(left.remove(i).resources)
     }
 
-    /// Frees the resources that no list has taken in time. For each garbage collection.
-    pub(super) fn free_unused_lists(&self) {
+    /// Frees resources that no list has taken in time. For each garbage collection, which frees
+    /// one list's: loading leaves several, and Metal is slow enough at freeing them that all at
+    /// once would hold up a frame.
+    pub(super) fn free_unused_list(&self) {
         let now = Instant::now();
         let completed = self.completed();
-        let unused = lock(&self.list_resources)
-            .extract_if(.., |l| now >= l.until && l.after <= completed)
-            .map(|l| l.resources)
-            .collect();
-        free_lists(unused);
+        let unused = {
+            let mut left = lock(&self.list_resources);
+            let i = left
+                .iter()
+                .position(|l| now >= l.until && l.after <= completed);
+            i.map(|i| left.remove(i))
+        };
+        // Outside the lock, which threads that record lists take.
+        drop(unused);
     }
 
     /// A command list to record on any thread and submit here.
@@ -362,17 +354,9 @@ impl Queue {
             .into_iter()
             .map(|f| (f.resources, (f.inline, f.keep)))
             .unzip();
-        let (large, usual): (Vec<_>, Vec<_>) =
-            resources.into_iter().partition(|r| r.bytes() > LARGE_LIST);
-        self.leave_lists(point.value, usual);
-        self.shared.defer_until(
-            self.timeline(),
-            point.value,
-            Box::new(move |_| {
-                drop(kept);
-                free_lists(large);
-            }),
-        );
+        self.leave_lists(point.value, resources);
+        self.shared
+            .defer_until(self.timeline(), point.value, Box::new(move |_| drop(kept)));
     }
 
     /// Keeps the timings of `passes` once the submit signaling `point` completes.
@@ -690,7 +674,7 @@ impl Device {
         let _zone = crate::zone!("collect garbage");
         self.clusters.blocks.age();
         for queue in QueueKind::ALL.iter().filter_map(|&k| self.queue(k)) {
-            queue.free_unused_lists();
+            queue.free_unused_list();
         }
         self.shared.collect();
     }

@@ -3,10 +3,9 @@ use std::sync::Arc;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTL4CommandEncoder, MTL4ComputeCommandEncoder, MTL4VisibilityOptions, MTLDevice,
-    MTLHazardTrackingMode, MTLHeap, MTLOrigin, MTLPixelFormat, MTLResidencySet, MTLResource,
-    MTLSize, MTLStages, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType,
-    MTLTextureUsage,
+    MTL4ComputeCommandEncoder, MTLDevice, MTLHazardTrackingMode, MTLHeap, MTLOrigin,
+    MTLPixelFormat, MTLResidencySet, MTLResource, MTLSize, MTLStorageMode, MTLTexture,
+    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 
 use super::command::CommandList;
@@ -551,7 +550,12 @@ impl CommandList<'_> {
         let (buffer, offset) = self.queue.shared.locate(src.address(), bytes);
         let (texture, region, aliased) = dst.copied(region);
         self.record(move |enc| {
-            let e = enc.compute();
+            // What samples the texture reads the twin's writes by other addresses.
+            let e = if aliased {
+                enc.compute_aliased()
+            } else {
+                enc.compute()
+            };
             for l in 0..region.layers {
                 // SAFETY: the source range lies within a live buffer (checked above); Metal
                 // validates the texture region.
@@ -568,16 +572,6 @@ impl CommandList<'_> {
                         origin(region.offset),
                     );
                 }
-            }
-            if aliased {
-                // What samples the texture reads the twin's writes by other addresses. Encoder
-                // barriers flush without aliases, so later work goes in later encoders.
-                e.barrierAfterStages_beforeQueueStages_visibilityOptions(
-                    MTLStages::All,
-                    MTLStages::All,
-                    MTL4VisibilityOptions::Device | MTL4VisibilityOptions::ResourceAlias,
-                );
-                enc.end_encoder();
             }
         });
         self.keep.push(Box::new(dst.raw.clone()));
