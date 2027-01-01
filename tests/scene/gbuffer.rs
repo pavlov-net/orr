@@ -3159,12 +3159,15 @@ struct Rays {
 
 /// Runs `entry` of `module` (a `trace` build) over every pixel of `view`.
 fn rays(view: &RasterView, module: &'static ShaderModule, entry: &str, mode: u32) -> Rays {
-    let later = rays_later(view, module, entry, mode);
-    wait(later.point);
-    later.read()
+    let render = device().queue(QueueKind::Render).unwrap();
+    let mut list = render.command_list().unwrap();
+    let later = record_rays(&mut list, view, module, entry, mode);
+    let point = render.submit(vec![list], &[]).unwrap();
+    wait(point);
+    later(point).read()
 }
 
-/// [`rays`] submitted after the work submitted so far, read once `point` has completed.
+/// [`rays`] read once `point` has completed.
 struct RaysLater {
     traced: orr_gpu::Allocation<trace::Traced>,
     seen: orr_gpu::Allocation<trace::Seen>,
@@ -3185,13 +3188,16 @@ impl RaysLater {
     }
 }
 
-/// [`rays`] without waiting for them.
-fn rays_later(
+/// Records [`rays`] into `list`; the result takes the point of the list's submit. The frame that
+/// made `view` takes its memory back once its own work completes, so rays that nothing waits for
+/// go into that frame's list.
+fn record_rays(
+    list: &mut orr_gpu::CommandList<'_>,
     view: &RasterView,
     module: &'static ShaderModule,
     entry: &str,
     mode: u32,
-) -> RaysLater {
+) -> impl FnOnce(orr_gpu::TimelinePoint) -> RaysLater + use<> {
     let d = device();
     let n = u64::from(EXTENT[0] * EXTENT[1]);
     let traced = d
@@ -3218,19 +3224,17 @@ fn rays_later(
         pad1: 0,
     };
     let p = pipeline(module, entry);
-    let render = d.queue(QueueKind::Render).unwrap();
-    let mut list = render.command_list().unwrap();
     list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::ACCEL_STRUCT);
     list.dispatch(&p, root.gpu(), [n.div_ceil(64) as u32, 1, 1]);
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    let point = render.submit(vec![list], &[]).unwrap();
-    RaysLater {
+    let scene = view.scene;
+    move |point| RaysLater {
         traced,
         seen,
         cones,
         _root: root,
         point,
-        scene: view.scene,
+        scene,
     }
 }
 
@@ -7813,7 +7817,7 @@ fn a_sliding_part_moves_by_its_analytic_motion() {
 }
 
 /// A frame of `rigs` posed by `sway` at a fixed time, with `write` run on the scene's writer,
-/// whose camera rays are traced after it, neither waited for. Returns the scene's root too.
+/// whose camera rays are traced in its list, not waited for. Returns the scene's root too.
 fn shoot_rigs_later(
     w: &mut World,
     rigs: &Rigs,
@@ -7876,8 +7880,8 @@ fn shoot_rigs_later(
             seed: 0,
         })
         .unwrap();
-    f.end(&[]).unwrap();
-    (rays_later(&view, &trace::MODULE, "pixels", 0), scene)
+    let later = record_rays(f.list().unwrap(), &view, &trace::MODULE, "pixels", 0);
+    (later(f.end(&[]).unwrap()), scene)
 }
 
 /// `count` more posed rigs in a group of their own behind the camera of the rig views, in their
@@ -11063,7 +11067,7 @@ fn traced_hits(g: &Frame) -> Vec<u8> {
     bytemuck::cast_slice(&r.traced).to_vec()
 }
 
-/// A frame of `placed` from `shot` whose camera rays are traced after it, neither waited for.
+/// A frame of `placed` from `shot` whose camera rays are traced in its list, not waited for.
 fn shoot_later(w: &mut World, placed: &Placed, shot: &Shot) -> RaysLater {
     shoot_later_with(w, placed, shot, 0, |_| {})
 }
@@ -11113,8 +11117,8 @@ fn shoot_later_with(
             seed: 0,
         })
         .unwrap();
-    f.end(&[]).unwrap();
-    rays_later(&view, &trace::MODULE, "pixels", mode)
+    let later = record_rays(f.list().unwrap(), &view, &trace::MODULE, "pixels", mode);
+    later(f.end(&[]).unwrap())
 }
 
 /// The frames in a row in which no finer cached cut was pending. A cut a frame wants is pending

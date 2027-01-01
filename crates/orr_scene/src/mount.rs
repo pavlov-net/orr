@@ -3531,7 +3531,7 @@ pub(crate) struct Mounts {
     pub(crate) mesh_pages: Arc<MeshPages>,
     pages: Vec<Option<InstancePage>>,
     /// By page: the mount and unit of its records, which its windows of rows follow.
-    page_keys: Vec<Option<(MountId, u32)>>,
+    page_keys: Vec<Option<Key>>,
     /// Per slot of `pages`, the generation of the page it holds or holds next.
     page_generations: Vec<u32>,
     retired: Vec<(u64, Resident)>,
@@ -5103,16 +5103,15 @@ impl Mounts {
             .map_or_default(|p| u64::from(p.bytes).next_multiple_of(256))
     }
 
-    /// The mount and records unit of page `id`.
-    fn page_key(&self, id: PageId) -> Option<(MountId, u32)> {
+    /// The records unit of page `id`.
+    pub(crate) fn page_key(&self, id: PageId) -> Option<Key> {
         self.page_keys[self.page_slot(id)?]
     }
 
     /// Requests the records of page `id` for the next step, from `source`.
     pub(crate) fn request_page(&mut self, id: PageId, cell_distance: u32, source: RequestSource) {
-        if let Some((mount, unit)) = self.page_key(id) {
-            self.streaming
-                .request_unit(mount, unit, cell_distance, source);
+        if let Some(k) = self.page_key(id) {
+            self.streaming.request_unit(k, cell_distance, source);
         }
     }
 
@@ -5131,9 +5130,10 @@ impl Mounts {
         cell_distance: u32,
         source: RequestSource,
     ) {
-        if let Some((mount, unit)) = self.page_key(id) {
+        if let Some(Key { mount, unit }) = self.page_key(id) {
+            let unit = unit + 1 + window;
             self.streaming
-                .request_unit(mount, unit + 1 + window, cell_distance, source);
+                .request_unit(Key { mount, unit }, cell_distance, source);
         }
     }
 
@@ -5821,16 +5821,17 @@ impl Mounts {
             self.put_row(id, start, own.chain(shown).collect());
         }
         let mut page_entries = Vec::with_capacity(pages.len());
+        let mut i = 0;
         for p in &pages {
-            let i = match self.pages.iter().position(Option::is_none) {
-                Some(i) => i,
-                None => {
-                    self.pages.push(None);
-                    self.page_keys.push(None);
-                    self.page_generations.push(0);
-                    self.pages.len() - 1
-                }
-            };
+            // The slots before the last one taken stay taken.
+            while self.pages.get(i).is_some_and(Option::is_some) {
+                i += 1;
+            }
+            if i == self.pages.len() {
+                self.pages.push(None);
+                self.page_keys.push(None);
+                self.page_generations.push(0);
+            }
             self.pages[i] = Some(InstancePage {
                 info: p.info.clone(),
                 records: GpuPtr::NULL,
@@ -5862,7 +5863,7 @@ impl Mounts {
             &page_entries,
         )?;
         for (&(id, _), &unit) in page_entries.iter().zip(&units.page_units) {
-            self.page_keys[id.slot as usize] = Some((mount, unit));
+            self.page_keys[id.slot as usize] = Some(Key { mount, unit });
         }
         let neural: Vec<(u32, &NeuralLink)> = res
             .placed_textures

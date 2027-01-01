@@ -11,6 +11,8 @@ use orr_shaders::build::{Error, concurrently};
 
 #[cfg(feature = "atmosphere")]
 mod atmosphere;
+#[cfg(feature = "clouds")]
+mod clouds;
 #[cfg(feature = "gpu")]
 mod gpu;
 #[cfg(feature = "lighting")]
@@ -46,6 +48,11 @@ const AREAS: &[Area] = &[
     Area {
         name: "atmosphere",
         build: atmosphere::build,
+    },
+    #[cfg(feature = "clouds")]
+    Area {
+        name: "clouds",
+        build: clouds::build,
     },
     #[cfg(feature = "gpu")]
     Area {

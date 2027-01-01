@@ -197,6 +197,73 @@ sets how far from the eye these shadows reach, 128 km unless you change it.
   caption="The plain with a colonnade 24 m away and the sun 14° up behind it, in height fog whose extinction is 0.01 per meter at the ground, falling by e every 40 m up."
 />
 
+### Clouds and wind
+
+The planet's clouds follow the same curvature as the atmosphere. You can look up at their
+bases, fly through them or see entire weather systems from orbit. The clouds cast shadows
+on the ground and in the air.
+
+Use the same dependencies as for a clear sky. In `build.rs`, link the two types from
+`orr_atmosphere.clouds` in place of `AtmosphereSky` and `AtmosphereMedium`.
+
+```rust
+Build::new()
+    .dep("orr_atmosphere")
+    .link(LinkPoint::Environment, "clouds", "orr_atmosphere.clouds", "CloudySky")
+    .link(LinkPoint::Medium, "clouds", "orr_atmosphere.clouds", "CloudyAir")
+    .compile()
+    .expect("compile linked kernels");
+```
+
+Create the sky and set its lights as above. Create a [`CloudState`](/rust/orr_atmosphere/cloudstate/)
+before starting the setup frame, and bind its data to both link points. Here the wind blows
+along +X at 12 m/s at the cloud base and 45 m/s at the top, over the point where +Y is up.
+
+```rust
+use orr_atmosphere::{CloudState, Clouds, Wind};
+
+let weather = Clouds {
+    wind: Wind::over(Vec3::Y, 12.0 * Vec3::X, 45.0 * Vec3::X),
+    ..Clouds::default()
+};
+let mut clouds = CloudState::new(&renderer.pipeline_jobs(), &weather).expect("clouds");
+
+// In the scene setup frame
+w.set_environment(clouds.data());
+w.set_medium(clouds.data());
+```
+
+Set the cloud clock in seconds each frame. A fixed clock holds the weather still for
+accumulation. `record_with_clouds` updates the atmosphere tables before the cloud passes.
+
+```rust
+clouds.set_clock(seconds);
+f.update_scenes(&mut |cx| {
+    sky.record_with_clouds(cx, &[], &mut clouds).expect("sky and clouds");
+})
+.expect("update scenes");
+```
+
+`Clouds::seed` selects a weather map. Adjust `cover` for water clouds, `ice` for high
+clouds and `convection` to turn sheets into towers. To see the clear sky with the same
+kernels, bind [`ClearAir`](/rust/orr_atmosphere/clearair/) to both link points and call
+`sky.record` as above.
+
+For mountains, pass a square height map to `clouds.set_ground`. The air rises over ridges
+and dries as it descends. The first frame simulates several hours of airflow. Use
+`clouds.set_air_store` to reuse settled air between runs and `trim_air_store` to limit disk use.
+
+The `low` view of the [example](/start/examples/) holds the camera in place so you can see
+the wind carry the clouds. Use `--rate` to speed up the weather or `--drift` to move the
+camera east in degrees per second. To compare the real-time march with the path-traced
+reference, run the same still view with and without `--reference`. The
+[cloud model](/rust/orr_atmosphere/clouds/) describes the lighting approximations.
+
+```sh
+bazelisk run //examples:clouds -- --view low --cover -0.32 --convection 0.7 --rate 45
+bazelisk run //examples:clouds -- --view above --still --reference
+```
+
 ## Next step
 
 With your scene lit under a real sky, turn on DLSS or MetalFX ray reconstruction,

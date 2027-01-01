@@ -122,6 +122,7 @@ mod transparency;
 mod traverse;
 mod upload;
 mod view;
+mod wanted_pages;
 mod wind;
 mod work;
 mod world;
@@ -208,7 +209,7 @@ pub mod path_may2 {
 
 /// As [`path_may2`], the bits of `path_may3`, which the third word holds.
 pub mod path_may3 {
-    pub use crate::shaders::scene_may::MAY3_SECOND_UVS;
+    pub use crate::shaders::scene_may::{MAY3_MEDIUM_LAYER, MAY3_SECOND_UVS};
 }
 
 /// The order the CLAS pool's `allocate` kernel places a batch's CLAS in, and its placement.

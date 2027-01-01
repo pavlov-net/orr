@@ -2409,7 +2409,7 @@ dependencies = [
 
 [[package]]
 name = "lighting_math"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "openpbr_ref",
  "orr_color",
@@ -2587,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "memory_layer"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "libc",
  "lye",
@@ -3256,7 +3256,7 @@ checksum = "893ecc7598fa4d925728f9389678f06d85c82cf43b31bfae2c0f7d5f580757c9"
 
 [[package]]
 name = "openpbr_ref"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "env_logger",
  "orr_color",
@@ -3342,7 +3342,7 @@ dependencies = [
 
 [[package]]
 name = "orr"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "log",
  "orr_gpu",
@@ -3357,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "orr_animation"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "orr",
  "orr_shaders",
@@ -3365,7 +3365,7 @@ dependencies = [
 
 [[package]]
 name = "orr_anr"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bindgen",
  "libloading 0.9.1",
@@ -3377,8 +3377,11 @@ dependencies = [
 
 [[package]]
 name = "orr_atmosphere"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
+ "blake3",
+ "half",
+ "log",
  "orr",
  "orr_color",
  "orr_shaders",
@@ -3386,7 +3389,7 @@ dependencies = [
 
 [[package]]
 name = "orr_cli"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "clap",
@@ -3409,7 +3412,7 @@ dependencies = [
 
 [[package]]
 name = "orr_color"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "num-bigint 0.5.1",
  "orr_math",
@@ -3418,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "orr_cook"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "base64",
  "bcdec_rs",
@@ -3466,7 +3469,7 @@ dependencies = [
 
 [[package]]
 name = "orr_dlss"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bindgen",
  "log",
@@ -3479,7 +3482,7 @@ dependencies = [
 
 [[package]]
 name = "orr_egui"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "egui",
@@ -3489,7 +3492,7 @@ dependencies = [
 
 [[package]]
 name = "orr_examples"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "egui",
@@ -3526,7 +3529,7 @@ dependencies = [
 
 [[package]]
 name = "orr_gpu"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bindgen",
  "bitflags 2.13.4",
@@ -3557,7 +3560,7 @@ dependencies = [
 
 [[package]]
 name = "orr_gpui"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3569,7 +3572,7 @@ dependencies = [
 
 [[package]]
 name = "orr_io"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "io-uring",
  "libc",
@@ -3579,7 +3582,7 @@ dependencies = [
 
 [[package]]
 name = "orr_jolt"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "joltphysics-rs",
@@ -3592,7 +3595,7 @@ dependencies = [
 
 [[package]]
 name = "orr_lighting"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "log",
@@ -3607,14 +3610,14 @@ dependencies = [
 
 [[package]]
 name = "orr_math"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "glam 0.34.4",
 ]
 
 [[package]]
 name = "orr_memory"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bitflags 2.13.4",
  "log",
@@ -3628,7 +3631,7 @@ dependencies = [
 
 [[package]]
 name = "orr_metalfx"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "half",
@@ -3642,7 +3645,7 @@ dependencies = [
 
 [[package]]
 name = "orr_oidn"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "half",
@@ -3654,7 +3657,7 @@ dependencies = [
 
 [[package]]
 name = "orr_output"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "cc",
@@ -3679,7 +3682,7 @@ dependencies = [
 
 [[package]]
 name = "orr_pack"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3696,7 +3699,7 @@ dependencies = [
 
 [[package]]
 name = "orr_scene"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "half",
@@ -3713,7 +3716,7 @@ dependencies = [
 
 [[package]]
 name = "orr_shaders"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3729,7 +3732,7 @@ dependencies = [
 
 [[package]]
 name = "orr_terrain"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "orr",
  "orr_color",
@@ -3740,7 +3743,7 @@ dependencies = [
 
 [[package]]
 name = "orr_window"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -4577,7 +4580,7 @@ dependencies = [
 
 [[package]]
 name = "shader_math"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "env_logger",
@@ -4873,7 +4876,7 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "test_util"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "nv-flip",
  "orr_shaders",
@@ -4882,7 +4885,7 @@ dependencies = [
 
 [[package]]
 name = "tests"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "cc",
@@ -6122,7 +6125,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "junction",
  "orr_gpu",

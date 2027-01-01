@@ -449,8 +449,8 @@ struct ProxyDepth : IProxyStep
 // candidate along the segment, 0 at an opaque hit, times the linked medium's transmittance over
 // it unless the ray goes to the `environment`, whose map holds that medium. A ray past
 // SHADOW_CANDIDATES non-opaque candidates in one of its traces keeps the product so far and adds
-// 1 to `overflows` (null: not counted).
-public float3 visibility<S : ISurfaces, M : IMedium, let MODE : uint>(SceneRoot* s, ViewConstants* v, float3 origin, float3 dir, float t_max, uint flags, HitContext context, bool environment, Interior inside, uint* overflows, bool media_only = false)
+// 1 to `overflows` (null: not counted). `flies` is `medium_transmittance`'s.
+public float3 visibility<S : ISurfaces, M : IMedium, let MODE : uint>(SceneRoot* s, ViewConstants* v, float3 origin, float3 dir, float t_max, uint flags, HitContext context, bool environment, Interior inside, uint* overflows, bool media_only = false, bool flies = false)
 {
     float3 depth;
     float3 product = surface_visibility<S, M, MODE>(s, v, origin, dir, t_max, flags, context, environment, inside, overflows, depth, media_only);
@@ -458,7 +458,7 @@ public float3 visibility<S : ISurfaces, M : IMedium, let MODE : uint>(SceneRoot*
         return product;
     product *= exp(-depth);
     if (!environment)
-        product *= medium_transmittance<M>(s.medium, origin, dir, t_max);
+        product *= medium_transmittance<M>(s.medium, origin, dir, t_max, flies);
     return product;
 }
 

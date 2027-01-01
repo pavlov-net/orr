@@ -8,6 +8,7 @@ load("//bazel:orr.bzl", "SHADER_LIBRARY", "orr_binary", "orr_build_script", "orr
 
 _AREAS = [
     "atmosphere",
+    "clouds",
     "gpu",
     "lighting",
     "ocean",

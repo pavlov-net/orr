@@ -7,7 +7,7 @@
 //! (`ln 50 / extinction`, a 2% contrast threshold), an assumption: Prague does not state its
 //! definition.
 
-use orr_atmosphere::reference::{Channels, Geometry, Light, Precision, Reference};
+use orr_atmosphere::reference::{Channels, Light, Precision, Reference};
 use orr_atmosphere::spectrum::{SOLAR_COLOR, SOLAR_ILLUMINANCE, SPECTRAL};
 use orr_atmosphere::{Aerosol, Atmosphere};
 use orr_color::{RgbPrimaries, delta_uv_1976};
@@ -181,7 +181,7 @@ fn sky_against_prague() {
         dirs.iter()
             .zip(&lut)
             .map(|(d, lut)| {
-                let s = groups.segment(EYE, *d, NEAR_RANGE, &light, Geometry::Sphere, &near);
+                let s = groups.segment(EYE, *d, NEAR_RANGE, &light, &near);
                 let inscatter = groups.rec2020(&s.inscatter.values);
                 let t = groups.rec2020(&s.transmittance);
                 std::array::from_fn(|c| {

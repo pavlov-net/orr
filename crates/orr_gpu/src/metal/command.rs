@@ -24,7 +24,7 @@ use crate::clusters::{BUILDS_PER_STEP, Clusters, HostStep};
 use crate::command::check_groups;
 use crate::{
     ClusterCaps, DecompressRegion, DispatchArgs, Error, GpuAddress, GpuPtr, Hazards, MemoryCopy,
-    MemoryKind, Stages, TextureCopy, TextureLayers,
+    MemoryKind, QueueKind, Stages, TextureCopy, TextureLayers,
 };
 
 /// Bytes of each block inline roots are copied into.
@@ -193,16 +193,66 @@ fn join(barrier: &mut Option<(MTLStages, MTLStages)>, before: MTLStages, after: 
 /// Eight bytes of a list's inline memory, as its buffer and offset, for [`Encoding::carrier`].
 pub(super) struct Scratch(super::Obj<super::Buffer>, u64);
 
+/// What a list encodes with. Its queue hands it to a later list once the GPU has run this one:
+/// a new allocator takes its memory from the system again.
+pub(super) struct ListResources {
+    allocator: Retained<ProtocolObject<dyn MTL4CommandAllocator>>,
+    table: Retained<ProtocolObject<dyn MTL4ArgumentTable>>,
+    /// The command buffers encoded so far.
+    encoded: Vec<CommandBuffer>,
+}
+
+// SAFETY: one list at a time holds them, and the objects may be used from any thread, one at a
+// time.
+unsafe impl Send for ListResources {}
+
+impl ListResources {
+    fn new(shared: &Shared, kind: QueueKind) -> Result<Self, Error> {
+        let allocator = shared
+            .device
+            .newCommandAllocator()
+            .ok_or_else(|| Error::Metal {
+                call: "newCommandAllocator",
+                message: format!("{kind:?} queue command list"),
+            })?;
+        let desc = MTL4ArgumentTableDescriptor::new();
+        desc.setMaxBufferBindCount(4);
+        let table = shared
+            .device
+            .newArgumentTableWithDescriptor_error(&desc)
+            .map_err(|e| super::device::metal_error("newArgumentTableWithDescriptor", &e))?;
+        let b = &shared.bindings;
+        // SAFETY: both addresses are of live device buffers the residency set holds.
+        unsafe {
+            table.setAddress_atIndex(b.pool_base.gpuAddress(), 1);
+            table.setAddress_atIndex(b.samplers.gpuAddress(), 2);
+        }
+        Ok(Self {
+            allocator,
+            table,
+            encoded: Vec::new(),
+        })
+    }
+
+    /// Bytes of memory the allocator has taken, which it keeps when it is reset.
+    pub(super) fn bytes(&self) -> u64 {
+        self.allocator.allocatedSize()
+    }
+
+    /// Makes them ready for another list, once the GPU has run what they encoded.
+    fn reset(&mut self) {
+        self.encoded.clear();
+        self.allocator.reset();
+    }
+}
+
 /// What a list's commands use until its submit completes.
 pub(super) struct Finished {
     /// The list's segments in order, not yet encoded.
     pub(super) segments: Vec<Segment>,
-    /// The command buffers encoded so far.
-    encoded: Vec<CommandBuffer>,
-    allocator: Retained<ProtocolObject<dyn MTL4CommandAllocator>>,
-    table: Retained<ProtocolObject<dyn MTL4ArgumentTable>>,
-    _inline: Vec<Allocation<u8>>,
-    _keep: Vec<Box<dyn Any + Send>>,
+    pub(super) resources: ListResources,
+    pub(super) inline: Vec<Allocation<u8>>,
+    pub(super) keep: Vec<Box<dyn Any + Send>>,
     /// The list's passes: each name and the sequence number of its begin timestamp.
     pub(super) passes: Vec<(&'static str, u64)>,
     /// The list's sequence number in the device's open lists.
@@ -224,10 +274,10 @@ impl Finished {
         segment: Segment,
     ) -> CommandBuffer {
         let buffer = device.newCommandBuffer().expect("newCommandBuffer");
-        buffer.beginCommandBufferWithAllocator(&self.allocator);
+        buffer.beginCommandBufferWithAllocator(&self.resources.allocator);
         let mut e = Encoding {
             buffer,
-            table: self.table.clone(),
+            table: self.resources.table.clone(),
             encoder: Encoder::None,
             pass: segment.pass,
             // Sparse mapping updates queued before the list come first; after a CPU step, the
@@ -251,7 +301,7 @@ impl Finished {
             e.buffer.popDebugGroup();
         }
         e.buffer.endCommandBuffer();
-        self.encoded.push(e.buffer.clone());
+        self.resources.encoded.push(e.buffer.clone());
         e.buffer
     }
 }
@@ -262,8 +312,8 @@ impl Finished {
 /// has completed, or until it is dropped unsubmitted.
 pub struct CommandList<'q> {
     pub(super) queue: &'q Queue,
-    allocator: Retained<ProtocolObject<dyn MTL4CommandAllocator>>,
-    table: Retained<ProtocolObject<dyn MTL4ArgumentTable>>,
+    /// Until `finish` takes them.
+    resources: Option<ListResources>,
     /// The commands since the last CPU step.
     commands: Vec<Command>,
     /// The render pass between `begin_rendering` and `end_rendering`.
@@ -298,31 +348,18 @@ unsafe impl Send for CommandList<'_> {}
 impl<'q> CommandList<'q> {
     pub(super) fn new(queue: &'q Queue) -> Result<Self, Error> {
         let shared = &queue.shared;
-        let fail = |call: &'static str| Error::Metal {
-            call,
-            message: format!("{:?} queue command list", queue.kind),
+        let completed = queue.completed();
+        let resources = match queue.reuse_list(completed) {
+            Some(mut r) => {
+                r.reset();
+                r
+            }
+            None => ListResources::new(shared, queue.kind)?,
         };
-        let allocator = shared
-            .device
-            .newCommandAllocator()
-            .ok_or_else(|| fail("newCommandAllocator"))?;
-        let desc = MTL4ArgumentTableDescriptor::new();
-        desc.setMaxBufferBindCount(4);
-        let table = shared
-            .device
-            .newArgumentTableWithDescriptor_error(&desc)
-            .map_err(|e| super::device::metal_error("newArgumentTableWithDescriptor", &e))?;
-        let seq = lock(&shared.lists).open(queue.timeline(), queue.completed());
-        let b = &shared.bindings;
-        // SAFETY: both addresses are of live device buffers the residency set holds.
-        unsafe {
-            table.setAddress_atIndex(b.pool_base.gpuAddress(), 1);
-            table.setAddress_atIndex(b.samplers.gpuAddress(), 2);
-        }
+        let seq = lock(&shared.lists).open(queue.timeline(), completed);
         Ok(Self {
             queue,
-            allocator,
-            table,
+            resources: Some(resources),
             commands: Vec::new(),
             pass: None,
             inline: Vec::new(),
@@ -356,11 +393,9 @@ impl<'q> CommandList<'q> {
         });
         Finished {
             segments,
-            encoded: Vec::new(),
-            allocator: self.allocator.clone(),
-            table: self.table.clone(),
-            _inline: std::mem::take(&mut self.inline),
-            _keep: std::mem::take(&mut self.keep),
+            resources: self.resources.take().expect("a list is finished once"),
+            inline: std::mem::take(&mut self.inline),
+            keep: std::mem::take(&mut self.keep),
             passes: std::mem::take(&mut self.passes),
             seq: self.seq.take().expect("a list is finished once"),
         }
@@ -400,7 +435,7 @@ impl<'q> CommandList<'q> {
         )
     }
 
-    pub(crate) fn queue_kind(&self) -> crate::QueueKind {
+    pub(crate) fn queue_kind(&self) -> QueueKind {
         self.queue.kind
     }
 
@@ -797,6 +832,10 @@ impl Drop for CommandList<'_> {
             for lost in &self.lost {
                 lost.store(true, Ordering::Relaxed);
             }
+        }
+        // Nothing encoded with the resources of a list that `finish` has not taken.
+        if let Some(r) = self.resources.take() {
+            self.queue.leave_lists(0, [r]);
         }
     }
 }
