@@ -172,7 +172,9 @@ pub use scenes::{
 pub use shaders::pixel_probe::{ProbeGpu, ProbeTexture};
 pub use shaders::types::*;
 pub use skin::{SkinStats, SkinnedDesc};
-pub use sound::{Heard, HeardSource, ListenerDesc, ListenerId, SoundEcho, SoundSource};
+pub use sound::{
+    Heard, HeardSource, ListenerDesc, ListenerId, SoundAround, SoundEcho, SoundSource,
+};
 pub use splats::{SplatField, SplatsDesc};
 pub use stream::{BlobId, BlobTarget};
 pub use subd::SubdDesc;

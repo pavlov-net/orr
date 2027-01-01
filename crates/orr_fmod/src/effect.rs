@@ -735,21 +735,21 @@ mod tests {
                 ..Default::default()
             };
             let mut attributes = FMOD_DSP_PARAMETER_3DATTRIBUTES {
-                relative: at(-4.0, 0.0),
+                relative: at(-1.0, 0.0),
                 absolute: at(6.0, 7.0),
             };
             let size = size_of_val(&attributes) as c_uint;
             let set = effect.setparameterdata.unwrap();
             assert_eq!(set(state, 0, (&raw mut attributes).cast(), size), OK);
             let mut range = FMOD_DSP_PARAMETER_ATTENUATION_RANGE {
-                min: 2.0,
+                min: 0.5,
                 max: 50.0,
             };
             assert_eq!(set(state, 1, (&raw mut range).cast(), 8), OK);
             assert_eq!(effect.setparameterfloat.unwrap()(state, 3, 0.5), OK);
             let place = *shared.place.lock().unwrap();
             assert_eq!(place.world, Vec3::new(6.0, 0.0, -7.0));
-            assert_eq!((place.reference, place.size), (2.0, 0.5));
+            assert_eq!((place.reference, place.size), (0.5, 0.5));
 
             let (mut samples, mut heard) = ([0.5f32; 2048], [9.0f32; 2048]);
             let (mut wide, mut asked) = (2, 0);
@@ -794,7 +794,8 @@ mod tests {
                 (asked, asked_mask, (*output).speakermode),
                 (2, 0, FMOD_SPEAKERMODE_STEREO)
             );
-            // Half as loud 4 m away as at the 2 m that FMOD said, on the left.
+            // So near it doesn't wait to be traced. Half as loud 1 m away as at the 0.5 m that FMOD
+            // said, on the left.
             assert!(
                 heard
                     .as_chunks::<2>()

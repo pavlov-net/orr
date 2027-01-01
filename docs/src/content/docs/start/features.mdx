@@ -87,7 +87,8 @@ See [Physics, cloth, and hair](/guides/physics/).
 ## Sound
 
 - Sound traced on the GPU against the geometry light is traced against: walls muffle by what they
-  are made of and how thick they are, and every space has its own echoes, with nothing to bake
+  are made of and how thick they are, sound bends around corners, and every space has its own
+  echoes, with nothing to bake
 - A sound material for every surface, found from the names of the materials and textures of your
   assets
 - Played by [FMOD](https://www.fmod.com/) through [`orr_fmod`](/rust/orr_fmod/), or by your own audio

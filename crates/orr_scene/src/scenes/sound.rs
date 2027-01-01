@@ -4,7 +4,7 @@ use orr_gpu::{Hazards, MemoryKind, SpecData, Stages};
 
 use super::{Frame, Scenes, insert};
 use crate::shaders::sound::{
-    CONNECTIONS, MODULE, PATHS, SOURCE_VALUES, STEPS, SoundHeardGpu, SoundRoot,
+    CONNECTIONS, MODULE, PATHS, SOURCE_VALUES, STEPS, SoundHeardGpu, SoundRoot, SoundWay,
 };
 use crate::sound::{
     Heard, Listener, ListenerDesc, ListenerId, SoundKernels, room_air, sound_values,
@@ -31,6 +31,7 @@ impl Scenes {
                 direct: make("direct")?,
                 walk: make("walk")?,
                 connect: make("connect")?,
+                bend: make("bend")?,
                 resolve: make("resolve")?,
                 values: table,
                 air: room_air(),
@@ -119,8 +120,10 @@ impl Frame<'_> {
             values: kernels.values.gpu(),
             vertices: now.gpu(),
             before: before.gpu(),
-            bins: listener.bins.gpu(),
-            kept: listener.kept.gpu(),
+            bins: listener.room.bins.gpu(),
+            kept: listener.room.kept.gpu(),
+            ways: listener.room.ways.gpu(),
+            found: listener.room.found.gpu(),
             listener: (desc.position - origin)
                 .as_vec3()
                 .extend(desc.radius)
@@ -140,8 +143,10 @@ impl Frame<'_> {
         list.begin_pass("sound", false);
         if let Some(old) = before_growth {
             list.barrier(Stages::ALL, Stages::TRANSFER, Hazards::empty());
-            let bytes = old.len() * size_of::<SoundHeardGpu>() as u64;
-            list.copy(listener.kept.gpu().cast(), old.gpu().cast(), bytes);
+            let kept = old.kept.len() * size_of::<SoundHeardGpu>() as u64;
+            list.copy(listener.room.kept.gpu().cast(), old.kept.gpu().cast(), kept);
+            let ways = old.ways.len() * size_of::<SoundWay>() as u64;
+            list.copy(listener.room.ways.gpu().cast(), old.ways.gpu().cast(), ways);
         }
         list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
         list.dispatch(run(kernels.walk), root, [PATHS.div_ceil(64), 1, 1]);
@@ -154,12 +159,13 @@ impl Frame<'_> {
             let connections = count.min(CONNECTIONS);
             list.dispatch(run(kernels.connect), root, [bounces, connections, 1]);
             list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            list.dispatch(run(kernels.bend), root, [count, 1, 1]);
             list.dispatch(run(kernels.resolve), root, [3, count, 1]);
             list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
             // Shaders write readback memory slowly.
             let slots = turn.sources.iter().map(|s| s.slot + 1).max().unwrap_or(0);
             let bytes = u64::from(slots) * size_of::<SoundHeardGpu>() as u64;
-            list.copy(heard.cast(), listener.kept.gpu().cast(), bytes);
+            list.copy(heard.cast(), listener.room.kept.gpu().cast(), bytes);
             list.barrier(Stages::TRANSFER, Stages::HOST, Hazards::empty());
         }
         list.end_pass();
