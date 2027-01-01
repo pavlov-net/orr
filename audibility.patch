@@ -1,0 +1,268 @@
+diff --git a/crates/orr_fmod/src/audio.rs b/crates/orr_fmod/src/audio.rs
+index 2ae40a75..b036cc2e 100644
+--- a/crates/orr_fmod/src/audio.rs
++++ b/crates/orr_fmod/src/audio.rs
+@@ -113,9 +113,6 @@ struct Playing {
+     effect: Dsp,
+     shared: Arc<Shared>,
+     radius: f32,
+-    /// The [priority](fmod::Channel::set_priority) it has at its loudest, and has now.
+-    first: i32,
+-    priority: i32,
+     /// When it starts, on its group's clock, if that is a while off.
+     starts: Option<u64>,
+     /// Who plays its last echoes on.
+@@ -143,28 +140,10 @@ impl Playing {
+         true
+     }
+ 
+-    /// Has FMOD drop the quietest sounds first where it has too many, as it knows nothing of what
+-    /// distance and walls take.
+-    fn rank(&mut self) {
+-        let heard = self.channel.get_audibility().unwrap_or(1.0)
+-            * self.shared.place.lock().unwrap().gain()
+-            * f32::from_bits(self.shared.through.load(Ordering::Relaxed));
+-        let quieter = -20.0 * heard.max(1e-10).log10();
+-        let priority = (self.first + quieter.max(0.0) as i32).min(256);
+-        if priority != self.priority {
+-            self.priority = priority;
+-            // A channel that has ended has none.
+-            let _ = self.channel.set_priority(priority);
+-        }
+-    }
+-
+     /// Follows the sound for a frame, or lets go of it once it and its echoes have ended. A sound
+-    /// is traced from `soon` samples before it starts, and ranked where FMOD is `crowded`.
+-    fn goes_on(&mut self, origin: DVec3, ears: &Ears, soon: u64, crowded: bool) -> bool {
++    /// is traced from `soon` samples before it starts.
++    fn goes_on(&mut self, origin: DVec3, ears: &Ears, soon: u64) -> bool {
+         if self.follow(origin, ears) {
+-            if crowded {
+-                self.rank();
+-            }
+             if let Some(starts) = self.starts
+                 && let Ok((_, now)) = self.channel.get_dsp_clock()
+                 && now + soon >= starts
+@@ -230,8 +209,6 @@ pub struct Audio {
+     system: fmod::System,
+     /// Whether it ends the system too.
+     owns: bool,
+-    /// How many channels it mixes at most.
+-    mixes: i32,
+     studio: Option<studio::System>,
+     mix: Arc<Mix>,
+     /// The effects made here, and those FMOD Studio makes for its events.
+@@ -335,7 +312,6 @@ impl Audio {
+         let (rate, mode, _) = system.get_software_format()?;
+         let (block, _) = system.get_dsp_buffer_size()?;
+         let (speakers, channels) = speakers(system, mode)?;
+-        let mixes = system.get_software_channels()?;
+         let offline = [OutputType::WavWriterNRT, OutputType::NoSoundNRT];
+         let due = (offline.contains(&system.get_output_type()?)).then_some(0.0);
+         let format = Format {
+@@ -364,7 +340,6 @@ impl Audio {
+         Ok(Self {
+             system,
+             owns: false,
+-            mixes,
+             studio,
+             mix,
+             registries,
+@@ -431,9 +406,8 @@ impl Audio {
+     /// [`set_3d_attributes`](fmod::ChannelControl::set_3d_attributes), in world space from
+     /// [`Self::set_origin`]'s on.
+     ///
+-    /// Where FMOD has more sounds than channels to mix, it plays the loudest at the listener. For that
+-    /// this sets the channel's [priority](fmod::Channel::set_priority): what the sound has by its
+-    /// [defaults](fmod::Sound::set_defaults), and 1 more for each dB that it gets quieter.
++    /// Where FMOD has more sounds than channels to mix, it plays those that are the loudest at the
++    /// listener, of the ones with the best [priority](fmod::Channel::set_priority).
+     ///
+     /// Farther than 2 m from the listener, it starts once it is traced, which takes a few frames, as
+     /// a wall may be in the way. It waits at most 125 ms, or as long as sound takes to travel that far
+@@ -468,22 +442,19 @@ impl Audio {
+             let voices = self.registries[0].voices.lock().unwrap();
+             Arc::clone(voices.last().expect("just made"))
+         };
+-        let mut playing = Playing {
++        let playing = Playing {
+             channel,
+             group,
+             effect,
+             shared,
+             // As the effect's own parameter has it.
+             radius: desc.radius.max(0.01),
+-            first: channel.get_priority().unwrap_or(128),
+-            priority: -1,
+             starts: None,
+             host,
+         };
+         match self.connect(&playing, into, sound, desc) {
+             Ok(()) => {
+                 playing.follow(self.origin, &self.ears);
+-                playing.rank();
+                 self.guess(&playing.shared);
+                 self.playing.push(playing);
+                 channel.set_paused(desc.paused)?;
+@@ -719,9 +690,8 @@ impl Audio {
+         }
+         self.ears = *ears;
+         let soon = (self.mix.delays.format.rate * SOON) as u64;
+-        let crowded = self.system.get_playing_channels()?.0 > self.mixes;
+         self.playing
+-            .retain_mut(|p| p.goes_on(self.origin, ears, soon, crowded));
++            .retain_mut(|p| p.goes_on(self.origin, ears, soon));
+         self.buses.retain(Bus::goes_on);
+         self.files.release_ended();
+         for registry in &self.registries {
+@@ -746,7 +716,7 @@ impl Audio {
+         for voice in &voices {
+             let (straight, bent) = if scene.is_none() {
+                 *voice.carried.lock().unwrap() = (Carried::open(), true);
+-                voice.through.store(1f32.to_bits(), Ordering::Relaxed);
++                *voice.left.lock().unwrap() = [1.0, 0.0];
+                 // The next scene says anew how it carries.
+                 voice.traced.store(false, Ordering::Relaxed);
+                 (1.0, Vec3::ZERO)
+@@ -824,6 +794,7 @@ impl Audio {
+     /// echoes much the same wherever in it a sound is.
+     fn guess(&self, voice: &Shared) {
+         if let Some(here) = self.here.clone() {
++            *voice.left.lock().unwrap() = [1.0, here.loudness];
+             *voice.carried.lock().unwrap() = (here, true);
+         }
+     }
+@@ -856,8 +827,8 @@ impl Audio {
+             let itself: [f32; echo::BANDS] =
+                 std::array::from_fn(|b| (heard.direct[b] + heard.around.share[b]).sqrt());
+             let through = itself.into_iter().fold(0.0, f32::max);
+-            (voice.through).store(through.to_bits(), Ordering::Relaxed);
+             let loudness = delays.weigh(heard.echoes(), |d| ears.turn(d), &mut carried.echoes);
++            *voice.left.lock().unwrap() = [through, loudness];
+             let (straight, bent) = (heard.direct.iter().sum(), heard.around.arrival);
+             *voice.from.lock().unwrap() = (straight, bent);
+             {
+@@ -870,7 +841,6 @@ impl Audio {
+                     known: Known::Traced,
+                     direct: Filter::new(itself, design),
+                     echoes: carried.echoes,
+-                    through,
+                     loudness,
+                 },
+                 true,
+diff --git a/crates/orr_fmod/src/effect.rs b/crates/orr_fmod/src/effect.rs
+index 6baf498d..5f8d2f81 100644
+--- a/crates/orr_fmod/src/effect.rs
++++ b/crates/orr_fmod/src/effect.rs
+@@ -396,9 +396,6 @@ unsafe extern "C" fn process(
+             }
+         },
+     );
+-    for (o, v) in instance.gain.iter().zip(voice.gains()) {
+-        o.store(v.to_bits(), Ordering::Relaxed);
+-    }
+     FMOD_RESULT::FMOD_OK
+ }
+ 
+@@ -584,7 +581,11 @@ unsafe extern "C" fn get_data(
+     }
+     // SAFETY: as `instance` asks; an atomic has the layout of its value.
+     unsafe {
+-        *data = instance(state).gain.as_ptr().cast_mut().cast();
++        let Instance { shared, gain, .. } = instance(state);
++        for (o, v) in gain.iter().zip(shared.gains()) {
++            o.store(v.to_bits(), Ordering::Relaxed);
++        }
++        *data = gain.as_ptr().cast_mut().cast();
+         *length = size_of::<FMOD_DSP_PARAMETER_OVERALLGAIN>() as c_uint;
+     }
+     FMOD_RESULT::FMOD_OK
+@@ -804,6 +805,16 @@ mod tests {
+                 (*gain.cast::<FMOD_DSP_PARAMETER_OVERALLGAIN>()).linear_gain,
+                 0.5
+             );
++            // FMOD asks for it also where it leaves the sound out of the mix.
++            shared.place.lock().unwrap().reference = 0.25;
++            assert_eq!(
++                get(state, 2, &raw mut gain, &raw mut length, null_mut()),
++                OK
++            );
++            assert_eq!(
++                (*gain.cast::<FMOD_DSP_PARAMETER_OVERALLGAIN>()).linear_gain,
++                0.25
++            );
+ 
+             // It plays on for as long as echoes could, and then rests.
+             let blocks = (0..1000).take_while(|_| {
+diff --git a/crates/orr_fmod/src/voice.rs b/crates/orr_fmod/src/voice.rs
+index e714a6ea..59069c24 100644
+--- a/crates/orr_fmod/src/voice.rs
++++ b/crates/orr_fmod/src/voice.rs
+@@ -74,8 +74,6 @@ pub(crate) struct Carried {
+     /// What comes straight and what bends around what stands between.
+     pub(crate) direct: Filter,
+     pub(crate) echoes: Weights,
+-    /// The most of the amplitude that a band of the sound itself keeps.
+-    pub(crate) through: f32,
+     /// The amplitude of the echoes beside that of the sound itself at 1 m.
+     pub(crate) loudness: f32,
+ }
+@@ -87,7 +85,6 @@ impl Default for Carried {
+             known: Known::Nothing,
+             direct: Filter::default(),
+             echoes: Weights::default(),
+-            through: 1.0,
+             loudness: 0.0,
+         }
+     }
+@@ -126,8 +123,9 @@ pub(crate) struct Shared {
+     pub(crate) carried: Mutex<(Carried, bool)>,
+     /// The recent loudest amplitude of the sound itself, as an `f32`.
+     level: AtomicU32,
+-    /// [`Carried::through`] of the newest trace, as an `f32`.
+-    pub(crate) through: AtomicU32,
++    /// By the newest trace, the most of the amplitude that a band of the sound itself keeps, and
++    /// [`Carried::loudness`].
++    pub(crate) left: Mutex<[f32; 2]>,
+     /// Whether it is about to sound for the first time.
+     pub(crate) begins: AtomicBool,
+     /// Whether the sound or its echoes still play.
+@@ -147,7 +145,7 @@ impl Shared {
+             from: Mutex::default(),
+             carried: Mutex::default(),
+             level: AtomicU32::new(0),
+-            through: AtomicU32::new(1f32.to_bits()),
++            left: Mutex::new([1.0, 0.0]),
+             begins: AtomicBool::new(true),
+             sounds: AtomicBool::new(false),
+             host: OnceLock::new(),
+@@ -163,6 +161,14 @@ impl Shared {
+         self.sounds.load(Ordering::Relaxed)
+     }
+ 
++    /// The amplitude the sound itself is left with at the listener, and that of its echoes, also
++    /// while FMOD leaves it out.
++    pub(crate) fn gains(&self) -> [f32; 2] {
++        let place = *self.place.lock().unwrap();
++        let [through, echoes] = *self.left.lock().unwrap();
++        [place.gain() * through, place.reference * echoes]
++    }
++
+     /// Whether anyone needs to know how its sound carries.
+     pub(crate) fn heeded(&self) -> bool {
+         self.sounds() || self.begins.load(Ordering::Relaxed)
+@@ -213,14 +219,6 @@ impl Voice {
+         self.held > 0 || self.tail.sounds()
+     }
+ 
+-    /// The amplitude the sound itself is left with at the listener, and that of its echoes.
+-    pub(crate) fn gains(&self) -> [f32; 2] {
+-        let Carried {
+-            through, loudness, ..
+-        } = self.carried;
+-        [self.place.gain() * through, loudness * self.place.reference]
+-    }
+-
+     /// Keeps what it can for the next sound that starts.
+     pub(crate) fn give_back(&mut self, delays: &Delays) {
+         self.tail.give_back(delays);
