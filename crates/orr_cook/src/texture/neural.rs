@@ -92,6 +92,13 @@ pub(crate) struct NeuralJob {
     settings: NeuralSettings,
 }
 
+impl NeuralJob {
+    /// The names of the textures it compresses.
+    pub(crate) fn textures(&self) -> impl Iterator<Item = &str> {
+        self.members.iter().map(|m| m.job.name.as_str())
+    }
+}
+
 /// Channels and storage of a texture in a set, or `None` when it stays BC only.
 fn channels(job: &TextureJob) -> Option<(u8, u8)> {
     match job.encoding() {

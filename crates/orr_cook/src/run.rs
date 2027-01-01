@@ -31,6 +31,7 @@ use orr_pack::layout::{self, LayoutInfo};
 use orr_pack::material::{Material, slot};
 use orr_pack::model::{ModelHeader, ModelInfo};
 use orr_pack::names::{self, Derived, MaterialName, ModelName, Variant};
+use orr_pack::neural::NeuralInfo;
 use orr_pack::physics::{BodyModel, Follow};
 use orr_pack::skeleton::NO_PARENT;
 use orr_pack::texture::TextureInfo;
@@ -384,8 +385,8 @@ enum From {
     Cache(PathBuf),
     /// A unit archive in the archive's scratch directory, removed once written and read.
     Scratch(PathBuf),
-    /// The archive the cook replaces.
-    Old,
+    /// The archive the cook of this one replaces.
+    Old(usize),
 }
 
 /// The archive a file target replaces, with its entries by cook key.
@@ -1054,7 +1055,7 @@ impl<'m, 's> Run<'m, 's> {
         for (key, planned, content, (from, entries, outcome)) in links {
             // An instance page unit also writes its aggregate's entries, which carry its key, so its
             // page names it. The shapes and card sets a mesh writes carry keys of their own.
-            let (mut name, class) = self.with_archive(a, &from, |arc| {
+            let (mut name, class) = self.with_archive(&from, |arc| {
                 let all = arc.entries();
                 let held = || entries.iter().map(|&i| &all[i]);
                 let e = held()
@@ -1119,17 +1120,17 @@ impl<'m, 's> Run<'m, 's> {
     /// The entries holding `key`: in the replaced archive, else in the cache.
     fn find_link(&self, a: usize, key: Hash32) -> Option<(From, Vec<usize>, Outcome)> {
         if let Some(entries) = self.old[a].as_ref().and_then(|o| o.by_key.get(&key)) {
-            return Some((From::Old, entries.clone(), Outcome::Archive));
+            return Some((From::Old(a), entries.clone(), Outcome::Archive));
         }
         let cache = self.shared.cache.as_ref()?;
         let entries = (0..cache.find(key)?.entries().len()).collect();
         Some((From::Cache(cache.path(key)), entries, Outcome::Cache))
     }
 
-    fn with_archive<T>(&self, a: usize, from: &From, f: impl FnOnce(&Archive) -> T) -> Result<T> {
+    fn with_archive<T>(&self, from: &From, f: impl FnOnce(&Archive) -> T) -> Result<T> {
         Ok(match from {
             From::Memory(arc) => f(arc),
-            From::Old => f(&self.old[a]
+            From::Old(a) => f(&self.old[*a]
                 .as_ref()
                 .expect("linked from the old archive")
                 .archive),
@@ -1147,74 +1148,71 @@ impl<'m, 's> Run<'m, 's> {
         outcome: Outcome,
         seconds: f64,
     ) -> Result<()> {
-        let a = self.units[u].archive;
         let class = self.units[u].class;
         let name = self.units[u].name.clone();
         let key = self.units[u].key;
-        let (entries, ids, mesh, origin, texture, proxy) =
-            self.with_archive(a, &from, |arc| {
-                let all = arc.entries();
-                let mut entries = entries.unwrap_or_else(|| (0..all.len()).collect());
-                // The unit's own meshes, which carry its key: a mesh, or an instance page's
-                // aggregate's. Shapes and card sets carry keys of their own.
-                let infos: Vec<(usize, orr_pack::mesh::MeshInfo)> = entries
-                    .iter()
-                    .filter(|&&e| all[e].class == Class::Mesh as u16 && all[e].cook_key == key)
-                    .filter_map(|&e| mesh_info(arc, &all[e]).map(|i| (e, i)))
-                    .collect();
-                // A shape or card set another unit wrote into the archive this cook replaces is in
-                // none of this unit's entries there, and goes with it all the same.
-                for (_, i) in &infos {
-                    let shapes = i.shapes.iter().map(|s| s.mesh);
-                    for id in shapes.chain(i.card_sets.iter().map(|s| s.set)) {
-                        let at = all
-                            .binary_search_by_key(&id, |e| e.id)
-                            .map_err(|_| orr_pack::Error::Missing(id))?;
-                        if !entries.contains(&at) {
-                            entries.push(at);
-                        }
+        let (entries, ids, mesh, origin, texture, proxy) = self.with_archive(&from, |arc| {
+            let all = arc.entries();
+            let mut entries = entries.unwrap_or_else(|| (0..all.len()).collect());
+            // The unit's own meshes, which carry its key: a mesh, or an instance page's
+            // aggregate's. Shapes and card sets carry keys of their own.
+            let infos: Vec<(usize, orr_pack::mesh::MeshInfo)> = entries
+                .iter()
+                .filter(|&&e| all[e].class == Class::Mesh as u16 && all[e].cook_key == key)
+                .filter_map(|&e| mesh_info(arc, &all[e]).map(|i| (e, i)))
+                .collect();
+            // A shape or card set another unit wrote into the archive this cook replaces is in
+            // none of this unit's entries there, and goes with it all the same.
+            for (_, i) in &infos {
+                let shapes = i.shapes.iter().map(|s| s.mesh);
+                for id in shapes.chain(i.card_sets.iter().map(|s| s.set)) {
+                    let at = all
+                        .binary_search_by_key(&id, |e| e.id)
+                        .map_err(|_| orr_pack::Error::Missing(id))?;
+                    if !entries.contains(&at) {
+                        entries.push(at);
                     }
                 }
-                // Write order follows the archive's entry order, whichever archive they come from.
-                entries.sort_unstable();
-                if class == Class::InstancePage as u16 {
-                    entries
-                        .sort_by_cached_key(|&e| instances::page_order(&name, arc.name(&all[e])));
-                }
-                // A mesh comes first, then the shape meshes it places.
-                if class == Class::Mesh as u16 {
-                    entries.sort_by_key(|&e| arc.name(&all[e]) != name);
-                }
-                let e = &all[entries[0]];
-                let info = (class == Class::Mesh as u16)
-                    .then(|| infos.iter().find(|(i, _)| *i == entries[0]))
-                    .flatten()
-                    .map(|(_, info)| info);
-                let ids = entries.iter().map(|&e| all[e].id).collect();
-                let mesh = match Class::from_u16(class) {
-                    Some(Class::Mesh) => info.map(mesh_facts),
-                    Some(Class::Subd) => gridless_facts(arc, e, |head| {
-                        let info = orr_pack::subd::SubdInfo::parse(head)?;
-                        Ok((info.header.bounds, info.sections.len()))
-                    }),
-                    Some(Class::Groom) => gridless_facts(arc, e, |head| {
-                        let info = orr_pack::groom::GroomInfo::parse(head)?;
-                        Ok((info.header.bounds, info.sections.len()))
-                    }),
-                    _ => None,
-                };
-                let proxy = info
-                    .map(|info| proxy_cards(arc, e, info, &name))
-                    .transpose()?
-                    .flatten();
-                let origin = (class == Class::Skeleton as u16).then(|| skeleton_origin(arc, e));
-                // Its head is a mount blob, in the index already read.
-                let texture = (class == Class::Texture as u16)
-                    .then(|| texture_head(arc, e.id).map(|(_, info)| info.header))
-                    .transpose();
-                let origin = origin.transpose()?;
-                texture.map(|t| (entries, ids, mesh, origin, t, proxy))
-            })??;
+            }
+            // Write order follows the archive's entry order, whichever archive they come from.
+            entries.sort_unstable();
+            if class == Class::InstancePage as u16 {
+                entries.sort_by_cached_key(|&e| instances::page_order(&name, arc.name(&all[e])));
+            }
+            // A mesh comes first, then the shape meshes it places.
+            if class == Class::Mesh as u16 {
+                entries.sort_by_key(|&e| arc.name(&all[e]) != name);
+            }
+            let e = &all[entries[0]];
+            let info = (class == Class::Mesh as u16)
+                .then(|| infos.iter().find(|(i, _)| *i == entries[0]))
+                .flatten()
+                .map(|(_, info)| info);
+            let ids = entries.iter().map(|&e| all[e].id).collect();
+            let mesh = match Class::from_u16(class) {
+                Some(Class::Mesh) => info.map(mesh_facts),
+                Some(Class::Subd) => gridless_facts(arc, e, |head| {
+                    let info = orr_pack::subd::SubdInfo::parse(head)?;
+                    Ok((info.header.bounds, info.sections.len()))
+                }),
+                Some(Class::Groom) => gridless_facts(arc, e, |head| {
+                    let info = orr_pack::groom::GroomInfo::parse(head)?;
+                    Ok((info.header.bounds, info.sections.len()))
+                }),
+                _ => None,
+            };
+            let proxy = info
+                .map(|info| proxy_cards(arc, e, info, &name))
+                .transpose()?
+                .flatten();
+            let origin = (class == Class::Skeleton as u16).then(|| skeleton_origin(arc, e));
+            // Its head is a mount blob, in the index already read.
+            let texture = (class == Class::Texture as u16)
+                .then(|| texture_head(arc, e.id).map(|(_, info)| info.header))
+                .transpose();
+            let origin = origin.transpose()?;
+            texture.map(|t| (entries, ids, mesh, origin, t, proxy))
+        })??;
         if let Some(cards) = proxy {
             self.proxy_cards.insert(u, Arc::new(cards));
         }
@@ -1929,7 +1927,7 @@ impl<'m, 's> Run<'m, 's> {
         let State::Done(done) = &unit.state else {
             unreachable!("a unit planned without its bytes is linked");
         };
-        self.with_archive(unit.archive, &done.from, |arc| {
+        self.with_archive(&done.from, |arc| {
             let blob = &arc.blobs(&arc.entries()[done.entries[0]])[0];
             let mut bytes = vec![0; blob.raw_len as usize];
             arc.read(blob, &mut bytes).map(|()| bytes)
@@ -1940,7 +1938,7 @@ impl<'m, 's> Run<'m, 's> {
     /// Keys and dependencies of instance sources, from the keys of the models and
     /// materials they name.
     fn instance_units(&mut self) -> Result<()> {
-        let by_id: HashMap<(usize, AssetId), usize> = self
+        let mut by_id: HashMap<(usize, AssetId), usize> = self
             .by_name
             .iter()
             .map(|((a, n), &u)| ((*a, AssetId::from_name(n)), u))
@@ -1983,6 +1981,13 @@ impl<'m, 's> Run<'m, 's> {
                 {
                     key = key.hash(self.units[proxy].key);
                     let materials = self.materials_of(proxy)?;
+                    let from = self.units[proxy].archive;
+                    if from != a {
+                        let taken = self.take_materials(a, asset, from, &materials, &mut by_id)?;
+                        if let Some((ra, r)) = record {
+                            self.records[ra][r].units.extend(taken);
+                        }
+                    }
                     for part in self.parts_of(proxy, &by_id)? {
                         proxies.push((p.model.clone(), part, materials.clone()));
                     }
@@ -2050,6 +2055,120 @@ impl<'m, 's> Run<'m, 's> {
         Ok(())
     }
 
+    /// Adds archive `from`'s `materials` to archive `a`, with the textures, tile sets and neural
+    /// sets they read, for the page aggregates of `asset`: a mount finds what its models read in
+    /// its own archive. Returns what the source's record lists of them.
+    fn take_materials(
+        &mut self,
+        a: usize,
+        asset: usize,
+        from: usize,
+        materials: &[AssetId],
+        by_id: &mut HashMap<(usize, AssetId), usize>,
+    ) -> Result<Vec<RecordUnit>> {
+        let mut read: Vec<usize> = Vec::new();
+        let mut next: Vec<AssetId> = materials.to_vec();
+        while let Some(id) = next.pop() {
+            if id == AssetId::NONE {
+                continue;
+            }
+            let &u = by_id
+                .get(&(from, id))
+                .ok_or_else(|| Error::UnknownMaterial {
+                    asset: self.assets[asset].name.clone(),
+                    material: id.to_string(),
+                })?;
+            if read.contains(&u) {
+                continue;
+            }
+            read.push(u);
+            match Class::from_u16(self.units[u].class) {
+                Some(Class::Material) => {
+                    let m: Material = bytemuck::pod_read_unaligned(&self.unit_blob(u)?);
+                    next.extend(m.textures.iter().map(|t| t.texture));
+                    next.push(m.back);
+                }
+                Some(Class::TextureTiles) => {
+                    let set = TextureTiles::parse(&self.unit_blob(u)?)?;
+                    next.extend(set.tiles.iter().map(|t| t.texture));
+                }
+                _ => {}
+            }
+        }
+        for u in 0..self.units.len() {
+            let unit = &self.units[u];
+            if unit.archive != from || unit.class != Class::NeuralTextureSet as u16 {
+                continue;
+            }
+            let textures: Vec<AssetId> = match &unit.work {
+                Some(Work::Neural(set, _)) => set.textures().map(AssetId::from_name).collect(),
+                _ => {
+                    let State::Done(done) = &unit.state else {
+                        unreachable!("a neural set without work is linked");
+                    };
+                    // Its latents are an entry of the same unit.
+                    let set = self.with_archive(&done.from, |arc| {
+                        let all = arc.entries();
+                        let mut held = done.entries.iter().map(|&e| &all[e]);
+                        let e = held
+                            .find(|e| e.class == unit.class)
+                            .expect("a neural set's unit writes it");
+                        let blob = &arc.blobs(e)[0];
+                        let mut bytes = vec![0; blob.raw_len as usize];
+                        arc.read(blob, &mut bytes)?;
+                        NeuralInfo::parse(&bytes)
+                    })??;
+                    set.textures.iter().map(|t| t.texture).collect()
+                }
+            };
+            let reads = |t: &AssetId| by_id.get(&(from, *t)).is_some_and(|t| read.contains(t));
+            if textures.iter().any(reads) {
+                read.push(u);
+            }
+        }
+        let mut taken = Vec::new();
+        for u in read {
+            let unit = &self.units[u];
+            let id = AssetId::from_name(&unit.name);
+            taken.push(RecordUnit {
+                key: unit.key,
+                planned: unit.planned,
+                content: unit.content,
+            });
+            if let Some(&own) = by_id.get(&(a, id)) {
+                if self.units[own].key != unit.key {
+                    return Err(Error::Instances {
+                        asset: self.assets[asset].name.clone(),
+                        message: format!(
+                            "its archive holds another {} than the archive of the model it places",
+                            unit.name
+                        ),
+                    });
+                }
+                continue;
+            }
+            let copy = self.add(Unit {
+                archive: a,
+                asset,
+                name: unit.name.clone(),
+                class: unit.class,
+                key: unit.key,
+                work: Some(Work::Same),
+                deps: vec![u],
+                working_set: unit.working_set,
+                planned: unit.planned,
+                triangles: 0,
+                state: State::Waiting,
+                mesh: None,
+                origin: None,
+                texture: None,
+                content: unit.content,
+            });
+            by_id.insert((a, id), copy);
+        }
+        Ok(taken)
+    }
+
     /// The mesh, subdivision cage and groom units of a model unit.
     fn parts_of(
         &self,
@@ -2063,7 +2182,7 @@ impl<'m, 's> Run<'m, 's> {
         let State::Done(d) = &u.state else {
             unreachable!("a model unit without work is linked");
         };
-        let header = self.with_archive(u.archive, &d.from, |arc| {
+        let header = self.with_archive(&d.from, |arc| {
             let e = &arc.entries()[d.entries[0]];
             let mut head = vec![0; arc.blobs(e)[0].raw_len as usize];
             arc.read(&arc.blobs(e)[0], &mut head)?;
@@ -2093,7 +2212,7 @@ impl<'m, 's> Run<'m, 's> {
         let State::Done(d) = &u.state else {
             unreachable!("a model unit without work is linked");
         };
-        self.with_archive(u.archive, &d.from, |arc| {
+        self.with_archive(&d.from, |arc| {
             let e = &arc.entries()[d.entries[0]];
             let mut head = vec![0; arc.blobs(e)[0].raw_len as usize];
             arc.read(&arc.blobs(e)[0], &mut head)?;
@@ -2114,7 +2233,7 @@ impl<'m, 's> Run<'m, 's> {
                 let State::Done(d) = &u.state else {
                     unreachable!("a model unit without work is linked");
                 };
-                self.with_archive(u.archive, &d.from, |arc| {
+                self.with_archive(&d.from, |arc| {
                     let e = &arc.entries()[d.entries[0]];
                     let mut head = vec![0; arc.blobs(e)[0].raw_len as usize];
                     arc.read(&arc.blobs(e)[0], &mut head)?;
@@ -2148,6 +2267,12 @@ impl<'m, 's> Run<'m, 's> {
             if let Some((from, entries, outcome)) =
                 self.find_link(self.units[u].archive, self.units[u].key)
             {
+                self.units[u].work = None;
+                self.done(u, from, Some(entries), outcome, 0.0)?;
+            } else if let Some(Work::Same) = self.units[u].work
+                && let State::Done(d) = &self.units[self.units[u].deps[0]].state
+            {
+                let (from, entries, outcome) = (d.from.clone(), d.entries.clone(), d.outcome);
                 self.units[u].work = None;
                 self.done(u, from, Some(entries), outcome, 0.0)?;
             }
@@ -2233,7 +2358,7 @@ impl<'m, 's> Run<'m, 's> {
                 let (mut linked, mut name, mut blob) = (0, 0, 0);
                 let mut held = HashSet::new();
                 let in_order = self.order[a].iter().all(|&u| match &self.units[u].state {
-                    State::Done(d) if matches!(d.from, From::Old) => {
+                    State::Done(d) if matches!(d.from, From::Old(from) if from == a) => {
                         written(d, &mut held).all(|e| {
                             let e = &entries[e];
                             let next = e.name.offset == name && e.first_blob == blob;
@@ -2417,8 +2542,8 @@ impl<'m, 's> Run<'m, 's> {
             };
             let archive = match from {
                 From::Memory(arc) => Arc::clone(arc),
-                From::Old => Arc::clone(
-                    &self.old[a]
+                From::Old(a) => Arc::clone(
+                    &self.old[*a]
                         .as_ref()
                         .expect("linked from the old archive")
                         .archive,
@@ -2606,8 +2731,8 @@ impl<'m, 's> Run<'m, 's> {
                 };
                 let from = match &d.from {
                     From::Memory(arc) => WriteFrom::Archive(Arc::clone(arc)),
-                    From::Old => WriteFrom::Archive(Arc::clone(
-                        &self.old[a]
+                    From::Old(a) => WriteFrom::Archive(Arc::clone(
+                        &self.old[*a]
                             .as_ref()
                             .expect("linked from the old archive")
                             .archive,

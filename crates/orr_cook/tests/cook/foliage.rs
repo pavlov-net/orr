@@ -1,6 +1,6 @@
 //! A foliage model's far forms: its cards model and its proxy, with their baked card micromaps.
 
-use crate::common::shape_count;
+use crate::common::{fresh, shape_count};
 
 use orr_cook::{
     ArchiveSpec, AssetSpec, FoliageSettings, Instances, Linear, Manifest, MeshInput, MeshSettings,
@@ -9,7 +9,7 @@ use orr_cook::{
 use orr_math::{Affine3, Vec2, Vec3};
 use orr_pack::cards::{CARD_SUPER_SAMPLE, CardSet};
 use orr_pack::instance::{self, InstancePageInfo, Prototype};
-use orr_pack::material::Material;
+use orr_pack::material::{Material, slot};
 use orr_pack::mesh::{self, Cluster, JointRest, MeshInfo, PageView};
 use orr_pack::{Archive, AssetId, Span, Target};
 
@@ -871,4 +871,95 @@ fn a_trunk_stays_where_its_leaves_hang() {
         let (.., hooked) = plant_levels(mesh.clone(), foliage, hook);
         assert_eq!(hooked[..3], [true; 3], "{foliage}");
     }
+}
+
+/// A mount finds what its models read in its own archive, so the archive of pages that place
+/// another archive's foliage holds the materials of their aggregates and the textures of those.
+#[test]
+fn pages_take_the_materials_of_foliage_in_another_archive() {
+    let d = fresh("foliage-archives");
+    let image = d.join("leaf.png");
+    image::RgbImage::from_fn(16, 16, |x, y| image::Rgb([x as u8 * 16, 200, y as u8 * 16]))
+        .save(&image)
+        .unwrap();
+    let mut leaf = Material {
+        double_sided: 1,
+        ..Material::default()
+    };
+    leaf.textures[slot::BASE_COLOR].texture = AssetId::from_name("leaf");
+    let files = ["plants", "pages"].map(|n| d.join(n).with_extension("orr"));
+    let [plants, pages] = files.clone().map(Target::File);
+    let manifest = Manifest {
+        archives: vec![
+            ArchiveSpec::new(
+                plants,
+                vec![
+                    AssetSpec {
+                        name: "leaf".into(),
+                        source: Source::Texture {
+                            path: image,
+                            settings: Default::default(),
+                        },
+                    },
+                    AssetSpec {
+                        name: "m".into(),
+                        source: Source::Mesh {
+                            mesh: bush(),
+                            materials: vec![Material::default(), leaf],
+                            settings: MeshSettings {
+                                foliage: Some(FoliageSettings {
+                                    cards_error: Some(0.06),
+                                    ..FoliageSettings::default()
+                                }),
+                                ..MeshSettings::default()
+                            },
+                        },
+                    },
+                ],
+            ),
+            ArchiveSpec::new(
+                pages,
+                vec![AssetSpec {
+                    name: "forest".into(),
+                    source: Source::Instances(Instances {
+                        records: vec![Placement {
+                            position: [8.0, 0.0, 8.0],
+                            linear: Linear::Scaled {
+                                rotation: [0.0, 0.0, 0.0, 1.0],
+                                scale: [1.0; 3],
+                            },
+                            prototype: 0,
+                        }],
+                        prototypes: vec![PrototypeSpec {
+                            model: "m".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                }],
+            ),
+        ],
+    };
+    let cook = || {
+        orr_cook::cook(&manifest, &Default::default()).unwrap();
+        let [plants, pages] = files.each_ref().map(|f| Archive::open(f).unwrap());
+        let model = orr_pack::names::aggregate("forest/0_0_0/0");
+        let model = pages.find(AssetId::from_name(&model)).unwrap();
+        let model = read(&pages, &pages.blobs(model)[0]);
+        let mut ids = orr_pack::model::ModelInfo::parse(&model).unwrap().materials;
+        ids.push(AssetId::from_name("leaf"));
+        for id in ids {
+            let [held, own] = [&pages, &plants].map(|a| {
+                let e = a.find(id).unwrap();
+                let blobs = a.blobs(e).iter().map(|b| read(a, b));
+                (e.class, blobs.collect::<Vec<_>>())
+            });
+            assert!(held == own, "{id}");
+        }
+        std::fs::read(&files[1]).unwrap()
+    };
+    let first = cook();
+    // The plants are then linked from the archive that holds them, not cooked.
+    std::fs::remove_file(&files[1]).unwrap();
+    assert!(cook() == first);
 }
