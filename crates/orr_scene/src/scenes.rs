@@ -45,7 +45,8 @@ use crate::neural::{NeuralTextures, Precision};
 use crate::order::SortKernels;
 use crate::pipelines::{MeshPipelineId, MeshStages, PipelineId, Pipelines, ReloadReport};
 use crate::producer::{
-    self, Job, ModelForms, ProducerId, ProducerKernels, ProducerStats, ProducerUpdate, Readback,
+    self, Job, ModelForms, Producer, ProducerId, ProducerKernels, ProducerStats, ProducerUpdate,
+    Readback,
 };
 use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{FrameInputs, PtlasPipelines, RtStats};
@@ -57,8 +58,8 @@ use crate::raster::{
 use crate::reload::Reloader;
 use crate::residency::{HOLD_FRAMES, ResidencyStats, response_period};
 use crate::scene::{
-    GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId,
-    SceneWriter, Tables,
+    Expected, GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc,
+    SceneId, SceneWriter, Tables,
 };
 use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED, SLOT_BLOCK};
@@ -1872,6 +1873,14 @@ impl Scenes {
                     stats.producers.add(&producers);
                     stats.tessellation.add(&tessellation);
                 }
+                let cpu = &mut *cpu;
+                if whole && let Some(seen) = cpu.grooms_seen.as_ref().and_then(|s| s.answer(f.id)) {
+                    for (p, &seen) in cpu.producers.iter_mut().zip(seen) {
+                        if let Some(p) = p {
+                            p.rest.answer(&seen);
+                        }
+                    }
+                }
                 if ended
                     && let Some(cuts) = &mut cpu.cuts
                     && let Some(scale) = cuts.read(f.id, &mut stats.cuts, &mut feedback)
@@ -2623,6 +2632,38 @@ impl<'a> Frame<'a> {
         self.push_focus(id, focus, true)
     }
 
+    /// Tells the scene where `view` renders it from, before [`Self::update_scenes`]. Skinned copies
+    /// and hair that no view showed and no ray hit for a while are left out of most updates
+    /// ([`SkinnedDesc`](crate::SkinnedDesc), [`GroomDesc::pose`](crate::GroomDesc::pose)). This
+    /// brings back in the same update those that the view turns to, and all of them where its render
+    /// is a cut or its first of the scene, or `all` is set. Where something that hid them goes at
+    /// once, as a wall that is removed, they are back a frame later without `all`. After the update
+    /// it counts for the next one.
+    pub fn expect_view(&self, view: &ViewDesc, all: bool) -> Result<()> {
+        let id = view.scene;
+        if !self.listed.contains(&id) {
+            return Err(Error::NotListed(id));
+        }
+        let cpu = &mut *self.core.scene(id)?.cpu.lock().unwrap();
+        let last = cpu.expected.iter().find(|e| e.history == view.history);
+        let expected = Expected {
+            clock: self.clock,
+            before: last.and_then(|e| {
+                if e.clock < self.clock {
+                    Some(e.camera)
+                } else {
+                    e.before
+                }
+            }),
+            history: view.history,
+            camera: crate::view::camera_constants(view, self.core.cell_log2),
+            all: all || view.camera_cut,
+        };
+        cpu.expected.retain(|e| e.history != view.history);
+        cpu.expected.push(expected);
+        Ok(())
+    }
+
     fn push_focus(&self, id: SceneId, focus: FocusPoint, view: bool) -> Result<()> {
         if !self.listed.contains(&id) {
             return Err(Error::NotListed(id));
@@ -2758,6 +2799,9 @@ impl<'a> Frame<'a> {
                 cpu.medium.is_some() || self.kernels.medium == DEFAULT_MEDIUM,
                 "{id:?} has no data for the medium its kernels link: call set_medium"
             );
+            retain_seen(&core.histories, id, &mut cpu.seen_by, self.id);
+            cpu.expected.retain(|e| e.clock + 1 >= self.clock);
+            let all = cpu.expects_all();
             cpu.begin_update();
             scene.sync_model_rows(cpu, device, window, &core.seq, &core.mounts)?;
             cpu.hits.retire(self.id);
@@ -2773,8 +2817,14 @@ impl<'a> Frame<'a> {
                     placed.len() as u32,
                 ));
             }
-            for p in cpu.producers.iter().flatten() {
-                if p.update == ProducerUpdate::EveryFrame {
+            for (i, p) in cpu.producers.iter_mut().enumerate() {
+                let Some(p) = p else { continue };
+                if p.posed_groom() {
+                    let sphere = p.rest.sphere.as_ref();
+                    let turned = sphere.is_some_and(|s| cpu.expected.iter().any(|e| e.turns_to(s)));
+                    p.rest.decide(i as u32, all || turned || !p.updated);
+                }
+                if p.update == ProducerUpdate::EveryFrame && p.rest.now.moves() {
                     let at = p.emit_counts.address().0;
                     records.push(Record::fill(core.next_seq(), at, 4, 0));
                 }
@@ -3101,7 +3151,10 @@ impl<'a> Frame<'a> {
                 run_state_capacity,
                 spins: cpu.spins.into(),
                 blocks: t.blocks.gpu(),
-                _pad1: 0,
+                met: match cpu.unseen() {
+                    false => GpuPtr::NULL,
+                    true => cpu.ptlas.met(),
+                },
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));
@@ -3114,7 +3167,8 @@ impl<'a> Frame<'a> {
                 &core.histories,
                 window,
                 id,
-                &mut cpu.seen_by,
+                &cpu.seen_by,
+                &cpu.expected,
                 self.id,
             )?;
             cpu.lights.brightness.advance(&cpu.foci, self.time.delta);
@@ -3460,6 +3514,7 @@ impl<'a> Frame<'a> {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
             let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.high_water, views, self.id);
+            let all = cpu.expects_all();
             let Some(skin) = &mut cpu.skin_frame else {
                 continue;
             };
@@ -3471,6 +3526,7 @@ impl<'a> Frame<'a> {
                 &core.skin,
                 &inputs,
                 cpu.skinned_high_water,
+                all,
             )?;
         }
         drop(animate);
@@ -3902,12 +3958,14 @@ impl<'a> Frame<'a> {
             r => r.map(|()| None)?,
         };
         let window = &core.windows[core.window];
+        retain_seen(&core.histories, id, &mut cpu.seen_by, self.id);
         let views = seen_views(
             device,
             &core.histories,
             window,
             id,
-            &mut cpu.seen_by,
+            &cpu.seen_by,
+            &[],
             self.id,
         )?;
         let slots = cpu.ptlas.high_water;
@@ -4503,6 +4561,7 @@ fn record_producers(
                     scene: scene.tables.root.gpu(),
                     entry: i as u32,
                     fresh: fresh.into(),
+                    motion: p.rest.now.gpu(),
                     ..p.groom?
                 })
             })
@@ -4587,9 +4646,23 @@ fn record_producers(
     }
     drop(jobs);
     let mut summed = Vec::new();
-    for (_, scene, cpu) in &mut scenes {
-        if scene.tables.producers.capacity() == 0 {
+    let mut looked = Vec::new();
+    for (views, scene, cpu) in &mut scenes {
+        let entries = scene.tables.producers.capacity();
+        if entries == 0 {
             continue;
+        }
+        let cpu = &mut **cpu;
+        if cpu.producers.iter().flatten().any(Producer::posed_groom) {
+            if cpu
+                .grooms_seen
+                .as_ref()
+                .is_none_or(|s| s.entries() != entries)
+            {
+                cpu.grooms_seen = Some(groom::Seen::new(device, entries, core.fif)?);
+            }
+            let seen = cpu.grooms_seen.as_mut().expect("made above");
+            looked.push((seen, scene.tables.root.gpu(), *views));
         }
         let readback = match &mut cpu.producer_readback {
             Some(readback) => readback,
@@ -4602,10 +4675,17 @@ fn record_producers(
         for (readback, scene) in &summed {
             readback.sum(device, window, list, pipelines, &core.producers, *scene)?;
         }
+        for (seen, scene, views) in &looked {
+            let kernel = pipelines.get(core.grooms.look);
+            seen.look(device, window, list, kernel, *scene, *views)?;
+        }
         list.end_pass();
         list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
         for (readback, _) in summed {
             readback.copy(list, frame);
+        }
+        for (seen, ..) in looked {
+            seen.copy(list, frame);
         }
     }
     list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
@@ -4621,6 +4701,7 @@ fn seen_view(
     window: &UploadWindow,
     id: SceneId,
     seen: &crate::scene::LastView,
+    expected: &[Expected],
     frame: u64,
 ) -> Result<Option<SeenView>> {
     let Some(history) = histories
@@ -4632,26 +4713,26 @@ fn seen_view(
     let hzb = history.targets.as_ref().filter(|t| {
         t.hzb_view.is_some_and(|(scene, _)| scene == id) && t.sizes.extent == seen.constants.extent
     });
+    let next = expected.iter().find(|e| e.history == seen.history);
+    let next = next.map(|e| window.put(device, &e.camera)).transpose()?;
     Ok(Some(SeenView {
         view: window.put(device, &seen.constants)?,
         hzb: hzb.map_or_else(bytemuck::Zeroable::zeroed, ViewTargets::hzb),
         current: u32::from(seen.frame == frame),
         _pad: 0,
+        next: next.unwrap_or(GpuPtr::NULL),
     }))
 }
 
-/// The views a traversal of scene `id` at frame `frame` tests, each history's last render of
-/// the scene ([`seen_view`]), and their count. First drops from `seen` the renders of histories
-/// that are gone or have rendered another scene since, and those older than the page hold: a
-/// view that renders the scene now and then keeps its place between its renders.
-fn seen_views(
-    device: &Device,
+/// Drops from `seen` the renders of scene `id` by histories that are gone or have rendered another
+/// scene since, and those older than the page hold: a view that renders the scene now and then
+/// keeps its place between its renders.
+fn retain_seen(
     histories: &[Option<ViewHistory>],
-    window: &UploadWindow,
     id: SceneId,
     seen: &mut Vec<crate::scene::LastView>,
     frame: u64,
-) -> Result<(GpuPtr<SeenView>, u32)> {
+) {
     seen.retain(|s| {
         let Some(h) = histories.get(s.history.0 as usize).and_then(Option::as_ref) else {
             return false;
@@ -4663,9 +4744,24 @@ fn seen_views(
             .is_some_and(|(scene, _)| scene != id);
         !other && s.frame + HOLD_FRAMES >= frame
     });
+}
+
+/// The views a traversal of scene `id` at frame `frame` tests, each history's last render of
+/// the scene ([`seen_view`]), and their count. `seen` is as [`retain_seen`] leaves it.
+fn seen_views(
+    device: &Device,
+    histories: &[Option<ViewHistory>],
+    window: &UploadWindow,
+    id: SceneId,
+    seen: &[crate::scene::LastView],
+    expected: &[Expected],
+    frame: u64,
+) -> Result<(GpuPtr<SeenView>, u32)> {
     let mut views = Vec::with_capacity(seen.len());
     for s in seen.iter() {
-        views.extend(seen_view(device, histories, window, id, s, frame)?);
+        views.extend(seen_view(
+            device, histories, window, id, s, expected, frame,
+        )?);
     }
     if views.is_empty() {
         return Ok((GpuPtr::NULL, 0));

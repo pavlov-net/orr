@@ -135,6 +135,7 @@ void begin(uint t: SV_GroupThreadID)
         st.lo = uint3(0xffffffff);
         st.hi = uint3(0);
         st.clusters = 0;
+        st.withheld = 0;
         st.refused = 0;
     }
 }

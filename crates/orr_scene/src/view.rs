@@ -587,6 +587,29 @@ fn jittered(clip_from_view: Mat4, jitter: Vec2, extent: UVec2) -> Mat4 {
 const BENDING_CAMERA: f32 = 0.02;
 const WIDE: f32 = 2.0;
 
+/// The constants that place the camera of `desc`, the others 0.
+pub(crate) fn camera_constants(desc: &ViewDesc, cell_log2: u32) -> ViewConstants {
+    let clip = desc.projection.clip_from_view(desc.output_extent);
+    let jittered = jittered(clip, desc.jitter, desc.render_extent);
+    let eye = WorldPos::new(desc.position, cell_log2);
+    let rows = |m: Mat4| m.transpose().to_cols_array_2d();
+    ViewConstants {
+        clip_from_view: rows(clip),
+        clip_from_view_jittered: rows(jittered),
+        view_from_clip: rows(jittered.inverse()),
+        view_from_world_rotation: rotation_rows(desc.rotation),
+        eye_cell: eye.cell.extend(cell_log2 as i32).to_array(),
+        eye_offset: eye.offset.extend(0.0).to_array(),
+        extent: desc.render_extent.to_array(),
+        ..Zeroable::zeroed()
+    }
+}
+
+/// The rows of view from world for the world from view `q`.
+fn rotation_rows(q: Quat) -> [[f32; 4]; 3] {
+    AffineRows::from(Affine3::from_quat(q.inverse())).rows
+}
+
 /// Builds the view's constants and moves its history on to this frame.
 pub(crate) fn view_constants(
     desc: &ViewDesc,
@@ -598,7 +621,6 @@ pub(crate) fn view_constants(
     drawn: bool,
 ) -> ViewConstants {
     let clip = desc.projection.clip_from_view(desc.output_extent);
-    let clip_jittered = jittered(clip, desc.jitter, desc.render_extent);
     let edges = Vec2::new(
         (1.0 + clip.z_axis.x.abs()) / clip.x_axis.x,
         (1.0 + clip.z_axis.y.abs()) / clip.y_axis.y,
@@ -652,13 +674,8 @@ pub(crate) fn view_constants(
         offset: orr_math::Vec3::ZERO,
     };
     let rows = |m: Mat4| m.transpose().to_cols_array_2d();
-    let rotation_rows = |q: Quat| AffineRows::from(Affine3::from_quat(q.inverse())).rows;
     ViewConstants {
-        clip_from_view: rows(clip),
-        clip_from_view_jittered: rows(clip_jittered),
-        view_from_clip: rows(clip_jittered.inverse()),
         prev_clip_from_view: rows(previous_projection.clip_from_view(desc.output_extent)),
-        view_from_world_rotation: rotation_rows(desc.rotation),
         prev_view_from_world_rotation: rotation_rows(previous.rotation),
         eye_render: eye.relative_to(origin, cell_log2).extend(0.0).to_array(),
         eye_motion: (desc.position - previous.position)
@@ -670,10 +687,7 @@ pub(crate) fn view_constants(
             .as_vec3()
             .extend(0.0)
             .to_array(),
-        eye_cell: eye.cell.extend(cell_log2 as i32).to_array(),
-        eye_offset: eye.offset.extend(0.0).to_array(),
         jitter: desc.jitter.to_array(),
-        extent: desc.render_extent.to_array(),
         exposure: history.exposure.gpu(),
         exposure_slot,
         frame_index: frame as u32,
@@ -691,7 +705,7 @@ pub(crate) fn view_constants(
         open_half,
         step_ratio,
         camera_turns: (turned * open_half > bending).into(),
-        _pad: 0,
+        ..camera_constants(desc, cell_log2)
     }
 }
 

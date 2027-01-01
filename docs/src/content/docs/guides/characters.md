@@ -171,6 +171,11 @@ animator.play(Playback::looping(run), 0.3);
 
 You can start another blend before the last one ends, and the character still moves smoothly.
 
+Keep posing characters that are out of sight. orr itself skips most of the skinning of a character
+that no view shows and no ray hits, and most of the work for its hair, until something sees it
+again. When the camera cuts to another place, set `camera_cut` on that frame's
+[`LitView`](/rust/orr/litview/), so that every character there is ready in the same frame.
+
 ## React to moments in a clip
 
 After `advance`, [`Animator::events`](/rust/orr_animation/animator/) lists the events that the
