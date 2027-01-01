@@ -3,6 +3,7 @@
 // call; the pixel's camera ray traced against the scene's acceleration structure; and the
 // first vertex's ray toward the sun with what blocks it.
 #include "orr_root.h"
+import orr_shaders.math;
 import orr_shaders.abi;
 import orr_shaders.trace;
 import orr_scene.gbuffer;

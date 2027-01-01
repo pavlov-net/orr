@@ -106,6 +106,14 @@ fn hemisphere_sphere_and_cone_match_their_densities() {
             }
         },
     );
+    let axis = [0.6, 0.0, 0.8];
+    check_directions(
+        "von Mises-Fisher",
+        Some(1.0),
+        |_| true,
+        |u| sample_vmf(axis, 4.0, u),
+        |d| f64::from(vmf_pdf(4.0, d[0] * axis[0] + d[2] * axis[2])),
+    );
 }
 
 #[test]
