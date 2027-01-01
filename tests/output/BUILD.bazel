@@ -26,6 +26,7 @@ area_test(
     kernels = ["//crates/orr_output"],
     # It fails without ANR, so a build that leaves ANR out skips it.
     target_compatible_with = select({
+        "//bazel:anr_linux": [],
         "//bazel:anr_windows": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),

@@ -677,8 +677,9 @@ const RR_MOTION: &str = "rr motion";
 const DOF_GUIDE: &str = "dof guide";
 const ROUGHNESS: &str = "roughness";
 const SPECULAR_HIT_DISTANCE: &str = "specular hit distance";
+const MEDIUM_GUIDE: &str = "medium guide";
 
-/// Guides a ray reconstruction backend reads besides those every view holds.
+/// Extra targets for a view's ray reconstruction guides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExtraGuides {
     /// Linear roughness on its own, apart from the normal.
@@ -689,6 +690,9 @@ pub struct ExtraGuides {
     pub depth_of_field: bool,
     /// How much farther each pixel's surface was in the last frame.
     pub depth_change: bool,
+    /// The medium's contribution to the guides, for reconstruction or a guide debug view
+    /// with [`SceneFeatures::MEDIUM_LAYER`].
+    pub medium_layer: bool,
 }
 
 /// What the passes after ray reconstruction and the consumer read.
@@ -714,6 +718,8 @@ struct Targets {
     roughness: Option<ArenaTexture>,
     specular_hit_distance: Option<ArenaTexture>,
     depth_change: Option<ArenaTexture>,
+    /// Held for ray reconstruction of a scene whose medium has a layer of its own.
+    medium_guide: Option<ArenaTexture>,
 }
 
 impl Targets {
@@ -738,6 +744,7 @@ impl Targets {
             roughness: arena.texture(ROUGHNESS).cloned(),
             specular_hit_distance: arena.texture(SPECULAR_HIT_DISTANCE).cloned(),
             depth_change: arena.texture(DEPTH_CHANGE).cloned(),
+            medium_guide: arena.texture(MEDIUM_GUIDE).cloned(),
         })
     }
 }
@@ -835,9 +842,10 @@ struct LaunchedRan {
 impl LightingView {
     /// The targets a view's arena holds for its [`LightingView`] at `extent`. With
     /// `reconstructed`, ray reconstruction's output replaces the radiance after it for all but the
-    /// exposure meter, later passes read lighting's depth and motion, and the view holds the `extra` guides. A view
-    /// whose paths are the accumulation reference ([`ViewLighting::reference`]) holds its
-    /// radiance at [`Self::radiance_format`]`(true)`.
+    /// exposure meter, later passes read lighting's depth and motion, and the view holds the `extra`
+    /// guides. A guide debug view also takes [`ExtraGuides::medium_layer`] where the scene has
+    /// that layer. A view whose paths are the accumulation reference
+    /// ([`ViewLighting::reference`]) holds its radiance at [`Self::radiance_format`]`(true)`.
     pub fn requests(
         extent: [u32; 2],
         reconstructed: bool,
@@ -879,6 +887,13 @@ impl LightingView {
                     span,
                 ));
             }
+        }
+        if extra.medium_layer {
+            requests.push(ArenaRequest::texture(
+                MEDIUM_GUIDE,
+                d2(Format::Rgba32Float),
+                Span::new(ViewStep::Lighting, ViewStep::Guides),
+            ));
         }
         requests
     }
@@ -1096,6 +1111,11 @@ impl LightingView {
     /// its depth now; 0 on sky pixels. Held where [`Self::requests`] asked for it.
     pub fn depth_change(&self) -> Option<&Texture> {
         self.targets.depth_change.as_ref().map(|t| &**t.texture())
+    }
+
+    /// Where media apply leaves the guide resolve what each pixel shows of the medium's layer.
+    pub(crate) fn medium_guide_storage(&self) -> Option<StorageImageIndex> {
+        self.targets.medium_guide.as_ref().map(|t| t.storage(0))
     }
 
     /// The storage view of [`Self::depth_of_field_guide`].
@@ -1909,7 +1929,7 @@ fn support_runs(
         particle_lighting,
         lighting,
     );
-    let shows = readers.fogged && shows_media(lighting);
+    let shows = readers.fogged && shows_media(lighting, features);
     Runs {
         layer_guides: features.contains(SceneFeatures::LAYERS)
             || lighting.camera_medium.is_some()
@@ -3558,12 +3578,21 @@ impl LightingKernels {
                 dof_guide: dof_guide.unwrap_or(StorageImageIndex::NONE),
                 roughness: storage(&view.targets.roughness),
                 specular_hit_distance: storage(&view.targets.specular_hit_distance),
+                medium_guide: view
+                    .targets
+                    .medium_guide
+                    .as_ref()
+                    .filter(|_| view.media.applied(pass.frame))
+                    .map_or(TextureIndex::NONE, ArenaTexture::sampled),
                 motion_roughness: lighting.guides.specular_motion_roughness,
                 debug,
                 dielectric_depth: dielectric_depth(lighting),
                 glow_albedo: glow.albedo,
                 glow_divisor: glow.divisor,
                 glow_radiance: glow.radiance,
+                _pad0: 0,
+                _pad1: 0,
+                _pad2: 0,
             },
         );
         let [w, h] = view.extent;

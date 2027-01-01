@@ -12,10 +12,11 @@ build = "build/main.rs"
 test = false
 
 [features]
-default = ["dlss", "metalfx", "oidn", "atmosphere", "gpu", "lighting", "ocean", "output", "pack", "render", "renderer", "scene", "shaders", "terrain"]
+default = ["dlss", "metalfx", "oidn", "atmosphere", "clouds", "gpu", "lighting", "ocean", "output", "pack", "render", "renderer", "scene", "shaders", "terrain"]
 # The areas, each a module of the library with the Slang its tests compile. Bazel builds every
 # area by itself, so that a test depends on the areas it uses alone.
 atmosphere = ["gpu", "renderer"]
+clouds = ["gpu", "renderer"]
 gpu = []
 lighting = ["gpu", "renderer"]
 ocean = ["gpu", "renderer"]

@@ -110,9 +110,10 @@ smaller network, to use it on an NVIDIA GPU too.
 ### Apex Neural Rendering (experimental)
 
 [Apex Neural Rendering](https://github.com/apex-compute/ANR) (ANR) denoises, upscales and generates
-frames on NVIDIA, AMD and Intel GPUs. orr runs it through its Windows SDK behind the `anr` feature,
-which is off by default. Set `ANR_SDK` to the absolute path of the unpacked SDK, which the build
-reads headers from and a program its library, and create the device with ANR's hooks:
+frames on NVIDIA, AMD and Intel GPUs. orr runs it through its SDKs for Windows and Linux behind the
+`anr` feature, which is off by default. Set `ANR_SDK` to the absolute path of the unpacked SDK,
+which the build reads headers from and a program its library, and create the device with ANR's
+hooks:
 
 ```rust
 use orr::output::Anr;

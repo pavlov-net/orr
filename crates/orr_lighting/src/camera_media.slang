@@ -24,6 +24,7 @@ import orr_lighting.media;
 import orr_lighting.environment;
 import orr_lighting.light_sampling;
 import orr_lighting.path;
+import orr_lighting.guides;
 import orr_lighting.shadow;
 import orr_lighting.froxels;
 import orr_lighting.particle_lighting;
@@ -31,6 +32,7 @@ import orr_lighting.specialize;
 
 // Separates media apply's samples from the paths' of the same pixel.
 static const uint MEDIA_STREAM = 0xC2B2AE35;
+static const uint MEDIUM_LAYER_STREAM = 0x9E3779B1;
 
 // `MediaApplyRoot.mode`: what media apply writes.
 static const uint MEDIA_COMPOSE = 0;
@@ -51,10 +53,13 @@ public struct MediaApplyRoot
     LayerGuide* layers;                  // the view's layer memory, null for none
     RWImage2D<float4> radiance;          // the view's: RGBA16F, the reference's RGBA32F
     RWImage2D<float4> dof_background;    // the background dispatch's layer, NONE for none
+    // RGBA32F, for the guide resolve: where the linked medium's layer hides what lies behind it, its
+    // motion, previous uv minus current uv, and its reverse-Z device depth, else 0; and its share of
+    // all the light reaching the eye; NONE for none.
+    WImage2D<float4> medium_guide;
     uint mode;                           // MEDIA_*
     uint segment_steps;                  // steps of the march past `ap_range`; most steps per stretch of proxies
     uint proxy_rays;                     // shadow rays per light over a stretch of proxies, at most MAX_PROXY_RAYS; 0 takes the froxels' visibility
-    uint _pad0;
 }
 
 // The linked medium's in-scatter and transmittance from the eye to `t` m along unit `dir`, the
@@ -612,13 +617,13 @@ Fog reference_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, u
                     RayCone cone = { 0.0, 0.0 };
                     // A light surfaces cast no shadow from takes the media alone.
                     bool media_only = may2(MAY2_UNSHADOWED_LIGHTS) && (c.kind & LIGHT_SAMPLE_UNSHADOWED) != 0;
-                    float3 vis = visibility<S, M, SHADOW_UNBENT>(s, f.view, origin, c.dir, t_max, RAY_FLAG_NONE, hit_context(HIT_SECONDARY, 1, cone, 0.0), c.kind == LIGHT_SAMPLE_ENVIRONMENT, Interior(), set.shadow_overflows, media_only);
+                    float3 vis = visibility<S, M, SHADOW_UNBENT>(s, f.view, origin, c.dir, t_max, RAY_FLAG_NONE, hit_context(HIT_SECONDARY, 1, cone, 0.0), c.kind == LIGHT_SAMPLE_ENVIRONMENT, Interior(), set.shadow_overflows, media_only, !marches);
                     if (c.view && any(vis > 0.0))
                         vis *= emitter_view_layer<S>(set, c, AMBIENT_IOR);
                     source += scatter * l * vis / c.pdf;
                 }
             }
-            source *= medium_transmittance<M>(data, eye, dir, at_sheet ? d : min(d, linked_end));
+            source *= clear_transmittance<M>(data, eye, dir, at_sheet ? d : min(d, linked_end), !marches);
             if (at_sheet)
             {
                 inscatter += through * source;
@@ -637,7 +642,7 @@ Fog reference_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, u
     }
     Fog out;
     out.inscatter = inscatter * f.view.exposure[f.view.exposure_slot].pre_exposure;
-    out.transmittance = through * (marches ? medium_transmittance<M>(data, eye, dir, linked_end) : float3(1.0));
+    out.transmittance = through * (marches ? clear_transmittance<M>(data, eye, dir, linked_end) : float3(1.0));
     return out;
 }
 
@@ -700,48 +705,120 @@ Fog camera_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint
     return linked_fog<M>(r, f, pixel, dir, isinf(t) ? f.scene.near_range : t);
 }
 
-// `camera_fog`, with the smoke past `near_range` on the ray as one lit layer at its mean distance,
-// its color the mean weighted by opacity: the fog in front of the layer, the layer, and through
-// the layer what lies behind it. The reference takes that smoke in its own march. On sky pixels
-// the fog ends at `near_range` and the environment holds the medium past it, so the difference of
-// the two fogs puts back what the layer must not take from the stretch in front of it.
-Fog smoky_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, float t, ProxySpans spans)
+// Something a camera ray crosses at one distance: smoke past `near_range`, or the linked medium's
+// own layer (`IMedium.layer`).
+struct RayLayer
 {
+    float t;
+    float3 transmittance;
+    float3 radiance;  // pre-exposed
+}
+
+// The most of what lies behind the linked medium's layer that it lets through where the pixel moves
+// with the layer: more would show the ground's detail, which the layer's own softness lacks, smeared
+// along the layer's motion.
+static const float HIDDEN_BEHIND = 0.2;
+
+// What a pixel shows of the linked medium's own layer.
+struct ShownLayer
+{
+    float t;           // m along the ray, 0 without one
+    float3 moved;      // since the last frame, m
+    float3 radiance;   // its own that reaches the eye, pre-exposed
+    bool hides;        // what lies behind it (HIDDEN_BEHIND)
+}
+
+// The linked medium's layer over `t` m of the ray through `pixel`, and how far it `moved` (`MediumLayer`).
+RayLayer medium_layer<M : IMedium>(FroxelRoot* f, uint2 pixel, float3 dir, float t, out float3 moved)
+{
+    ViewConstants* v = f.view;
+    float2 beside = (float2(pixel) + float2(1.5, 0.5)) / float2(v.extent);
+    float spread = length(render_direction(v, view_direction(v, beside)) - dir);
+    Sampler rng = Sampler(pixel, f.frame, f.seed ^ MEDIUM_LAYER_STREAM);
+    MediumLayer l = M.layer(f.scene.medium, v.eye_render.xyz, dir, t, spread, rng.next());
+    moved = l.moved;
+    return { l.distance, l.transmittance, l.radiance * v.exposure[v.exposure_slot].pre_exposure };
+}
+
+// `camera_fog`, with the smoke past `near_range` as one lit layer at its mean distance, its color the
+// mean weighted by opacity, and with the linked medium's layer: the fog in front of the nearer one,
+// that layer, and through it what lies behind. The reference takes both in its own marches. On sky
+// pixels the fog ends at `near_range` and the environment holds the medium past it, so the difference
+// of the fogs puts back what a layer must not take from the stretch in front of it. `shown` is the
+// medium's layer.
+Fog layered_fog<S : ISurfaces, M : IMedium>(MediaApplyRoot r, FroxelRoot* f, uint2 pixel, float3 dir, float t, ProxySpans spans, out ShownLayer shown)
+{
+    shown = {};
+    ViewConstants* v = f.view;
     float near_range = f.scene.near_range;
+    RayLayer layers[2] = {};
+    uint count = 0;
+    uint smoky = 0;
+    uint medium = 2;
     FarSmoke<S> smoke = { f.scene, dir };
     if (may(MAY_SMOKE) && f.volume.lights.far_smoke != 0 && t > near_range)
         trace_camera(f, dir, MASK_PARTICLE, near_range, t, smoke);
-    bool layer = may(MAY_SMOKE) && smoke.weight > 0.0;
-    float smoke_t = layer ? smoke.distance / smoke.weight : t;
-    ViewConstants* v = f.view;
-    float3 light = float3(0.0);
-    Fog front = Fog();
-    Fog fog = Fog();
-    // One call site: a linked surface and shadow ray compile once per call.
-    for (uint k = layer ? 0 : 2; k < 3; k++)
+    bool lit = may(MAY_SMOKE) && smoke.weight > 0.0;
+    if (lit)
+        layers[count++] = { smoke.distance / smoke.weight, float3(smoke.through), float3(0.0) };
+    if (may3(MAY3_MEDIUM_LAYER) && t > 0.0)
     {
+        RayLayer l = medium_layer<M>(f, pixel, dir, t, shown.moved);
+        if (any(l.transmittance < 1.0))
+        {
+            bool nearer = count != 0 && l.t < layers[0].t;
+            if (nearer)
+            {
+                layers[1] = layers[0];
+                smoky = 1;
+            }
+            medium = nearer ? 0 : count;
+            layers[medium] = l;
+            count++;
+        }
+    }
+    Fog out = { float3(0.0), float3(1.0) };
+    float3 inscatter = float3(0.0);
+    // One call site: a linked surface and shadow ray compile once per call. The first round takes the
+    // light the smoke scatters.
+    for (uint k = lit ? 0 : 1;; k++)
+    {
+        bool lights = may(MAY_SMOKE) && k == 0;
+        uint i = lights ? smoky : k - 1;
+        bool layer = (may(MAY_SMOKE) || may3(MAY3_MEDIUM_LAYER)) && i < count;
+        float reach = layer ? layers[i].t : t;
         LitPoint point = LitPoint();
-        if (k == 0)
+        if (lights)
         {
             // The point lies on the sheet where one alone makes the layer, so its shadow rays
             // leave by the sheets' normal.
-            float scale = max(max_component(abs(v.eye_render.xyz + dir * smoke_t)), max(smoke_t, smoke.scale));
-            point = { smoke_t, safe_normalize(smoke.normal) * ray_clearance(scale), smoke.anisotropy() };
+            float scale = max(max_component(abs(v.eye_render.xyz + dir * reach)), max(reach, smoke.scale));
+            point = { reach, safe_normalize(smoke.normal) * ray_clearance(scale), smoke.anisotropy() };
         }
-        fog = camera_fog<S, M>(r, f, pixel, dir, k == 2 ? t : smoke_t, spans, point);
-        if (k == 0)
-            light = fog.inscatter;
-        else if (k == 1)
-            front = fog;
+        Fog fog = camera_fog<S, M>(r, f, pixel, dir, reach, spans, point);
+        if (lights)
+        {
+            float3 color = (smoke.albedo * fog.inscatter + smoke.emission) / smoke.weight;
+            layers[i].radiance = (1.0 - smoke.through) * color * v.exposure[v.exposure_slot].pre_exposure;
+            continue;
+        }
+        out.inscatter += out.transmittance * (fog.inscatter - inscatter);
+        if (!layer)
+        {
+            out.transmittance *= fog.transmittance;
+            return out;
+        }
+        inscatter = fog.inscatter;
+        float3 radiance = out.transmittance * fog.transmittance * layers[i].radiance;
+        if (may3(MAY3_MEDIUM_LAYER) && i == medium)
+        {
+            shown.t = layers[i].t;
+            shown.radiance = radiance;
+            shown.hides = max_component(layers[i].transmittance) < HIDDEN_BEHIND;
+        }
+        out.inscatter += radiance;
+        out.transmittance *= layers[i].transmittance;
     }
-    if (!layer)
-        return fog;
-    float3 color = (smoke.albedo * light + smoke.emission) / smoke.weight;
-    float pre_exposure = v.exposure[v.exposure_slot].pre_exposure;
-    fog.inscatter = front.inscatter + front.transmittance * (1.0 - smoke.through) * color * pre_exposure
-        + smoke.through * (fog.inscatter - front.inscatter);
-    fog.transmittance *= smoke.through;
-    return fog;
 }
 
 // Media apply for `pixel`: L = S + T x L over the camera segment to the pixel's surface, or
@@ -785,12 +862,13 @@ public void media_apply<S : ISurfaces, M : IMedium, E : IEnvironment, let REFERE
     // One call site: a linked surface and shadow ray compile once per call.
     for (uint layer = 0; layer < (layered ? 2u : 1u); layer++)
     {
+        ShownLayer shown = {};
         float reach = layer == 0 ? t : tb;
         Fog fog;
         if (REFERENCE)
             fog = reference_fog<S, M>(r, f, pixel, dir, reach, spans);
         else
-            fog = smoky_fog<S, M>(r, f, pixel, dir, reach, spans);
+            fog = layered_fog<S, M>(r, f, pixel, dir, reach, spans, shown);
         if (layer == 1)
         {
             r.dof_background.get()[pixel] = float4(quantize_half(apply_hdr_ceiling(fog.inscatter + fog.transmittance * b.rgb), 0.5), b.a);
@@ -803,6 +881,21 @@ public void media_apply<S : ISurfaces, M : IMedium, E : IEnvironment, let REFERE
         {
             uint2 column = uint2(round((float2(pixel) + 0.5) / column_spacing(*f)));
             out.rgb = float3(luminance_rec2020(fog.transmittance), froxel_slice(t, f.volume.grid.z, f.scene.near_range) / float(f.volume.grid.z), float((column.x + column.y) & 1));
+        }
+        if (may3(MAY3_MEDIUM_LAYER) && r.medium_guide.index != IMAGE_NONE)
+        {
+            float4 guide = float4(0.0);
+            if (shown.hides)
+            {
+                float3 q = dir * shown.t;
+                guide.xyz = float3(moved_motion(v, q, q - shown.moved, 1.0), device_depth(v, v.eye_render.xyz + q));
+            }
+            // At twilight the air in front can carry nearly all the light. Leaving it out
+            // gives even a vanishing sliver of sunlit cloud the whole pixel's albedo.
+            float total = guide_luminance(max(lit, 0.0));
+            if (total > 0.0)
+                guide.w = saturate(guide_luminance(shown.radiance) / total);
+            r.medium_guide.store(pixel, guide);
         }
         radiance[pixel] = REFERENCE ? out : float4(quantize_half(out.rgb, 0.5), out.a);
     }

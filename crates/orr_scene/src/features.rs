@@ -7,7 +7,7 @@ use orr_gpu::SpecEntry;
 
 use crate::MaterialGpu;
 use crate::material::{Shown, TILED, UV_SET, material_flags as f};
-use crate::shaders::scene_may::MAY3_SECOND_UVS;
+use crate::shaders::scene_may::{MAY3_MEDIUM_LAYER, MAY3_SECOND_UVS};
 
 /// The specialization constants of a kernel made for a [`SceneFeatures::surface_may`] alone.
 pub(crate) const SURFACE_MAY: [SpecEntry; 2] = [
@@ -199,6 +199,8 @@ impl SceneFeatures {
     /// A material's texture slot or tangent frame reads uv set 1, or a material is of a linked
     /// surface type, which may read the set itself.
     pub const SECOND_UVS: Self = Self(1 << 61);
+    /// The scene's medium data is [`LAYERED`](crate::MediumData::LAYERED).
+    pub const MEDIUM_LAYER: Self = Self(1 << 62);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -241,6 +243,7 @@ impl SceneFeatures {
             (Self::ELEMENTS, 1 << 29),
             (Self::ZONES, 1 << 30),
             (Self::SECOND_UVS, u64::from(MAY3_SECOND_UVS) << 32),
+            (Self::MEDIUM_LAYER, u64::from(MAY3_MEDIUM_LAYER) << 32),
         ]);
         // Manifold walks take a directional, sphere, point or rect light through the surfaces of
         // the interiors' solid glass.

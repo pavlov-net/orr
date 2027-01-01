@@ -4,12 +4,15 @@
 
 #[cfg(feature = "atmosphere")]
 pub mod atmosphere;
+#[cfg(feature = "clouds")]
+pub mod clouds;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 // Bazel makes a crate of each area.
 #[cfg(all(
     any(
         feature = "atmosphere",
+        feature = "clouds",
         feature = "lighting",
         feature = "ocean",
         feature = "output",
@@ -23,6 +26,7 @@ use tests_gpu::gpu;
 #[cfg(all(
     any(
         feature = "atmosphere",
+        feature = "clouds",
         feature = "lighting",
         feature = "ocean",
         feature = "scene",
