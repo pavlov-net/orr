@@ -125,6 +125,7 @@ After those, pick the guides that fit what you are building:
 - [Animated characters](/guides/characters/): play, blend, and adjust the animations of skinned
   models.
 - [Physics, cloth, and hair](/guides/physics/): rigid bodies, ragdolls, cloth, and hair with Jolt.
+- [Sound](/guides/sound/): what a listener hears through walls and by echoes.
 
 If you want to read a complete working app alongside these guides, look at `examples/viewer.rs`
 and `examples/src/scene.rs` in the repository.

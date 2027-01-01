@@ -5,6 +5,7 @@
 /// the zenith at a point is the direction away from the sphere's center.
 module atmosphere;
 
+import orr_shaders.sampling;
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.random;

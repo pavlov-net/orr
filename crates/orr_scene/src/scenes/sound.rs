@@ -1,0 +1,138 @@
+//! Listeners: making them, tracing what they hear in a frame, and reading it back.
+
+use orr_gpu::{Hazards, MemoryKind, SpecData, Stages};
+
+use super::{Frame, Scenes, insert};
+use crate::shaders::sound::{CONNECTIONS, MODULE, PATHS, SOURCE_VALUES, STEPS, SoundRoot};
+use crate::sound::{
+    Heard, Listener, ListenerDesc, ListenerId, SoundKernels, room_air, sound_values,
+};
+use crate::{Error, Result};
+
+impl Scenes {
+    /// A listener for [`Frame::listen`] that hears up to `sources` sources at once.
+    pub fn create_listener(&mut self, sources: u32) -> Result<ListenerId> {
+        if self.core.sound.is_none() {
+            let values = sound_values();
+            let mut table = self.device.gpu_malloc(
+                MemoryKind::Upload,
+                values.len() as u64,
+                "sound materials",
+            )?;
+            table
+                .as_mut_slice()
+                .expect("upload memory")
+                .copy_from_slice(&values);
+            let mut make = |entry| self.compute_pipeline(&MODULE, entry, SpecData::default());
+            self.core.sound = Some(SoundKernels {
+                clear: make("clear")?,
+                direct: make("direct")?,
+                walk: make("walk")?,
+                connect: make("connect")?,
+                resolve: make("resolve")?,
+                values: table,
+                air: room_air(),
+            });
+        }
+        let listener = Listener::new(&self.device, sources)?;
+        Ok(ListenerId(insert(&mut self.core.listeners, listener)))
+    }
+
+    /// Destroys listener `id`; its id may be handed out again. Does nothing for an id that does not
+    /// exist.
+    pub fn destroy_listener(&mut self, id: ListenerId) {
+        if let Some(listener) = self.core.listeners.get_mut(id.0 as usize) {
+            *listener = None;
+        }
+    }
+
+    /// What listener `id` hears, from the newest frame that had completed when the last one began;
+    /// `None` before the first.
+    pub fn heard(&self, id: ListenerId) -> Option<Heard<'_>> {
+        self.core.listeners.get(id.0 as usize)?.as_ref()?.heard()
+    }
+}
+
+impl Frame<'_> {
+    /// Traces how `desc`'s scene carries sound from its sources to listener `id`, once a frame,
+    /// through the scene's ray tracing geometry as its materials say what it is made of
+    /// ([`orr_pack::material::Material::sound`]). Echoes build up over the first frames and follow
+    /// what moves within a fraction of a second. They start over after a frame that does not trace
+    /// them: call this while nothing sounds too, with no sources. A listener far from every view
+    /// needs a focus ([`Self::add_focus`]) for the scene to hold detail around it.
+    pub fn listen(&mut self, id: ListenerId, desc: &ListenerDesc<'_>) -> Result<()> {
+        self.ensure_updated()?;
+        if !self.listed.contains(&desc.scene) {
+            return Err(Error::NotListed(desc.scene));
+        }
+        let heard = self.trace_sound(id, desc);
+        if heard.is_err()
+            && let Some(Some(listener)) = self.core.listeners.get_mut(id.0 as usize)
+        {
+            listener.lost(self.id);
+        }
+        heard
+    }
+
+    fn trace_sound(&mut self, id: ListenerId, desc: &ListenerDesc<'_>) -> Result<()> {
+        let (frame, seconds) = (self.id, self.time.delta);
+        let core = &mut *self.core;
+        let (scene, origin) = {
+            let scene = core.scene(desc.scene)?;
+            let cell = scene.cpu.lock().unwrap().origin_cell;
+            let origin = crate::world::render_origin(cell, core.cell_log2);
+            (scene.tables.root.gpu(), origin)
+        };
+        let listener = (core.listeners.get_mut(id.0 as usize))
+            .and_then(Option::as_mut)
+            .ok_or(Error::UnknownListener(id))?;
+        let count = desc.sources.len() as u32;
+        let turn = listener.turn(frame, seconds, desc, origin)?;
+        let heard = listener.readback(self.device, frame, desc.sources)?;
+        let kernels = core.sound.as_ref().expect("made with the listener");
+        let window = &core.windows[core.window];
+        // A frame that goes on from paths directly follows the one that left them.
+        let [a, b] = &listener.vertices;
+        let (now, before) = if frame % 2 == 0 { (a, b) } else { (b, a) };
+        let root = SoundRoot {
+            scene,
+            sources: window.put_slice(self.device, &turn.sources)?,
+            values: kernels.values.gpu(),
+            vertices: now.gpu(),
+            before: before.gpu(),
+            bins: listener.bins.gpu(),
+            kept: listener.kept.gpu(),
+            heard,
+            listener: (desc.position - origin)
+                .as_vec3()
+                .extend(desc.radius)
+                .to_array(),
+            shift: turn.shift,
+            air: kernels.air,
+            source_count: count,
+            blocks: turn.blocks,
+            seed: frame as u32,
+            _pad: 0,
+        };
+        let root = window.put_root(self.device, &root)?;
+        let run = |p| self.pipelines.get(p);
+        let list = self.list.as_mut().expect("frame list");
+        list.begin_pass("sound", false);
+        list.barrier(Stages::ALL, Stages::COMPUTE, Hazards::empty());
+        list.dispatch(run(kernels.walk), root, [PATHS.div_ceil(64), 1, 1]);
+        if count > 0 {
+            let values = (count * SOURCE_VALUES).div_ceil(64);
+            list.dispatch(run(kernels.clear), root, [values, 1, 1]);
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            list.dispatch(run(kernels.direct), root, [1, count.div_ceil(4), 1]);
+            let bounces = (PATHS * STEPS).div_ceil(64);
+            let connections = count.min(CONNECTIONS);
+            list.dispatch(run(kernels.connect), root, [bounces, connections, 1]);
+            list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            list.dispatch(run(kernels.resolve), root, [3, count, 1]);
+            list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+        }
+        list.end_pass();
+        Ok(())
+    }
+}

@@ -7,6 +7,7 @@ import orr_shaders.abi;
 import orr_shaders.math;
 import orr_color.luminance;
 import orr_shaders.packing;
+import orr_shaders.sampling;
 import orr_lighting.interiors;
 
 /// One point of a medium. Coefficients are per meter in linear Rec.2020.
@@ -314,15 +315,6 @@ public float sample_hg_cosine(float g, float u)
 public float3 sample_hg(float g, float3 d, float2 u)
 {
     return direction_about(d, sample_hg_cosine(g, u.x), TWO_PI * u.y);
-}
-
-/// The unit direction at cosine `c` to unit `d` and azimuth `phi` about it.
-public float3 direction_about(float3 d, float c, float phi)
-{
-    float sine = sqrt(max(0.0, 1.0 - c * c));
-    float3 t, b;
-    orthonormal_basis(d, t, b);
-    return normalize(t * (sine * cos(phi)) + b * (sine * sin(phi)) + d * c);
 }
 
 /// The cosine of a draw of the Rayleigh phase function from a uniform number: the root of
