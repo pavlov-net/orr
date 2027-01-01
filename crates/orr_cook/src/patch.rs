@@ -2,6 +2,7 @@
 //! value field by field.
 
 use orr_pack::material::Material;
+use orr_pack::sound::SoundMaterial;
 use serde::Deserialize;
 
 use crate::assembly::AssemblySettings;
@@ -26,7 +27,7 @@ macro_rules! patch {
             /// Sets every field this patch names.
             pub fn apply(&self, to: &mut $target) {
                 $(if let Some(v) = &self.$field {
-                    to.$field = v.clone();
+                    to.$field = v.clone().into();
                 })*
             }
         }
@@ -88,6 +89,7 @@ patch! {
         double_sided: u8,
         thin_walled: u8,
         surface: u8,
+        sound: SoundMaterial,
     }
 }
 
@@ -113,16 +115,25 @@ patch! {
     }
 }
 
-/// The patches of `overrides` whose pattern `name` contains, applied in order.
+/// The patches of `overrides` whose pattern `name` contains, in order.
+pub(crate) fn matching<'a, P>(
+    overrides: &'a [(String, P)],
+    name: &'a str,
+) -> impl Iterator<Item = &'a P> {
+    let found = overrides
+        .iter()
+        .filter(|(pattern, _)| name.contains(pattern.as_str()));
+    found.map(|(_, p)| p)
+}
+
+/// Applies the patches of [`matching`].
 pub(crate) fn apply_matching<T, P>(
     overrides: &[(String, P)],
     name: &str,
     to: &mut T,
     apply: impl Fn(&P, &mut T),
 ) {
-    for (pattern, p) in overrides {
-        if name.contains(pattern.as_str()) {
-            apply(p, to);
-        }
+    for p in matching(overrides, name) {
+        apply(p, to);
     }
 }

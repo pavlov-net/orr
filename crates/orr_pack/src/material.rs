@@ -3,10 +3,11 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::mesh::SurfaceClass;
+use crate::sound::SoundMaterial;
 use crate::{AssetId, Error, Result};
 
 /// The material class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 2;
+pub const SCHEMA: u16 = 3;
 
 /// Roughness below which a lobe carries light on as a caustic instead of scattering it.
 pub const CHAIN_ROUGHNESS: f32 = 0.1;
@@ -226,8 +227,10 @@ pub struct Material {
     /// parameters here take only the base color, the emission and the coverage. Its other geometry
     /// takes all of them.
     pub hair: u8,
+    /// What the surface is made of, as sound meets it: a [`SoundMaterial`].
+    pub sound: u8,
     /// Zero.
-    pub _pad: [u8; 4],
+    pub _pad: [u8; 3],
     /// The material of the surface's back, double-sided as this one is; [`AssetId::NONE`] where
     /// both sides read this one.
     pub back: AssetId,
@@ -429,7 +432,9 @@ impl Material {
         if blob.len() != size_of::<Self>() {
             return Err(Error::Malformed("material size"));
         }
-        Ok(bytemuck::pod_read_unaligned(blob))
+        let material: Self = bytemuck::pod_read_unaligned(blob);
+        SoundMaterial::from_u8(material.sound)?;
+        Ok(material)
     }
 
     /// Whether the material emits light.
@@ -537,7 +542,8 @@ impl Default for Material {
             frame_uv: Self::FRAME_NORMAL_MAP,
             coat_frame_uv: Self::FRAME_NORMAL_MAP,
             hair: 0,
-            _pad: [0; 4],
+            sound: SoundMaterial::Unknown as u8,
+            _pad: [0; 3],
             object_normals: 0,
             back: AssetId::NONE,
             object_frame: [[0.0; 3]; 3],

@@ -68,6 +68,7 @@ use crate::report::{
     self, ArchiveReport, AssemblyReport, AssemblyUnitReport, AssetReport, Outcome, TangentReport,
 };
 use crate::shading_model;
+use crate::sound::Said;
 use crate::splats::{self, SceneSplats};
 use crate::state::{self, Input, Memo, Record, RecordUnit};
 use crate::subd::{self, CageData, CageInput, SubdSettings};
@@ -955,6 +956,11 @@ impl<'m, 's> Run<'m, 's> {
             Source::Material(patch) => {
                 let mut m = Material::default();
                 patch.apply(&mut m);
+                let said = Said {
+                    stated: patch.sound,
+                    called: vec![name.into()],
+                };
+                m.sound = said.settle(&m, None).into();
                 self.add_units(a, index, vec![material_unit(name.into(), &m)]);
             }
         }
@@ -3152,6 +3158,9 @@ fn plan_scene(
         let entry = m.name.entry(name);
         warnings.extend(dropped.map(|d| format!("material {entry}: {d}")));
         packer.material(&m.name, &mut cooked, &textures)?;
+        let image = textures.base_color.as_ref();
+        let image = image.and_then(|t| Path::new(&src.images[t.image].name).file_stem()?.to_str());
+        cooked.sound = m.sound.settle(&cooked, image).into();
         if let Some(back) = m.back {
             cooked.back = AssetId::from_name(&src.materials[back].name.entry(name));
         }

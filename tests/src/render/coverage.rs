@@ -472,6 +472,7 @@ pub fn table() -> Vec<(String, Cover)> {
             object_normals: By(&["materials/normal_maps"]),
             coat_frame_uv: By(&["materials/normal_maps"]),
             hair: By(&["materials/fur", "materials/hair"]),
+            sound: Uncovered("pictures hold no sound"),
             _pad: Uncovered("padding"),
             back: By(&["materials/two_sided"]),
             strands: By(&["materials/fur", "materials/hair"]),

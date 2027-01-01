@@ -14,7 +14,7 @@ categories = ["rendering::data-formats", "graphics", "command-line-utilities"]
 [dependencies]
 orr_color = { workspace = true, features = ["serde"] }
 orr_io.workspace = true
-orr_pack.workspace = true
+orr_pack = { workspace = true, features = ["serde"] }
 libdeflate-gdeflate-sys = { workspace = true, features = ["compress"] }
 opensubdiv-core-sys.workspace = true
 meshoptimizer-nv-sys.workspace = true

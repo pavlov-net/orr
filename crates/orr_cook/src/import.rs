@@ -19,6 +19,7 @@ use crate::instances::InstanceMotion;
 use crate::mesh::{self, MeshSettings, MeshSource};
 use crate::shading_model::ShadingModel;
 use crate::skin::{ClipSettings, ClipSource, Reach, RigSpace, spectral_norm};
+use crate::sound::Said;
 use crate::splats::SceneSplats;
 use crate::state::Input;
 use crate::subd::{CageData, SubdSettings};
@@ -528,6 +529,8 @@ pub(crate) struct SceneGroom {
 #[derive(Clone)]
 pub(crate) struct SceneMaterial {
     pub(crate) name: MaterialName,
+    /// What sound takes it to be made of.
+    pub(crate) sound: Said,
     pub(crate) material: Material,
     pub(crate) textures: MaterialTextures,
     /// What the source states `material` and `textures` in, which the cook converts to OpenPBR

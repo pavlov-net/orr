@@ -151,6 +151,8 @@
 //! Meshes that differ in what they hold for a material's primvar readers take a copy each
 //! ([`Variant::Primvars`]). A mesh light with a face bound to no `Material` fails the import, as
 //! does a mesh bound to a material of hair, which only curves have.
+//! What sound takes a material to be made of comes from its `orr:sound`, its SimReady label or its
+//! name ([`sound`]).
 
 mod camera;
 mod curves;
@@ -197,6 +199,7 @@ use crate::patch::{self, MaterialPatch, MeshPatch};
 use crate::shading::{self, Face, VertexRead};
 use crate::shading_model::ShadingModel;
 use crate::skin::{self, Channel, ClipSettings, ClipSource, Rig, RigSpace, Rigging};
+use crate::sound::{self, Said};
 use crate::splats::SceneSplats;
 use crate::subd::SubdSettings;
 use crate::texture::material::{ImageData, ImageFile, ImageTile, Layer, TextureRules};
@@ -5031,6 +5034,20 @@ impl<'s> Importer<'s> {
         *name == default || *name == default.with(Variant::DoubleSided)
     }
 
+    /// What material prim `p` says of its sound.
+    fn sound(&self, p: &sdf::Path) -> Result<Said, String> {
+        let prim = self.stage.prim(p.clone()).map_err(|e| e.to_string())?;
+        let reader = self.reader(&prim);
+        let tag = reader.token(sound::TAG)?;
+        if tag.is_none() && reader.value(sound::TAG)?.is_some() {
+            return Err(format!("{p} {}: not a token or string", sound::TAG));
+        }
+        let mut said =
+            Said::new(tag.as_deref(), p.name()).map_err(|e| format!("material {p}: {e}"))?;
+        said.called.splice(0..0, reader.token(sound::SIMREADY)?);
+        Ok(said)
+    }
+
     /// The scene material of a material prim (`None`: the default material) on mesh prim
     /// `mesh`.
     fn material(
@@ -5122,6 +5139,11 @@ impl<'s> Importer<'s> {
             .and_then(|p| p.name().map(str::to_string))
             .unwrap_or_default();
         let overrides = &self.settings.material_overrides;
+        let sound = match &prim {
+            Some(p) => self.sound(p)?,
+            None => Said::default(),
+        };
+        let sound = sound.patched(patch::matching(overrides, &prim_name));
         for side in std::iter::once(&mut mapped).chain(&mut back) {
             patch::apply_matching(
                 overrides,
@@ -5155,6 +5177,7 @@ impl<'s> Importer<'s> {
         let mut vertex = vec![mapped.vertex];
         let mut sides = vec![SceneMaterial {
             name: name.clone(),
+            sound: sound.clone(),
             material: mapped.material,
             textures: mapped.textures,
             model: mapped.model,
@@ -5164,6 +5187,7 @@ impl<'s> Importer<'s> {
             vertex.push(side.vertex);
             sides.push(SceneMaterial {
                 name: name.with(Variant::Back),
+                sound,
                 material: Material {
                     double_sided: 1,
                     ..side.material

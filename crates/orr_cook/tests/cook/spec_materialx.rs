@@ -160,6 +160,21 @@ struct Row {
     check: fn(&Material) -> bool,
 }
 
+/// A `surfacematerial`'s `orr_sound`, which is orr's own, says what sound takes it to be made of.
+#[test]
+fn a_material_states_its_sound() {
+    let sound = |tag: &str| {
+        let path = write_doc(&fixture(), "m.mtlx", "", "", "");
+        let doc = std::fs::read_to_string(&path).unwrap();
+        let tagged = format!("<surfacematerial orr_sound=\"{tag}\"");
+        std::fs::write(&path, doc.replace("<surfacematerial", &tagged)).unwrap();
+        Ok(cook(&path, "M")?.1.assets[0].entries[0].sound.unwrap())
+    };
+    assert_eq!(sound("carpet").unwrap(), "carpet");
+    let error: orr_cook::Error = sound("capret").unwrap_err();
+    assert!(error.to_string().contains("capret"), "{error}");
+}
+
 #[test]
 fn documents_map_as_the_clauses_say() {
     let rows = [
