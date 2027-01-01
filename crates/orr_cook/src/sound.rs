@@ -7,6 +7,7 @@
 //!    `orr_sound` of a MaterialX `surfacematerial`. A name that is no type fails the import.
 //! 3. The words of what the source calls the material: in USD NVIDIA SimReady's [`SIMREADY`]
 //!    label, then the material's name and then that of its base color image.
+//!    Grass and wood that are cut out by opacity are [`SoundMaterial::Foliage`].
 //! 4. Values that only one kind of surface has: those of hair, a metal, a clear dielectric or a
 //!    fuzz.
 //!
@@ -57,10 +58,28 @@ impl Said {
 
     /// The type of `m`, whose textures are bound and whose base color image is named `image`.
     pub(crate) fn settle(&self, m: &Material, image: Option<&str>) -> SoundMaterial {
+        if let Some(stated) = self.stated {
+            return stated;
+        }
         let called = self.called.iter().map(String::as_str).chain(image);
-        let told = self.stated.or_else(|| called.into_iter().find_map(of_name));
-        told.unwrap_or_else(|| of_values(m))
+        match called.into_iter().find_map(of_name) {
+            // Blades and leaves on cards, not a lawn or a board.
+            Some(SoundMaterial::Grass) if cut_out(m) || m.thin_walled != 0 => {
+                SoundMaterial::Foliage
+            }
+            Some(SoundMaterial::Wood) if cut_out(m) => SoundMaterial::Foliage,
+            Some(told) => told,
+            None => of_values(m),
+        }
     }
+}
+
+/// Whether `m` covers only a part of its surface.
+fn cut_out(m: &Material) -> bool {
+    let opacity = m.textures[slot::OPACITY];
+    let covers =
+        m.geometry_opacity >= 1.0 && opacity.texture == AssetId::NONE && opacity.vertex == 0;
+    m.alpha_mode != Material::OPAQUE && !covers
 }
 
 /// The type the values of `m` tell.
@@ -196,7 +215,8 @@ const WORDS: &[(SoundMaterial, &[&str])] = {
         (
             S::Foliage,
             &[
-                "foliage", "leaf", "leave", "ivy", "fern", "hedge", "shrub", "needle",
+                "foliage", "leaf", "leave", "ivy", "fern", "hedge", "shrub", "needle", "bush",
+                "frond", "flower", "petal", "vine", "weed", "reed", "wheat", "corn", "clover",
             ],
         ),
         (S::Snow, &["snow"]),
@@ -212,6 +232,8 @@ const WEAK: &[(SoundMaterial, &[&str])] = &[
     (SoundMaterial::Soil, &["dirt", "mud"]),
     (SoundMaterial::Grass, &["moss"]),
     (SoundMaterial::Water, &["water"]),
+    (SoundMaterial::Wood, &["tree", "trunk", "branch", "twig"]),
+    (SoundMaterial::Foliage, &["plant", "palm"]),
 ];
 
 /// Words of [`WORDS`] that end longer ones of their type, such as `sandstone`, or start one that
@@ -278,6 +300,9 @@ fn listed(list: &[(SoundMaterial, &[&str])], word: &str) -> Option<SoundMaterial
 
 /// The type `word` tells after the word `before`.
 fn of_word(before: Option<&str>, word: &str) -> Option<SoundMaterial> {
+    if before == Some("grass") && ["blade", "clump", "tuft"].contains(&singular(word)) {
+        return Some(SoundMaterial::Foliage);
+    }
     if word == "wool" {
         match before {
             Some("glass" | "rock" | "stone" | "mineral") => return Some(SoundMaterial::Foam),
@@ -331,6 +356,13 @@ mod tests {
             ("Glass_Wool", Some(S::Foam)),
             ("steel wool", Some(S::Metal)),
             ("PVCPipe", Some(S::Plastic)),
+            ("Grass_Blades", Some(S::Foliage)),
+            ("grass_clump_02", Some(S::Foliage)),
+            ("palm_frond", Some(S::Foliage)),
+            ("Plant_Monstera", Some(S::Foliage)),
+            ("plant_pot_ceramic", Some(S::Ceramic)),
+            ("PalmTrunk", Some(S::Wood)),
+            ("sword_blade_steel", Some(S::Metal)),
             ("chair_price", None),
             ("translate", None),
             ("Material.001", None),
@@ -338,5 +370,26 @@ mod tests {
         ] {
             assert_eq!(of_name(name), want, "{name}");
         }
+    }
+
+    #[test]
+    fn plants_on_cards_let_sound_pass() {
+        use SoundMaterial as S;
+        let solid = Material::default();
+        let mut card = solid;
+        card.alpha_mode = Material::MASK;
+        card.textures[slot::OPACITY].texture = AssetId::from_name("coverage");
+        for (name, as_solid, as_card) in [
+            ("MI_Grass_Tall", S::Grass, S::Foliage),
+            ("Tree_Atlas", S::Wood, S::Foliage),
+            ("pine_branch", S::Wood, S::Foliage),
+            ("chain_link_steel", S::Metal, S::Metal),
+        ] {
+            let said = Said::new(None, Some(name)).unwrap();
+            assert_eq!(said.settle(&solid, None), as_solid, "{name}");
+            assert_eq!(said.settle(&card, None), as_card, "{name} on a card");
+        }
+        let tagged = Said::new(Some("grass"), None).unwrap();
+        assert_eq!(tagged.settle(&card, None), S::Grass);
     }
 }
