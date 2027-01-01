@@ -335,7 +335,7 @@ fn damaged_archives_fail_by_name() {
     let from = |v: Vec<u8>| Archive::from_memory(v.into());
 
     let mut toc = good.to_vec();
-    let index = Archive::index_range(&good[..Archive::HEAD_LEN])
+    let index = Archive::toc_range(&good[..Archive::HEAD_LEN])
         .unwrap()
         .offset;
     toc[index as usize + 200] ^= 1;
@@ -390,7 +390,7 @@ fn damaged_archives_fail_by_name() {
 }
 
 #[test]
-fn many_entries_open_from_the_index_range() {
+fn many_entries_open_from_the_table_of_contents() {
     let path = fresh("many").join("a.orrpack");
     let mut w = ArchiveWriter::create(Target::File(path.clone())).unwrap();
     for i in 0u32..100_000 {
