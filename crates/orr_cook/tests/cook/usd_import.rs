@@ -1408,6 +1408,69 @@ fn joint_bound_instances_join_their_assembly_as_rigid_parts() {
     assert!(e.contains("in another instancer's prototype"), "{e}");
 }
 
+/// A `Material`'s `orr:sound` states what sound takes it to be made of, else SimReady's label of its
+/// base does before its name.
+#[test]
+fn usd_materials_settle_their_sound() {
+    let material = |name: &str, attributes: &str| {
+        format!(
+            r#"
+def Mesh "On{name}" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{{
+    uniform token subdivisionScheme = "none"
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    rel material:binding = </{name}>
+}}
+
+def Material "{name}"
+{{
+    {attributes}
+    token outputs:surface.connect = </{name}/S.outputs:surface>
+    def Shader "S"
+    {{
+        uniform token info:id = "UsdPreviewSurface"
+        token outputs:surface
+    }}
+}}
+"#
+        )
+    };
+    let path = fresh("usd-sounds").join("stage.usda");
+    let label = r#"token omni:simready:nonvisual:base = "oxidized_steel""#;
+    let body = [
+        material(
+            "Carpet",
+            &format!("{label}\n    token orr:sound = \"snow\""),
+        ),
+        material("Brick", label),
+        material("OakPlank", ""),
+        material("Plain", ""),
+    ];
+    let cook = |body: &str| {
+        std::fs::write(&path, format!("#usda 1.0\n{body}")).unwrap();
+        usd(&path, UsdSettings::default())
+    };
+    let error = cook(&material("Carpet", "int orr:sound = 3"))
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("orr:sound"), "{error}");
+    let (_, report) = cook(&body.concat()).unwrap();
+    let sound = |name: &str| {
+        let base = MaterialBase::Path(format!("/{name}"));
+        let name = MaterialName::new(base).entry("u");
+        let mut entries = report.assets[0].entries.iter();
+        entries.find(|e| e.name == name).unwrap().sound.unwrap()
+    };
+    assert_eq!(
+        ["Carpet", "Brick", "OakPlank", "Plain"].map(sound),
+        ["snow", "metal", "wood", "unknown"]
+    );
+}
+
 /// A USD material whose color picks by a `facingratio` through `ND_ifgreater_color3` cooks a
 /// front and a back, as its `.mtlx` form does. A boolean `ifgreater` is true on the face that
 /// takes `in1`: on thin walls, the surface's class, the front's holds for both. A back that reads

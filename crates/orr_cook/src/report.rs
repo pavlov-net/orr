@@ -2,10 +2,12 @@
 
 use std::path::PathBuf;
 
+use orr_pack::material::Material;
 use orr_pack::mesh::{
     Cluster, MeshHeader, MeshInfo, Node, OMM_STATE_UNKNOWN_TRANSPARENT, OMM_UNKNOWN_TRANSPARENT,
     PageView, Section, SurfaceClass, cluster_resident_len, decode_page,
 };
+use orr_pack::sound::SoundMaterial;
 use orr_pack::texture::TextureInfo;
 use orr_pack::{Archive, AssetId, Class, Entry};
 use serde::Serialize;
@@ -128,6 +130,11 @@ pub struct EntryReport {
     /// Details of a neural texture set this cook made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub neural: Option<NeuralReport>,
+    /// What sound takes a material's surface to be made of, by
+    /// [`SoundMaterial::name`](orr_pack::sound::SoundMaterial::name). `unknown` where nothing in
+    /// the source told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<&'static str>,
     /// Details of a volume this cook made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<VolumeReport>,
@@ -325,6 +332,12 @@ pub(crate) fn entry(
             mips: t.header.mip_count,
             blob_bytes: blobs[1..].iter().map(|b| b.stored_len).collect(),
         });
+    let sound = (e.class == Class::Material as u16)
+        .then(head)
+        .flatten()
+        .and_then(|b| Material::from_bytes(&b).ok())
+        .and_then(|m| SoundMaterial::from_u8(m.sound).ok())
+        .map(SoundMaterial::name);
     EntryReport {
         name: a.name(e).into(),
         class: match Class::from_u16(e.class) {
@@ -342,6 +355,7 @@ pub(crate) fn entry(
         texture,
         raster: None,
         neural: None,
+        sound,
         volume: None,
         warnings: Vec::new(),
     }

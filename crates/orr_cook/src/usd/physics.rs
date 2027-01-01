@@ -32,7 +32,9 @@
 //!   as a subdivision surface that can't be refined its control faces, each with a warning.
 //! - A shape's material is the `Material` with `PhysicsMaterialAPI` that `ComputeBoundMaterial`
 //!   resolves for the `physics` purpose, per `GeomSubset` of a mesh; geometry other than triangles
-//!   takes the prim's, else its first subset's.
+//!   takes the prim's, else its first subset's. It sounds as the `Material` that shades the shape
+//!   does, unless it has an `orr:sound` of its own. A shape with that `Material` alone takes it, for
+//!   its sound.
 //! - Mass, center of mass and inertia follow `ComputeMassProperties`: the body's
 //!   `PhysicsMassAPI`, then its colliders', then their densities, those of their materials and
 //!   1000 kg/m³. A mesh that collides as triangles weighs what its surface holds before it is
@@ -64,9 +66,12 @@ use openusd_schemas::physics::{
     Dof, MassProperties, tokens,
 };
 use orr_math::{Affine3, DMat3, DMat4, DQuat, DVec3, Mat4, Quat, Vec3};
+use orr_pack::names::MaterialBase;
 use orr_pack::physics::{
-    Axis, Body, BodyKind, Collider, Drive, Filter, Joint, JointKind, Limit, Material, Shape, World,
+    Axis, Body, BodyKind, Collider, Drive, Filter, Joint, JointKind, Limit, Material, Shape,
+    Surface, World,
 };
+use orr_pack::sound::SoundMaterial;
 use serde::Deserialize;
 
 use super::mesh::{MeshPrim, Triangle, Worn};
@@ -77,7 +82,7 @@ use super::{
 };
 use crate::collision::{self, Form, MeshForm, Piece, Rigid, Solid, Stretch, decomposed};
 use crate::foliage::math::bounds;
-use crate::import::{Collision, SceneFollow, ScenePhysics, collapses};
+use crate::import::{Collision, PhysicsSound, SceneFollow, ScenePhysics, collapses};
 use crate::par::prelude::*;
 use crate::skin::spectral_norm;
 
@@ -325,7 +330,11 @@ struct Records {
     materials: Vec<Material>,
     /// Per material, 0 where it states none.
     densities: Vec<f64>,
-    material_of: HashMap<String, Option<u32>>,
+    sounds: Vec<PhysicsSound>,
+    /// By the physics material and the look that a prim binds.
+    material_of: HashMap<[Option<String>; 2], u32>,
+    /// What prims that physics materials bind state, with the density.
+    surface_of: HashMap<String, Option<(Surface, f64)>>,
     groups: CollisionGroupTable,
     /// Per group, what it holds.
     members: Vec<usd::MembershipQuery>,
@@ -1241,35 +1250,65 @@ impl Importer<'_> {
         records: &mut Records,
         prim: &usd::Prim,
     ) -> Result<Option<u32>, String> {
-        let Some(path) = self.bound_material(prim, usd_physics::MATERIAL_PURPOSE)? else {
+        let mut own = self.bound_material(prim, usd_physics::MATERIAL_PURPOSE)?;
+        let surface = match &own {
+            Some(path) => self.surface(records, path)?,
+            None => None,
+        };
+        own.take_if(|_| surface.is_none());
+        let look = self.look(prim)?;
+        let Some(path) = own.as_ref().or(look.as_ref()) else {
             return Ok(None);
         };
-        if let Some(&m) = records.material_of.get(path.as_str()) {
-            return Ok(m);
+        let text = |p: &sdf::Path| p.as_str().to_string();
+        let key = [&own, &look].map(|p| p.as_ref().map(text));
+        if let Some(&m) = records.material_of.get(&key) {
+            return Ok(Some(m));
+        }
+        let index = records.materials.len() as u32;
+        records.materials.push(Material {
+            name: text(path),
+            surface: surface.map(|s| s.0),
+            sound: SoundMaterial::Unknown,
+        });
+        records.densities.push(surface.map_or(0.0, |s| s.1));
+        records.sounds.push(PhysicsSound {
+            own: self.sound(path)?,
+            look: match &look {
+                Some(look) => Some((MaterialBase::Path(text(look)), self.sound(look)?)),
+                None => None,
+            },
+        });
+        records.material_of.insert(key, index);
+        Ok(Some(index))
+    }
+
+    /// How the `PhysicsMaterialAPI` of material `path` rubs and bounces, and its density.
+    fn surface(
+        &mut self,
+        records: &mut Records,
+        path: &sdf::Path,
+    ) -> Result<Option<(Surface, f64)>, String> {
+        if let Some(&surface) = records.surface_of.get(path.as_str()) {
+            return Ok(surface);
         }
         let node = self.by_path.get(path.as_str()).copied();
-        let node = match node {
-            Some(n) if self.applies(n, tokens::PHYSICS_MATERIAL_API)? => n,
-            _ => {
-                records.material_of.insert(path.as_str().to_string(), None);
-                return Ok(None);
+        let surface = match node {
+            Some(n) if self.applies(n, tokens::PHYSICS_MATERIAL_API)? => {
+                let (mpu, kpu) = (self.meters_per_unit()?, self.kilograms_per_unit()?);
+                let surface = Surface {
+                    static_friction: self.amount(n, tokens::PHYSICS_STATIC_FRICTION)? as f32,
+                    dynamic_friction: self.amount(n, tokens::PHYSICS_DYNAMIC_FRICTION)? as f32,
+                    restitution: self.amount(n, tokens::PHYSICS_RESTITUTION)? as f32,
+                };
+                let density = self.amount(n, tokens::PHYSICS_DENSITY)?;
+                Some((surface, density * kpu / mpu.powi(3)))
             }
+            _ => None,
         };
-        let (mpu, kpu) = (self.meters_per_unit()?, self.kilograms_per_unit()?);
-        let material = Material {
-            name: path.as_str().to_string(),
-            static_friction: self.amount(node, tokens::PHYSICS_STATIC_FRICTION)? as f32,
-            dynamic_friction: self.amount(node, tokens::PHYSICS_DYNAMIC_FRICTION)? as f32,
-            restitution: self.amount(node, tokens::PHYSICS_RESTITUTION)? as f32,
-        };
-        let density = self.amount(node, tokens::PHYSICS_DENSITY)?;
-        let index = records.materials.len() as u32;
-        records.materials.push(material);
-        records.densities.push(density * kpu / mpu.powi(3));
-        records
-            .material_of
-            .insert(path.as_str().to_string(), Some(index));
-        Ok(Some(index))
+        let path = path.as_str().to_string();
+        records.surface_of.insert(path, surface);
+        Ok(surface)
     }
 
     /// Collider `n`, or `None` with a warning for one that has no shape.
@@ -1345,7 +1384,12 @@ impl Importer<'_> {
             Some(form) => Some(Rc::new(ColliderFacts {
                 materials: match form.of_triangles() {
                     true => materials,
-                    false => vec![base.or_else(|| materials.into_iter().flatten().next())],
+                    false => {
+                        // What rubs and bounces comes before what only looks like something.
+                        let mut all = base.into_iter().chain(materials.into_iter().flatten());
+                        let rubs = |m: &u32| records.materials[*m as usize].surface.is_some();
+                        vec![all.clone().find(rubs).or_else(|| all.next())]
+                    }
                 },
                 form,
                 mass: self.mass(n)?,
@@ -2593,6 +2637,7 @@ impl Records {
         for e in entries {
             e.info.worlds.clone_from(&self.worlds);
             e.info.materials.clone_from(&self.materials);
+            e.sounds.clone_from(&self.sounds);
             e.info.groups.clone_from(&groups);
             e.info.filters.clone_from(&filters);
         }

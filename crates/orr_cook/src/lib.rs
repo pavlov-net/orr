@@ -214,6 +214,7 @@ mod shading;
 mod shading_model;
 mod simd;
 mod skin;
+mod sound;
 mod splats;
 mod state;
 mod subd;

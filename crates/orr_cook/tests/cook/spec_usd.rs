@@ -29,9 +29,10 @@ use orr_pack::model::ModelInfo;
 use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelName};
 use orr_pack::physics::{
     Body, BodyKind, Collider, Drive, Follow, Geometry, Joint, JointKind, Limit, PhysicsInfo, Pose,
-    Shape,
+    Shape, Surface,
 };
 use orr_pack::skeleton::{SkeletonInfo, Trs};
+use orr_pack::sound::SoundMaterial;
 use orr_pack::texture::TextureInfo;
 use orr_pack::tiles::TextureTiles;
 use orr_pack::{Archive, AssetId, Blob, Class, Target};
@@ -8286,10 +8287,11 @@ fn a_mesh_collides_as_its_approximation_says() {
 
 /// `overview.dox`, Physics Materials: a collider takes the material bound for the `physics`
 /// purpose, else for all purposes, and "it is possible to have multiple materials on a single
-/// mesh" with a `GeomSubset` each.
+/// mesh" with a `GeomSubset` each. What a collider looks like says how it sounds, if its physics
+/// material doesn't.
 #[test]
 fn a_mesh_takes_a_physics_material_per_subset() {
-    let material = |name: &str, friction: f32| {
+    let material = |name: &str, friction: f32, more: &str| {
         format!(
             r#"def Material "{name}" (
     prepend apiSchemas = ["PhysicsMaterialAPI"]
@@ -8298,6 +8300,7 @@ fn a_mesh_takes_a_physics_material_per_subset() {
     float physics:staticFriction = {friction}
     float physics:dynamicFriction = 0.25
     float physics:restitution = 0.5
+    {more}
 }}
 "#
         )
@@ -8312,6 +8315,7 @@ fn a_mesh_takes_a_physics_material_per_subset() {
     def Shader "Surface"
     {{
         uniform token info:id = "UsdPreviewSurface"
+        float inputs:metallic = 1
         token outputs:surface
     }}
 }}
@@ -8342,6 +8346,25 @@ def Sphere "Bare" (
     rel material:binding = </Look>
 }}
 
+def Mesh "Hull" (
+    prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI", "MaterialBindingAPI"]
+)
+{{
+    rel material:binding = </Look>
+    uniform token physics:approximation = "convexHull"
+    {TRIANGLE}
+
+    def GeomSubset "All" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {{
+        uniform token elementType = "face"
+        uniform token familyName = "materialBind"
+        int[] indices = [0]
+        rel material:binding:physics = </Mud>
+    }}
+}}
+
 def Mesh "Rink" (
     prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
 )
@@ -8349,8 +8372,8 @@ def Mesh "Rink" (
     rel material:binding = </Ice>
     {TRIANGLE}
 }}"#,
-            material("Ice", -1.0),
-            material("Mud", 2.0),
+            material("Ice", -1.0, ""),
+            material("Mud", 2.0, "token orr:sound = \"soil\""),
             box_mesh([0.0; 3], [1.0; 3]),
         ),
         UsdSettings::default(),
@@ -8372,12 +8395,30 @@ def Mesh "Rink" (
         let top = t.iter().all(|&k| points[k as usize][1] == 1.0);
         let m = &p.materials[mesh.materials[usize::from(slot)].unwrap() as usize];
         assert_eq!(m.name, if top { "/Mud" } else { "/Ice" });
-        assert_eq!(m.static_friction, if top { 2.0 } else { 0.0 });
-        assert_eq!((m.dynamic_friction, m.restitution), (0.25, 0.5));
+        let surface = Surface {
+            static_friction: if top { 2.0 } else { 0.0 },
+            dynamic_friction: 0.25,
+            restitution: 0.5,
+        };
+        assert_eq!(m.surface, Some(surface));
+        let sound = if top {
+            SoundMaterial::Soil
+        } else {
+            SoundMaterial::Metal
+        };
+        assert_eq!(m.sound, sound);
     }
-    assert_eq!(shape_at(&p, "/Bare").materials, [None]);
-    let ice = p.materials.iter().position(|m| m.name == "/Ice").unwrap() as u32;
-    assert_eq!(shape_at(&p, "/Rink").materials, [Some(ice)]);
+    let only = |path| {
+        let [Some(m)] = shape_at(&p, path).materials[..] else {
+            panic!("{path}: no material");
+        };
+        let m = &p.materials[m as usize];
+        (m.name.as_str(), m.surface.is_some(), m.sound)
+    };
+    assert_eq!(only("/Bare"), ("/Look", false, SoundMaterial::Metal));
+    // A hull has one, of those that say how it rubs if any does.
+    assert_eq!(only("/Hull"), ("/Mud", true, SoundMaterial::Soil));
+    assert_eq!(only("/Rink"), ("/Ice", true, SoundMaterial::Ice));
 }
 
 /// A surface for a renderer that the cook doesn't read is not no surface: the material fails, with

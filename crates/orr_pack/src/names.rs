@@ -303,6 +303,11 @@ impl MaterialName {
         Self::new(MaterialBase::Index(i))
     }
 
+    /// What names it, whatever its variants.
+    pub const fn base(&self) -> &MaterialBase {
+        &self.base
+    }
+
     /// The material's copy that differs by `v`.
     pub fn with(&self, v: Variant) -> Self {
         let mut out = self.clone();

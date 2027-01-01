@@ -7,10 +7,10 @@ use jolt::{
 };
 use orr::math::{Affine3, DAffine3, DVec3, Quat, Vec3, stretch_rotation};
 use orr::pack::AssetId;
-use orr::pack::physics::{self, BodyKind, Follow, Pose};
+use orr::pack::physics::{self, BodyKind, Follow, Pose, Surface};
 
 use crate::asset::{PhysicsAsset, breaks};
-use crate::contacts::{Passing, Skin, Surface};
+use crate::contacts::{Passing, Skin};
 use crate::joints::{Breakable, connect, set_strength};
 use crate::{Result, Simulation, Step, pose};
 

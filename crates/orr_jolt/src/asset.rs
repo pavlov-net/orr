@@ -6,10 +6,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use jolt::{CompoundPart, DEFAULT_CONVEX_RADIUS, GroupFilter, MAX_MESH_MATERIALS, Shape};
 use orr::math::Vec3;
 use orr::pack::collision::CollisionGeometry;
-use orr::pack::physics::{self, Collider, Follow, Geometry, PhysicsInfo, Pose};
+use orr::pack::physics::{self, Collider, Follow, Geometry, PhysicsInfo, Pose, Surface};
 use orr::pack::{Aabb, Archive, AssetId, Class};
 
-use crate::contacts::Surface;
 use crate::{Error, Result, joints};
 
 /// The material number of shapes that name no material.
@@ -42,7 +41,6 @@ const PLANE_SIZE: f32 = 4096.0;
 pub struct PhysicsAsset {
     info: PhysicsInfo,
     pub(crate) pieces: Vec<Piece>,
-    surfaces: Vec<Surface>,
     /// The joints of skeletons with the pieces that follow them, in order.
     followers: Vec<(AssetId, u32, u32)>,
     /// The joints with motors between two bodies that follow joints of the same skeleton, in the
@@ -148,18 +146,12 @@ impl PhysicsAsset {
         }
         pieces.append(&mut standing);
 
-        let surfaces = info.materials.iter().map(|material| Surface {
-            static_friction: material.static_friction,
-            dynamic_friction: material.dynamic_friction,
-            restitution: material.restitution,
-        });
         let mut hasher = DefaultHasher::new();
         info.groups.hash(&mut hasher);
         for filter in &info.filters {
             (&filter.groups, &filter.ignores).hash(&mut hasher);
         }
         let mut asset = Self {
-            surfaces: surfaces.collect(),
             pieces,
             followers: Vec::new(),
             driven: Vec::new(),
@@ -236,7 +228,7 @@ impl PhysicsAsset {
 
     /// How a material of the source rubs and bounces, which Jolt knows by its number.
     pub(crate) fn surface(&self, material: Option<u32>) -> Option<Surface> {
-        self.surfaces.get(material? as usize).copied()
+        self.info.materials.get(material? as usize)?.surface
     }
 
     /// The surfaces of a piece. Repeats them.

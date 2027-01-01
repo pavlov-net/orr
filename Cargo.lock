@@ -3693,6 +3693,7 @@ dependencies = [
  "orr_color",
  "orr_io",
  "orr_math",
+ "serde",
  "thiserror 2.0.27",
  "zstd 0.14.6",
 ]
