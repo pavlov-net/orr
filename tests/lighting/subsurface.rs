@@ -17,9 +17,10 @@ use tests::lighting::bed::{
     Accumulated, BUMPY_JADE_SPHERE, Bed, COATED_JADE_SPHERE, DenseInterior, EXTENT,
     FURNACE_RADIANCE, GLASS_PANE, Item, JADE, JADE_SLAB, JADE_SLAB_THICKNESS, JADE_SPHERE, MILK,
     MILK_SPHERE, PANE_IOR, Paths, ROUGH_GLASS_SPHERE, ROUGH_JADE_ROUGHNESS, ROUGH_JADE_SPHERE,
-    Spec, TEXTURED_JADE_ROUGHNESS, TEXTURED_JADE_SPHERE, TURBID_WATER, VERY_ROUGH_JADE_ROUGHNESS,
-    VERY_ROUGH_JADE_SPHERE, WALK_BLOCKS, WALK_FURNACE, WALK_SLABS, WALK_SPHERE, WATER_BOX,
-    WHITE_WALK_FURNACE, assert_within_noise, look, walk_block_material,
+    SLAB_THICKNESS, Spec, TEXTURED_JADE_ROUGHNESS, TEXTURED_JADE_SPHERE, TURBID_WATER,
+    VERY_ROUGH_JADE_ROUGHNESS, VERY_ROUGH_JADE_SPHERE, WALK_BLOCKS, WALK_FURNACE, WALK_SLABS,
+    WALK_SPHERE, WATER_BOX, WHITE_WALK_FURNACE, YIELDING_WATER, assert_within_noise, item_at, look,
+    walk_block_material,
 };
 use tests::lighting::shaders::walk_probe;
 use tests::lighting::{assert_clean, device, pipeline, readback, render, run, upload};
@@ -971,6 +972,48 @@ fn capped_interior_walks_keep_the_table_share() {
     let both = [Lighting::Uniform, Lighting::Sun];
     interior_matches_the_cpu_walk(&paths, MILK_SPHERE, &MILK, 0.0, 4.0, &both, 0.12);
     interior_matches_the_cpu_walk(&paths, JADE_SPHERE, &JADE, 0.0, 4.0, &both, 0.12);
+    assert_clean();
+}
+
+/// Water that lies all inside milk of a higher priority isn't there: the milk's walks cross its
+/// hidden faces, and the way out of one stopped at its cap does too, as if the milk were alone.
+#[test]
+fn walks_go_on_past_a_solid_their_own_hides() {
+    let mut paths = Paths::new(&KernelSet::default(), real_time(LightingDebugView::None));
+    paths.settings.max_bounces = 2;
+    let pixels = sphere_pixels(SPHERE_EYE, Vec3::ZERO, SPHERE_FOV_Y, 1.0);
+    // A box up to 2 cm under the top of the sphere, about the milk's mean free path.
+    let (half, center) = (Vec3::new(0.35, 0.2, 0.35), Vec3::new(0.0, 0.65, 0.0));
+    let own = Vec3::new(10.0, SLAB_THICKNESS * 0.5, 10.0);
+    for steps in [1024, 16] {
+        paths.settings.sss_max_steps = steps;
+        let seen = |water: bool| {
+            let mut copies = vec![item_at(MILK_SPHERE, Mat3::IDENTITY, Vec3::ZERO)];
+            if water {
+                copies.push(item_at(
+                    YIELDING_WATER,
+                    Mat3::from_diagonal(half / own),
+                    center,
+                ));
+            }
+            let spec = Spec {
+                copies,
+                lights: Vec::new(),
+                environment: Some(FURNACE_RADIANCE),
+                eye: SPHERE_EYE,
+                target: Vec3::ZERO,
+                fov_y: SPHERE_FOV_Y,
+                focus: None,
+            };
+            let image = accumulate(&mut Bed::with_features(spec, &[]), &paths, 64, 5);
+            mean_rgb(&image, pixels.iter().map(|p| p.0))
+        };
+        let (with, alone) = (seen(true), seen(false));
+        assert!(
+            (with / alone - 1.0).abs().max_element() < 0.01,
+            "{steps} steps: {with:?} with the water, {alone:?} without"
+        );
+    }
     assert_clean();
 }
 

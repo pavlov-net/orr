@@ -23,7 +23,7 @@ public static const uint WALK_NONE = 0;     // nothing leaves
 public static const uint WALK_BOUNDARY = 1; // `hit` is where the walk reaches the surface
 public static const uint WALK_CAP = 2;      // the walk stopped at its step cap, `Walk` only
 static const uint WALK_LEAVE = 3;    // the walk leaves along `dir` from `origin`, through a surface with outward `normal`
-static const uint WALK_REFLECT = 4;  // the walk goes on along `dir` from `origin`, `WalkMeet` only
+public static const uint WALK_REFLECT = 4;  // the walk goes on along `dir` from `origin`, `WalkMeet` only
 public static const uint WALK_RUNNING = 5;  // steps remain, `Walk` only
 
 // Steps of a walk between two reorders.

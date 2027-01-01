@@ -7,7 +7,7 @@ use crate::sound::SoundMaterial;
 use crate::{AssetId, Error, Result};
 
 /// The material class's format version, the [`Entry::schema`](crate::Entry::schema) of its entries.
-pub const SCHEMA: u16 = 3;
+pub const SCHEMA: u16 = 4;
 
 /// Roughness below which a lobe carries light on as a caustic instead of scattering it.
 pub const CHAIN_ROUGHNESS: f32 = 0.25;
@@ -203,6 +203,11 @@ pub struct Material {
     /// Of the displacement along the surface's u and v directions, [`slot::DISPLACEMENT_U`] and
     /// [`slot::DISPLACEMENT_V`]: scale, offset, declared lowest and highest.
     pub displacement_tangent: [[f32; 4]; 2],
+    /// Which solid is there where two overlap: the one of the higher priority, whose surface is
+    /// then the boundary between them, while the other's surface inside it shows nothing. Of two
+    /// with the same priority it is the one that a path entered last. Meshes of water and a glass
+    /// that overlap a little so touch without a gap or a doubled face.
+    pub priority: i32,
     /// [`Self::OPAQUE`], [`Self::MASK`] or [`Self::BLEND`].
     pub alpha_mode: u8,
     /// By default (0), back faces are not drawn and do not emit light, but rays still hit them,
@@ -546,6 +551,7 @@ impl Default for Material {
             coat_frame_uv: Self::FRAME_NORMAL_MAP,
             hair: 0,
             sound: SoundMaterial::Unknown as u8,
+            priority: 0,
             _pad: [0; 3],
             object_normals: 0,
             back: AssetId::NONE,

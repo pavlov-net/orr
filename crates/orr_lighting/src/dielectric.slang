@@ -257,7 +257,7 @@ public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel, uint thread
     PathStart start = pinhole_start(v, r.gbuffer, pixel, true);
     Interior interior = Interior();
     if (r.camera_medium != MATERIAL_NONE)
-        interior.cross(r.camera_medium, true);
+        interior.cross(s, r.camera_medium, true);
     uint* marks = r.gbuffer.layer_tiles;
     if (marks == nullptr || marks[layer_tile_count(extent)] != 0 || r.camera_medium != MATERIAL_NONE)
         surface_crossings<S>(s, v, v.eye_render.xyz, start.dir, start.offset, interior);

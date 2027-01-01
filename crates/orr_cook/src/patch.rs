@@ -90,6 +90,7 @@ patch! {
         thin_walled: u8,
         surface: u8,
         sound: SoundMaterial,
+        priority: i32,
     }
 }
 

@@ -176,14 +176,14 @@ public uint track_crossed(uint4 k)
 
 // The interior list where the ray track in manifold words `at` started, from `past`, the list past
 // its last crossing: back across its surfaces.
-public Interior track_start(uint4* at, Interior past)
+public Interior track_start(SceneRoot* s, uint4* at, Interior past)
 {
     Interior list = past;
     uint4* track = at + MANIFOLD_TRACK_WORD;
     uint4 k = load_coherent(track + 1);
     uint4 materials = load_coherent(track + 4);
     for (uint i = track_crossed(k); i > 0; i--)
-        list.cross(lane(materials, i - 1), (k.w & (1u << (TRACK_FRONTS_SHIFT + i - 1))) == 0);
+        list.cross(s, lane(materials, i - 1), (k.w & (1u << (TRACK_FRONTS_SHIFT + i - 1))) == 0);
     return list;
 }
 

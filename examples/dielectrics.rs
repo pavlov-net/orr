@@ -3,7 +3,7 @@
 //! scattering jade block on the ground. Each frame traces one path per pixel, from the first
 //! layer its camera ray finds or its surface: Fresnel
 //! reflection or refraction, the water's and the amber's absorption, the jade's scattering,
-//! and nested media where the glass meets the water. The camera orbits the pool, or with
+//! and overlapping media where the glass meets the water. The camera orbits the pool, or with
 //! `--dive` bobs through the water's surface, the eye's medium following it. `--turbid` makes the
 //! water scatter, so a dive shows the light in it. `--sea N` widens the water by N rings of 2 m
 //! patches around the pool, under a ground that grows to cover them, so the producer holds far
@@ -402,6 +402,8 @@ fn cook(reach: f32) -> Arc<[u8]> {
         specular_roughness: 0.0,
         specular_ior: 1.5,
         transmission_weight: 1.0,
+        // The water ends at the sphere, which it would fill up to its own level.
+        priority: 1,
         ..Material::default()
     };
     let amber = Material {

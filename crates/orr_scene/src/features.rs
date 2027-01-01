@@ -7,7 +7,7 @@ use orr_gpu::SpecEntry;
 
 use crate::MaterialGpu;
 use crate::material::{Shown, TILED, UV_SET, material_flags as f};
-use crate::shaders::scene_may::{MAY3_MEDIUM_LAYER, MAY3_SECOND_UVS};
+use crate::shaders::scene_may::{MAY3_MEDIUM_LAYER, MAY3_PRIORITIES, MAY3_SECOND_UVS};
 
 /// The specialization constants of a kernel made for a [`SceneFeatures::surface_may`] alone.
 pub(crate) const SURFACE_MAY: [SpecEntry; 2] = [
@@ -201,6 +201,8 @@ impl SceneFeatures {
     pub const SECOND_UVS: Self = Self(1 << 61);
     /// The scene's medium data is [`LAYERED`](crate::MediumData::LAYERED).
     pub const MEDIUM_LAYER: Self = Self(1 << 62);
+    /// A material with an interior has a [`MaterialGpu::priority`] other than 0.
+    pub const PRIORITIES: Self = Self(1 << 63);
     /// What a mesh keeps from the material it was built with, whatever the record holds now:
     /// once a record has shown one of these, the table keeps it.
     const BUILT: Self = Self(Self::LAYERS.0 | Self::COVERAGE.0);
@@ -244,6 +246,7 @@ impl SceneFeatures {
             (Self::ZONES, 1 << 30),
             (Self::SECOND_UVS, u64::from(MAY3_SECOND_UVS) << 32),
             (Self::MEDIUM_LAYER, u64::from(MAY3_MEDIUM_LAYER) << 32),
+            (Self::PRIORITIES, u64::from(MAY3_PRIORITIES) << 32),
         ]);
         // Manifold walks take a directional, sphere, point or rect light through the surfaces of
         // the interiors' solid glass.
@@ -331,6 +334,7 @@ impl SceneFeatures {
         for (on, bit) in [
             (walks, Self::WALKING),
             (bounds, Self::INTERIORS),
+            (bounds && m.priority != 0, Self::PRIORITIES),
             (bounds && scatters, Self::SCATTERING_INTERIORS),
             (disperses, Self::DISPERSIVE),
             (lobe(l::COAT), Self::COAT),
@@ -560,6 +564,16 @@ mod tests {
         assert!(!thin.contains(SceneFeatures::INTERIORS));
         let solid = record(|m| m.flags = f::DIELECTRIC);
         assert!(!solid.contains(SceneFeatures::THIN_DIELECTRICS));
+        // A priority tells solids apart, which a thin wall is none of.
+        assert!(!solid.contains(SceneFeatures::PRIORITIES));
+        let ranked = |flags| {
+            record(|m| {
+                m.flags = flags;
+                m.priority = -1;
+            })
+        };
+        assert!(ranked(f::DIELECTRIC).contains(SceneFeatures::PRIORITIES));
+        assert!(!ranked(f::DIELECTRIC | f::THIN_WALLED).contains(SceneFeatures::PRIORITIES));
         // Which surface a record's weights are shaded by, and of what kind.
         let shading = |r: SceneFeatures| {
             let kinds = SceneFeatures::LINKED_SURFACES

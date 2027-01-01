@@ -119,6 +119,8 @@ public bool may2(uint bit)
 /// Decided by orr_lighting's view, not the scene: a real-time view's paths may leave light to the
 /// network it teaches (`ViewLighting::learned_light`).
 [Host] public static const uint MAY3_LEARNED_LIGHT = 1 << 2;
+/// Materials with an interior may have different priorities (`MaterialGpu.priority`).
+[Host] public static const uint MAY3_PRIORITIES = 1 << 3;
 
 /// As `may2`, of the bits of `path_may3`.
 public bool may3(uint bit)

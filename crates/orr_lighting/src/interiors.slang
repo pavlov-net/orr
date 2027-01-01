@@ -9,6 +9,7 @@ import orr_shaders.sampling;
 import orr_shaders.trace;
 import orr_scene.hit;
 import orr_scene.producer;
+import orr_scene.scene_may;
 import orr_scene.splats;
 import orr_scene.visibility;
 __exported import orr_scene.candidates;
@@ -19,9 +20,11 @@ public static const uint INTERIOR_ENTRIES = 4;
 // Surfaces a walk along a camera ray crosses at most.
 public static const uint SURFACE_CROSSINGS = 8;
 
-// The dielectric materials whose interiors hold a point, innermost last. Their ids are a vector
-// rather than an array, so a path holds the list in registers; only a textured medium reads a
-// point, so those stay an array.
+// The dielectric materials whose interiors hold a point, innermost last: by priority, and where
+// priorities are equal, in the order they were entered. The innermost is the one whose medium the
+// point lies in (Schmidt and Budge 2002, "Simple nested dielectrics in ray traced images"). Their
+// ids are a vector rather than an array, so a path holds the list in registers; only a textured
+// medium reads a point, so those stay an array.
 public struct Interior
 {
     uint count;
@@ -85,14 +88,40 @@ public struct Interior
         return MATERIAL_NONE;
     }
 
+    // Whether the entries hide the surface of material `m`: it lies inside one of a higher
+    // priority, where light meets no change of medium.
+    bool hides(SceneRoot* s, uint m)
+    {
+        if (!may3(MAY3_PRIORITIES))
+            return false;
+        uint e = outside(m, m);
+        return e != MATERIAL_NONE && crosses_interior(s, m) && s.materials[e].priority > s.materials[m].priority;
+    }
+
     // Adds `m`, which the list lacks, entered at `entered`: inside every entry `held` names and
-    // outside the rest. A full list drops its outermost entry, which may be `m`.
+    // outside the rest, as far as priorities leave it there. A full list drops its outermost entry,
+    // which may be `m`.
     [mutating]
-    void nest(uint m, Interior held, float4 entered)
+    void nest(SceneRoot* s, uint m, Interior held, float4 entered)
     {
         uint at = count;
         while (at > 0 && !held.holds(entries[at - 1]))
             at--;
+        insert(s, at, m, entered);
+    }
+
+    // `nest` at entry `at`, or where `m`'s priority puts it.
+    [mutating]
+    private void insert(SceneRoot* s, uint at, uint m, float4 entered)
+    {
+        if (may3(MAY3_PRIORITIES) && count > 0)
+        {
+            int own = s.materials[m].priority;
+            while (at > 0 && s.materials[entries[at - 1]].priority > own)
+                at--;
+            while (at < count && s.materials[entries[at]].priority < own)
+                at++;
+        }
         if (count < INTERIOR_ENTRIES)
         {
             for (uint i = count; i > at; i--)
@@ -118,9 +147,10 @@ public struct Interior
     }
 
     // Crosses the surface of material `m`: into it from its front at `entered`, out of it from
-    // its back. A full list drops its outermost entry to take a new one.
+    // its back. A full list drops its outermost entry to take a new one, or doesn't take one that
+    // would be the outermost.
     [mutating]
-    void cross(uint m, bool front, float4 entered = NO_MEDIUM_POINT)
+    void cross(SceneRoot* s, uint m, bool front, float4 entered = NO_MEDIUM_POINT)
     {
         uint at = INTERIOR_ENTRIES;
         for (uint i = 0; i < count; i++)
@@ -130,35 +160,19 @@ public struct Interior
         }
         if (front)
         {
-            if (at != INTERIOR_ENTRIES)
-                return;
-            if (count == INTERIOR_ENTRIES)
-                at = 0;
-            else
-            {
-                entries[count] = m;
-                points[count] = entered;
-                count++;
-                return;
-            }
+            if (at == INTERIOR_ENTRIES)
+                insert(s, count, m, entered);
+            return;
         }
-        else if (at == INTERIOR_ENTRIES)
+        if (at == INTERIOR_ENTRIES)
             return;
         for (uint i = at; i + 1 < count; i++)
         {
             entries[i] = entries[i + 1];
             points[i] = points[i + 1];
         }
-        if (front)
-        {
-            entries[count - 1] = m;
-            points[count - 1] = entered;
-        }
-        else
-        {
-            count--;
-            entries[count] = MATERIAL_NONE;
-        }
+        count--;
+        entries[count] = MATERIAL_NONE;
     }
 }
 
@@ -260,7 +274,7 @@ public void surface_crossings<S : ISurfaces>(SceneRoot* s, ViewConstants* v, flo
         if (!next_surface<S>(s, v, context, origin + dir * at, dir, t_max - at, t, m, front))
             return;
         if (m != MATERIAL_NONE)
-            interior.cross(m, front);
+            interior.cross(s, m, front);
         at += t + 1e-4 * (1.0 + t);
     }
 }

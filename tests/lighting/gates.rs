@@ -20,9 +20,9 @@ use orr_scene::SceneFeatures;
 use tests::lighting::bed::{
     Analytic, BRUSHED_FLOOR, Bed, EXTENT, FLOOR, FrostGuide, GLOSSY_FLOOR, Gate, Item, MIRROR,
     NEAR, OBJECT_NORMAL_FLOOR, Paths, SECOND_UV_FLOOR, SKY, SUN, Spec, StrandRow, WATER_BOX,
-    WEIGHTED_FLOOR, assert_gate, cubes_spec, glass_scene, item_at, light_bed, particle_bed,
-    plume_bed, point_bed, producer_slab_bed, reference, shaped_bed, slab_spec, splat_bed,
-    unshadowed_bed,
+    WEIGHTED_FLOOR, WIDE_GLASS, YIELDING_WATER, assert_gate, cubes_spec, glass_scene, item_at,
+    light_bed, particle_bed, plume_bed, point_bed, producer_slab_bed, reference, shaped_bed,
+    slab_spec, splat_bed, unshadowed_bed,
 };
 use tests::lighting::{assert_clean, texture, upload};
 
@@ -461,6 +461,28 @@ fn gates() -> Vec<Row> {
                     environment: None,
                     eye: Vec3::new(0.0, 1.0, 1.5),
                     target: Vec3::new(0.0, 0.8, -1.0),
+                    fov_y: 0.8,
+                    focus: None,
+                };
+                Bed::with_features(spec, &[])
+            },
+            dim,
+            real_time,
+        ),
+        row(
+            "water that overlaps the glass it lies on",
+            &[view | scene_bit(SceneFeatures::PRIORITIES)],
+            || {
+                let spec = Spec {
+                    copies: vec![
+                        item_at(FLOOR, Mat3::IDENTITY, Vec3::ZERO),
+                        item_at(YIELDING_WATER, Mat3::IDENTITY, Vec3::new(0.0, 0.7, 0.0)),
+                        item_at(WIDE_GLASS, Mat3::IDENTITY, Vec3::new(0.0, 0.5, 0.0)),
+                    ],
+                    lights: vec![Light::Directional(SUN)],
+                    environment: Some(SKY),
+                    eye: Vec3::new(0.0, 2.0, 2.0),
+                    target: Vec3::ZERO,
                     fov_y: 0.8,
                     focus: None,
                 };

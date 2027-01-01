@@ -284,7 +284,7 @@ pub enum Variant {
     Back,
     /// For double-sided meshes: `double_sided`.
     DoubleSided,
-    /// For meshes that differ in what its primvar readers fetch: `primvars/<k>`.
+    /// For meshes that differ in the primvars it takes: `primvars/<k>`.
     Primvars(u32),
     /// With another object space for its maps: `object/<n>`.
     Object(u32),

@@ -466,6 +466,7 @@ pub fn table() -> Vec<(String, Cover)> {
                 "glass/window_texture",
                 "materials/thin_walled",
             ]),
+            priority: By(&["glass/nested"]),
             surface: Uncovered("only the standard surface exists"),
             // The cook sets it on every material; materials/normal_maps alone follows uv set 1.
             frame_uv: Every,

@@ -16,8 +16,8 @@ use tests::lighting::bed::{
     FROSTED_POOL, FloorDecal, GLASS_PANE, GLASS_SPHERE, HALF_DISPERSIVE_SLAB, Item, MIRROR,
     MIRROR_FIELD, MIRROR_FIELD_FACING, MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL,
     SATIN_MIRROR, SKY, SLAB_THICKNESS, SUN, Spec, StrandRow, TINTED_SLAB, TRANSLUCENT_SHEET,
-    WATER_BOX, WATER_SIGMA, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, WIDE_SLAB, assert_close, fresnel,
-    image_mean, pixel_of, reference,
+    WATER_BOX, WATER_SIGMA, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, WIDE_GLASS, WIDE_SLAB, YIELDING_WATER,
+    assert_close, fresnel, image_mean, pixel_of, reference,
 };
 use tests::lighting::welch::{assert_mean, assert_same_mean};
 
@@ -828,6 +828,62 @@ fn local_lights_over_glass_light_the_floor_by_its_apparent_depth() {
                     );
                 }
             }
+        }
+    }
+    assert_clean();
+}
+
+/// A small lamp straight over a floor under water whose mesh reaches a third of the way into the
+/// glass below it lights the floor through three faces, two thirds of the water and the glass's
+/// whole thickness, each as its apparent depth: the part of the water's surface inside the glass
+/// neither bends nor dims the light, whether the floor's estimate brings it or photons do.
+#[test]
+fn a_lamp_lights_the_floor_under_water_that_overlaps_glass() {
+    let (lamp, glass_at, intensity) = (2.0f64, 0.8f64, 40.0f32);
+    let t = f64::from(SLAB_THICKNESS);
+    let water_at = glass_at + t * 2.0 / 3.0;
+    let water = t * 2.0 / 3.0;
+    let faces = [
+        fresnel(1.33, 1.0),
+        fresnel(1.5 / 1.33, 1.0),
+        fresnel(1.5, 1.0),
+    ];
+    let through = faces.iter().map(|f| 1.0 - f).product::<f64>() * 0.5f64.powf(2.0 / 3.0);
+    let air = lamp - t - water;
+    let wanted = f64::from(intensity) * through / (air + water / 1.33 + t / 1.5).powi(2);
+    let spec = Spec {
+        copies: vec![
+            at(WHITE_FLOOR, Vec3::ZERO),
+            at(YIELDING_WATER, Vec3::new(0.0, water_at as f32, 0.0)),
+            at(WIDE_GLASS, Vec3::new(0.0, glass_at as f32, 0.0)),
+        ],
+        lights: vec![Light::Sphere {
+            position: DVec3::new(0.0, lamp, 0.0),
+            radius: 0.02,
+            intensity: Vec3::splat(intensity),
+            shaping: None,
+            shadows: true,
+        }],
+        environment: None,
+        // Under the glass, so the eye sees the patch past no face.
+        eye: Vec3::new(3.0, 0.5, 0.01),
+        target: Vec3::ZERO,
+        fov_y: 0.3,
+        focus: None,
+    };
+    let patch = pixel_of(&spec, Vec3::ZERO);
+    for photons in [false, true] {
+        let mut bed = Bed::with_features(spec.clone(), &[]);
+        if !photons {
+            bed.set_caustics(|c| c.photons = 0);
+        }
+        let image = render_paths(&mut bed, &paths(first_vertex()), 64, 1);
+        for (c, &radiance) in image.around(patch, 4).iter().enumerate() {
+            let e = irradiance(radiance);
+            assert!(
+                (e - wanted).abs() <= 0.04 * wanted,
+                "photons {photons}, channel {c}: {e} lux on the floor, wanted {wanted}"
+            );
         }
     }
     assert_clean();

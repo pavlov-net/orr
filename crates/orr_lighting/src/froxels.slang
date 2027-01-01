@@ -594,7 +594,7 @@ public void froxel_eye_column<S : ISurfaces>(FroxelRoot r, uint2 column)
         float t_near = v.clip_from_view[2][3] * length(unjittered_ray(v, column_pixel(r, float2(column))));
         Interior list = Interior();
         if (r.camera_medium != MATERIAL_NONE)
-            list.cross(r.camera_medium, true);
+            list.cross(r.scene, r.camera_medium, true);
         float2 span;
         bool meets = glass_span(s, eye, dir, s.near_range, span);
         float keeps = r.crossings != nullptr && meets ? min(span.y, column_reach(r, column)) : 0.0;
@@ -630,7 +630,7 @@ public void froxel_eye_column<S : ISurfaces>(FroxelRoot r, uint2 column)
             if (crossing < t_near)
             {
                 uint before = list.innermost();
-                list.cross(m, front);
+                list.cross(s, m, front);
                 if (list.innermost() != before)
                     out.start = crossing;
             }
@@ -676,7 +676,7 @@ Interior column_interiors(FroxelRoot r, uint2 column, float t, out float complet
 {
     Interior list = Interior();
     if (r.camera_medium != MATERIAL_NONE)
-        list.cross(r.camera_medium, true);
+        list.cross(r.scene, r.camera_medium, true);
     uint* c = r.crossings + 2 * ((column.y * r.volume.grid.x + column.x) * EYE_CROSSING_SLOTS);
     complete = positive_infinity();
     for (uint i = 0; i < EYE_CROSSING_SLOTS; i++)
@@ -689,7 +689,7 @@ Interior column_interiors(FroxelRoot r, uint2 column, float t, out float complet
         }
         if (!(asfloat(c[2 * i]) < t))
             break;
-        list.cross(m & ~EYE_FRONT, (m & EYE_FRONT) != 0);
+        list.cross(r.scene, m & ~EYE_FRONT, (m & EYE_FRONT) != 0);
     }
     return list;
 }

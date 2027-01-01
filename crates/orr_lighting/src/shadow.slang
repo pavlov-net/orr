@@ -288,9 +288,9 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
                 solid = c.t;
             first = false;
             if (own)
-                walked.cross(c.material, c.front);
+                walked.cross(scene, c.material, c.front);
             else
-                inside.nest(c.material, walked, c.point);
+                inside.nest(scene, c.material, walked, c.point);
         }
         float3 depth = float3(0.0);
         float reduced = 0.0;
@@ -309,9 +309,10 @@ public struct ShadowCandidates<S : ISurfaces, M : IMedium, let MODE : uint> : IC
             reduced += length / ior;
             if (!end)
             {
-                straight *= straight_transmission(c.surface, interior_ior(scene, inside.outside(c.material, c.material)), environment);
+                if (!inside.hides(scene, c.material))
+                    straight *= straight_transmission(c.surface, interior_ior(scene, inside.outside(c.material, c.material)), environment);
                 if (!c.thin)
-                    inside.cross(c.material, c.front, c.point);
+                    inside.cross(scene, c.material, c.front, c.point);
                 at = c.t;
             }
         }

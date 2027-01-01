@@ -97,12 +97,12 @@ public Interior settle_list(PathRoot r, uint slot, uint4* at)
     {
         uint across = load_coherent(at + MANIFOLD_BENT_WORD + 3).w;
         float4 point = may2(MAY2_MEDIUM_TEXTURES) ? asfloat(load_coherent(at + WALK_MEDIUM)) : NO_MEDIUM_POINT;
-        list.cross(across & ~MANIFOLD_ENTERS, (across & MANIFOLD_ENTERS) != 0, point);
+        list.cross(r.scene, across & ~MANIFOLD_ENTERS, (across & MANIFOLD_ENTERS) != 0, point);
     }
     else if (source == MANIFOLD_LIST_COLD_OUT)
-        list.cross(load_coherent(path_cold(r, slot) + cold_walk_word()).w, false);
+        list.cross(r.scene, load_coherent(path_cold(r, slot) + cold_walk_word()).w, false);
     else if (source == MANIFOLD_LIST_TRACK)
-        list = track_start(at, list);
+        list = track_start(r.scene, at, list);
     store_list(at + MANIFOLD_LIST_WORD, list);
     store_coherent(at + MANIFOLD_FROM_WORD, uint4(from.xyz, (from.w & ~MANIFOLD_LIST_MASK) | (list.count != 0 ? MANIFOLD_LIST_JOB : MANIFOLD_LIST_NONE)));
     return list;
@@ -385,7 +385,9 @@ public void path_manifold_face<M : IMedium>(PathRoot r, uint slot, inout FaceCal
     float4 medium_point = NO_MEDIUM_POINT;
     if (may2(MAY2_MEDIUM_TEXTURES) && (r.scene.materials[m].flags & MATERIAL_MEDIUM_TEXTURED) != 0)
         medium_point = asfloat(load_coherent(at + WALK_MEDIUM));
-    past.cross(m, dot(dir, ng) < 0.0, medium_point);
+    past.cross(r.scene, m, dot(dir, ng) < 0.0, medium_point);
+    // A surface the leg's interiors hide bends nothing.
+    bool hidden = list.hides(r.scene, m);
     uint4 target = load_coherent(at + WALK_TARGET);
     bool point_target = may(MAY_LOCAL_LIGHTS) && (state & WALK_POINT_TARGET) != 0;
     float3 root = float3(0.0);
@@ -412,6 +414,11 @@ public void path_manifold_face<M : IMedium>(PathRoot r, uint slot, inout FaceCal
         float3 n = raw / length_n;
         float3 view = -dir;
         BaseRefraction base = bsdf_base_refraction(face_bsdf(call), n, view, exterior);
+        if (may3(MAY3_PRIORITIES) && hidden)
+        {
+            base.mirror = true;
+            base.eta_refraction = 1.0;
+        }
         float alpha = base.mirror ? 0.0 : base.alpha_iso + c.gradient_t.w * dot(shift, tx) + c.gradient_b.w * dot(shift, bx);
         float2 tilt = alpha * slope;
         float3 mf = facet(n, tilt);
@@ -562,7 +569,9 @@ public void path_manifold_face<M : IMedium>(PathRoot r, uint slot, inout FaceCal
         // The next leg is stored by here: the BSDF holds the most at once.
         Bsdf shading = bsdf_prepare(face_bsdf(call), n, n, view, exterior);
         float3 w;
-        if (shading.mirror)
+        if (may3(MAY3_PRIORITIES) && hidden)
+            w = float3(1.0);
+        else if (shading.mirror)
         {
             float3 own;
             w = shading.refraction(own);
