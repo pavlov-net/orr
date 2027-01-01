@@ -19,6 +19,7 @@ use super::Obj;
 use super::command::{CommandList, RenderEncoder, size};
 use super::device::{Device, metal_error};
 use super::heap::compare;
+use super::scratch::FirstFunction;
 use super::texture::pixel_format;
 use crate::later::Later;
 use crate::raster::RasterTargets;
@@ -87,8 +88,7 @@ impl Device {
                 s.key(&mut key);
             }
         }
-        let state =
-            self.finish_graphics_pipeline(Retained::into_super(desc), key, targets, name)?;
+        let state = self.finish_graphics_pipeline(&*desc, key, targets, name)?;
         Ok(MeshPipeline {
             made: Later::Made(MadeMesh {
                 state,
@@ -136,8 +136,7 @@ impl Device {
         if let Some(pixel) = &d.pixel {
             pixel.key(&mut key);
         }
-        let state =
-            self.finish_graphics_pipeline(Retained::into_super(desc), key, targets, name)?;
+        let state = self.finish_graphics_pipeline(&*desc, key, targets, name)?;
         let topology = match d.topology {
             PrimitiveTopology::TriangleList => MTLPrimitiveType::Triangle,
             PrimitiveTopology::TriangleStrip => MTLPrimitiveType::TriangleStrip,
@@ -145,23 +144,27 @@ impl Device {
         Ok(VertexPipeline { state, topology })
     }
 
-    fn finish_graphics_pipeline(
+    fn finish_graphics_pipeline<D: FirstFunction + AsRef<MTL4PipelineDescriptor>>(
         &self,
-        desc: Retained<MTL4PipelineDescriptor>,
+        desc: &D,
         mut key: blake3::Hasher,
         d: RasterTargets<'_>,
         name: &str,
     ) -> Result<DrawState, Error> {
         let shared = &self.shared;
-        shared.validate_shaders(&desc);
+        shared.validate_shaders(desc.as_ref());
         key.update(format!("{:?}", (d.colors, d.depth, d.raster, d.samples)).as_bytes());
         let raw = shared.cached_render(
             key.finalize(),
             self.cached_only,
-            |archive| archive.newRenderPipelineStateWithDescriptor_error(&desc),
+            desc,
+            |archive| archive.newRenderPipelineStateWithDescriptor_error(desc.as_ref()),
             |compiler| {
                 compiler
-                    .newRenderPipelineStateWithDescriptor_compilerTaskOptions_error(&desc, None)
+                    .newRenderPipelineStateWithDescriptor_compilerTaskOptions_error(
+                        desc.as_ref(),
+                        None,
+                    )
                     .map_err(|e| metal_error("newRenderPipelineState", &e))
             },
         )?;

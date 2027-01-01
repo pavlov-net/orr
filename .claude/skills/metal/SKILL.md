@@ -49,6 +49,10 @@ orr_gpu build unchanged. Read `metal/mod.rs` first.
   intersection function buffers, whose records are the hit table's.
   Launch kernels sort each threadgroup's invokes, so a raygen that reorders keeps its loop in
   step across the group (`UNIFORM_REORDER`).
+- **Pipeline store.** A compile the store keeps goes through a pipeline data set serializer, for
+  which Metal's compiler service makes a folder in the user's cache directory that it never
+  removes. `scratch.rs` finds the compile's own by a mark in its first function's name and removes
+  it. The archive knows the function by that name only, so the store's file holds the mark too.
 - **Not implemented.** Calls that return a `Result` fail with `Error::NotImplemented`, and the
   others panic saying so. Don't make one silently do nothing.
 

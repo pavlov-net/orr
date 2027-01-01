@@ -364,6 +364,54 @@ fn a_damaged_file_compiles_again() {
     assert_warm(&dir, value);
 }
 
+/// The folders Metal's compiler service made for compiles of `cached`'s kernels.
+#[cfg(target_vendor = "apple")]
+fn scratch_folders() -> std::collections::HashSet<PathBuf> {
+    let user = std::process::Command::new("getconf")
+        .arg("DARWIN_USER_CACHE_DIR")
+        .output()
+        .unwrap();
+    let user = String::from_utf8(user.stdout).unwrap();
+    let files = |dir: &Path| {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        entries.map(|e| e.path())
+    };
+    let ours = |folder: &PathBuf| {
+        files(folder)
+            .flat_map(|dir| files(&dir))
+            .filter_map(|file| std::fs::read(file).ok())
+            .any(|b| {
+                ["compute_main", "mesh_main", "pipeline_main"]
+                    .iter()
+                    .any(|n| b.windows(n.len()).any(|w| w == n.as_bytes()))
+            })
+    };
+    let dir = Path::new(user.trim()).join("com.apple.gpuarchiver");
+    files(&dir).filter(ours).collect()
+}
+
+/// Metal's compiler service never removes the folder it makes for each compile the store keeps.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn a_compile_leaves_no_scratch_folder() {
+    if !kept() {
+        return;
+    }
+    let before = scratch_folders();
+    let d = open(&store_dir("scratch"));
+    let set = Set::new(&d, fresh());
+    set.check(&d);
+    let mut left = scratch_folders();
+    left.retain(|f| !before.contains(f));
+    // Tests that run beside this one remove theirs when their compiles end.
+    let start = std::time::Instant::now();
+    while !left.is_empty() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+        left.retain(|f| f.exists());
+    }
+    assert!(left.is_empty(), "left behind: {left:?}");
+}
+
 /// Threads asking for one pipeline at once compile it once.
 #[test]
 fn one_pipeline_requested_at_once_compiles_once() {

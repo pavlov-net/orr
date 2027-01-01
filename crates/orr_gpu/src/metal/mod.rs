@@ -28,6 +28,7 @@ mod micromap;
 mod pipeline;
 mod queue;
 mod ray;
+mod scratch;
 mod sparse;
 mod store;
 mod swapchain;
