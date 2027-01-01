@@ -27,7 +27,7 @@ const NAME: &str = "scene";
 /// A cooked scene.
 pub(crate) struct Scene {
     pub(crate) source: PackSource,
-    pub(crate) archive: Archive,
+    pub(crate) archive: Arc<Archive>,
     /// Its name in the pack.
     pub(crate) name: String,
     pub(crate) layout: LayoutInfo,
@@ -71,7 +71,7 @@ impl Scene {
         let mut scene = Self {
             source,
             pages: pages(&archive, &layout).map_err(|e| failed(&e))?,
-            archive,
+            archive: Arc::new(archive),
             name,
             layout,
             headers: HashMap::new(),
@@ -296,6 +296,7 @@ pub(crate) fn info(args: &Info) -> Result<()> {
         .collect();
     let lights: usize = partitions.iter().map(|p| p.lights.len()).sum();
     let domes: usize = partitions.iter().map(|p| p.environments.len()).sum();
+    let sounds: usize = partitions.iter().map(|p| p.sounds.len()).sum();
     let mut clips = Vec::new();
     for entry in entries(archive, Class::Clip) {
         let clip = header(&try_read_blob(archive, entry, 0)?)?;
@@ -323,6 +324,7 @@ pub(crate) fn info(args: &Info) -> Result<()> {
             "cameras": cameras,
             "lights": lights,
             "domes": domes,
+            "sounds": sounds,
             "models": models,
             "materials": materials,
             "textures": textures,
@@ -339,7 +341,7 @@ pub(crate) fn info(args: &Info) -> Result<()> {
     for name in cameras {
         text += &format!("  {name}\n");
     }
-    text += &format!("{lights} lights, {domes} domes\n");
+    text += &format!("{lights} lights, {domes} domes, {sounds} sounds\n");
     text += &format!("{models} models, {materials} materials, {textures} textures\n");
     text += &format!("{skeletons} skeletons, {} clips\n", clips.len());
     for (name, seconds) in clips {

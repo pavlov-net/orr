@@ -1123,6 +1123,12 @@ impl Renderer {
         self.scenes.heard(id)
     }
 
+    /// As [`Self::heard`], from the last frame, which this waits for. That takes most of a frame, so
+    /// it is for films, whose sounds start with the picture however long it renders.
+    pub fn wait_heard(&mut self, id: ListenerId) -> Result<Option<Heard<'_>>> {
+        Ok(self.scenes.wait_heard(id)?)
+    }
+
     /// The loading side's job queue, for the threads the consumer lends to it.
     pub fn loading(&self) -> Arc<Loading> {
         self.scenes.loading()
@@ -1487,6 +1493,11 @@ impl<'a> Frame<'a> {
     /// orr's frame id: strictly increasing from 1.
     pub fn id(&self) -> u64 {
         self.scenes.id()
+    }
+
+    /// The frame's time, from its [`FrameDesc`].
+    pub fn time(&self) -> FrameTime {
+        self.scenes.time()
     }
 
     /// The newest frame whose work had completed when this one began: what a readback recorded

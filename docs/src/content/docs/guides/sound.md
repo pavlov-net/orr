@@ -93,6 +93,38 @@ In Studio, put the effect "orr spatializer" on the master track of each 3D event
 own spatializer. In Studio's window, events sound as in the open. In your program, start with
 [`Audio::with_studio`](/rust/orr_fmod/audio/) before you load the banks.
 
+### Film with sound
+
+A [film](/guides/frames/#exporting-images-and-films) renders slower or faster than it plays, so its
+sound can't come from FMOD running live. Have FMOD write a WAV file instead, and give the film the
+same file as its [`RecordingDesc::sound`](/rust/orr_output/recordingdesc/):
+
+```rust
+let mut audio = Audio::film("film.wav".as_ref(), &mut renderer, 32)?;
+```
+
+From the first frame you render on, call `audio.update` as before. Then end the frame and call
+[`Audio::mix`](/rust/orr_fmod/audio/), which mixes exactly as long as the frame of the film lasts:
+
+```rust
+audio.update(&mut f, scene, &ears)?;
+// Render the view.
+f.end()?;
+audio.mix(&mut renderer)?;
+```
+
+After the last frame, close the file, then finish the film:
+
+```rust
+audio.destroy(&mut renderer);
+let film = recording.finish()?;
+```
+
+For FMOD Studio, or more speakers, make the system yourself with `WavWriterNRT` as its output, and
+pass it to `Audio::with_studio` or `Audio::with_system`. With Studio, also call its builder's
+`synchronous_update()` and add `LOAD_FROM_UPDATE` to its flags. Otherwise its events load at their own
+pace and start late in the film.
+
 ## Use another audio engine
 
 Create a listener once:
@@ -234,6 +266,9 @@ file, where it sounds from, how loud, when it starts and stops and whether it re
 `auralMode` is `nonSpatial`, such as music, has no position. When you place the partition, start
 each with [`Audio::place`](/rust/orr_fmod/audio/). With another audio engine, give those with a
 position to `Frame::listen` as sources.
+
+To hear a stage without writing any code, play it with
+[the `orr` command](/start/cli/#hear-the-scene).
 
 A sound that the stage moves over time keeps the place it has when the cook reads it, with a warning.
 The cook leaves out M4A files, also with a warning, since few decoders read them.

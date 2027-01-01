@@ -367,6 +367,11 @@ impl Listener {
         }
     }
 
+    /// The last frame in flight that traced for it.
+    pub(crate) fn pending(&self) -> Option<u64> {
+        self.pending.back().map(|p| p.frame)
+    }
+
     pub(crate) fn heard(&self) -> Option<Heard<'_>> {
         let p = self.latest.as_ref()?;
         Some(Heard {

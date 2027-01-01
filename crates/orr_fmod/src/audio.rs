@@ -1,12 +1,14 @@
 //! [`Audio`]: the sounds of a scene, from a frame to FMOD.
 
+use std::ffi::CString;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use fmod::sys::{FMOD_ChannelControl_SetMixMatrix, FMOD_DSP_DESCRIPTION, FMOD_RESULT};
 use fmod::{
-    Attributes3D, Channel, ChannelControl, ChannelGroup, Dsp, InitFlags, Mode, Sound, Speaker,
-    SpeakerMode, SystemBuilder, TimeUnit, Vector, studio,
+    Attributes3D, Channel, ChannelControl, ChannelGroup, Dsp, InitFlags, Mode, OutputType, Sound,
+    Speaker, SpeakerMode, SystemBuilder, TimeUnit, Vector, studio,
 };
 use orr::math::{DVec3, Vec3};
 use orr::pack::layout::PlacedSound;
@@ -231,6 +233,9 @@ pub struct Audio {
     counted: u64,
     origin: DVec3,
     ears: Ears,
+    /// For an FMOD that mixes only as it is updated, into a file: the seconds it has yet to mix, which
+    /// its clock is behind the scene by.
+    due: Option<f64>,
     /// How sound carries from where the listener is, for sounds that are yet to be traced.
     here: Option<Carried>,
 }
@@ -248,9 +253,30 @@ impl Audio {
         Self::started(system, renderer, sources)
     }
 
+    /// Writes the sound of a film to the WAV file `path`, in stereo, in place of playing it: see
+    /// [`Self::mix`], which every frame of the film then needs. The file is whole once
+    /// [`Self::destroy`] returns.
+    pub fn film(path: &Path, renderer: &mut Renderer, sources: u32) -> Result<Self> {
+        let path = path.to_str().and_then(|p| CString::new(p).ok());
+        let path = path.ok_or_else(|| fmod::Error::from(FMOD_RESULT::FMOD_ERR_INVALID_STRING))?;
+        let system = own(|mut fmod| {
+            fmod.output(OutputType::WavWriterNRT)?
+                .software_format(FILM_RATE, SpeakerMode::Stereo, 0)?
+                .dsp_buffer_size(FILM_BLOCK, 4)?;
+            let flags = InitFlags::RIGHTHANDED_3D | InitFlags::STREAM_FROM_UPDATE;
+            // SAFETY: this output takes the name of its file, which it reads before it returns.
+            unsafe {
+                let path = path.as_ptr().cast_mut().cast();
+                fmod.build_with_extra_driver_data(CHANNELS, flags, path)
+            }
+        })?;
+        Self::started(system, renderer, sources)
+    }
+
     /// Plays through the `system` you made, which must have been initialized with
     /// [`RIGHTHANDED_3D`](fmod::InitFlags::RIGHTHANDED_3D), and traces as [`Self::new`] does. It is
-    /// yours to release, after this.
+    /// yours to release, after this. If its output is a file, such as
+    /// [`WavWriterNRT`](fmod::OutputType::WavWriterNRT)'s, every frame needs [`Self::mix`] too.
     pub fn with_system(
         system: fmod::System,
         renderer: &mut Renderer,
@@ -293,6 +319,8 @@ impl Audio {
         let (rate, mode, _) = system.get_software_format()?;
         let (block, _) = system.get_dsp_buffer_size()?;
         let (speakers, channels) = speakers(system, mode)?;
+        let offline = [OutputType::WavWriterNRT, OutputType::NoSoundNRT];
+        let due = (offline.contains(&system.get_output_type()?)).then_some(0.0);
         let format = Format {
             rate: rate as f32,
             block: block as usize,
@@ -332,6 +360,7 @@ impl Audio {
             counted: 0,
             origin: DVec3::ZERO,
             ears: Ears::default(),
+            due,
             here: None,
         })
     }
@@ -388,7 +417,8 @@ impl Audio {
     ///
     /// Farther than 2 m from the listener, it starts once it is traced, which takes a few frames, as
     /// a wall may be in the way. It waits at most 125 ms, or as long as sound takes to travel that far
-    /// if that is longer.
+    /// if that is longer. In a [film](Self::film) it starts with its frame, where you play it before the
+    /// frame's [`Self::update`].
     ///
     /// The echoes play on after the sound has ended.
     pub fn play(&mut self, sound: Sound, desc: &PlayDesc) -> Result<Channel> {
@@ -506,6 +536,10 @@ impl Audio {
         )?;
         channel.set_3d_min_max_distance(desc.min_distance, 1e4)?;
         channel.set_volume(desc.volume)?;
+        if self.due.is_some() {
+            let (_, clock) = channel.get_dsp_clock()?;
+            channel.set_delay(clock + self.samples(0.0), 0, false)?;
+        }
         // Every channel gets all of the sound, for the effect to take the mean of.
         let (_, _, width, _) = sound.get_format()?;
         let width = width.max(1);
@@ -528,6 +562,11 @@ impl Audio {
         Ok(())
     }
 
+    /// The samples until `seconds` from the frame on, on FMOD's clock.
+    fn samples(&self, seconds: f64) -> u64 {
+        ((seconds + self.due.unwrap_or(0.0)) * f64::from(self.mix.delays.format.rate)) as u64
+    }
+
     /// Opens the sound file `id` of `archive`, which FMOD then reads as it plays. `mode` is as
     /// FMOD has it: [`CREATE_STREAM`](Mode::CREATE_STREAM) for a long file that plays once at a
     /// time, [`CREATE_COMPRESSED_SAMPLE`](Mode::CREATE_COMPRESSED_SAMPLE) or
@@ -538,7 +577,8 @@ impl Audio {
 
     /// Plays `sound`, which a partition of a layout in `archive` places
     /// ([`orr::scene::Partition::sounds`]), as its source has it `time` seconds into the scene.
-    /// Returns `None` for one that is over by then.
+    /// Returns `None` for one that is over by then. Call it before the [`Self::update`] of the frame that
+    /// shows that time.
     pub fn place(
         &mut self,
         archive: &Arc<Archive>,
@@ -601,9 +641,7 @@ impl Audio {
             channel.set_volume(sound.gain)?;
             channel.set_position(from as u32, TimeUnit::PCM)?;
             let (_, now) = channel.get_dsp_clock()?;
-            let at = |t: f64| {
-                now + ((t - time).max(0.0) * f64::from(self.mix.delays.format.rate)) as u64
-            };
+            let at = |t: f64| now + self.samples((t - time).max(0.0));
             channel.set_delay(at(sound.start), sound.stop.map_or(0, at), true)?;
             channel.set_paused(false)?;
             fmod::Result::Ok(at(sound.start))
@@ -631,6 +669,8 @@ impl Audio {
     /// frame, traces this one and runs FMOD's own `update`.
     ///
     /// In a menu or while a scene loads there is none, and sounds play as in the open.
+    ///
+    /// For an FMOD that writes a [film](Self::film)'s sound, [`Self::mix`] does the rest.
     pub fn update(
         &mut self,
         f: &mut Frame<'_>,
@@ -669,7 +709,10 @@ impl Audio {
         }
         self.mix.delays.trim();
         let voices = self.heeded();
-        if let Some(heard) = f.heard(self.listener) {
+        // A film waits for what this frame traces.
+        if self.due.is_none()
+            && let Some(heard) = f.heard(self.listener)
+        {
             self.hand_over(&heard, &voices);
         }
         let scene = scene.into();
@@ -700,6 +743,36 @@ impl Audio {
             self.counted = mixed;
             voices.iter().for_each(|v| v.count_down());
         }
+        match &mut self.due {
+            Some(due) => *due += f64::from(f.time().delta),
+            None => self.run()?,
+        }
+        Ok(())
+    }
+
+    /// For a film, mixes as much sound as the frame lasts that you have just ended, by its
+    /// [`FrameTime::delta`](orr::scene::FrameTime::delta) and however long it took to render. It waits
+    /// for what the frame traced, so that a sound starts with the picture it belongs to. Without it a
+    /// film has no sound. Live it does nothing.
+    pub fn mix(&mut self, renderer: &mut Renderer) -> Result<()> {
+        let Some(due) = &mut self.due else {
+            return Ok(());
+        };
+        // Each update mixes a block.
+        let Format { rate, block } = self.mix.delays.format;
+        let block = block as f64 / f64::from(rate);
+        let updates = (*due / block) as u32;
+        if updates == 0 {
+            return Ok(());
+        }
+        *due -= f64::from(updates) * block;
+        if let Some(heard) = renderer.wait_heard(self.listener)? {
+            self.hand_over(&heard, &self.heeded());
+        }
+        (0..updates).try_for_each(|_| self.run())
+    }
+
+    fn run(&self) -> Result<()> {
         match &self.studio {
             Some(studio) => studio.update()?,
             None => self.system.update()?,
@@ -830,6 +903,11 @@ impl Drop for Audio {
 
 /// How many sounds an FMOD system made here has at once, of which it mixes the loudest.
 const CHANNELS: i32 = 1024;
+/// The samples a second of a film's sound.
+const FILM_RATE: i32 = 48_000;
+/// The samples that a film's sound is mixed in at once. What a frame traces counts from the next on, so
+/// they are fewer than a frame has.
+const FILM_BLOCK: u32 = 256;
 /// Held while this makes or ends an FMOD system, which no two threads may at once.
 static ALONE: Mutex<()> = Mutex::new(());
 

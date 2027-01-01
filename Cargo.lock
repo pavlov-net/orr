@@ -3492,6 +3492,7 @@ dependencies = [
  "orr_color",
  "orr_cook",
  "orr_examples",
+ "orr_fmod",
  "orr_jolt",
  "serde_json",
  "test_util",

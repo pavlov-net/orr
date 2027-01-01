@@ -39,6 +39,8 @@ pub(crate) struct Settings {
 pub(crate) struct Playback {
     /// Seconds after the start of the scene.
     pub(crate) seconds: f64,
+    /// How many times someone moved it to another.
+    pub(crate) seeks: u32,
     /// Seconds until its animation ends, 0 without any.
     pub(crate) length: f64,
     pub(crate) paused: bool,
@@ -181,6 +183,7 @@ fn playback_controls(ui: &mut egui::Ui, playback: &mut Playback) {
         }
         if ui.button("restart").clicked() {
             playback.seconds = 0.0;
+            playback.seeks += 1;
         }
         ui.label(format!("{:.2} s", playback.seconds));
     });
@@ -193,6 +196,7 @@ fn playback_controls(ui: &mut egui::Ui, playback: &mut Playback) {
         if ui.add(slider).changed() {
             // Within the same round, as going back starts the bodies over.
             playback.seconds += at - was;
+            playback.seeks += 1;
         }
     }
     ui.add(log_slider(

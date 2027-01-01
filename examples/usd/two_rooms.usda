@@ -1,0 +1,304 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    doc = """Two rooms with a doorway between them, and a guitar that plays in the back one. From the front room
+    it comes through the doorway, muffled: walk around the corner to it. What the materials are named says
+    what sound makes of the surfaces. The cameras are Front and Back. An exposure of EV100 6 suits both."""
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+class Mesh "Block"
+{
+    float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]
+    int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+    int[] faceVertexIndices = [0, 1, 3, 2, 4, 6, 7, 5, 0, 4, 5, 1, 2, 3, 7, 6, 0, 2, 6, 4, 1, 5, 7, 3]
+    point3f[] points = [(-0.5, -0.5, -0.5), (-0.5, -0.5, 0.5), (-0.5, 0.5, -0.5), (-0.5, 0.5, 0.5), (0.5, -0.5, -0.5), (0.5, -0.5, 0.5), (0.5, 0.5, -0.5), (0.5, 0.5, 0.5)]
+    uniform token subdivisionScheme = "none"
+}
+
+def Xform "World" (
+    prepend apiSchemas = ["ColorSpaceAPI"]
+)
+{
+    uniform token colorSpace:name = "lin_rec709_scene"
+
+    def SpatialAudio "Guitar"
+    {
+        uniform asset filePath = @guitar.flac@
+        uniform token playbackMode = "loopFromStage"
+        double3 xformOp:translate = (-2.6, 0.9, -3.6)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Camera "Front"
+    {
+        float2 clippingRange = (0.01, 1000)
+        float focalLength = 20
+        float horizontalAperture = 36
+        float verticalAperture = 20.25
+        double3 xformOp:translate = (-1.2, 1.6, 4.6)
+        float3 xformOp:rotateXYZ = (-4, -24, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+
+    def Camera "Back"
+    {
+        float2 clippingRange = (0.01, 1000)
+        float focalLength = 20
+        float horizontalAperture = 36
+        float verticalAperture = 20.25
+        double3 xformOp:translate = (2.6, 1.6, -0.8)
+        float3 xformOp:rotateXYZ = (-10, 58, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
+    }
+
+    def SphereLight "FrontLamp"
+    {
+        color3f inputs:color = (1, 0.78, 0.55)
+        float inputs:intensity = 30000
+        float inputs:radius = 0.08
+        double3 xformOp:translate = (0, 2.4, 3)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def SphereLight "BackLamp"
+    {
+        color3f inputs:color = (1, 0.78, 0.55)
+        float inputs:intensity = 30000
+        float inputs:radius = 0.08
+        double3 xformOp:translate = (-1, 2.4, -2.6)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Plaster"
+        {
+            token outputs:surface.connect = </World/Looks/Plaster/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.75, 0.71, 0.64)
+                float inputs:roughness = 0.9
+                token outputs:surface
+            }
+        }
+
+        def Material "Brick"
+        {
+            token outputs:surface.connect = </World/Looks/Brick/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.36, 0.13, 0.08)
+                float inputs:roughness = 0.85
+                token outputs:surface
+            }
+        }
+
+        def Material "Oak"
+        {
+            token outputs:surface.connect = </World/Looks/Oak/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.35, 0.2, 0.1)
+                float inputs:roughness = 0.5
+                token outputs:surface
+            }
+        }
+
+        def Material "Carpet"
+        {
+            token outputs:surface.connect = </World/Looks/Carpet/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.12, 0.2, 0.3)
+                float inputs:roughness = 1.0
+                token outputs:surface
+            }
+        }
+    }
+
+    def Mesh "Floor" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Oak>
+        double3 xformOp:translate = (0, -0.1, 0.5)
+        float3 xformOp:scale = (8.4, 0.2, 11.4)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "Ceiling" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Plaster>
+        double3 xformOp:translate = (0, 2.9, 0.5)
+        float3 xformOp:scale = (8.4, 0.2, 11.4)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "Left" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Plaster>
+        double3 xformOp:translate = (-4.1, 1.4, 0.5)
+        float3 xformOp:scale = (0.2, 2.8, 11.4)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "Right" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Plaster>
+        double3 xformOp:translate = (4.1, 1.4, 0.5)
+        float3 xformOp:scale = (0.2, 2.8, 11.4)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "End" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Plaster>
+        double3 xformOp:translate = (0, 1.4, -5.1)
+        float3 xformOp:scale = (8, 2.8, 0.2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "Near" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Plaster>
+        double3 xformOp:translate = (0, 1.4, 6.1)
+        float3 xformOp:scale = (8, 2.8, 0.2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "BetweenLeft" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Brick>
+        double3 xformOp:translate = (-1.4, 1.4, -0.1)
+        float3 xformOp:scale = (5.2, 2.8, 0.2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "BetweenRight" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Brick>
+        double3 xformOp:translate = (3.2, 1.4, -0.1)
+        float3 xformOp:scale = (1.6, 2.8, 0.2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "Lintel" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Brick>
+        double3 xformOp:translate = (1.8, 2.45, -0.1)
+        float3 xformOp:scale = (1.2, 0.7, 0.2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "Rug" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Carpet>
+        double3 xformOp:translate = (-1.9, 0.006, -3.1)
+        float3 xformOp:scale = (3, 0.012, 2.2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "Stool" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Oak>
+        double3 xformOp:translate = (-2.6, 0.25, -3.6)
+        float3 xformOp:scale = (0.5, 0.5, 0.5)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "Body" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Oak>
+        double3 xformOp:translate = (-2.6, 0.75, -3.61)
+        float3 xformOp:scale = (0.36, 0.46, 0.1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "Neck" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Oak>
+        double3 xformOp:translate = (-2.6, 1.29, -3.62)
+        float3 xformOp:scale = (0.06, 0.62, 0.04)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "Bench" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Oak>
+        double3 xformOp:translate = (-3.35, 0.43, 3.2)
+        float3 xformOp:scale = (0.5, 0.06, 2.4)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "BenchLeg1" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Oak>
+        double3 xformOp:translate = (-3.35, 0.2, 2.14)
+        float3 xformOp:scale = (0.4, 0.4, 0.08)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "BenchLeg2" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+        prepend inherits = </Block>
+    )
+    {
+        rel material:binding = </World/Looks/Oak>
+        double3 xformOp:translate = (-3.35, 0.2, 4.26)
+        float3 xformOp:scale = (0.4, 0.4, 0.08)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+}
