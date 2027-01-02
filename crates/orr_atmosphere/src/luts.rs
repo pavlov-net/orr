@@ -234,6 +234,7 @@ fn volume_tiles(size: [u32; 3]) -> [u32; 3] {
 /// the atmosphere too.
 pub struct AtmosphereState {
     desc: Atmosphere,
+    bake_at_ground: bool,
     medium_changed: bool,
     discarded: bool,
     pipelines: Pipelines,
@@ -372,6 +373,7 @@ impl AtmosphereState {
         block::medium(desc, &mut record);
         Ok(Self {
             desc: *desc,
+            bake_at_ground: false,
             medium_changed: true,
             discarded: false,
             pipelines: Pipelines {
@@ -439,6 +441,12 @@ impl AtmosphereState {
         }
     }
 
+    /// For surfaces at sea level, bake their incident sky at the ground directly below the focus.
+    /// This leaves the view's own altitude and aerial perspective unchanged.
+    pub fn set_bake_at_ground(&mut self, on: bool) {
+        self.bake_at_ground = on;
+    }
+
     /// Whether the sky-view LUTs add multiple scattering (on by default). Off, they hold single
     /// scattering only and the ground below the horizon gets only the direct light: a view
     /// for debugging and for comparison with single-scattering references.
@@ -484,8 +492,9 @@ impl AtmosphereState {
     /// than twice as far from the focus is read blended with the focus LUT, from none of it at 25 m
     /// to all of it at 50 m, so an eye crossing 25 m sees no step.
     ///
-    /// Sky light on surfaces comes from one environment for the whole scene: the sky at the focus,
-    /// turning into the sky at the ground beneath it as the focus rises from 5 to 30 km.
+    /// Sky light on surfaces comes from one environment for the whole scene. Unless
+    /// [`set_bake_at_ground`](Self::set_bake_at_ground) is on, it turns from the sky at the
+    /// focus to the sky at the ground beneath it as the focus rises from 5 to 30 km.
     pub fn record(&mut self, cx: &mut SceneCompute<'_, '_>, eyes: &[DVec3]) -> Result<()> {
         let d = &self.desc;
         let radius = d.planet_radius;
@@ -514,7 +523,11 @@ impl AtmosphereState {
             ..focus
         };
         r.sky_view_eye[SKY_VIEWS] = ground.pack();
-        r.ground_weight = ground_weight(focus.altitude);
+        r.ground_weight = if self.bake_at_ground {
+            1.0
+        } else {
+            ground_weight(focus.altitude)
+        };
 
         let block = cx.put(&self.record)?;
         self.record.fold_reset = 0;

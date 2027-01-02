@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
+use orr::lighting::{MediaSettings, ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::{Affine3, DVec3, Vec2, Vec3};
 use orr::output::{
     Accumulator, DisplayRequest, Exposure, HookPass, Reconstruction, Screenshot, ScreenshotRequest,
@@ -227,11 +227,12 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     };
     let extent = options.extent(HEADLESS_EXTENT);
     let atmosphere = orr_atmosphere::Atmosphere {
-        ground_albedo: Vec3::from_array(water.base_color),
+        ground_albedo: sea::deep_water_albedo(&water),
         ..planet::atmosphere()
     };
     let mut sky =
         AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
+    sky.set_bake_at_ground(true);
     let number = |name: &str, default: f32| {
         options.value(name).map_or(default, |v| {
             v.parse()
@@ -355,6 +356,10 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         Accumulator::new(gpu, desc.frames_in_flight, ACCUMULATE_AFTER).expect("accumulator");
     let lighting = ViewLighting {
         reference: reference.then(ReferenceSettings::default),
+        media: MediaSettings {
+            chromatic_transmittance: true,
+            ..MediaSettings::default()
+        },
         ..ViewLighting::default()
     };
     let frames = options

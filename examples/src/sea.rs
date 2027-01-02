@@ -2,7 +2,7 @@
 //! and transform that put it there.
 
 use orr::gpu::Device;
-use orr::math::DVec3;
+use orr::math::{DVec3, Vec3};
 use orr::pack::material::{Material, slot};
 use orr::scene::{
     BoundTexture, GroupKind, GroupWriter, MaterialGpu, MaterialId, ProducerId, SceneCompute,
@@ -51,6 +51,14 @@ pub fn deep_water() -> Material {
         specular_roughness: (0.003_f32 + 0.00512).sqrt().sqrt(),
         ..Material::default()
     }
+}
+
+/// The virtual ground returns the water's hemispherical reflectance to the atmosphere.
+/// Include the surface reflection with the same Fresnel fit as `bsdf_mean_albedo`.
+pub fn deep_water_albedo(water: &Material) -> Vec3 {
+    let eta = water.specular_ior;
+    let fresnel = (eta - 1.0) / (4.08567 + 1.00071 * eta);
+    Vec3::from_array(water.base_color).lerp(Vec3::from_array(water.specular_color), fresnel)
 }
 
 /// Clear ocean water over `ocean`'s waves, with the ocean's whitecaps and wave-slope roughness
