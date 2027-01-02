@@ -408,7 +408,7 @@ fn generated_draws_match_recorded_draws() {
     let sequences = upload(&sequences, "tile sequences");
     let count = upload(&[tile_count], "tile sequence count");
     let layout = set.preprocess_layout(max).unwrap();
-    let arenas = d
+    let mut arenas = d
         .create_device_arenas(1, layout.size() as u64 + 4096, "tile preprocess")
         .unwrap();
     let run_set = Generated {

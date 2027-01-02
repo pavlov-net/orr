@@ -3,7 +3,7 @@
 //! and [Metal placement heaps](https://developer.apple.com/documentation/metal/mtlheap).
 //!
 //! Applications using `orr` or `orr_gpu` normally allocate through `orr_gpu`'s
-//! `Device::gpu_malloc`, `HostArenas` and `DeviceArenas` rather than calling `orr_memory`
+//! `Device::gpu_malloc`, `Device::workspace` and `DeviceArenas` rather than calling `orr_memory`
 //! directly. Use this crate directly when building custom sub-allocators or GPU backends.
 //!
 //! # Allocators

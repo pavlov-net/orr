@@ -54,7 +54,7 @@ pub use command::CommandList;
 pub(crate) use device::Shared;
 pub use device::{Device, DeviceHooks};
 pub use interop::{RawDevice, defer_after_submitted, raw_device, texture_handle};
-pub use memory::{Allocation, DeviceArenas, HostArenas};
+pub use memory::{Allocation, DeviceArenas};
 pub use mesh::{MeshPipeline, VertexPipeline};
 pub use micromap::Micromap;
 pub use pipeline::{ComputePipeline, ShaderStage};

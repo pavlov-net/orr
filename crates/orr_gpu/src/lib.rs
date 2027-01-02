@@ -21,7 +21,8 @@
 //!
 //! [`Device::gpu_malloc`] (backed by [`orr_memory`]) returns an [`Allocation`] of one
 //! [`MemoryKind`], reached by GPU address ([`Allocation::gpu`] gives its [`GpuPtr`]); there are
-//! no buffer objects. [`HostArenas`] and [`DeviceArenas`] hand out short-lived ranges per frame.
+//! no buffer objects. [`Device::workspace`] hands out memory that GPU work needs only while it runs,
+//! and [`DeviceArenas`] device-only ranges per frame.
 //! Shaders read everything through a root: [`CommandList::dispatch`], [`CommandList::draw`] and
 //! [`CommandList::draw_mesh_tasks`] push the [`GpuPtr`] of a root struct in GPU memory, and
 //! [`CommandList::trace_rays`] and [`CommandList::dispatch_inline`] push the struct itself, for
@@ -208,9 +209,9 @@ pub use workspace::Workspace;
 
 pub use backend::{
     Allocation, ClassicAs, CommandList, ComputePipeline, Device, DeviceArenas, DeviceHooks,
-    Diagnostics, ExecutionSet, HostArenas, HostTimeline, ImportedMemory, LowLatency, MeshPipeline,
-    Micromap, Queue, RayPipeline, ShaderStage, SparseAllocation, SparseBinds, Swapchain,
-    SwapchainFrame, Texture, VertexPipeline, WindowExtent,
+    Diagnostics, ExecutionSet, HostTimeline, ImportedMemory, LowLatency, MeshPipeline, Micromap,
+    Queue, RayPipeline, ShaderStage, SparseAllocation, SparseBinds, Swapchain, SwapchainFrame,
+    Texture, VertexPipeline, WindowExtent,
 };
 
 mod shaders {

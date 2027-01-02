@@ -1,7 +1,7 @@
 //! Sub-allocation and transient arenas. In its own process so the device-memory counts it
 //! reads are its own.
 
-use std::alloc::{Allocator, Layout};
+use std::alloc::Layout;
 use std::ptr::NonNull;
 use std::time::Duration;
 
@@ -79,12 +79,7 @@ fn steady_frames_reuse_memory_without_allocating() {
         .gpu_malloc::<u32>(MemoryKind::Readback, 1, "gate out")
         .unwrap();
     let mut arenas = d
-        .create_host_arenas(
-            MemoryKind::Upload,
-            FRAMES_IN_FLIGHT as u32,
-            1 << 16,
-            "frame",
-        )
+        .create_device_arenas(FRAMES_IN_FLIGHT as u32, 1 << 16, "frame")
         .unwrap();
     let mut frames: Vec<(_, TimelinePoint)> = Vec::new();
     let mut before = None;
@@ -92,7 +87,7 @@ fn steady_frames_reuse_memory_without_allocating() {
         if frame == 4 {
             before = Some(d.memory_report().device_allocations);
         }
-        let flag = arenas.upload(&[1u32]).unwrap();
+        let flag = (arenas.allocate(Layout::new::<u32>()).unwrap()).cast::<u32>();
         if let Some(&(address, point)) = frames
             .len()
             .checked_sub(FRAMES_IN_FLIGHT)
@@ -108,29 +103,26 @@ fn steady_frames_reuse_memory_without_allocating() {
                 "frame {frame} reused its arena before the arena's point completed"
             );
         }
-        let block = arenas
-            .allocate(Layout::from_size_align(4, 256).unwrap())
-            .unwrap()
-            .cast::<u8>();
-        assert!(
-            block.addr().get().is_multiple_of(256)
-                && arenas.gpu_ptr(block).address().0.is_multiple_of(256),
-            "frame {frame}: an aligned allocation is not aligned on both sides"
-        );
-        let root = arenas
-            .upload(&[gate::Root {
-                flag,
-                out: out.gpu(),
-            }])
-            .unwrap();
+        let aligned = arenas.allocate(Layout::from_size_align(4, 256).unwrap());
+        assert!(aligned.unwrap().address().0.is_multiple_of(256));
+        let mut work = d.workspace();
+        let one = work.upload(&[1u32]).unwrap();
+        let root = gate::Root {
+            flag,
+            out: out.gpu(),
+        };
+        let root = work.upload(&[root]).unwrap();
         let scratch = d
             .gpu_malloc::<u32>(MemoryKind::DeviceLocal, 4096, "scratch")
             .unwrap();
         let mut list = queue.command_list().unwrap();
+        list.copy(flag.cast(), one.cast(), 4);
+        list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
         list.dispatch(&p, root, [1, 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
         let point = queue.submit(vec![list], &[]).unwrap();
         d.gpu_free(scratch, point);
+        work.free_after(point);
         arenas.reset(point).unwrap();
         frames.push((flag.address(), point));
     }
@@ -192,9 +184,7 @@ fn labels_add_up_to_the_pools_allocations() {
             );
         }
     }
-    let rings = d
-        .create_host_arenas(MemoryKind::Upload, 3, 1 << 20, "ledger ring")
-        .unwrap();
+    let rings = d.create_device_arenas(3, 1 << 20, "ledger ring").unwrap();
     let textures: Vec<_> = [64, 4096]
         .map(|extent| {
             let desc = TextureDesc::d2(

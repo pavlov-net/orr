@@ -1038,7 +1038,7 @@ impl PreprocessArenas {
 
     /// Memory for `layout` in the current frame's arena.
     pub(crate) fn allocate(&mut self, device: &Device, layout: Layout) -> Result<GpuPtr<u8>> {
-        if let Some(Ok(p)) = self.arenas.as_ref().map(|a| a.allocate(layout)) {
+        if let Some(Ok(p)) = self.arenas.as_mut().map(|a| a.allocate(layout)) {
             return Ok(p);
         }
         let need = (layout.size() + layout.align()) as u64;
@@ -1048,7 +1048,7 @@ impl PreprocessArenas {
         self.outgrown.extend(self.arenas.replace(grown));
         Ok(self
             .arenas
-            .as_ref()
+            .as_mut()
             .and_then(|a| a.allocate(layout).ok())
             .expect("a new preprocess arena holds the layout"))
     }

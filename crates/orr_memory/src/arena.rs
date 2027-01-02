@@ -33,34 +33,9 @@ impl Arena {
         Ok(start)
     }
 
-    /// Resizes the last range allocated, at `start` with `size` bytes, to `layout.size()`
-    /// bytes in place. Fails when another range follows it, `start` is not a multiple of
-    /// `layout.align()`, or the rest of the arena is too small.
-    pub fn resize_last(&mut self, start: u64, size: u64, layout: Layout) -> Result<(), AllocError> {
-        if start + size != self.base + self.used || !start.is_multiple_of(layout.align() as u64) {
-            return Err(AllocError);
-        }
-        let end = start.checked_add(layout.size() as u64).ok_or(AllocError)?;
-        if end > self.base + self.size {
-            return Err(AllocError);
-        }
-        self.used = end - self.base;
-        Ok(())
-    }
-
     /// Frees every range.
     pub fn reset(&mut self) {
         self.used = 0;
-    }
-
-    /// The start of the arena's range.
-    pub fn base(&self) -> u64 {
-        self.base
-    }
-
-    /// The length of the arena's range.
-    pub fn size(&self) -> u64 {
-        self.size
     }
 }
 
