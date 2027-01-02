@@ -29,8 +29,8 @@ fn asserts_abort_only_when_linked() {
         asserts: true,
         ..PLAIN
     };
-    assert!(aborts(&module.code(with).unwrap().spirv));
-    assert!(!aborts(&module.code(PLAIN).unwrap().spirv));
+    assert!(aborts(&module.whole_code(with).unwrap().spirv));
+    assert!(!aborts(&module.whole_code(PLAIN).unwrap().spirv));
 }
 
 /// Every module's code with micromaps and cooperative vectors, the abi kernels' without asserts

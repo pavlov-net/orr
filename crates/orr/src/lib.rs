@@ -106,9 +106,10 @@ use orr_gpu::{
     TimelinePoint,
 };
 use orr_lighting::{
-    BsdfTables, CompilingKernels, ExtraGuides, LightingDebugView, LightingKernels, LightingStats,
-    LightingView, MediaStats, OriginProbes, ParticleLighting, PathNeeds, PathsRan, SceneKernels,
-    SceneLighting, SceneLightingSettings, ScenePass, TracedViews, ViewLighting, ViewPass,
+    BsdfTables, CompilingKernels, ExtraGuides, LightingDebugView, LightingKernels, LightingScratch,
+    LightingStats, LightingView, MediaStats, OriginProbes, ParticleLighting, PathNeeds, PathsRan,
+    SceneKernels, SceneLighting, SceneLightingSettings, ScenePass, TracedViews, ViewLighting,
+    ViewPass,
 };
 use orr_math::{DVec3, Quat, UVec2, Vec2};
 use orr_output::{
@@ -463,6 +464,8 @@ struct Lighting {
     scene_kernels: Arc<SceneKernels>,
     scenes: HashMap<SceneId, SceneLighting>,
     tables: BsdfTables,
+    /// What the lighting of every view takes in turn.
+    scratch: LightingScratch,
 }
 
 impl Lighting {
@@ -881,6 +884,7 @@ impl Renderer {
                 scene_kernels: Arc::new(SceneKernels::new(&jobs, desc.kernels)?),
                 scenes: HashMap::new(),
                 tables,
+                scratch: LightingScratch::new(desc.alias_view_targets),
             },
             output: Output::new(&jobs, desc.frames_in_flight)?,
         })
@@ -2145,7 +2149,7 @@ impl<'a> Frame<'a> {
         }
         match &mut state.lighting {
             Some(l) if l.extent() == render => l.bind(arena)?,
-            l => *l = Some(LightingView::new(&gpu, arena, arena.aliasing())?),
+            l => *l = Some(LightingView::new(&gpu, arena, &self.lighting.scratch)?),
         }
         let paths = state.lighting.as_mut().expect("lighting view");
         let features = path_features(

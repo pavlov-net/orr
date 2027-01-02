@@ -737,9 +737,10 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
     g.diffuse += g.emission;
     if (r.layers != nullptr)
     {
-        LayerGuide l = layer_guide(r.layers, gb.extent, pixel);
-        if (l.weight > 0.0)
+        LayerGuide guide = layer_guide(r.layers, gb.extent, pixel);
+        if (guide.layered())
         {
+            FirstLayerGuides l = guide.unpack();
             float w = l.weight;
             float3 n = w * l.normal + (1.0 - w) * g.normal;
             g.diffuse = lerp(g.diffuse, l.diffuse, w);
@@ -747,7 +748,7 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
             g.normal = dot(n, n) > 0.0 ? normalize(n) : l.normal;
             g.roughness = lerp(g.roughness, l.roughness, w);
             surface = true;
-            if (l.dominant != 0)
+            if (guide.dominant())
             {
                 depth = l.depth;
                 motion = l.motion;

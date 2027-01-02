@@ -299,11 +299,9 @@ impl LightRecords {
             only(needs.retraces, rays * word),
             only(needs.walk_slots.is_some(), rays * word),
         ];
-        let ranges = scratch.place(device, Tenant::FroxelLight, &bytes)?;
+        let ranges = scratch.place(Tenant::FroxelLight, &bytes)?;
         let at = LightRanges::of(&ranges);
-        let held = held
-            .filter(|h| Arc::ptr_eq(&h.ranges, &ranges))
-            .and_then(|h| h.walks);
+        let held = held.filter(|h| h.ranges == ranges).and_then(|h| h.walks);
         let walks = match (needs.walk_slots, held) {
             (None, _) => None,
             (Some(slots), Some(held)) if held.slots == slots => Some(held),
@@ -1126,7 +1124,7 @@ impl MediaKernels {
             media.light = None;
         }
         if media.light.is_none() {
-            scratch.place(scene.device(), Tenant::FroxelLight, &[])?;
+            scratch.place(Tenant::FroxelLight, &[])?;
         }
         media.near_range = near_range;
         media.shadow_range = settings.shadow_range;

@@ -333,8 +333,9 @@ mod hot_reload {
         }
     }
 
-    /// The imports then find these, which no compile read: a SPIR-V form, and a file that comes
-    /// before `ground-unit.slang`, whose import is in a module that comes from the kernel store.
+    /// The imports then find these, which no compile read: a form for the code that pipelines take,
+    /// and a file that comes before `ground-unit.slang`, whose import is in a module that comes from
+    /// the kernel store.
     #[test]
     fn a_new_file_that_an_import_finds_reloads_the_kernel() {
         let resolve = linked::KERNELS
@@ -344,9 +345,14 @@ mod hot_reload {
         let resolve = *resolve.unwrap();
         let hot = Editable::new(resolve, "ground_offset.slang");
         let mut w = watcher(&hot, &[resolve]);
+        let form = if cfg!(target_vendor = "apple") {
+            "ground_offset.metal.slang"
+        } else {
+            "ground_offset.spirv.slang"
+        };
         for (file, text) in [
             (
-                "ground_offset.spirv.slang",
+                form,
                 "public static const float GROUND_DEPTH_OFFSET = 0.375;\n",
             ),
             (
