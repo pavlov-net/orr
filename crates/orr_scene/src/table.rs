@@ -39,7 +39,8 @@ pub(crate) struct Landing<'a> {
 }
 
 /// Queues `binds` on the render queue where it takes binds, ahead of the frame's work: the loading
-/// queue may be behind a long build the frame does not wait for.
+/// queue may be behind a long build the frame does not wait for. It may wait for the binds of the
+/// loading queue all the same, where the driver runs those of every queue in one order.
 fn bind_for_frame(
     device: &Device,
     binds: &SparseBinds<'_>,

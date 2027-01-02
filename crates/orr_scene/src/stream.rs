@@ -3901,13 +3901,12 @@ fn submit(
         // until the unbinds below return theirs, keep the memory they lie in.
         drop(tiles);
         points.push(device.bind_sparse(&binds)?);
+        *unbound = true;
+        let mut tiles = task.tiles.lock().unwrap();
+        for u in &task.unbinds {
+            tiles.free_retired(u.slot);
+        }
     }
-    *unbound = true;
-    let mut tiles = task.tiles.lock().unwrap();
-    for u in &task.unbinds {
-        tiles.free_retired(u.slot);
-    }
-    drop(tiles);
     if !bound.is_empty() {
         let queue = first_queue(device, &[QueueKind::Loading, QueueKind::Render]);
         let mut list = queue.command_list()?;
