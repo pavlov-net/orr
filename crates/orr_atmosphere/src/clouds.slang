@@ -3,6 +3,7 @@
 /// scatter among themselves.
 module clouds;
 
+import orr_shaders.sampling;
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.random;

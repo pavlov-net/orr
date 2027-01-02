@@ -111,6 +111,7 @@ fn a_recording_holds_its_frames_and_their_times() {
             hdr: false,
             times_file,
             ffmpeg: "ffmpeg".into(),
+            sound: None,
         })
         .unwrap();
         let mut display = (recording.open_display(gpu, EXTENT, desc.frames_in_flight)).unwrap();

@@ -60,12 +60,12 @@ impl Bytes {
     }
 }
 
-/// A mounted archive: its index range in memory, plus either the open file or the whole
-/// archive in memory. `Send + Sync`; every read takes `&self`.
+/// An open archive: the whole archive in memory, or its table of contents and the open file, from
+/// which blobs are read. `Send + Sync`; every read takes `&self`.
 pub struct Archive {
-    /// The index range, or the whole archive in memory.
+    /// The header's copy and the table of contents, or the whole archive in memory.
     bytes: Bytes,
-    /// Where the index range starts in `bytes`.
+    /// Where the header's copy starts in `bytes`.
     index_at: usize,
     file: Option<(File, PathBuf)>,
     header: Header,
@@ -73,25 +73,25 @@ pub struct Archive {
 }
 
 impl Archive {
-    /// Bytes to read first: enough to find the index range.
+    /// Bytes to read first: enough to find the table of contents.
     pub const HEAD_LEN: usize = 4096;
 
-    /// The index range (header copy, table of contents and mount section) from the first
+    /// Where the header's copy and the table of contents lie, from the first
     /// [`Archive::HEAD_LEN`] bytes, or fewer if the archive is shorter.
-    pub fn index_range(head: &[u8]) -> Result<StoredRange> {
+    pub fn toc_range(head: &[u8]) -> Result<StoredRange> {
         let h = read_header(head)?;
         Ok(StoredRange {
             offset: h.index_offset(),
-            len: h.index_len,
+            len: h.mount_offset.next_multiple_of(PAGE as u32),
             skip: 0,
         })
     }
 
     /// A file archive from a handle the caller opened with read and delete sharing, and the
-    /// bytes of its index range: the archive stays the file that handle names even after
-    /// another file is renamed over `path`.
-    pub fn from_index_file(file: File, path: &Path, index: Box<[u8]>) -> Result<Archive> {
-        let header = read_header(&index)?;
+    /// bytes of its [`Archive::toc_range`]: the archive stays the file that handle names even
+    /// after another file is renamed over `path`.
+    pub fn from_file(file: File, path: &Path, toc: Box<[u8]>) -> Result<Archive> {
+        let header = read_header(&toc)?;
         let len = file.metadata()?.len();
         if len < header.file_len {
             return Err(Error::Truncated {
@@ -99,9 +99,9 @@ impl Archive {
                 have: len,
             });
         }
-        let layout = validate(&header, &index)?;
+        let layout = validate(&header, &toc)?;
         Ok(Self {
-            bytes: Bytes::boxed(index),
+            bytes: Bytes::boxed(toc),
             index_at: 0,
             file: Some((file, path.to_owned())),
             header,
@@ -135,15 +135,15 @@ impl Archive {
         })
     }
 
-    /// Opens a file archive with two positioned reads: the head, then the index range.
+    /// Opens a file archive with two positioned reads: the head, then the table of contents.
     pub fn open(path: &Path) -> Result<Archive> {
         let file = open_shared(path)?;
         let mut head = vec![0; Self::HEAD_LEN];
         let n = orr_io::read_at(&file, 0, &mut head)?;
-        let range = Self::index_range(&head[..n])?;
-        let mut index = vec![0; range.len as usize].into_boxed_slice();
-        read_exact(&file, range.offset, &mut index)?;
-        Self::from_index_file(file, path, index)
+        let range = Self::toc_range(&head[..n])?;
+        let mut toc = vec![0; range.len as usize].into_boxed_slice();
+        read_exact(&file, range.offset, &mut toc)?;
+        Self::from_file(file, path, toc)
     }
 
     /// The archive's header.
@@ -154,12 +154,12 @@ impl Archive {
     /// Every entry, sorted by id.
     pub fn entries(&self) -> &[Entry] {
         let l = self.layout;
-        bytemuck::cast_slice(&self.index()[l.entries..l.blobs])
+        bytemuck::cast_slice(&self.toc()[l.entries..l.blobs])
     }
 
-    /// The index range.
-    fn index(&self) -> &[u8] {
-        &self.bytes.get()[self.index_at..self.index_at + self.header.index_len as usize]
+    /// The header's copy and the table of contents, from which [`Layout`] counts.
+    fn toc(&self) -> &[u8] {
+        &self.bytes.get()[self.index_at..self.index_at + self.layout.mount]
     }
 
     /// The entry with `id`, if the archive has one.
@@ -194,14 +194,14 @@ impl Archive {
     /// The blobs of `e`, in order.
     pub fn blobs(&self, e: &Entry) -> &[Blob] {
         let l = self.layout;
-        let all: &[Blob] = bytemuck::cast_slice(&self.index()[l.blobs..l.chunks]);
+        let all: &[Blob] = bytemuck::cast_slice(&self.toc()[l.blobs..l.chunks]);
         &all[e.first_blob as usize..(e.first_blob + e.blob_count) as usize]
     }
 
     /// The chunks of `b`, in order.
     pub fn chunks(&self, b: &Blob) -> &[Chunk] {
         let l = self.layout;
-        let all: &[Chunk] = bytemuck::cast_slice(&self.index()[l.chunks..l.names]);
+        let all: &[Chunk] = bytemuck::cast_slice(&self.toc()[l.chunks..l.names]);
         &all[b.first_chunk as usize..b.first_chunk as usize + usize::from(b.chunk_count)]
     }
 
@@ -210,7 +210,7 @@ impl Archive {
         let l = self.layout;
         let o = l.names + e.name.offset as usize;
         // The name table was checked to be UTF-8 and every name to lie on char boundaries.
-        std::str::from_utf8(&self.index()[o..o + e.name.len as usize]).unwrap_or_default()
+        std::str::from_utf8(&self.toc()[o..o + e.name.len as usize]).unwrap_or_default()
     }
 
     /// Archive offset and stored length of the whole blob or of one chunk.
@@ -241,20 +241,14 @@ impl Archive {
         }
     }
 
-    /// Stored bytes in place, for memory archives and mount blobs; `None` otherwise. Panics if
-    /// `chunk` is not below `b.chunk_count`.
+    /// Stored bytes in place, for memory archives; `None` for file archives. Panics if `chunk` is
+    /// not below `b.chunk_count`.
     pub fn stored(&self, b: &Blob, chunk: Option<u32>) -> Option<&[u8]> {
-        if self.file.is_some() && !b.is_mount() {
+        if self.file.is_some() {
             return None;
         }
         let (offset, len) = self.span(b, chunk);
-        // Mount blobs sit in the index range, which a file archive holds alone.
-        let at = if b.is_mount() {
-            self.index_at + (offset - self.header.index_offset()) as usize
-        } else {
-            offset as usize
-        };
-        Some(&self.bytes.get()[at..at + len as usize])
+        Some(&self.bytes.get()[offset as usize..][..len as usize])
     }
 
     /// Decodes stored bytes the caller already has. `stored` starts at the stored bytes of the
@@ -295,7 +289,7 @@ impl Archive {
     }
 
     /// Reads and decodes a whole blob into `dst` (`b.raw_len` bytes). Positioned reads on a
-    /// file archive, none for memory archives and mount blobs.
+    /// file archive, none for memory archives.
     pub fn read(&self, b: &Blob, dst: &mut [u8]) -> Result<()> {
         self.read_part(b, None, dst)
     }
@@ -319,9 +313,21 @@ impl Archive {
     /// Reads the stored bytes of a blob as they are (`b.stored_len` bytes).
     pub fn read_stored(&self, b: &Blob, dst: &mut [u8]) -> Result<()> {
         check_len(dst, b.stored_len as usize)?;
+        self.read_stored_at(b, 0, dst)
+    }
+
+    /// Reads `dst.len()` of the stored bytes of a blob as they are, from `start` on.
+    pub fn read_stored_at(&self, b: &Blob, start: u32, dst: &mut [u8]) -> Result<()> {
+        let end = u64::from(start) + dst.len() as u64;
+        if end > u64::from(b.stored_len) {
+            return Err(Error::BufferSize {
+                need: b.stored_len.saturating_sub(start) as usize,
+                have: dst.len(),
+            });
+        }
         match self.stored(b, None) {
-            Some(s) => dst.copy_from_slice(s),
-            None => self.read_file(b.offset, dst)?,
+            Some(s) => dst.copy_from_slice(&s[start as usize..end as usize]),
+            None => self.read_file(b.offset + u64::from(start), dst)?,
         }
         Ok(())
     }

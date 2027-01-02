@@ -1,0 +1,34 @@
+[package]
+name = "orr_fmod"
+description = "Plays sounds through FMOD as an orr scene carries them: muffled by walls, with the echoes its rooms give them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://orr.graphics/rust/orr_fmod/"
+keywords = ["audio", "fmod", "sound", "reverb"]
+categories = ["multimedia::audio", "game-development"]
+
+[features]
+# The whole crate, which is empty without it: the build needs the FMOD Engine, which its license
+# doesn't let anyone else hand out.
+fmod = ["dep:fearless_simd", "dep:fmod-oxide", "dep:orr", "dep:thiserror"]
+
+[dependencies]
+fearless_simd = { workspace = true, optional = true }
+fmod-oxide = { version = "0.2.2", default-features = false, features = ["studio"], optional = true }
+orr = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+
+[dev-dependencies]
+realfft = { version = "3.5.1", default-features = false, features = ["avx", "neon", "sse"] }
+
+[[example]]
+name = "studio_plugin"
+crate-type = ["cdylib"]
+required-features = ["fmod"]
+
+[lints]
+workspace = true

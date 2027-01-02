@@ -40,7 +40,7 @@ pub(crate) struct Landing<'a> {
 
 /// Queues `binds` on the render queue where it takes binds, ahead of the frame's work: the loading
 /// queue may be behind a long build the frame does not wait for.
-pub(crate) fn bind_for_frame(
+fn bind_for_frame(
     device: &Device,
     binds: &SparseBinds<'_>,
 ) -> Result<TimelinePoint, orr_gpu::Error> {

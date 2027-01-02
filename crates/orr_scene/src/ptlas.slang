@@ -442,10 +442,13 @@ struct PtlasGpu
     ZoneAnchorGpu* zone_anchors; // per zone partition
     RunJobGpu* run_jobs;
     uint* run_args;        // the grid of `write_runs`
+    uint* met;             // `SceneRoot.met`, four to a word
     uint zone_pool;        // zone partitions
     uint partition_count;  // cell partitions
     uint global_capacity;  // movers the global partition takes
     uint class_count;
+    uint met_words;        // words of `met`
+    uint _pad;
 }
 
 struct PtlasRoot
@@ -825,6 +828,8 @@ void clear(uint3 id: SV_DispatchThreadID)
         root.last_pixels[i] = 0;
     if (s.zone_frames != nullptr && i < s.part_base)
         s.zone_frames[i] = 0.0;
+    if (i < t.met_words)
+        t.met[i] = 0;
 }
 
 // The world point the instances of partition `p` are placed relative to, in render space.

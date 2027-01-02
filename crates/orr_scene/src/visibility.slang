@@ -441,6 +441,9 @@ public struct SeenView
     Hzb hzb;             ///< its HZB (`GBufferGpu.hzb`) while that still holds the render, else none
     uint current;        ///< nonzero for a render of this frame, which places copies as the frame does; else it placed them at their previous transforms
     uint _pad;           ///< padding
+    /// Where the view's camera is in this frame's render, if it said so before the update, else null:
+    /// the constants that `hidden_from_views` reads, the others 0.
+    ViewConstants* next;
 }
 
 /// Whether render `seen` saw none of the sphere at eye-relative `center` of `radius` m: it
@@ -475,6 +478,41 @@ public Placement eye_placement()
     here.linear = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
     here.scale = 1.0;
     return here;
+}
+
+/// Whether no view of the `count` at `views` sees the box `lo..hi`, made `slack` times as large and
+/// placed by entry `index` of `g`. `shift` is how far the box has moved in the entry's space since
+/// the views last rendered. Three things tell: a view's last render saw none of the box where it was
+/// then, nor where it is now, and the view doesn't turn to it. What lay whole in a view's frustum
+/// behind what was drawn stays hidden, so once nothing covers it anymore it is seen a frame late.
+/// A box that had no placement counts as seen.
+public bool hidden_from_views(SeenView* views, uint count, GroupGpu* g, uint index, bool layer, float3 lo, float3 hi, float3 shift, float slack)
+{
+    float3 before = 0.5 * (lo + hi);
+    float3 middle = before + shift;
+    float3 reach = 0.5 * slack * (hi - lo);
+    for (uint i = 0; i < count; i++)
+    {
+        SeenView* seen = views + i;
+        Placement p;
+        if (!placement(g, seen.current == 0, index, seen.view, p)
+            || !box_unseen(seen, layer, exact_place(p, before), length(reach) * p.scale, p, before - reach, before + reach))
+            return false;
+        if (!placement(g, false, index, seen.view, p))
+            continue;
+        float3 center = exact_place(p, middle);
+        float radius = length(reach) * p.scale;
+        if (!box_unseen(seen, layer, center, radius, p, middle - reach, middle + reach))
+            return false;
+        // A radius below 0 asks whether the frustum holds the sphere whole.
+        if (seen.next == nullptr || sphere_visible(seen.view, center, -radius) || !placement(g, false, index, seen.next, p))
+            continue;
+        center = exact_place(p, middle);
+        radius = length(reach) * p.scale;
+        if (sphere_visible(seen.next, center, radius) || (layer && near_eye(seen.next, center, radius)))
+            return false;
+    }
+    return true;
 }
 
 /// Pixel coordinates of clip-space `clip`, as the viewport places them.

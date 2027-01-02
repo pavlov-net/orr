@@ -238,6 +238,7 @@ let mut recording = Recording::new(RecordingDesc {
     hdr: false,
     times_file: false, // `true` writes each frame's times to film.times.csv.
     ffmpeg: "ffmpeg".into(), // The one on PATH.
+    sound: None, // `Some("film.wav".into())` gives a video that file's sound.
 })?;
 let mut display = recording.open_display(&gpu, [1920, 1080], frames_in_flight)?;
 
@@ -246,9 +247,10 @@ for i in 0.. {
     if recording.done() {
         break;
     }
+    let scenes = [scene];
     let mut f = renderer.begin_frame(FrameDesc {
         time: recording.time(i), // Steps by exactly 1/60 s, however long a frame takes.
-        scenes: &[scene],
+        scenes: &scenes,
         display: Some(&mut display),
     })?;
     // Update the scene and render the view, then `f.end()`.
@@ -256,8 +258,12 @@ for i in 0.. {
 let film = recording.finish()?;
 ```
 
-`examples/src/film.rs` is a complete use of it. To take the images yourself, for an encoder of your own
-or a stream, open a [`Display::offscreen`](/rust/orr_output/display/), which hands you each
+`examples/src/film.rs` is a complete use of it. A video's
+[`sound`](/rust/orr_output/recordingdesc/) is a WAV file you have written by the time you call `finish`,
+such as [one that FMOD mixes](/guides/sound/#film-with-sound) in step with the frames.
+
+To take the images yourself, for an encoder of your own or a stream, open a
+[`Display::offscreen`](/rust/orr_output/display/), which hands you each
 [`DisplayImage`](/rust/orr_output/displayimage/) in order.
 
 ## Record a film from the examples

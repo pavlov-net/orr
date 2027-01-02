@@ -1,6 +1,7 @@
 // Probes of the clouds: the real-time march, the path-traced reference, the field at any footprint
 // and the light the shadow maps let through against a march toward it.
 #include "orr_root.h"
+import orr_shaders.sampling;
 import orr_shaders.abi;
 import orr_shaders.math;
 import orr_shaders.random;

@@ -82,3 +82,28 @@ pub(crate) fn shape_count(a: &orr_pack::Archive) -> usize {
     let shape = |e: &&orr_pack::Entry| a.name(e).starts_with("shape/");
     a.entries().iter().filter(shape).count()
 }
+
+/// `n` 16-bit samples, little-endian, of a tone that grows.
+pub(crate) fn ramp(n: usize) -> Vec<u8> {
+    let sample = |i: usize| (i as f32 * 0.05).sin() * i as f32 / n as f32 * 30000.0;
+    (0..n)
+        .flat_map(|i| (sample(i) as i16).to_le_bytes())
+        .collect()
+}
+
+/// A WAV file at 48 kHz of `samples`, with the chunks in `extra` after them.
+pub(crate) fn wav(bits: u16, channels: u16, samples: &[u8], extra: &[u8]) -> Vec<u8> {
+    let (rate, align) = (48000u32, channels * bits / 8);
+    let mut body = b"WAVEfmt \x10\0\0\0\x01\0".to_vec();
+    body.extend(channels.to_le_bytes());
+    body.extend(rate.to_le_bytes());
+    body.extend((rate * u32::from(align)).to_le_bytes());
+    body.extend(align.to_le_bytes());
+    body.extend(bits.to_le_bytes());
+    body.extend(b"data");
+    body.extend((samples.len() as u32).to_le_bytes());
+    body.extend(samples);
+    body.resize(body.len().next_multiple_of(2), 0);
+    body.extend(extra);
+    [b"RIFF", &(body.len() as u32).to_le_bytes()[..], &body].concat()
+}

@@ -1042,6 +1042,7 @@ pub(crate) fn import(
             ..crate::import::ScenePartition::default()
         }],
         splats,
+        sounds: Default::default(),
         physics: Vec::new(),
         collision: Default::default(),
         files,
@@ -1157,6 +1158,12 @@ impl Imported<'_> {
                 &mut m,
                 MaterialPatch::apply,
             );
+            let sound = material::sound(&self.src.json, &mat)
+                .map_err(|m| self.fail(format!("material {index}: {m}")))?
+                .patched(patch::matching(
+                    &self.settings.material_overrides,
+                    mat.name().unwrap_or_default(),
+                ));
             self.materials.insert(
                 index,
                 SceneMaterial {
@@ -1165,6 +1172,7 @@ impl Imported<'_> {
                         usize::MAX => MaterialBase::Default,
                         i => MaterialBase::Index(i as u32),
                     }),
+                    sound,
                     material: m,
                     textures: t,
                     model: ShadingModel::Gltf,

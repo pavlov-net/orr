@@ -25,11 +25,12 @@ use bytemuck::{Pod, Zeroable};
 use orr_math::{Affine3, DVec3, Quat, Vec3};
 
 use crate::blob::{Strings, append, ascending, put_table, read, slice, string, table};
+use crate::sound::SoundMaterial;
 use crate::{AffineRows, AssetId, Error, Result, Span};
 
 /// The physics class's format version, the [`Entry::schema`](crate::Entry::schema) of its
 /// entries.
-pub const SCHEMA: u16 = 2;
+pub const SCHEMA: u16 = 3;
 
 /// An index that names nothing.
 const NONE: u32 = u32::MAX;
@@ -76,7 +77,10 @@ struct MaterialRecord {
     static_friction: f32,
     dynamic_friction: f32,
     restitution: f32,
-    _pad: u32,
+    sound: u8,
+    /// Whether it has a surface.
+    surface: u8,
+    _pad: [u8; 2],
 }
 
 #[repr(C)]
@@ -267,11 +271,21 @@ pub struct World {
     pub gravity: Vec3,
 }
 
-/// How a shape's surface rubs and bounces.
+/// What a shape is made of.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Material {
     /// The name of what states it in the source.
     pub name: String,
+    /// How it rubs and bounces; `None` for the consumer's own, where the source says only how the
+    /// shape looks.
+    pub surface: Option<Surface>,
+    /// What it sounds like when something hits it or walks on it.
+    pub sound: SoundMaterial,
+}
+
+/// How a [`Material`] rubs and bounces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
     /// The friction coefficient between surfaces at rest.
     pub static_friction: f32,
     /// The friction coefficient between sliding surfaces.
@@ -821,9 +835,12 @@ impl PhysicsInfo {
             .map(|m| {
                 Ok(Material {
                     name: string(m.name)?,
-                    static_friction: m.static_friction,
-                    dynamic_friction: m.dynamic_friction,
-                    restitution: m.restitution,
+                    surface: (m.surface != 0).then_some(Surface {
+                        static_friction: m.static_friction,
+                        dynamic_friction: m.dynamic_friction,
+                        restitution: m.restitution,
+                    }),
+                    sound: SoundMaterial::from_u8(m.sound)?,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -984,12 +1001,21 @@ impl PhysicsInfo {
         let materials: Vec<MaterialRecord> = self
             .materials
             .iter()
-            .map(|m| MaterialRecord {
-                name: strings.add(&m.name),
-                static_friction: m.static_friction,
-                dynamic_friction: m.dynamic_friction,
-                restitution: m.restitution,
-                _pad: 0,
+            .map(|m| {
+                let surface = m.surface.unwrap_or(Surface {
+                    static_friction: 0.0,
+                    dynamic_friction: 0.0,
+                    restitution: 0.0,
+                });
+                MaterialRecord {
+                    name: strings.add(&m.name),
+                    static_friction: surface.static_friction,
+                    dynamic_friction: surface.dynamic_friction,
+                    restitution: surface.restitution,
+                    sound: m.sound.into(),
+                    surface: m.surface.is_some().into(),
+                    _pad: [0; 2],
+                }
             })
             .collect();
         let bodies: Vec<BodyRecord> = self
@@ -1217,12 +1243,22 @@ mod tests {
                 name: "/World/Physics".into(),
                 gravity: Vec3::new(0.0, -9.81, 0.0),
             }],
-            materials: vec![Material {
-                name: "/World/Looks/Rubber".into(),
-                static_friction: 1.0,
-                dynamic_friction: 0.8,
-                restitution: 0.6,
-            }],
+            materials: vec![
+                Material {
+                    name: "/World/Looks/Rubber".into(),
+                    surface: Some(Surface {
+                        static_friction: 1.0,
+                        dynamic_friction: 0.8,
+                        restitution: 0.6,
+                    }),
+                    sound: SoundMaterial::Rubber,
+                },
+                Material {
+                    name: "/World/Looks/Oak".into(),
+                    surface: None,
+                    sound: SoundMaterial::Wood,
+                },
+            ],
             bodies: vec![body, platform],
             shapes: vec![
                 shape(Geometry::Sphere { radius: 0.5 }, Some(0)),
@@ -1308,7 +1344,7 @@ mod tests {
             |p| p.shapes[0].body = Some(2),
             |p| p.shapes[0].world = Some(1),
             |p| p.shapes[0].filter = 2,
-            |p| p.shapes[0].materials[0] = Some(1),
+            |p| p.shapes[0].materials[0] = Some(2),
             |p| p.joints[0].bodies = [None; 2],
             |p| p.joints[1].held_to[1] = 7,
             |p| p.filters[1].groups = vec![0, 2],

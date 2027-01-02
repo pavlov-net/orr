@@ -302,6 +302,9 @@ struct Storage {
     run_args: GpuPtr<DispatchArgs>,
     /// `SceneRoot::zone_frames`.
     zone_frames: GpuPtr<f32>,
+    /// `SceneRoot::met`, of `met_words` words.
+    met: GpuPtr<u32>,
+    met_words: u32,
     /// Two halves of `layout.parts` entries: this frame's and the last frame's, in turn.
     part_pixels: GpuPtr<u32>,
     part_poses: GpuPtr<HeldPoseGpu>,
@@ -1244,6 +1247,14 @@ impl Ptlas {
         Ok(s.part_poses_before.insert(a).gpu())
     }
 
+    /// Where rays mark the instances they hit; null before a build has cleared it.
+    pub(crate) fn met(&self) -> GpuPtr<u8> {
+        self.storage
+            .as_ref()
+            .filter(|s| s.built.is_some())
+            .map_or(GpuPtr::NULL, |s| s.met.cast())
+    }
+
     /// How far the PTLAS places each zone copy from its partition's anchor.
     pub(crate) fn zone_frames(&self) -> GpuPtr<f32> {
         self.storage
@@ -2102,6 +2113,8 @@ impl Ptlas {
         let jobs = 2 * parts.div_ceil(u64::from(kernels::JOB_INSTANCES)) + 3 * runs;
         let run_jobs = block(size_of::<RunJobGpu>() as u64 * jobs, "run jobs")?.cast();
         let run_args = words(&mut block, 3, "run job grid")?;
+        let met_words = limits.instances.div_ceil(4);
+        let met = words(&mut block, u64::from(met_words), "instances hit")?;
         let record = PtlasGpu {
             partitions: self.partition_table.gpu(),
             partition_state: state,
@@ -2123,10 +2136,13 @@ impl Ptlas {
             zone_anchors,
             run_jobs,
             run_args,
+            met,
             zone_pool: layout.zones,
             partition_count: cells as u32,
             global_capacity: self.global_copies,
             class_count: classes.len() as u32,
+            met_words,
+            _pad: 0,
         };
         let mut gpu = device.gpu_malloc::<PtlasGpu>(MemoryKind::Upload, 1, "PTLAS tables")?;
         gpu.as_mut_slice().expect("upload is mapped")[0] = record;
@@ -2152,6 +2168,8 @@ impl Ptlas {
             part_slots,
             run_args: run_args.cast(),
             zone_frames,
+            met,
+            met_words,
             part_pixels,
             part_poses,
             part_poses_before: None,
@@ -2464,6 +2482,7 @@ impl Ptlas {
             layout.parts,
             nodes,
             if zones && !built { layout.slots } else { 0 },
+            if built { 0 } else { s.met_words },
         ]
         .into_iter()
         .max()

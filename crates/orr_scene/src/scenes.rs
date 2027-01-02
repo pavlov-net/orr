@@ -45,7 +45,8 @@ use crate::neural::{NeuralTextures, Precision};
 use crate::order::SortKernels;
 use crate::pipelines::{MeshPipelineId, MeshStages, PipelineId, Pipelines, ReloadReport};
 use crate::producer::{
-    self, Job, ModelForms, ProducerId, ProducerKernels, ProducerStats, ProducerUpdate, Readback,
+    self, Job, ModelForms, Producer, ProducerId, ProducerKernels, ProducerStats, ProducerUpdate,
+    Readback,
 };
 use crate::producer_blocks::ClusterBlocks;
 use crate::ptlas::{FrameInputs, PtlasPipelines, RtStats};
@@ -55,10 +56,10 @@ use crate::raster::{
 };
 #[cfg(feature = "hot-reload")]
 use crate::reload::Reloader;
-use crate::residency::{HOLD_FRAMES, RequestSource, ResidencyStats, response_period};
+use crate::residency::{HOLD_FRAMES, ResidencyStats, response_period};
 use crate::scene::{
-    GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc, SceneId,
-    SceneWriter, Tables, page_records,
+    Expected, GroupWriter, InitialPlacements, ModelCpu, ModelId, Scene, SceneCpu, SceneDesc,
+    SceneId, SceneWriter, Tables,
 };
 use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED, SLOT_BLOCK};
@@ -67,6 +68,7 @@ use crate::shaders::{
     animation, emissive, group_shift, instance_page, page_motion, world as world_kernel,
 };
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
+use crate::sound::{Listener, SoundKernels};
 use crate::splats::SplatField;
 use crate::stream::pool_block;
 use crate::table::Landing;
@@ -78,10 +80,12 @@ use crate::upload::{Record, scatter};
 use crate::view::{
     EXPOSURE_SLOTS, RasterView, ViewDesc, ViewHistory, ViewHistoryId, view_constants,
 };
+use crate::wanted_pages::WantedPages;
 use crate::work::{DetailTarget, Floors};
 use crate::world::{WorldPos, needs_rebase, origin_for};
 use orr_pack::AffineRows;
 mod probe;
+mod sound;
 
 use crate::shaders::types::FocusGpu;
 use crate::shaders::wind::WindRoot;
@@ -94,6 +98,16 @@ use crate::{
 /// How long `d` may complete nothing before what it runs counts as stuck.
 pub(crate) fn patience(d: &Device) -> Duration {
     d.caps().patience()
+}
+
+/// Waits for the frame whose last point is `last`. One that did not run whole is no error here:
+/// [`failure`] tells.
+pub(crate) fn wait_for(d: &Device, last: TimelinePoint) -> Result<()> {
+    let render = d.queue(QueueKind::Render).expect("render queue");
+    match render.wait_while_completing(last, patience(d)) {
+        Err(_) if d.is_complete(last) => Ok(()),
+        done => Ok(done?),
+    }
 }
 
 /// The size of a pool: bytes, or a share of the device-local heap its memory is on, which
@@ -221,7 +235,7 @@ pub struct Budgets {
     /// long, and mounts' reads: their stored bytes, and the decoded bytes of those that stage
     /// writes, from the read's start until it is placed, then the bytes it staged until their
     /// copies complete. Loads start while fewer are in flight, so the last one started may
-    /// pass it. Each [`RequestSource`], the requested blobs and the mounts share it equally
+    /// pass it. Each [`RequestSource`](crate::RequestSource), the requested blobs and the mounts share it equally
     /// while they all have loads waiting; a share one leaves unused goes to the others. A mount
     /// larger than it loads in pieces. Twice this sizes the arena archive reads and streamed
     /// units' staging take, which the system's ring registers and, where the device imports
@@ -799,6 +813,7 @@ struct Core {
     /// Frames begun now time their passes exactly.
     exact_timing: bool,
     mounts: Mounts,
+    wanted_pages: WantedPages,
     ptlas: PtlasPipelines,
     /// Scratch of every scene's PTLAS build; the builds of a frame run one after another.
     ptlas_scratch: Mutex<Option<Allocation<u8>>>,
@@ -814,6 +829,9 @@ struct Core {
     dice_pixels: f32,
     /// The pixel probe's pipelines, made at the first probe.
     probe: Option<[ComputePipeline; 3]>,
+    /// Made with the first listener.
+    sound: Option<SoundKernels>,
+    listeners: Vec<Option<Listener>>,
 }
 
 /// Global scene state, mounted packs and every resident scene. Render thread only.
@@ -987,6 +1005,7 @@ impl Scenes {
                 high_water: 0,
                 exact_timing: false,
                 mounts,
+                wanted_pages: WantedPages::default(),
                 ptlas,
                 ptlas_scratch: Mutex::new(None),
                 proxy_blas: None,
@@ -998,6 +1017,8 @@ impl Scenes {
                 grooms,
                 dice_pixels: desc.dice_pixels,
                 probe: None,
+                sound: None,
+                listeners: Vec::new(),
             },
         })
     }
@@ -1138,10 +1159,11 @@ impl Scenes {
             scene.empty_copies(&gone, holds, frame, &core.seq);
             scene.empty_mount(m, &materials, &textures, &splats, frame, &core.seq);
         }
-        for page in core.mounts.pages_of(m) {
-            core.land_page(page, 0);
-        }
+        let pages = core.mounts.pages_of(m);
+        core.land_pages(pages.into_iter().map(|page| (page, 0)));
         core.mounts.unmount(m, frame, &mut core.forms);
+        // Pages of models that another mount holds stay placed.
+        core.wanted_pages.stale = true;
         // Chains that name a model of the mount end; their copies take their model again.
         let ended: Vec<ModelId> = core
             .chains
@@ -1672,6 +1694,10 @@ impl Scenes {
             let counted = std::mem::take(&mut scene.cpu.lock().unwrap().masks_counted);
             let counted: Vec<_> = counted.into_iter().collect();
             self.core.mounts.count_masks(&[], &counted);
+            self.core.wanted_pages.stale = true;
+        }
+        for listener in self.core.listeners.iter_mut().flatten() {
+            listener.forget(id);
         }
     }
 
@@ -1801,7 +1827,6 @@ impl Scenes {
         }
         core.completed_stats.clear();
         let frame = core.next_frame;
-        let render = self.device.queue(QueueKind::Render).expect("render queue");
         let mut failed = None;
         while let Some(f) = core.in_flight.front() {
             let due = f.id + u64::from(core.fif) <= frame;
@@ -1811,11 +1836,7 @@ impl Scenes {
             }
             let wait = orr_gpu::zone!("wait for frame");
             let from = Instant::now();
-            match render.wait_while_completing(last, patience(&self.device)) {
-                // The frame did not run whole, which its points tell below.
-                Err(_) if self.device.is_complete(last) => {}
-                done => done?,
-            }
+            wait_for(&self.device, last)?;
             waited += from.elapsed();
             drop(wait);
             let _zone = orr_gpu::zone!("read frame results");
@@ -1856,6 +1877,14 @@ impl Scenes {
                 {
                     stats.producers.add(&producers);
                     stats.tessellation.add(&tessellation);
+                }
+                let cpu = &mut *cpu;
+                if whole && let Some(seen) = cpu.grooms_seen.as_ref().and_then(|s| s.answer(f.id)) {
+                    for (p, &seen) in cpu.producers.iter_mut().zip(seen) {
+                        if let Some(p) = p {
+                            p.rest.answer(&seen);
+                        }
+                    }
                 }
                 if ended
                     && let Some(cuts) = &mut cpu.cuts
@@ -1923,6 +1952,9 @@ impl Scenes {
         core.next_frame += 1;
         let completed = core.completed_frame;
         let retire = orr_gpu::zone!("retire");
+        for listener in core.listeners.iter_mut().flatten() {
+            listener.completed(completed);
+        }
         for scene in core.scenes.iter().flatten() {
             let cpu = &mut *scene.cpu.lock().unwrap();
             cpu.removed.retain(|&(frame, range)| {
@@ -1992,7 +2024,12 @@ impl Scenes {
             core.windows[core.window].reset();
             core.window_open = true;
         }
-        core.request_pages();
+        core.wanted_pages.request(
+            &core.scenes,
+            &mut core.mounts,
+            core.cell_log2,
+            core.next_frame,
+        );
         // Scenes report what they hold in their updates; a skipped scene's last one bounds it.
         let settled = core
             .scenes
@@ -2045,15 +2082,9 @@ impl Scenes {
             &mut apply,
         )?);
         drop(streaming);
-        let binding = orr_gpu::zone!("bind clusters");
-        core.loading
-            .extend(core.mounts.clusters().bind(&self.device)?);
-        drop(binding);
         core.mounts.begin_edits(core.budgets.edit_triangles);
-        let events = core.mounts.streaming.take_page_events();
-        for (page, records) in events {
-            core.land_page(page, records);
-        }
+        let landed = core.mounts.streaming.take_page_events();
+        core.land_pages(landed);
         for (page, window, at) in core.mounts.streaming.take_window_events() {
             if let Some(p) = core.mounts.page_mut(page) {
                 p.windows[window as usize] = at;
@@ -2068,6 +2099,7 @@ impl Scenes {
         #[cfg(not(feature = "hot-reload"))]
         let reloads = Vec::new();
         let moves = orr_gpu::zone!("record moves");
+        let render = self.device.queue(QueueKind::Render).expect("render queue");
         let mut list = frame_list(render, core.exact_timing)?;
         for (i, moves) in core.mounts.streaming.moves().iter().enumerate() {
             // A later step's copies may read what an earlier step's wrote.
@@ -2147,6 +2179,9 @@ impl Core {
                 p.updated = false;
             }
         }
+        for listener in self.listeners.iter_mut().flatten() {
+            listener.remake();
+        }
     }
 
     /// Takes the update of `frame`, of the scenes `updated`, as done: `point` signals its list,
@@ -2195,6 +2230,9 @@ impl Core {
         }
         for history in self.histories.iter_mut().flatten() {
             history.lost(frame, submitted);
+        }
+        for listener in self.listeners.iter_mut().flatten() {
+            listener.lost(frame);
         }
         if !submitted {
             self.patterns.lost();
@@ -2425,98 +2463,22 @@ impl Core {
         records.push(Record::fill(seq, flags_at, 1, switch.flags));
     }
 
-    /// Wants the records of every placed page and the windows of rows its clock needs for this
-    /// step, nearest a focus first, as far as the instance page budget holds them; the others
-    /// are left to leave after their hold.
-    fn request_pages(&mut self) {
-        let mut wanted: FxHashMap<PageId, f64> = FxHashMap::default();
-        let edge = f64::from(1u32 << self.cell_log2);
-        let mut windows: FxHashMap<(PageId, u32), f64> = FxHashMap::default();
-        for scene in self.scenes.iter().flatten() {
-            let cpu = scene.cpu.lock().unwrap();
-            let skinned = cpu.skinned_pages.iter().map(|p| (p.page, p.group));
-            for (page, group) in cpu.pages.iter().map(|p| (p.page, p.group)).chain(skinned) {
-                let Some((center, radius)) = self.mounts.page_sphere(page, self.cell_log2) else {
-                    continue;
-                };
-                // The sphere is the rest pose: only the GPU knows where a joint has a page now.
-                let moves = self
-                    .mounts
-                    .page(page)
-                    .is_some_and(|p| !p.info.motion_times.is_empty());
-                let hung = moves
-                    || cpu.groups[group.0 as usize]
-                        .as_ref()
-                        .is_some_and(|g| g.frame.is_some());
-                let distance = if hung {
-                    0.0
-                } else {
-                    cpu.foci
-                        .iter()
-                        .map(|f| (f.position.distance(center) - radius).max(0.0))
-                        .reduce(f64::min)
-                        .unwrap_or(0.0)
-                };
-                let e = wanted.entry(page).or_insert(f64::INFINITY);
-                *e = e.min(distance / edge);
-            }
-            for m in &cpu.page_motions {
-                let Some(p) = self.mounts.page(m.page) else {
-                    continue;
-                };
-                for (window, rank) in m.windows(p.info.header.motion_window) {
-                    let e = windows.entry((m.page, window)).or_insert(f64::INFINITY);
-                    *e = e.min(rank);
-                }
+    /// Points the page groups of each page of `landed` in every scene at its records, or hides
+    /// their copies. An event that outlived the page's pack names memory already given back.
+    fn land_pages(&mut self, landed: impl IntoIterator<Item = (PageId, u64)>) {
+        let mut at = FxHashMap::default();
+        for (page, records) in landed {
+            if let Some(p) = self.mounts.page_mut(page) {
+                // SAFETY: the records stay resident until the event that writes this null.
+                p.records = unsafe { GpuPtr::from_address(GpuAddress(records)) };
+                at.insert(page, records);
             }
         }
-        // Records and windows in one order: what stands now comes before what lies ahead.
-        let records = wanted.into_iter().map(|(page, at)| (at, page, None));
-        let rows = windows
-            .into_iter()
-            .map(|((page, window), rank)| (rank, page, Some(window)));
-        let mut units: Vec<(f64, PageId, Option<u32>)> = records.chain(rows).collect();
-        units.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-        let budget = self.mounts.streaming.instance_page_budget();
-        let mut bytes = 0;
-        let mut over = 0;
-        let source = RequestSource::InstancePages;
-        for (at, page, window) in units {
-            let size = match window {
-                Some(w) => self.mounts.window_bytes(page, w),
-                None => self.mounts.page_bytes(page),
-            };
-            if bytes + size > budget {
-                over += u32::from(window.is_none() || at == 0.0);
-                continue;
-            }
-            bytes += size;
-            match window {
-                Some(w) => self.mounts.request_window(page, w, at as u32, source),
-                None => self.mounts.request_page(page, at as u32, source),
-            }
-        }
-        self.mounts.streaming.note_pages_over_budget(over);
-    }
-
-    /// Points the page groups of `page` in every scene at its records, or hides their copies.
-    /// An event that outlived the page's pack names memory already given back.
-    fn land_page(&mut self, page: PageId, records: u64) {
-        let Some(p) = self.mounts.page_mut(page) else {
+        if at.is_empty() {
             return;
-        };
-        // SAFETY: the records stay resident until the event that writes this null.
-        p.records = unsafe { GpuPtr::from_address(GpuAddress(records)) };
+        }
         for scene in self.scenes.iter().flatten() {
-            let mut cpu = scene.cpu.lock().unwrap();
-            for g in cpu.groups.iter_mut().flatten() {
-                if let Some(q) = &mut g.page
-                    && q.page == page
-                {
-                    q.records = records;
-                    q.changed = true;
-                }
-            }
+            scene.cpu.lock().unwrap().groups.land_pages(&at);
         }
     }
 
@@ -2672,6 +2634,38 @@ impl<'a> Frame<'a> {
         self.push_focus(id, focus, true)
     }
 
+    /// Tells the scene where `view` renders it from, before [`Self::update_scenes`]. Skinned copies
+    /// and hair that no view showed and no ray hit for a while are left out of most updates
+    /// ([`SkinnedDesc`](crate::SkinnedDesc), [`GroomDesc::pose`](crate::GroomDesc::pose)). This
+    /// brings back in the same update those that the view turns to, and all of them where its render
+    /// is a cut or its first of the scene, or `all` is set. Where something that hid them goes at
+    /// once, as a wall that is removed, they are back a frame later without `all`. After the update
+    /// it counts for the next one.
+    pub fn expect_view(&self, view: &ViewDesc, all: bool) -> Result<()> {
+        let id = view.scene;
+        if !self.listed.contains(&id) {
+            return Err(Error::NotListed(id));
+        }
+        let cpu = &mut *self.core.scene(id)?.cpu.lock().unwrap();
+        let last = cpu.expected.iter().find(|e| e.history == view.history);
+        let expected = Expected {
+            clock: self.clock,
+            before: last.and_then(|e| {
+                if e.clock < self.clock {
+                    Some(e.camera)
+                } else {
+                    e.before
+                }
+            }),
+            history: view.history,
+            camera: crate::view::camera_constants(view, self.core.cell_log2),
+            all: all || view.camera_cut,
+        };
+        cpu.expected.retain(|e| e.history != view.history);
+        cpu.expected.push(expected);
+        Ok(())
+    }
+
     fn push_focus(&self, id: SceneId, focus: FocusPoint, view: bool) -> Result<()> {
         if !self.listed.contains(&id) {
             return Err(Error::NotListed(id));
@@ -2807,6 +2801,9 @@ impl<'a> Frame<'a> {
                 cpu.medium.is_some() || self.kernels.medium == DEFAULT_MEDIUM,
                 "{id:?} has no data for the medium its kernels link: call set_medium"
             );
+            retain_seen(&core.histories, id, &mut cpu.seen_by, self.id);
+            cpu.expected.retain(|e| e.clock + 1 >= self.clock);
+            let all = cpu.expects_all();
             cpu.begin_update();
             scene.sync_model_rows(cpu, device, window, &core.seq, &core.mounts)?;
             cpu.hits.retire(self.id);
@@ -2822,8 +2819,14 @@ impl<'a> Frame<'a> {
                     placed.len() as u32,
                 ));
             }
-            for p in cpu.producers.iter().flatten() {
-                if p.update == ProducerUpdate::EveryFrame {
+            for (i, p) in cpu.producers.iter_mut().enumerate() {
+                let Some(p) = p else { continue };
+                if p.posed_groom() {
+                    let sphere = p.rest.sphere.as_ref();
+                    let turned = sphere.is_some_and(|s| cpu.expected.iter().any(|e| e.turns_to(s)));
+                    p.rest.decide(i as u32, all || turned || !p.updated);
+                }
+                if p.update == ProducerUpdate::EveryFrame && p.rest.now.moves() {
                     let at = p.emit_counts.address().0;
                     records.push(Record::fill(core.next_seq(), at, 4, 0));
                 }
@@ -2894,7 +2897,7 @@ impl<'a> Frame<'a> {
                 r => r?,
             }
             let cut = cuts.gpu();
-            if cpu.skinned_high_water > 0 && cpu.skin_frame.is_none() {
+            if cpu.skinned_end > 0 && cpu.skin_frame.is_none() {
                 cpu.skin_frame = Some(SkinFrame::new(
                     device,
                     scene.desc.skinned_clusters,
@@ -2903,20 +2906,16 @@ impl<'a> Frame<'a> {
                     core.fif,
                 )?);
             }
-            if let Some(frame) = &mut cpu.skin_frame {
+            if let Some(frame) = cpu.skin_frame.as_mut().filter(|_| cpu.skinned_end > 0) {
                 frame.follow_sections(device, cpu.skinned_sections)?;
                 frame.follow_asked(device)?;
             }
             let skin_work = cpu.skin_frame.as_ref().map(|f| f.work);
             records.append(&mut cpu.ptlas.partition_records(device, window, &core.seq)?);
-            for (index, g) in cpu.groups.iter_mut().enumerate() {
-                let Some(g) = g else { continue };
-                if !g.turns() {
-                    continue;
-                }
-                let before = g.record(index as u32);
+            for (index, g) in cpu.groups.turning() {
+                let before = g.record(index);
                 let update = cpu.update.as_mut().expect("begun above");
-                update.groups.push(g.before_turn(index as u32));
+                update.groups.push(g.before_turn(index));
                 let fresh = g.fresh;
                 // `before` already holds a move's new anchor: a moved group's record goes up
                 // whatever the comparison below finds.
@@ -2990,11 +2989,11 @@ impl<'a> Frame<'a> {
                         });
                     }
                 }
-                let after = g.record(index as u32);
+                let after = g.record(index);
                 let changed = bytemuck::bytes_of(&before) != bytemuck::bytes_of(&after);
                 if g.page_changed() || moved_from.is_some() || changed {
                     let src = window.put(device, &after)?;
-                    let dst = scene.tables.groups.entry(index as u32);
+                    let dst = scene.tables.groups.entry(index);
                     records.push(Record::values(core.next_seq(), dst, src, 1));
                 }
             }
@@ -3154,7 +3153,10 @@ impl<'a> Frame<'a> {
                 run_state_capacity,
                 spins: cpu.spins.into(),
                 blocks: t.blocks.gpu(),
-                _pad1: 0,
+                met: match cpu.unseen() {
+                    false => GpuPtr::NULL,
+                    true => cpu.ptlas.met(),
+                },
             };
             let src = window.put(device, &root)?;
             records.push(Record::values(core.next_seq(), t.root.gpu(), src, 1));
@@ -3167,7 +3169,8 @@ impl<'a> Frame<'a> {
                 &core.histories,
                 window,
                 id,
-                &mut cpu.seen_by,
+                &cpu.seen_by,
+                &cpu.expected,
                 self.id,
             )?;
             cpu.lights.brightness.advance(&cpu.foci, self.time.delta);
@@ -3296,7 +3299,7 @@ impl<'a> Frame<'a> {
                 if p.expanded {
                     continue;
                 }
-                let records = page_records(&cpu.groups, p);
+                let records = cpu.groups.page_records(p.group);
                 if records == 0 || p.waits {
                     continue;
                 }
@@ -3338,10 +3341,7 @@ impl<'a> Frame<'a> {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
             for m in &mut cpu.page_motions {
-                let records = cpu.groups[m.records.0 as usize]
-                    .as_ref()
-                    .and_then(|g| g.page.as_ref())
-                    .map_or_default(|g| g.records);
+                let records = cpu.groups.page_records(m.records);
                 let page = core.mounts.page(m.page);
                 let row_size = size_of::<orr_pack::instance::MotionRow>() as u64;
                 // The address of interval `k`'s rows, 0 while its window is not resident.
@@ -3516,7 +3516,8 @@ impl<'a> Frame<'a> {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
             let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.high_water, views, self.id);
-            let Some(skin) = &mut cpu.skin_frame else {
+            let all = cpu.expects_all();
+            let Some(skin) = cpu.skin_frame.as_mut().filter(|_| cpu.skinned_end > 0) else {
                 continue;
             };
             skin.record(
@@ -3526,7 +3527,8 @@ impl<'a> Frame<'a> {
                 self.pipelines,
                 &core.skin,
                 &inputs,
-                cpu.skinned_high_water,
+                cpu.skinned_end,
+                all,
             )?;
         }
         drop(animate);
@@ -3958,12 +3960,14 @@ impl<'a> Frame<'a> {
             r => r.map(|()| None)?,
         };
         let window = &core.windows[core.window];
+        retain_seen(&core.histories, id, &mut cpu.seen_by, self.id);
         let views = seen_views(
             device,
             &core.histories,
             window,
             id,
-            &mut cpu.seen_by,
+            &cpu.seen_by,
+            &[],
             self.id,
         )?;
         let slots = cpu.ptlas.high_water;
@@ -4559,6 +4563,7 @@ fn record_producers(
                     scene: scene.tables.root.gpu(),
                     entry: i as u32,
                     fresh: fresh.into(),
+                    motion: p.rest.now.gpu(),
                     ..p.groom?
                 })
             })
@@ -4643,9 +4648,23 @@ fn record_producers(
     }
     drop(jobs);
     let mut summed = Vec::new();
-    for (_, scene, cpu) in &mut scenes {
-        if scene.tables.producers.capacity() == 0 {
+    let mut looked = Vec::new();
+    for (views, scene, cpu) in &mut scenes {
+        let entries = scene.tables.producers.capacity();
+        if entries == 0 {
             continue;
+        }
+        let cpu = &mut **cpu;
+        if cpu.producers.iter().flatten().any(Producer::posed_groom) {
+            if cpu
+                .grooms_seen
+                .as_ref()
+                .is_none_or(|s| s.entries() != entries)
+            {
+                cpu.grooms_seen = Some(groom::Seen::new(device, entries, core.fif)?);
+            }
+            let seen = cpu.grooms_seen.as_mut().expect("made above");
+            looked.push((seen, scene.tables.root.gpu(), *views));
         }
         let readback = match &mut cpu.producer_readback {
             Some(readback) => readback,
@@ -4658,10 +4677,17 @@ fn record_producers(
         for (readback, scene) in &summed {
             readback.sum(device, window, list, pipelines, &core.producers, *scene)?;
         }
+        for (seen, scene, views) in &looked {
+            let kernel = pipelines.get(core.grooms.look);
+            seen.look(device, window, list, kernel, *scene, *views)?;
+        }
         list.end_pass();
         list.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
         for (readback, _) in summed {
             readback.copy(list, frame);
+        }
+        for (seen, ..) in looked {
+            seen.copy(list, frame);
         }
     }
     list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
@@ -4677,6 +4703,7 @@ fn seen_view(
     window: &UploadWindow,
     id: SceneId,
     seen: &crate::scene::LastView,
+    expected: &[Expected],
     frame: u64,
 ) -> Result<Option<SeenView>> {
     let Some(history) = histories
@@ -4688,26 +4715,26 @@ fn seen_view(
     let hzb = history.targets.as_ref().filter(|t| {
         t.hzb_view.is_some_and(|(scene, _)| scene == id) && t.sizes.extent == seen.constants.extent
     });
+    let next = expected.iter().find(|e| e.history == seen.history);
+    let next = next.map(|e| window.put(device, &e.camera)).transpose()?;
     Ok(Some(SeenView {
         view: window.put(device, &seen.constants)?,
         hzb: hzb.map_or_else(bytemuck::Zeroable::zeroed, ViewTargets::hzb),
         current: u32::from(seen.frame == frame),
         _pad: 0,
+        next: next.unwrap_or(GpuPtr::NULL),
     }))
 }
 
-/// The views a traversal of scene `id` at frame `frame` tests, each history's last render of
-/// the scene ([`seen_view`]), and their count. First drops from `seen` the renders of histories
-/// that are gone or have rendered another scene since, and those older than the page hold: a
-/// view that renders the scene now and then keeps its place between its renders.
-fn seen_views(
-    device: &Device,
+/// Drops from `seen` the renders of scene `id` by histories that are gone or have rendered another
+/// scene since, and those older than the page hold: a view that renders the scene now and then
+/// keeps its place between its renders.
+fn retain_seen(
     histories: &[Option<ViewHistory>],
-    window: &UploadWindow,
     id: SceneId,
     seen: &mut Vec<crate::scene::LastView>,
     frame: u64,
-) -> Result<(GpuPtr<SeenView>, u32)> {
+) {
     seen.retain(|s| {
         let Some(h) = histories.get(s.history.0 as usize).and_then(Option::as_ref) else {
             return false;
@@ -4719,9 +4746,24 @@ fn seen_views(
             .is_some_and(|(scene, _)| scene != id);
         !other && s.frame + HOLD_FRAMES >= frame
     });
+}
+
+/// The views a traversal of scene `id` at frame `frame` tests, each history's last render of
+/// the scene ([`seen_view`]), and their count. `seen` is as [`retain_seen`] leaves it.
+fn seen_views(
+    device: &Device,
+    histories: &[Option<ViewHistory>],
+    window: &UploadWindow,
+    id: SceneId,
+    seen: &[crate::scene::LastView],
+    expected: &[Expected],
+    frame: u64,
+) -> Result<(GpuPtr<SeenView>, u32)> {
     let mut views = Vec::with_capacity(seen.len());
     for s in seen.iter() {
-        views.extend(seen_view(device, histories, window, id, s, frame)?);
+        views.extend(seen_view(
+            device, histories, window, id, s, expected, frame,
+        )?);
     }
     if views.is_empty() {
         return Ok((GpuPtr::NULL, 0));

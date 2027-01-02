@@ -181,6 +181,13 @@ fn check_stored_ranges(a: &Archive, mut read_range: impl FnMut(StoredRange, &mut
                 let mut pages = vec![Page([0; 4096]); r.len as usize / 4096];
                 let buf: &mut [u8] = bytemuck::cast_slice_mut(&mut pages);
                 read_range(r, buf);
+                if chunk.is_none() {
+                    let start = b.stored_len / 3;
+                    let mut part = vec![0; (b.stored_len - start) as usize];
+                    a.read_stored_at(b, start, &mut part).unwrap();
+                    assert!(part == buf[(r.skip + start) as usize..][..part.len()]);
+                    assert!(a.read_stored_at(b, start + 1, &mut part).is_err());
+                }
                 let (lo, n) = match chunk {
                     None => (0, b.raw_len as usize),
                     Some(i) => (
@@ -328,7 +335,7 @@ fn damaged_archives_fail_by_name() {
     let from = |v: Vec<u8>| Archive::from_memory(v.into());
 
     let mut toc = good.to_vec();
-    let index = Archive::index_range(&good[..Archive::HEAD_LEN])
+    let index = Archive::toc_range(&good[..Archive::HEAD_LEN])
         .unwrap()
         .offset;
     toc[index as usize + 200] ^= 1;
@@ -383,7 +390,7 @@ fn damaged_archives_fail_by_name() {
 }
 
 #[test]
-fn many_entries_open_from_the_index_range() {
+fn many_entries_open_from_the_table_of_contents() {
     let path = fresh("many").join("a.orrpack");
     let mut w = ArchiveWriter::create(Target::File(path.clone())).unwrap();
     for i in 0u32..100_000 {

@@ -8,13 +8,15 @@
 // (positions, previous positions, normals, tangents, the cluster's box and the copy's bounds; an
 // edit's copies take last frame's rest positions for its previous positions) and writes the
 // instantiation of its cluster template; after the builds `finish` keeps each copy's BLAS. A copy
-// skins its clusters whether or not a view shows it; one inside `rt_range`, or that the camera
-// sees, is traced.
+// skins its clusters whether or not a view shows it, but one that nothing saw for a while does so
+// only now and then (REST_AFTER), neither drawn nor traced in between; one inside `rt_range`, or
+// that the camera sees, is traced.
 #include "orr_root.h"
 import orr_shaders.abi;
 import orr_shaders.atomic;
 import orr_shaders.math;
 import orr_shaders.packing;
+import orr_shaders.random;
 import orr_pack.mesh;
 import orr_scene.producer;
 import orr_gpu.rtas;
@@ -32,7 +34,14 @@ static const uint SKIN_ASKED = 7;     // clusters the copies would ask for if vi
 static const uint SKIN_CUTOFF = 8;    // the nearest distance bucket whose asks do not all fit
 static const uint SKIN_BELOW = 9;     // clusters the buckets nearer than it asked for
 static const uint SKIN_EDGE = 10;     // the end of the cutoff bucket's work items handed out
-static const uint SKIN_COUNTERS = 12;
+static const uint SKIN_RESTING = 11;  // copies that rest
+static const uint SKIN_UNSEEN = 12;   // copies that nothing saw in the last update
+static const uint SKIN_COUNTERS = 13;
+
+// How much larger than a copy the box is that no view may see before it rests: room for a camera
+// and a palette that move.
+static const float REST_SLACK = 2.0;
+static const uint PALETTE_SAMPLES = 8; // joints that `palette_middle` asks at most
 
 // Distance buckets admission takes nearest first, a quarter octave of 1 m + the copy's detail
 // distance from the focus set (`focus_distances`) each.
@@ -61,7 +70,8 @@ struct SkinRoot
     float culled_scale;      // error scale of copies no view saw
     uint entries;            // skinned copies to walk
     uint view_count;
-    uint64_t _pad;
+    uint all;                // 1: none rests (`Frame::expect_view`)
+    uint _pad;
 }
 ORR_ROOT(SkinRoot);
 
@@ -111,27 +121,35 @@ uint shown_clusters(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, SkinMeshGpu* 
     return n;
 }
 
-// Whether no view's last render saw the copy of record `inst`, whose state last frame was `last`:
-// the box around the clusters it skinned then, `slack` times as large, lies outside every frustum or
-// behind the depth drawn. A copy that skinned none, or had no placement then, counts as seen.
-bool copy_hidden(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, SkinStateGpu last, float slack)
+// Whether no view sees the copy of record `inst`, whose state last frame was `last`, by the box
+// around the clusters it skinned last, which its palette has since moved by `shift`
+// (`hidden_from_views`). A copy that skinned none counts as seen.
+bool copy_hidden(SceneRoot* s, InstanceGpu inst, MeshGpu* mesh, SkinStateGpu last, float3 shift, float slack)
 {
-    if (root.view_count == 0 || last.clusters == 0)
+    if (root.view_count == 0 || (last.clusters == 0 && last.rests == 0))
         return false;
-    float3 lo = unordered(last.lo);
-    float3 hi = unordered(last.hi);
-    float3 middle = 0.5 * (lo + hi);
-    float3 reach = 0.5 * slack * (hi - lo);
     bool layer = mesh_has_layers(mesh) && layer_traced(inst.flags);
-    for (uint i = 0; i < root.view_count; i++)
-    {
-        SeenView* seen = root.views + i;
-        Placement p;
-        if (!placement(s.groups + inst.group, seen.current == 0, inst.group_index, seen.view, p)
-            || !box_unseen(seen, layer, exact_place(p, middle), length(reach) * p.scale, p, middle - reach, middle + reach))
-            return false;
-    }
-    return true;
+    return hidden_from_views(root.views, root.view_count, s.groups + inst.group, inst.group_index, layer, unordered(last.lo), unordered(last.hi), shift, slack);
+}
+
+// Where the palette of `k` takes `center`, a mesh-space point: the mean of what a few of its joints
+// make of it.
+float3 palette_middle(GroupGpu* palette, SkinnedGpu k, float3 center)
+{
+    uint n = min(k.joint_count, PALETTE_SAMPLES);
+    float3 sum = float3(0.0);
+    for (uint i = 0; i < n; i++)
+        sum += transform_point(group_entry(palette, false, k.palette_first + i * k.joint_count / n), center);
+    return sum / float(max(n, 1));
+}
+
+// Whether copy `entry`, which nothing saw for `unseen` updates, rests in this one. It takes its pose
+// in one of every REST_PERIOD, drawn anew each time: a view that renders only every few updates
+// would miss the copy for good if they kept a period.
+bool rests(uint unseen, uint entry)
+{
+    uint turn = hash_combine(entry, unseen / REST_PERIOD) % REST_PERIOD;
+    return unseen > REST_AFTER && unseen % REST_PERIOD != turn;
 }
 
 // One thread per skinned copy: its cut and what it asks for.
@@ -152,8 +170,12 @@ void select(uint3 id: SV_DispatchThreadID)
     st.clusters = 0;
     st.blas = 0;
     st.cut = SKIN_NO_CUT;
+    st.unseen = 0;
+    st.rests = 0;
+    st.asked = 0;
     if (k.positions == nullptr)
         return;
+    bool met = take_met(s, k.slot);
     InstanceGpu inst = slot_record(s, k.slot);
     ModelGpu* model = s.models + inst.model;
     MeshGpu* mesh = s.meshes + model.mesh;
@@ -168,8 +190,32 @@ void select(uint3 id: SV_DispatchThreadID)
         return;
     st.previous = palette_written(palette.previous, k.palette_first, k.joint_count) ? 1 : 0;
 
+    float3 middle = 0.5 * (model.bounds_min + model.bounds_max);
+    st.joints = palette_middle(palette, k, middle);
+    float3 shift = st.joints - last.joints;
+    // A ray can't hit a copy that rests, so it is there now and then for one to find it. One that
+    // emits or focuses light does so without a ray that hits it.
+    if (root.all == 0 && !met && inst.emissive_count == 0 && copy_hidden(s, inst, mesh, last, shift, REST_SLACK))
+    {
+        st.unseen = last.unseen + 1;
+        InterlockedAdd(f.counters[SKIN_UNSEEN], 1);
+    }
+    if (rests(st.unseen, e))
+    {
+        st.rests = 1;
+        for (uint i = 0; i < 3; i++)
+        {
+            st.lo[i] = ordered(unordered(last.lo[i]) + shift[i]);
+            st.hi[i] = ordered(unordered(last.hi[i]) + shift[i]);
+        }
+        st.asked = last.asked;
+        InterlockedAdd(f.counters[SKIN_ASKED], last.asked);
+        InterlockedAdd(f.counters[SKIN_RESTING], 1);
+        return;
+    }
+
     bool focus = s.focus_count != 0;
-    float3 center = place(p, 0.5 * (model.bounds_min + model.bounds_max));
+    float3 center = place(p, middle);
     float radius = 0.5 * length(model.bounds_max - model.bounds_min) * p.scale;
     float2 distances = focus_distances(s, center, radius);
     float distance = distances.y;
@@ -182,7 +228,7 @@ void select(uint3 id: SV_DispatchThreadID)
         uint culled = coarsest(sm, p.scale, distance, root.error_pixels * root.culled_scale);
         // The box is of the cut the copy took, so it changes with the answer. One at its cut in view
         // is hidden only with room to spare, so the coarser cut's box doesn't bring it back.
-        unseen = culled > in_view && copy_hidden(s, inst, mesh, last, last.cut <= in_view ? SKIN_HYSTERESIS : 1.0);
+        unseen = culled > in_view && copy_hidden(s, inst, mesh, last, shift, last.cut <= in_view ? SKIN_HYSTERESIS : 1.0);
         cut = unseen ? culled : in_view;
         float limit = root.error_pixels * (unseen ? root.culled_scale : 1.0);
         if (last.cut < sm.cut_count)
@@ -212,9 +258,10 @@ void select(uint3 id: SV_DispatchThreadID)
     }
     if (n == 0)
         return;
+    InterlockedAdd(f.counters[SKIN_ASKED], asked);
+    st.asked = asked;
     uint bucket = min(uint(SKIN_BUCKETS_PER_OCTAVE * log2(1.0 + distance)), SKIN_BUCKETS - 1);
     InterlockedAdd(f.buckets[bucket], n);
-    InterlockedAdd(f.counters[SKIN_ASKED], asked);
     float range = instance_rt_range(inst) * ((s.slot_state[k.slot].rt_flags & RT_IN_RANGE) != 0 ? SKIN_HYSTERESIS : 1.0);
     bool traced = f.traced != 0 && copy_traced(mesh, inst.flags, !focus || distances.x <= range);
     // What `admit` takes: the cut, its clusters, their bucket and whether the copy is traced.

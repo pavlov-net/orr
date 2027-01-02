@@ -57,6 +57,11 @@ pub mod material_flags {
     pub const ORIGIN_SHIFT: u32 = 13;
     /// The ray origin policy's bits.
     pub const ORIGIN_MASK: u32 = 3 << ORIGIN_SHIFT;
+    /// What it is made of as sound meets it, a
+    /// [`SoundMaterial`](orr_pack::sound::SoundMaterial), in bits 16-21.
+    pub const SOUND_SHIFT: u32 = 16;
+    /// The sound material's bits.
+    pub const SOUND_MASK: u32 = 63 << SOUND_SHIFT;
     /// It binds a slot past the transmission slot, which hits on other materials don't look at.
     pub const MORE_TEXTURES: u32 = 1 << 22;
     /// Its strands scatter light as hair, as `MaterialGpu::hair` states. A linked surface type
@@ -323,6 +328,7 @@ impl MaterialGpu {
             (slot::MORE..slot::DISPLACEMENT_U).any(bound),
             f::MORE_TEXTURES,
         );
+        flags |= u32::from(m.sound) << f::SOUND_SHIFT;
         let mut record = Self {
             base_color: m.base_color,
             base_weight: m.base_weight,

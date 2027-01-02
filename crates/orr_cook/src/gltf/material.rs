@@ -10,6 +10,7 @@
 //! | `emissiveFactor`, `emissiveStrength` (1 when absent; `KHR_materials_emissive_strength` overrides it) | `emission_color`, `emission_luminance` read as nits |
 //! | `alphaMode` `MASK` with `alphaCutoff`, `BLEND`; base alpha | `alpha_mode`, `alpha_cutoff`; `geometry_opacity` under `MASK` and `BLEND` |
 //! | `doubleSided` | `double_sided` |
+//! | `extras` `orr:sound`, else `name` and the values ([`sound`]) | `sound` |
 //! | `KHR_materials_specular` `specularFactor`, `specularColorFactor`, `specularTexture` (A), `specularColorTexture` | `specular_weight`, `specular_color`, their textures |
 //! | `KHR_materials_clearcoat` `clearcoatFactor`, `clearcoatRoughnessFactor`, `clearcoatTexture` (R), `clearcoatRoughnessTexture` (G), `clearcoatNormalTexture` | `coat_weight`, `coat_roughness`, `coat_ior` 1.5, their textures and the coat normal |
 //! | `KHR_materials_sheen` `sheenColorFactor`, `sheenRoughnessFactor`, `sheenColorTexture`, `sheenRoughnessTexture` (A) | `fuzz_weight` 1 when the factor is not black, `fuzz_color`, `fuzz_roughness` (approximate), their textures |
@@ -51,6 +52,7 @@ use gltf::texture::{MagFilter, MinFilter, WrappingMode};
 use orr_pack::material::{Material, filter, slot};
 use serde_json::Value;
 
+use crate::sound::{self, Said};
 use crate::texture::Wrap;
 use crate::texture::color::ImageColor;
 use crate::texture::material::{ImageRules, MaterialTextures, TexRef};
@@ -76,6 +78,13 @@ fn raw<'a>(json: &'a Value, m: &gltf::Material<'_>) -> Option<&'a Value> {
 /// The material's extension objects, by name.
 fn extension<'a>(json: &'a Value, m: &gltf::Material<'_>, name: &str) -> Option<&'a Value> {
     raw(json, m)?["extensions"].get(name)
+}
+
+/// What the material's `extras` and name say of its sound.
+pub(super) fn sound(json: &Value, m: &gltf::Material<'_>) -> Result<Said, String> {
+    let tag = raw(json, m).and_then(|r| r["extras"].get(sound::TAG));
+    let text = |v| Value::as_str(v).ok_or_else(|| format!("{} is {v}, not a string", sound::TAG));
+    Said::new(tag.map(text).transpose()?, m.name())
 }
 
 pub(super) fn material(json: &Value, m: &gltf::Material<'_>) -> Material {

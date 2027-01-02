@@ -1,4 +1,5 @@
 load("@crates//orr_cli:data.bzl", "all_crate_deps", "crate_data")
+load("@rules_rust//rust:defs.bzl", "rust_clippy")
 load("//bazel:orr.bzl", "orr_binary", "orr_manifest", "orr_test")
 
 orr_manifest()
@@ -23,4 +24,22 @@ orr_test(
     all_crate_deps = all_crate_deps,
     crate = crate_data(),
     program = ":orr",
+)
+
+# What plays sound, which doesn't link without FMOD, and its license keeps that out of builds.
+orr_binary(
+    name = "orr_with_sound",
+    srcs = glob(["src/**/*.rs"]),
+    all_crate_deps = all_crate_deps,
+    crate = crate_data(),
+    crate_features = crate_data()["crate_features"] + ["fmod"],
+    crate_root = "src/main.rs",
+    dev = True,
+    lib = "//crates/orr_fmod",
+    tags = ["manual"],
+)
+
+rust_clippy(
+    name = "sound_clippy",
+    deps = [":orr_with_sound"],
 )

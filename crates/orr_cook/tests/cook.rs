@@ -16,6 +16,7 @@ mod cook {
     mod neural;
     mod raster;
     mod skin;
+    mod sound;
     mod spec_gltf;
     mod spec_images;
     mod spec_materialx;

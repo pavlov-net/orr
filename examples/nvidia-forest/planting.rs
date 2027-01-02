@@ -52,6 +52,10 @@ pub(crate) fn bits(x: i32, z: i32, salt: u32) -> u64 {
     v ^ (v >> 31)
 }
 
+/// m between the points that what stands around the camera is planted from: the one nearest to the
+/// camera, so it is out by less than this.
+pub(crate) const EYE_STEP: f64 = 0.25;
+
 /// A copy of a model.
 #[derive(Clone, Copy)]
 pub(crate) struct Copy {
@@ -82,40 +86,48 @@ impl<S: PartialEq + Send + Sync> Lattice<S> {
         }
     }
 
-    /// Brings the patches `near` the camera, each with how many m off it is, to the stage that
-    /// `stage` gives that distance, and takes away the others and those it gives none: `grow` gives
-    /// a patch's anchor and copies, and `sway` how far from the camera they sway, if they do. Plants
-    /// at most `most` patches, the nearest first, and keeps the others as they are until their turn.
-    /// Returns whether anything changed.
+    /// Brings the patches `near` the camera, by rising index and each with how many m off it is,
+    /// to the stage that `stage` gives that distance, and takes away the others and those it gives
+    /// none: `grow` gives a patch's anchor and copies, and `sway` how far from the camera they
+    /// sway, if they do. Plants at most `most` patches, the nearest first, and keeps the others as
+    /// they are until their turn. Returns whether anything changed.
     pub(crate) fn update(
         &mut self,
         w: &mut SceneWriter<'_>,
-        near: &BTreeMap<[i32; 2], f64>,
+        near: &[([i32; 2], f64)],
         most: usize,
         stage: impl Fn(f64) -> Option<S>,
         grow: impl Fn([i32; 2]) -> (DVec3, Vec<Copy>) + Sync,
         sway: impl Fn(&S) -> Option<f32>,
     ) -> bool {
-        let gone: Vec<[i32; 2]> = (self.patches.keys().copied())
-            .filter(|at| near.get(at).and_then(|&d| stage(d)).is_none())
-            .collect();
+        // Both are in order, so one walk over them pairs them.
+        let (mut gone, mut due) = (Vec::new(), Vec::new());
+        let mut planted = self.patches.iter().peekable();
+        for &(at, d) in near {
+            while let Some((&left, _)) = planted.next_if(|&(&p, _)| p < at) {
+                gone.push(left);
+            }
+            let patch = planted.next_if(|&(&p, _)| p == at).map(|(_, p)| p);
+            match stage(d) {
+                Some(s) if patch.is_none_or(|p| p.stage != s) => due.push((at, d, s)),
+                None if patch.is_some() => gone.push(at),
+                _ => {}
+            }
+        }
+        gone.extend(planted.map(|(&at, _)| at));
         let mut changed = !gone.is_empty();
         for at in gone {
             if let Some(p) = self.patches.remove(&at) {
                 p.clear(w);
             }
         }
-        let mut due: Vec<([i32; 2], S)> = (near.iter())
-            .filter_map(|(&at, &d)| Some((at, stage(d)?)))
-            .filter(|(at, s)| self.patches.get(at).is_none_or(|p| p.stage != *s))
-            .collect();
         if due.len() > most {
-            due.sort_by(|(a, _), (b, _)| near[a].total_cmp(&near[b]));
+            due.sort_by(|(_, a, _), (_, b, _)| a.total_cmp(b));
             due.truncate(most);
         }
         changed |= !due.is_empty();
-        let grown: Vec<_> = due.par_iter().map(|(at, _)| grow(*at)).collect();
-        for ((at, stage), (anchor, copies)) in due.into_iter().zip(grown) {
+        let grown: Vec<_> = due.par_iter().map(|(at, ..)| grow(*at)).collect();
+        for ((at, _, stage), (anchor, copies)) in due.into_iter().zip(grown) {
             if let Some(p) = self.patches.remove(&at) {
                 p.clear(w);
             }

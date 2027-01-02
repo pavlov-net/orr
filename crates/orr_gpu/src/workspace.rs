@@ -13,8 +13,9 @@ use crate::{Error, GpuAddress, GpuPtr, MemoryKind, QueueKind, TimelinePoint};
 const ALIGN: u64 = 256;
 /// Bytes of a block at least: many of them are open at once.
 const LEAST_BYTES: u64 = 256 << 10;
-/// How long an unused block stays at most: longer than a frame, whose work the next one repeats.
-const KEPT_FOR: Duration = Duration::from_millis(250);
+/// How long what GPU work used stays unused at most: longer than a frame, whose work the next one
+/// repeats.
+pub(crate) const KEPT_FOR: Duration = Duration::from_millis(250);
 
 /// How far each queue has come, by [`QueueKind`], and the first command list that is unresolved
 /// ([`OpenLists`](crate::queue::OpenLists)).

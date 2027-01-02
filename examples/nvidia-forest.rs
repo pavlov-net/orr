@@ -71,6 +71,7 @@ mod plants;
 mod props;
 
 use config::Config;
+use planting::EYE_STEP;
 use plants::{Layout, Plants, Species};
 use props::Props;
 
@@ -341,6 +342,8 @@ fn run(options: &Options) -> Option<Screenshot> {
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
     let mut camera_cut = true;
+    // What stands around the camera was last planted for this, and more may be left to plant.
+    let (mut planted_for, mut planting) = ((camera.position, seen), true);
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
             break;
@@ -400,9 +403,13 @@ fn run(options: &Options) -> Option<Screenshot> {
         };
         soil.write(&mut f, scene, seen);
         let mut w = f.scene(scene).expect("scene writer");
-        let most = if camera_cut { usize::MAX } else { PATCHES };
-        plants.update(&mut w, camera.position, most);
-        props.update(&mut w, camera.position, (extent[1], camera.fov_y), most);
+        let eye = (camera.position / EYE_STEP).round() * EYE_STEP;
+        let seen = (extent[1], camera.fov_y);
+        if planting || planted_for != (eye, seen) {
+            let most = if camera_cut { usize::MAX } else { PATCHES };
+            planting = plants.update(&mut w, eye, most) | props.update(&mut w, eye, seen, most);
+            planted_for = (eye, seen);
+        }
         drop(w);
         let final_frame = frames.is_some_and(|n| i + 1 == n);
         let view = LitView {

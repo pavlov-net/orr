@@ -1,0 +1,30 @@
+load("@crates//orr_fmod:data.bzl", "all_crate_deps", "crate_data")
+load("@rules_rs//rs:rust_shared_library.bzl", "rust_shared_library")
+load("//bazel:orr.bzl", "orr_crate")
+
+_CRATE = crate_data()
+
+orr_crate(
+    name = "orr_fmod",
+    all_crate_deps = all_crate_deps,
+    crate = _CRATE,
+    test_opts = {
+        # The linker there looks for FMOD even for functions that no test calls.
+        "target_compatible_with": select({
+            "@platforms//os:windows": ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }),
+    },
+)
+
+rust_shared_library(
+    name = "studio_plugin",
+    srcs = ["examples/studio_plugin.rs"],
+    crate_features = _CRATE["crate_features"],
+    crate_root = "examples/studio_plugin.rs",
+    edition = _CRATE["edition"],
+    lint_config = _CRATE.get("lint_config"),
+    # Elsewhere a library without FMOD doesn't link.
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [":orr_fmod"],
+)

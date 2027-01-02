@@ -14,13 +14,14 @@ use objc2_metal::{
 };
 use objc2_quartz_core::{CACurrentMediaTime, CAMetalDrawable};
 
-use super::command::{CommandList, Finished};
+use super::command::{CommandList, Finished, ListResources};
 use super::device::{Device, Shared};
 use super::swapchain::SwapchainFrame;
 use super::{MAX_TIMELINES, Obj, lock};
 use crate::clusters::Clusters;
 use crate::steps::{Backlog, Issued};
 use crate::sync::latest;
+use crate::workspace::KEPT_FOR;
 use crate::{Error, PassResult, QueueKind, TimelinePoint};
 
 /// Submits with passes whose results are kept.
@@ -142,12 +143,23 @@ impl HeapClock {
     }
 }
 
+/// What a list encoded with, for a later list.
+struct LeftByList {
+    resources: ListResources,
+    /// The value of the queue's timeline where the GPU is done with them.
+    after: u64,
+    /// The first collection from here on frees them.
+    until: Instant,
+}
+
 /// One Metal 4 command queue with its own timeline.
 pub struct Queue {
     pub(crate) kind: QueueKind,
     pub(super) raw: Obj<ProtocolObject<dyn MTL4CommandQueue>>,
     /// Held for every submit, so timeline values are taken and signaled in order.
     backlog: Mutex<Backlog>,
+    /// What lists leave to later ones, in the order left.
+    list_resources: Mutex<Vec<LeftByList>>,
     /// Signaled before each CPU step of a submit, on the step thread.
     host_event: Obj<ProtocolObject<dyn MTLSharedEvent>>,
     host_value: AtomicU64,
@@ -173,6 +185,7 @@ impl Queue {
             kind,
             raw: Obj(raw),
             backlog: Mutex::default(),
+            list_resources: Mutex::default(),
             host_event: Obj(shared.device.newSharedEvent().ok_or_else(|| Error::Metal {
                 call: "newSharedEvent",
                 message: format!("{kind:?} queue CPU steps"),
@@ -185,6 +198,46 @@ impl Queue {
 
     pub(super) fn timeline(&self) -> u32 {
         self.kind as u32
+    }
+
+    /// Keeps `resources` for later lists, once the queue's timeline has reached `after`.
+    pub(super) fn leave_lists(
+        &self,
+        after: u64,
+        resources: impl IntoIterator<Item = ListResources>,
+    ) {
+        let until = Instant::now() + KEPT_FOR;
+        let left = resources.into_iter().map(|resources| LeftByList {
+            resources,
+            after,
+            until,
+        });
+        lock(&self.list_resources).extend(left);
+    }
+
+    /// The resources last left that the GPU is done with, so the ones more than the queue needs
+    /// stay unused and [`Self::free_unused_list`] frees them.
+    pub(super) fn reuse_list(&self, completed: u64) -> Option<ListResources> {
+        let mut left = lock(&self.list_resources);
+        let i = left.iter().rposition(|l| l.after <= completed)?;
+        Some(left.remove(i).resources)
+    }
+
+    /// Frees resources that no list has taken in time. For each garbage collection, which frees
+    /// one list's: loading leaves several, and Metal is slow enough at freeing them that all at
+    /// once would hold up a frame.
+    pub(super) fn free_unused_list(&self) {
+        let now = Instant::now();
+        let completed = self.completed();
+        let unused = {
+            let mut left = lock(&self.list_resources);
+            let i = left
+                .iter()
+                .position(|l| now >= l.until && l.after <= completed);
+            i.map(|i| left.remove(i))
+        };
+        // Outside the lock, which threads that record lists take.
+        drop(unused);
     }
 
     /// A command list to record on any thread and submit here.
@@ -297,11 +350,13 @@ impl Queue {
         }
         finished.extend(steps);
         self.signal(point);
-        self.shared.defer_until(
-            self.timeline(),
-            point.value,
-            Box::new(move |_| drop(finished)),
-        );
+        let (resources, kept): (Vec<_>, Vec<_>) = finished
+            .into_iter()
+            .map(|f| (f.resources, (f.inline, f.keep)))
+            .unzip();
+        self.leave_lists(point.value, resources);
+        self.shared
+            .defer_until(self.timeline(), point.value, Box::new(move |_| drop(kept)));
     }
 
     /// Keeps the timings of `passes` once the submit signaling `point` completes.
@@ -618,6 +673,9 @@ impl Device {
     pub fn collect_garbage(&self) {
         let _zone = crate::zone!("collect garbage");
         self.clusters.blocks.age();
+        for queue in QueueKind::ALL.iter().filter_map(|&k| self.queue(k)) {
+            queue.free_unused_list();
+        }
         self.shared.collect();
     }
 }

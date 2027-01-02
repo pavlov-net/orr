@@ -27,6 +27,9 @@ pn = "pn"
 ser = "ser"
 thr = "thr"
 ue = "ue"
+# Words of asset names.
+aluminium = "aluminium"
+tyre = "tyre"
 # British spellings the en-us locale lets through.
 cancelled = "canceled"
 cancelling = "canceling"

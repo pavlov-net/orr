@@ -72,6 +72,29 @@ public float cone_pdf(float one_minus_cos)
     return 1.0 / (TWO_PI * one_minus_cos);
 }
 
+/// The unit direction at cosine `c` to unit `d` and azimuth `phi` about it.
+public float3 direction_about(float3 d, float c, float phi)
+{
+    float sine = sqrt(max(0.0, 1.0 - c * c));
+    float3 t, b;
+    orthonormal_basis(d, t, b);
+    return normalize(t * (sine * cos(phi)) + b * (sine * sin(phi)) + d * c);
+}
+
+/// A direction about unit `axis` by the von Mises-Fisher distribution of concentration `kappa`,
+/// above 0: $\cos\theta = 1 + \ln(u + (1 - u) e^{-2\kappa}) / \kappa$.
+public float3 sample_vmf(float3 axis, float kappa, float2 u)
+{
+    float c = 1.0 + log(u.x + (1.0 - u.x) * exp(-2.0 * kappa)) / kappa;
+    return direction_about(axis, clamp(c, -1.0, 1.0), TWO_PI * u.y);
+}
+
+/// The density of `sample_vmf`'s draws at cosine `c` to its axis, per steradian.
+public float vmf_pdf(float kappa, float c)
+{
+    return kappa * exp(kappa * (c - 1.0)) / (TWO_PI * (1.0 - exp(-2.0 * kappa)));
+}
+
 /// The anisotropic GGX distribution of normals.
 public float ggx_d(float3 m, float2 alpha)
 {

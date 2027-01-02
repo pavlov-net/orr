@@ -41,7 +41,7 @@ fn null_tlas_aborts_with_asserts() {
     if !require(device().caps().shader_abort, "no shader abort") {
         return;
     }
-    let out = readback::<u32>(32, "null tlas out");
+    let out = readback::<u32>(1, "null tlas out");
     let root = upload(
         &[null_tlas::Root {
             out: out.gpu(),

@@ -29,8 +29,14 @@
 //! morph weight channels and channels on other nodes are ignored. A clip is named after its
 //! animation, or by the animation's index when the name is empty, all digits or shared with
 //! another clip.
+//!
+//! Events ([`orr_pack::clip::ClipEvent`]): glTF has none, so the cook reads a name of its own,
+//! [`EVENTS`], from an animation's `extras`, which the spec leaves to applications. It is an object
+//! from event names to the time of each, a number or an array of them, in seconds on the timeline
+//! of the animation's keys. [`ClipSettings::events`] adds more. An event before the first key,
+//! after the last or on a clip of a single pose fails the import.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use fearless_simd::f64x4;
@@ -39,7 +45,7 @@ use orr_math::{
     Affine3, DMat3, DMat4, DQuat, DVec3, DVec4, Mat4, Quat, Vec3, Vec4, stretch_rotation,
 };
 use orr_pack::AssetId;
-use orr_pack::clip::{Clip, ClipHeader};
+use orr_pack::clip::{Clip, ClipEvent, ClipHeader};
 use orr_pack::skeleton::{MAX_JOINTS, MAX_SKINNED_JOINTS, NO_PARENT, SkeletonInfo, Trs, slerp};
 use serde::Deserialize;
 
@@ -832,10 +838,12 @@ impl Skeleton {
             if channels.is_empty() {
                 continue;
             }
-            let mut clip = ClipSource {
-                channels,
-                span: spans[anim.index()],
-            };
+            let mut clip = ClipSource::new(channels, spans[anim.index()]);
+            let events = stated_events(&data.doc.animation_extras(anim.index())[EVENTS]);
+            for (time, name) in events.map_err(|m| format!("{}: {m}", what()))? {
+                clip.add_event(time, name)
+                    .map_err(|m| format!("{}: {m}", what()))?;
+            }
             self.space.channels(&self.info, &mut clip.channels);
             clips.push((anim.index(), anim.name().unwrap_or_default(), clip));
         }
@@ -872,11 +880,83 @@ pub(crate) fn animation_spans(data: &Data<'_>) -> Result<Vec<(f64, f64)>, String
     Ok(spans)
 }
 
-/// A clip before it is resampled: its channels (checked) and the span, start and length in
-/// seconds, it runs over.
+/// The `extras` property of an animation that holds its events.
+const EVENTS: &str = "orr_events";
+
+/// The times and names that `events`, an animation's [`EVENTS`], states.
+fn stated_events(events: &serde_json::Value) -> Result<Vec<(f64, &str)>, String> {
+    if events.is_null() {
+        return Ok(Vec::new());
+    }
+    let fail = || format!("extras.{EVENTS} doesn't map names to times: {events}");
+    let mut stated = Vec::new();
+    for (name, times) in events.as_object().ok_or_else(fail)? {
+        let times = match times {
+            serde_json::Value::Array(times) => times,
+            time => std::slice::from_ref(time),
+        };
+        for time in times {
+            stated.push((time.as_f64().ok_or_else(fail)?, name.as_str()));
+        }
+    }
+    Ok(stated)
+}
+
+/// A clip before it is resampled: its channels (checked), the span, start and length in
+/// seconds, it runs over, and its events.
 pub(crate) struct ClipSource {
     pub(crate) channels: Vec<Channel>,
     pub(crate) span: (f64, f64),
+    /// Times within the span, and names.
+    events: Vec<(f64, String)>,
+}
+
+impl ClipSource {
+    pub(crate) fn new(channels: Vec<Channel>, span: (f64, f64)) -> Self {
+        Self {
+            channels,
+            span,
+            events: Vec::new(),
+        }
+    }
+
+    /// Adds event `name` at `time`, in seconds on the timeline the channels' keys stand on.
+    pub(crate) fn add_event(&mut self, time: f64, name: &str) -> Result<(), String> {
+        let (start, length) = self.span;
+        let end = start + length;
+        if name.is_empty() {
+            return Err(format!("an event at {time} s has no name"));
+        }
+        if length <= 0.0 {
+            return Err(format!(
+                "event {name:?} is on a clip of one pose, which playback never passes through"
+            ));
+        }
+        // Times are f32 in glTF's keys and the settings, so one at the first or last key may be a
+        // rounding of each of them outside the clip.
+        let slack = f64::from(f32::EPSILON) * (start.abs() + end.abs());
+        if !(start - slack..=end + slack).contains(&time) {
+            return Err(format!(
+                "event {name:?} at {time} s is outside its clip, from {start} s to {end} s"
+            ));
+        }
+        self.events.push((time, name.to_owned()));
+        Ok(())
+    }
+
+    /// The events as `clip`, this source resampled, holds them.
+    fn events(&self, clip: &ClipHeader) -> Vec<ClipEvent> {
+        let mut events: Vec<ClipEvent> = self
+            .events
+            .iter()
+            .map(|(time, name)| ClipEvent {
+                time: ((time - self.span.0) as f32).clamp(0.0, clip.duration),
+                name: name.as_str().into(),
+            })
+            .collect();
+        events.sort_by(|a, b| a.time.total_cmp(&b.time));
+        events
+    }
 }
 
 /// What a joint moves ([`crate::import::Scene::reaches`]).
@@ -900,20 +980,22 @@ pub(crate) fn resample(
     settings: &ClipSettings,
 ) -> Clip {
     let mut rate = settings.rate;
-    loop {
+    let mut clip = loop {
         let clip = sample(info, &source.channels, source.span, rate);
         if rate * 2.0 > settings.max_rate {
-            return clip;
+            break clip;
         }
         let bounds = (
             settings.position_error.into(),
             settings.rotation_error.into(),
         );
         if holds(info, source, &clip, reach, bounds) {
-            return clip;
+            break clip;
         }
         rate *= 2.0;
-    }
+    };
+    clip.events = source.events(&clip.header);
+    clip
 }
 
 /// Times [`holds`] takes in each interval between consecutive frame and key times, from its
@@ -976,6 +1058,7 @@ fn sample(info: &SkeletonInfo, channels: &[Channel], span: (f64, f64), rate: f32
             duration: intervals as f32 / sample_rate,
         },
         samples,
+        events: Vec::new(),
     }
 }
 
@@ -1193,7 +1276,20 @@ fn surely_near<S: Simd>(
     sure.all_true()
 }
 
-/// How clips are resampled.
+/// A named moment to add to a clip, which playback reports as it passes.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipEventSettings {
+    /// The name of the clip. Where several models of the source have a clip of this name, each
+    /// of those clips takes the event.
+    pub clip: String,
+    /// What happens then, such as `foot_left`. A name may come more than once.
+    pub name: String,
+    /// Seconds into the clip.
+    pub time: f32,
+}
+
+/// How clips are resampled, and the events they hold.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClipSettings {
@@ -1212,6 +1308,9 @@ pub struct ClipSettings {
     /// The rate stops doubling here; a clip that still misses the bounds (a `STEP` channel
     /// that jumps, for one) keeps the last rate.
     pub max_rate: f32,
+    /// Events to add to those the source states. One that names no clip of the source, or a time
+    /// outside its clip, fails the import.
+    pub events: Vec<ClipEventSettings>,
 }
 
 impl Default for ClipSettings {
@@ -1221,6 +1320,7 @@ impl Default for ClipSettings {
             position_error: 0.0005,
             rotation_error: 0.1,
             max_rate: 240.0,
+            events: Vec::new(),
         }
     }
 }
@@ -1236,6 +1336,30 @@ impl ClipSettings {
         }
         if !(self.position_error >= 0.0 && self.rotation_error >= 0.0) {
             return Err("clip error bounds are negative".into());
+        }
+        Ok(())
+    }
+
+    /// Adds [`Self::events`] to `clips`, every clip of a source by name.
+    pub(crate) fn add_events<'a>(
+        &self,
+        clips: impl IntoIterator<Item = &'a mut (String, ClipSource)>,
+    ) -> Result<(), String> {
+        let mut clips: Vec<_> = clips.into_iter().collect();
+        for e in &self.events {
+            let mut found = false;
+            for (name, clip) in clips.iter_mut().filter(|c| c.0 == e.clip) {
+                clip.add_event(clip.span.0 + f64::from(e.time), &e.name)
+                    .map_err(|m| format!("clip {name:?}: {m}"))?;
+                found = true;
+            }
+            if !found {
+                let names: BTreeSet<&str> = clips.iter().map(|c| c.0.as_str()).collect();
+                return Err(format!(
+                    "event {:?} is for clip {:?}, which is none of the source's clips {names:?}",
+                    e.name, e.clip
+                ));
+            }
         }
         Ok(())
     }
@@ -1580,13 +1704,7 @@ mod tests {
             inverse_binds: vec![Affine3::IDENTITY],
             names: vec!["j".into()],
         };
-        (
-            info,
-            ClipSource {
-                channels,
-                span: (0.0, length),
-            },
-        )
+        (info, ClipSource::new(channels, (0.0, length)))
     }
 
     /// A turn about z of `amplitude` degrees, $\sin(2 \pi t / \mathit{period})$, keyed `rate` times

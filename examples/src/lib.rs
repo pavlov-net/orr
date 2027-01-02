@@ -909,12 +909,12 @@ pub struct Workers {
 }
 
 impl Workers {
-    /// A thread per hardware thread but the one that renders, and two at least, for an example
-    /// whose views compile path pipelines while it loads: the jobs then run as wide as the
-    /// machine allows.
+    /// Two threads for every three hardware threads, and two at least. While jobs keep more of them
+    /// busy than that, the threads that render, present and step physics wait for a core and frames
+    /// come late.
     pub fn machine(loading: Arc<Loading>) -> Self {
         let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        Self::new(loading, threads.saturating_sub(1).max(2))
+        Self::new(loading, (threads * 2 / 3).max(2))
     }
 
     pub fn new(loading: Arc<Loading>, count: usize) -> Self {

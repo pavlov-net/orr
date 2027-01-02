@@ -14,7 +14,7 @@ categories = ["rendering::data-formats", "graphics", "command-line-utilities"]
 [dependencies]
 orr_color = { workspace = true, features = ["serde"] }
 orr_io.workspace = true
-orr_pack.workspace = true
+orr_pack = { workspace = true, features = ["serde"] }
 libdeflate-gdeflate-sys = { workspace = true, features = ["compress"] }
 opensubdiv-core-sys.workspace = true
 meshoptimizer-nv-sys.workspace = true
@@ -27,6 +27,7 @@ ctt = { version = "=0.7.1", default-features = false, features = ["encoder-amd",
 exr.workspace = true
 fearless_simd.workspace = true
 fearless_simd_macros.workspace = true
+flac-codec = { version = "1.3.3", default-features = false, features = ["rayon"] }
 libloading = { workspace = true, optional = true }
 libm = { version = "0.2.16", default-features = false }
 gltf = { version = "=1.4.1", default-features = false, features = ["extras", "names", "utils"] }

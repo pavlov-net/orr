@@ -36,7 +36,9 @@ const SKIN_JOBS: u64 = 1;
 const SKIN_REFUSED: u64 = 2;
 const SKIN_ARGS: u64 = 4;
 const SKIN_ASKED: u64 = 7;
-const SKIN_COUNTERS: u64 = 12;
+const SKIN_RESTING: u64 = 11;
+const SKIN_UNSEEN: u64 = 12;
+const SKIN_COUNTERS: u64 = 13;
 const SKIN_BUCKETS: u64 = 64;
 
 /// [`copies`](SkinnedDesc::copies) skinned copies of [`model`](SkinnedDesc::model), one instance
@@ -47,6 +49,9 @@ const SKIN_BUCKETS: u64 = 64;
 /// palettes and the mesh stand in the skeleton's space, which the transform places: a copy at `T`
 /// stands where $T \times \mathit{translation}(\mathit{origin})$ would put the model as it was
 /// cooked ([`SkeletonRef::origin`](crate::SkeletonRef::origin)).
+///
+/// A copy that no view has shown and no ray has hit for a while is skinned, drawn and traced only
+/// now and then, until something sees it. A copy that emits light always is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinnedDesc {
     /// The skinned model to place.
@@ -243,6 +248,8 @@ pub struct SkinStats {
     /// they are neither
     /// drawn nor traced that frame.
     pub refused: u32,
+    /// Copies left out of the frame since no view showed them and no ray hit them lately.
+    pub resting: u32,
 }
 
 impl SkinStats {
@@ -251,6 +258,7 @@ impl SkinStats {
         self.traced += o.traced;
         self.asked += o.asked;
         self.refused += o.refused;
+        self.resting += o.resting;
     }
 }
 
@@ -275,6 +283,8 @@ pub(crate) struct SkinFrame {
     clusters: u32,
     /// The largest [`SkinStats::asked`] of the frames read back.
     asked: u32,
+    /// Copies that nothing saw, in the last frame read back.
+    pub(crate) unseen: u32,
     copies: u32,
     sections: u32,
     fif: u32,
@@ -316,6 +326,7 @@ impl SkinFrame {
         std::mem::swap(&mut next.readback, &mut self.readback);
         std::mem::swap(&mut next.written, &mut self.written);
         next.asked = self.asked;
+        next.unseen = self.unseen;
         *self = next;
         Ok(())
     }
@@ -427,6 +438,7 @@ impl SkinFrame {
             _memory: memory,
             clusters,
             asked: 0,
+            unseen: 0,
             copies,
             sections,
             fif,
@@ -434,7 +446,7 @@ impl SkinFrame {
     }
 
     /// Records the skinning of `entries` skinned copies of the scene and frame of `inputs`,
-    /// and the copy of its counters into its readback slot.
+    /// and the copy of its counters into its readback slot. With `all` none rests.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record(
         &mut self,
@@ -445,6 +457,7 @@ impl SkinFrame {
         k: &SkinKernels,
         inputs: &CutInputs,
         entries: u32,
+        all: bool,
     ) -> Result<()> {
         let root = window.put_root(
             device,
@@ -456,6 +469,7 @@ impl SkinFrame {
                 culled_scale: inputs.culled_scale,
                 entries,
                 view_count: inputs.view_count,
+                all: all.into(),
                 _pad: 0,
             },
         )?;
@@ -546,8 +560,10 @@ impl SkinFrame {
             traced: c[SKIN_JOBS as usize],
             asked: c[SKIN_ASKED as usize],
             refused: c[SKIN_REFUSED as usize],
+            resting: c[SKIN_RESTING as usize],
         };
         self.asked = self.asked.max(figures.asked);
+        self.unseen = c[SKIN_UNSEEN as usize];
         Some(figures)
     }
 }

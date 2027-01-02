@@ -7,28 +7,20 @@ use jolt::{
     BodyId, Contact, ContactCandidate, ContactListener, ContactSettings, ContactValidation,
     RemovedContact, ShapePart, World,
 };
-use orr::math::{DVec3, Vec3};
+use orr::pack::physics::Surface;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::asset::{PhysicsAsset, Piece};
-use crate::pose;
+use crate::soft::SoftBodies;
+use crate::soft_touches;
+use crate::touches::{Bodies, Touches, Velocities};
 
 /// Surfaces that slide past each other slower than this, in m/s, are at rest. Jolt lets bodies fall
 /// asleep below the same speed.
 const AT_REST: f32 = 0.03;
 
-/// How a cooked material rubs and bounces.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Surface {
-    pub static_friction: f32,
-    pub dynamic_friction: f32,
-    pub restitution: f32,
-}
-
-impl Surface {
-    fn sticks(self) -> bool {
-        self.static_friction != self.dynamic_friction
-    }
+fn sticks(surface: Surface) -> bool {
+    surface.static_friction != surface.dynamic_friction
 }
 
 /// The surfaces of a body, and what Jolt gets to know of them. Soft bodies, characters and wheels
@@ -56,7 +48,7 @@ impl Skin {
         let mut skin = Self {
             friction: first.static_friction.max(first.dynamic_friction),
             restitution: first.restitution,
-            sticks: first.sticks(),
+            sticks: sticks(first),
             plain: first,
             asset: None,
         };
@@ -64,7 +56,7 @@ impl Skin {
             let friction = next.static_friction.max(next.dynamic_friction);
             skin.friction = skin.friction.max(friction);
             skin.restitution = skin.restitution.min(next.restitution);
-            skin.sticks |= next.sticks();
+            skin.sticks |= sticks(next);
             skin.plain = plain;
             skin.asset = Some(Arc::clone(asset));
         }
@@ -83,13 +75,6 @@ impl Skin {
             .and_then(|asset| asset.surface(material));
         of_material.unwrap_or(self.plain)
     }
-}
-
-#[derive(Clone, Copy)]
-struct Velocity {
-    center: DVec3,
-    linear: Vec3,
-    angular: Vec3,
 }
 
 /// A body with shapes that pass through others.
@@ -121,8 +106,12 @@ pub(crate) struct Contacts {
     skins: FxHashMap<u32, Skin>,
     /// The number of skins with a surface that sticks.
     sticky: usize,
-    /// Of all moving bodies when the step began, if a surface sticks.
-    velocities: FxHashMap<u32, Velocity>,
+    /// What the cooked bodies are made of.
+    pub(crate) assets: FxHashMap<u32, Arc<PhysicsAsset>>,
+    /// When the step began, if a surface sticks or there are `touches`.
+    velocities: Velocities,
+    /// None if nobody wants them.
+    pub(crate) touches: Option<Touches>,
     /// The world's shape filter holds the one of the last step.
     passing: Arc<Passes>,
     /// The filter doesn't have the latest `passing` yet.
@@ -130,9 +119,18 @@ pub(crate) struct Contacts {
 }
 
 impl Contacts {
-    /// Has the surfaces of `body` decide on its contacts, if Jolt's friction and restitution can't
-    /// describe them.
-    pub(crate) fn add_skin(&mut self, body: &BodyId, skin: Skin) {
+    /// Collects what touches if `touches` is set.
+    pub(crate) fn new(touches: bool) -> Self {
+        Self {
+            touches: touches.then(Touches::default),
+            ..Self::default()
+        }
+    }
+
+    /// Adds `body`, which is of `asset`. Its surfaces decide on its contacts if Jolt's friction and
+    /// restitution can't describe them.
+    pub(crate) fn add(&mut self, body: &BodyId, asset: &Arc<PhysicsAsset>, skin: Skin) {
+        self.assets.insert(body.bits(), Arc::clone(asset));
         if skin.sticks || !skin.uniform() {
             self.sticky += usize::from(skin.sticks);
             self.skins.insert(body.bits(), skin);
@@ -163,6 +161,7 @@ impl Contacts {
             self.sticky -= usize::from(skin.sticks);
         }
         let bits = body.bits();
+        self.assets.remove(&bits);
         let soft = self.passing.soft.iter().any(|pair| pair.contains(&bits));
         if soft || self.passing.bodies.contains_key(&bits) {
             let passes = Arc::make_mut(&mut self.passing);
@@ -176,6 +175,7 @@ impl Contacts {
     pub(crate) fn step(
         &mut self,
         world: &mut World,
+        soft_bodies: &SoftBodies,
         seconds: f32,
         app: Option<&dyn ContactListener>,
     ) -> Result<(), jolt::Error> {
@@ -184,41 +184,53 @@ impl Contacts {
             world.update_shape_filter(move |a, b| collide(&passing, a, b));
             self.changed = false;
         }
-        if self.skins.is_empty() {
+        if self.skins.is_empty() && self.touches.is_none() {
             return match app {
                 Some(app) => world.step_with_contacts(seconds, 1, app),
                 None => world.step(seconds),
             };
         }
-        self.velocities.clear();
-        if self.sticky > 0 {
-            let moving = world.active_bodies().map(|body| {
-                let velocity = Velocity {
-                    center: pose::from_jolt(world.center_of_mass_position(body)),
-                    linear: world.linear_velocity(body),
-                    angular: world.angular_velocity(body),
-                };
-                (body.bits(), velocity)
-            });
-            self.velocities.extend(moving);
+        if self.sticky > 0 || self.touches.is_some() {
+            self.velocities.read_rigid(world);
         }
-        let contacts = self;
-        world.step_with_contacts(seconds, 1, &Listener { contacts, app })
+        if self.touches.is_some() {
+            self.velocities.read_soft(world, soft_bodies);
+        }
+        let listener = Listener {
+            contacts: self,
+            app,
+            bodies: Bodies::of(world),
+        };
+        let step = |world: &mut World| world.step_with_contacts(seconds, 1, &listener);
+        if self.touches.is_none() {
+            return step(world);
+        }
+        let (stepped, soft) = soft_touches::watch(world, &self.velocities, seconds, step);
+        if let Some(touches) = &mut self.touches {
+            touches.add_contacts(world, &self.velocities, &soft_touches::before(&soft));
+            touches.add_soft(world, soft, seconds);
+        }
+        stepped
+    }
+
+    /// Runs `step`, which steps the clothes of `world` after everything else.
+    pub(crate) fn step_worn(
+        &mut self,
+        world: &mut World,
+        seconds: f32,
+        step: impl FnOnce(&mut World),
+    ) {
+        let Some(touches) = &mut self.touches else {
+            return step(world);
+        };
+        let ((), soft) = soft_touches::watch(world, &self.velocities, seconds, step);
+        touches.add_soft(world, soft, seconds);
+        touches.end_step();
     }
 
     /// The surfaces that touch slide past each other.
     fn slides(&self, contact: &Contact<'_>) -> bool {
-        let points = contact.points();
-        let count = points.len() as f64;
-        let sum: DVec3 = points.map(|(on, _)| pose::from_jolt(on)).sum();
-        let at = sum / count;
-        let velocity = |body: u32| {
-            self.velocities.get(&body).map_or(Vec3::ZERO, |of| {
-                of.linear + of.angular.cross((at - of.center).as_vec3())
-            })
-        };
-        let past = velocity(contact.body2) - velocity(contact.body1);
-        past.reject_from_normalized(contact.normal).length_squared() > AT_REST * AT_REST
+        self.velocities.touch(contact).slide.length_squared() > AT_REST * AT_REST
     }
 
     fn rub(&self, contact: &Contact<'_>, settings: &mut ContactSettings<'_>) {
@@ -236,7 +248,7 @@ impl Contacts {
         for (skin, material) in skins.into_iter().zip(materials) {
             let Some(skin) = skin else { continue };
             let surface = skin.surface(material);
-            let slides = !surface.sticks() || *slides.get_or_insert_with(|| self.slides(contact));
+            let slides = !sticks(surface) || *slides.get_or_insert_with(|| self.slides(contact));
             let held = match slides {
                 true => surface.dynamic_friction,
                 false => surface.static_friction,
@@ -280,6 +292,17 @@ fn collide(passes: &Passes, a: ShapePart, b: ShapePart) -> bool {
 struct Listener<'a> {
     contacts: &'a Contacts,
     app: Option<&'a dyn ContactListener>,
+    bodies: Bodies,
+}
+
+impl Listener<'_> {
+    fn find(&self, contact: &Contact<'_>, settings: &ContactSettings<'_>) {
+        if let Some(touches) = &self.contacts.touches
+            && !settings.is_sensor()
+        {
+            touches.find(contact, &self.contacts.velocities, &self.bodies);
+        }
+    }
 }
 
 impl ContactListener for Listener<'_> {
@@ -297,6 +320,7 @@ impl ContactListener for Listener<'_> {
         if let Some(app) = self.app {
             app.added(contact, settings);
         }
+        self.find(contact, settings);
     }
 
     fn persisted(&self, contact: &Contact<'_>, settings: &mut ContactSettings<'_>) {
@@ -304,6 +328,7 @@ impl ContactListener for Listener<'_> {
         if let Some(app) = self.app {
             app.persisted(contact, settings);
         }
+        self.find(contact, settings);
     }
 
     fn removed(&self, contact: RemovedContact) {

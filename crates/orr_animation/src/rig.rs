@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use orr::math::Vec3;
 use orr::pack::AssetId;
-use orr::pack::clip::Clip;
+use orr::pack::clip::{Clip, ClipEvent};
 use orr::pack::skeleton::{NO_PARENT, SkeletonInfo};
 use orr::scene::ClipRef;
 
@@ -29,6 +29,8 @@ pub(crate) struct RigClip {
     pub(crate) cpu: Option<Clip>,
     pub(crate) gpu: Option<ClipRef>,
     pub(crate) duration: f32,
+    /// In order of time.
+    pub(crate) events: Vec<ClipEvent>,
 }
 
 /// A skeleton and the clips that pose it. Clips are only ever added, so their ids stay
@@ -110,24 +112,26 @@ impl Rig {
         };
         let of_cpu = cpu.as_ref().map(|c| {
             let h = &c.header;
-            shape(
+            let shape = shape(
                 h.skeleton,
                 h.joint_count,
                 h.frame_count,
                 h.sample_rate,
                 h.duration,
-            )
+            );
+            (shape, &c.events[..])
         });
-        let of_gpu = gpu.map(|c| {
-            shape(
+        let of_gpu = gpu.as_ref().map(|c| {
+            let shape = shape(
                 c.skeleton,
                 c.joint_count,
                 c.frame_count,
                 c.sample_rate,
                 c.duration,
-            )
+            );
+            (shape, &c.events[..])
         });
-        let (skeleton, _, _, duration) = match (of_cpu, of_gpu) {
+        let ((skeleton, _, _, duration), events) = match (of_cpu, of_gpu) {
             (Some(a), Some(b)) => {
                 assert_eq!(a, b, "the clip's decoded and resident forms differ");
                 a
@@ -135,12 +139,18 @@ impl Rig {
             (Some(a), None) | (None, Some(a)) => a,
             (None, None) => panic!("a clip source holds a decoded clip, a resident one or both"),
         };
+        let events = events.to_vec();
         assert_eq!(
             *self.posed.get_or_insert(skeleton),
             skeleton,
             "the clip poses another skeleton than the rig's other clips"
         );
-        self.clips.push(RigClip { cpu, gpu, duration });
+        self.clips.push(RigClip {
+            cpu,
+            gpu,
+            duration,
+            events,
+        });
         ClipId(self.clips.len() as u32 - 1)
     }
 
@@ -206,7 +216,7 @@ pub fn joint_remap(rig: &SkeletonInfo, piece: &SkeletonInfo) -> Result<Vec<u16>,
 pub(crate) mod testing {
     use orr::math::{Affine3, DVec3, Quat, Vec3};
     use orr::pack::AssetId;
-    use orr::pack::clip::{Clip, ClipHeader};
+    use orr::pack::clip::{Clip, ClipEvent, ClipHeader};
     use orr::pack::skeleton::{NO_PARENT, SkeletonInfo, Trs};
 
     use super::{ClipSource, Rig};
@@ -251,8 +261,14 @@ pub(crate) mod testing {
     /// A rig over a chain with one decoded clip per entry of `clips`, a frame count each, at
     /// 4 frames a second.
     pub(crate) fn rig(joints: usize, clips: &[u32]) -> Rig {
+        let clips: Vec<_> = clips.iter().map(|&frames| (frames, &[][..])).collect();
+        rig_with_events(joints, &clips)
+    }
+
+    /// As [`rig`], each clip with its events' times and names.
+    pub(crate) fn rig_with_events(joints: usize, clips: &[(u32, &[(f32, &str)])]) -> Rig {
         let mut rig = Rig::new(chain(joints));
-        for (seed, &frames) in clips.iter().enumerate() {
+        for (seed, &(frames, events)) in clips.iter().enumerate() {
             let clip = Clip {
                 header: ClipHeader {
                     skeleton: AssetId::from_name("rig"),
@@ -263,6 +279,13 @@ pub(crate) mod testing {
                 },
                 samples: (0..frames * joints as u32)
                     .map(|i| trs((seed as u32 + 1) * 4096 + i))
+                    .collect(),
+                events: events
+                    .iter()
+                    .map(|&(time, name)| ClipEvent {
+                        time,
+                        name: name.into(),
+                    })
                     .collect(),
             };
             rig.add_clip(ClipSource {

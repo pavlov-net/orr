@@ -37,6 +37,7 @@ orr_test(
         "//crates/orr_cook:manifest",
         "//crates/orr_dlss:manifest",
         "//crates/orr_egui:manifest",
+        "//crates/orr_fmod:manifest",
         "//crates/orr_gpu:manifest",
         "//crates/orr_gpui:manifest",
         "//crates/orr_io:manifest",

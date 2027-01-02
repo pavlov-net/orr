@@ -26,7 +26,7 @@ default-members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 # rust-toolchain.toml pins a release of this version; Renovate bumps both in one PR.
 # renovate: datasource=rust-version depName=rust
@@ -38,29 +38,29 @@ homepage = "https://orr.graphics/"
 [workspace.dependencies]
 # Default features off, so a member that doesn't name `dlss` doesn't turn it back on under
 # `--no-default-features`.
-orr = { path = "crates/orr", version = "0.0.3", default-features = false }
-orr_anr = { path = "crates/orr_anr", version = "0.0.3" }
-orr_animation = { path = "crates/orr_animation", version = "0.0.3" }
-orr_atmosphere = { path = "crates/orr_atmosphere", version = "0.0.3" }
-orr_color = { path = "crates/orr_color", version = "0.0.3" }
-orr_cook = { path = "crates/orr_cook", version = "0.0.3" }
-orr_dlss = { path = "crates/orr_dlss", version = "0.0.3" }
-orr_egui = { path = "crates/orr_egui", version = "0.0.3" }
-orr_gpui = { path = "crates/orr_gpui", version = "0.0.3" }
-orr_gpu = { path = "crates/orr_gpu", version = "0.0.3" }
-orr_io = { path = "crates/orr_io", version = "0.0.3" }
-orr_jolt = { path = "crates/orr_jolt", version = "0.0.3" }
-orr_lighting = { path = "crates/orr_lighting", version = "0.0.3" }
-orr_math = { path = "crates/orr_math", version = "0.0.3" }
-orr_oidn = { path = "crates/orr_oidn", version = "0.0.3" }
-orr_output = { path = "crates/orr_output", version = "0.0.3", default-features = false }
-orr_memory = { path = "crates/orr_memory", version = "0.0.3" }
-orr_metalfx = { path = "crates/orr_metalfx", version = "0.0.3" }
-orr_pack = { path = "crates/orr_pack", version = "0.0.3" }
-orr_scene = { path = "crates/orr_scene", version = "0.0.3" }
-orr_shaders = { path = "crates/orr_shaders", version = "0.0.3" }
-orr_terrain = { path = "crates/orr_terrain", version = "0.0.3" }
-orr_window = { path = "crates/orr_window", version = "0.0.3" }
+orr = { path = "crates/orr", version = "0.0.4", default-features = false }
+orr_anr = { path = "crates/orr_anr", version = "0.0.4" }
+orr_animation = { path = "crates/orr_animation", version = "0.0.4" }
+orr_atmosphere = { path = "crates/orr_atmosphere", version = "0.0.4" }
+orr_color = { path = "crates/orr_color", version = "0.0.4" }
+orr_cook = { path = "crates/orr_cook", version = "0.0.4" }
+orr_dlss = { path = "crates/orr_dlss", version = "0.0.4" }
+orr_egui = { path = "crates/orr_egui", version = "0.0.4" }
+orr_gpui = { path = "crates/orr_gpui", version = "0.0.4" }
+orr_gpu = { path = "crates/orr_gpu", version = "0.0.4" }
+orr_io = { path = "crates/orr_io", version = "0.0.4" }
+orr_jolt = { path = "crates/orr_jolt", version = "0.0.4" }
+orr_lighting = { path = "crates/orr_lighting", version = "0.0.4" }
+orr_math = { path = "crates/orr_math", version = "0.0.4" }
+orr_oidn = { path = "crates/orr_oidn", version = "0.0.4" }
+orr_output = { path = "crates/orr_output", version = "0.0.4", default-features = false }
+orr_memory = { path = "crates/orr_memory", version = "0.0.4" }
+orr_metalfx = { path = "crates/orr_metalfx", version = "0.0.4" }
+orr_pack = { path = "crates/orr_pack", version = "0.0.4" }
+orr_scene = { path = "crates/orr_scene", version = "0.0.4" }
+orr_shaders = { path = "crates/orr_shaders", version = "0.0.4" }
+orr_terrain = { path = "crates/orr_terrain", version = "0.0.4" }
+orr_window = { path = "crates/orr_window", version = "0.0.4" }
 openpbr_ref = { path = "tests/openpbr_ref" }
 shader_math = { path = "tests/shader_math" }
 test_util = { path = "tests/test_util" }
@@ -277,6 +277,10 @@ opt-level = 3
 
 # The spectral reference integrator runs in tests.
 [profile.dev.package.orr_atmosphere]
+opt-level = 3
+
+# It fills the mixer's blocks as they play.
+[profile.dev.package.orr_fmod]
 opt-level = 3
 
 # The OpenPBR harness samples millions of directions in tests.

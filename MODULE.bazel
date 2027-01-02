@@ -3,7 +3,7 @@ and features; this adds the toolchains, SDKs and test data."""
 
 module(
     name = "orr",
-    version = "0.0.3",
+    version = "0.0.4",
 )
 
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
@@ -88,6 +88,21 @@ crate.annotation(
 crate.annotation(
     crate = "tests",
     crate_features = ["anr"],
+)
+
+# FMOD's license keeps it out of builds, so its bindings are those its crate has for docs.rs. What
+# uses them compiles, and links where it calls none of FMOD's own functions.
+crate.annotation(
+    crate = "orr_fmod",
+    crate_features = ["fmod"],
+)
+crate.annotation(
+    build_script_env = {"DOCS_RS": "1"},
+    crate = "fmod-audio-sys",
+    crate_features = ["force-docs-bindings"],
+    gen_build_script = "on",
+    patch_args = ["-p1"],
+    patches = ["//bazel:fmod_audio_sys_msvc_enums.patch"],
 )
 
 # Crates whose files other build scripts read. openpbr-bsdf-src's `SOURCE_DIR` is under the

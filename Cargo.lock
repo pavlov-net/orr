@@ -283,6 +283,26 @@ checksum = "8d521509f38a9ab0fce76656a0416161ee5d42c1eab6672b958391e2ac7a0e31"
 
 [[package]]
 name = "bindgen"
+version = "0.72.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
+dependencies = [
+ "bitflags 2.13.4",
+ "cexpr",
+ "clang-sys",
+ "itertools 0.13.0",
+ "log",
+ "prettyplease 0.2.37",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustc-hash",
+ "shlex 1.3.0",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "bindgen"
 version = "0.73.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "787ef8ef523575546b106a58213d6e6b06198a05c2f757258c68a74273670cfa"
@@ -294,8 +314,8 @@ dependencies = [
  "quote",
  "regex",
  "rustc-hash",
- "shlex",
- "syn 2.0.119",
+ "shlex 2.0.1",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -473,7 +493,7 @@ dependencies = [
  "find-msvc-tools",
  "jobserver",
  "libc",
- "shlex",
+ "shlex 2.0.1",
 ]
 
 [[package]]
@@ -1229,6 +1249,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "flac-codec"
+version = "1.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59c7588004ca8c0d0c6fce15a02c0bdca964d94a83a73e45680a6874d551d405"
+dependencies = [
+ "arrayvec",
+ "bitstream-io",
+ "md5",
+ "rayon",
+]
+
+[[package]]
 name = "flate2"
 version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1263,6 +1295,31 @@ dependencies = [
  "futures-core",
  "futures-sink",
  "spin 0.9.9",
+]
+
+[[package]]
+name = "fmod-audio-sys"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c3e2d08e86e3d9d7dfa2cc2549477522c5e3bc2113a33618eb1cac7880b1c1f"
+dependencies = [
+ "bindgen 0.72.1",
+ "cc",
+ "document-features",
+]
+
+[[package]]
+name = "fmod-oxide"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b961da6d40bdc6caaa0d91d88532d5c5cf27a3f105a4c6ebb22e74d917d35892"
+dependencies = [
+ "bitflags 2.13.4",
+ "document-features",
+ "fmod-audio-sys",
+ "lanyard",
+ "num_enum",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2116,6 +2173,15 @@ dependencies = [
 
 [[package]]
 name = "itertools"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
@@ -2323,6 +2389,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lanyard"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3c65ea431b555efe5019e52d0ac7268a9e1f44029786e1763e55f05616dc803"
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2409,7 +2481,7 @@ dependencies = [
 
 [[package]]
 name = "lighting_math"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "openpbr_ref",
  "orr_color",
@@ -2571,6 +2643,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "md5"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2587,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "memory_layer"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "libc",
  "lye",
@@ -2806,6 +2884,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
 dependencies = [
  "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "num-complex"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73f88a1307638156682bada9d7604135552957b7818057dcef22705b4d509495"
+dependencies = [
  "num-traits",
 ]
 
@@ -3256,7 +3343,7 @@ checksum = "893ecc7598fa4d925728f9389678f06d85c82cf43b31bfae2c0f7d5f580757c9"
 
 [[package]]
 name = "openpbr_ref"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "env_logger",
  "orr_color",
@@ -3308,7 +3395,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d659e0709efed1fbd1716ef3177d5ebe75974e269c55eb79d75d361805f15d8"
 dependencies = [
  "openusd",
- "prettyplease",
+ "prettyplease 0.3.0",
  "proc-macro2",
  "quote",
  "serde_json",
@@ -3342,7 +3429,7 @@ dependencies = [
 
 [[package]]
 name = "orr"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "log",
  "orr_gpu",
@@ -3357,7 +3444,7 @@ dependencies = [
 
 [[package]]
 name = "orr_animation"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "orr",
  "orr_shaders",
@@ -3365,9 +3452,9 @@ dependencies = [
 
 [[package]]
 name = "orr_anr"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
- "bindgen",
+ "bindgen 0.73.2",
  "libloading 0.9.1",
  "log",
  "lye",
@@ -3377,7 +3464,7 @@ dependencies = [
 
 [[package]]
 name = "orr_atmosphere"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "blake3",
  "half",
@@ -3389,7 +3476,7 @@ dependencies = [
 
 [[package]]
 name = "orr_cli"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "clap",
@@ -3405,6 +3492,7 @@ dependencies = [
  "orr_color",
  "orr_cook",
  "orr_examples",
+ "orr_fmod",
  "orr_jolt",
  "serde_json",
  "test_util",
@@ -3412,7 +3500,7 @@ dependencies = [
 
 [[package]]
 name = "orr_color"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "num-bigint 0.5.1",
  "orr_math",
@@ -3421,7 +3509,7 @@ dependencies = [
 
 [[package]]
 name = "orr_cook"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "base64",
  "bcdec_rs",
@@ -3432,6 +3520,7 @@ dependencies = [
  "exr",
  "fearless_simd",
  "fearless_simd_macros",
+ "flac-codec",
  "gltf",
  "half",
  "image",
@@ -3469,9 +3558,9 @@ dependencies = [
 
 [[package]]
 name = "orr_dlss"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
- "bindgen",
+ "bindgen 0.73.2",
  "log",
  "lye",
  "orr_gpu",
@@ -3482,7 +3571,7 @@ dependencies = [
 
 [[package]]
 name = "orr_egui"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "egui",
@@ -3492,7 +3581,7 @@ dependencies = [
 
 [[package]]
 name = "orr_examples"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "egui",
@@ -3528,10 +3617,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "orr_gpu"
-version = "0.0.3"
+name = "orr_fmod"
+version = "0.0.4"
 dependencies = [
- "bindgen",
+ "fearless_simd",
+ "fmod-oxide",
+ "orr",
+ "realfft",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "orr_gpu"
+version = "0.0.4"
+dependencies = [
+ "bindgen 0.73.2",
  "bitflags 2.13.4",
  "blake3",
  "block2 0.6.2",
@@ -3560,7 +3660,7 @@ dependencies = [
 
 [[package]]
 name = "orr_gpui"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3572,7 +3672,7 @@ dependencies = [
 
 [[package]]
 name = "orr_io"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "io-uring",
  "libc",
@@ -3582,7 +3682,7 @@ dependencies = [
 
 [[package]]
 name = "orr_jolt"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "joltphysics-rs",
@@ -3595,7 +3695,7 @@ dependencies = [
 
 [[package]]
 name = "orr_lighting"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "half",
@@ -3611,14 +3711,14 @@ dependencies = [
 
 [[package]]
 name = "orr_math"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "glam 0.34.4",
 ]
 
 [[package]]
 name = "orr_memory"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bitflags 2.13.4",
  "log",
@@ -3632,7 +3732,7 @@ dependencies = [
 
 [[package]]
 name = "orr_metalfx"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "half",
@@ -3646,7 +3746,7 @@ dependencies = [
 
 [[package]]
 name = "orr_oidn"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "half",
@@ -3658,7 +3758,7 @@ dependencies = [
 
 [[package]]
 name = "orr_output"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "cc",
@@ -3683,7 +3783,7 @@ dependencies = [
 
 [[package]]
 name = "orr_pack"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3694,13 +3794,14 @@ dependencies = [
  "orr_color",
  "orr_io",
  "orr_math",
+ "serde",
  "thiserror 2.0.27",
  "zstd 0.14.6",
 ]
 
 [[package]]
 name = "orr_scene"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "half",
@@ -3717,7 +3818,7 @@ dependencies = [
 
 [[package]]
 name = "orr_shaders"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -3733,7 +3834,7 @@ dependencies = [
 
 [[package]]
 name = "orr_terrain"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "orr",
  "orr_color",
@@ -3744,7 +3845,7 @@ dependencies = [
 
 [[package]]
 name = "orr_window"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3943,12 +4044,31 @@ dependencies = [
 
 [[package]]
 name = "prettyplease"
+version = "0.2.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "prettyplease"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
 dependencies = [
  "proc-macro2",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "primal-check"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc0d895b311e3af9902528fbb8f928688abbd95872819320517cc24ca6b2bd08"
+dependencies = [
+ "num-integer",
 ]
 
 [[package]]
@@ -4194,6 +4314,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "realfft"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d"
+dependencies = [
+ "rustfft",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4350,6 +4479,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rustfft"
+version = "6.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21db5f9893e91f41798c88680037dba611ca6674703c1a18601b01a72c8adb89"
+dependencies = [
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "primal-check",
+ "strength_reduce",
+ "transpose",
 ]
 
 [[package]]
@@ -4581,7 +4724,7 @@ dependencies = [
 
 [[package]]
 name = "shader_math"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "env_logger",
@@ -4593,6 +4736,12 @@ dependencies = [
  "orr_shaders",
  "test_util",
 ]
+
+[[package]]
+name = "shlex"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shlex"
@@ -4761,6 +4910,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
+name = "strength_reduce"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4877,7 +5032,7 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "test_util"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "nv-flip",
  "orr_shaders",
@@ -4886,7 +5041,7 @@ dependencies = [
 
 [[package]]
 name = "tests"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "bytemuck",
  "cc",
@@ -5136,6 +5291,16 @@ checksum = "971f90be8b682a04fb4df866413f0d39bf9ea64876df726e076e8e1450821872"
 dependencies = [
  "cc",
  "windows-targets 0.53.5",
+]
+
+[[package]]
+name = "transpose"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
+dependencies = [
+ "num-integer",
+ "strength_reduce",
 ]
 
 [[package]]
@@ -6126,7 +6291,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "junction",
  "orr_gpu",

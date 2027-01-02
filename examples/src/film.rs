@@ -75,6 +75,7 @@ impl Record {
             hdr: options.has("--hdr"),
             times_file: options.has("--times"),
             ffmpeg: options.value("--ffmpeg").unwrap_or("ffmpeg").into(),
+            sound: None,
         };
         CameraPath::from_options(options);
         recording(desc.clone());

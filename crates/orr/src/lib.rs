@@ -66,8 +66,8 @@
 //!
 //! Companion workspace crates sit beside `orr` when needed: `orr_cook` (cooking USD, glTF,
 //! MaterialX and OpenVDB into `.orr` packs), `orr_animation` (skeletal playback and IK),
-//! `orr_jolt` (physics with Jolt), `orr_atmosphere` (physical planetary sky and
-//! haze), `orr_egui` and `orr_gpui` (UI overlays), and `orr_shaders` (compiling custom
+//! `orr_jolt` (physics with Jolt), `orr_fmod` (sound with FMOD), `orr_atmosphere` (physical
+//! planetary sky and haze), `orr_egui` and `orr_gpui` (UI overlays), and `orr_shaders` (compiling custom
 //! [Slang](https://shader-slang.org/) kernels in `build.rs`). The
 //! [docs site](https://orr.graphics/) lists them all.
 //!
@@ -125,12 +125,12 @@ use orr_pack::groom::GroomSection;
 use orr_pack::skeleton::SkeletonInfo;
 use orr_scene::{
     ArenaReport, ArenaRequest, BlobId, BlobTarget, ClipRef, ConsumerMarker, EditDesc, EditId,
-    EditRef, Focus, FocusPoint, FrameStats, FrameTime, InstancePage, Layout, Lens, LoadState,
-    Loading, MaterialId, MaterialWriter, MeshPipelineId, MeshStages, ModelId, MountId, OpaqueHook,
-    PackSource, PageId, PipelineId, ProducerId, Projection, RasterView, ReloadReport, RendererDesc,
-    ResidencyClass, ResidencyStats, SceneCompute, SceneDesc, SceneId, SceneMemory, Scenes,
-    SkeletonRef, Span, TextureFilter, TextureStreamEntry, TransparencyPass, Urgency, ViewDesc,
-    ViewHistoryId, ViewStep,
+    EditRef, Focus, FocusPoint, FrameStats, FrameTime, Heard, InstancePage, Layout, Lens,
+    ListenerDesc, ListenerId, LoadState, Loading, MaterialId, MaterialWriter, MeshPipelineId,
+    MeshStages, ModelId, MountId, OpaqueHook, PackSource, PageId, PipelineId, ProducerId,
+    Projection, RasterView, ReloadReport, RendererDesc, ResidencyClass, ResidencyStats,
+    SceneCompute, SceneDesc, SceneId, SceneMemory, Scenes, SkeletonRef, Span, TextureFilter,
+    TextureStreamEntry, TransparencyPass, Urgency, ViewDesc, ViewHistoryId, ViewStep,
 };
 
 mod probe;
@@ -532,6 +532,13 @@ const REFERENCE_MIP_BIAS: f32 = -16.0;
 const AVERAGED_MIP_BIAS: f32 = -2.0;
 
 impl ViewState {
+    /// Whether a lit render at `scene_resets` is a cut: the view's first, whatever raster-only
+    /// frames came before it while the path kernels compiled, its first on another scene, or one
+    /// after a lighting reset.
+    fn lit_anew(&self, scene_resets: (SceneId, u64)) -> bool {
+        self.scene_resets != Some(scene_resets)
+    }
+
     /// Takes back the render of `frame`, which found the view as `before` and failed or was never
     /// submitted.
     /// What the next one accumulates starts over, at the exposure the view had.
@@ -1100,6 +1107,28 @@ impl Renderer {
             .collect()
     }
 
+    /// A listener for [`Frame::listen`].
+    pub fn create_listener(&mut self) -> Result<ListenerId> {
+        Ok(self.scenes.create_listener()?)
+    }
+
+    /// Destroys a listener; a later [`Renderer::create_listener`] may reuse its id.
+    pub fn destroy_listener(&mut self, id: ListenerId) {
+        self.scenes.destroy_listener(id);
+    }
+
+    /// What a listener hears, from the newest frame that had completed when the last one began;
+    /// `None` before the first.
+    pub fn heard(&self, id: ListenerId) -> Option<Heard<'_>> {
+        self.scenes.heard(id)
+    }
+
+    /// As [`Self::heard`], from the last frame, which this waits for. That takes most of a frame, so
+    /// it is for films, whose sounds start with the picture however long it renders.
+    pub fn wait_heard(&mut self, id: ListenerId) -> Result<Option<Heard<'_>>> {
+        Ok(self.scenes.wait_heard(id)?)
+    }
+
     /// The loading side's job queue, for the threads the consumer lends to it.
     pub fn loading(&self) -> Arc<Loading> {
         self.scenes.loading()
@@ -1466,6 +1495,11 @@ impl<'a> Frame<'a> {
         self.scenes.id()
     }
 
+    /// The frame's time, from its [`FrameDesc`].
+    pub fn time(&self) -> FrameTime {
+        self.scenes.time()
+    }
+
     /// The newest frame whose work had completed when this one began: what a readback recorded
     /// into that frame or an earlier one holds can be read.
     pub fn completed(&self) -> u64 {
@@ -1587,6 +1621,17 @@ impl<'a> Frame<'a> {
     pub fn probe(&mut self, history: ViewHistoryId, pixel: [u32; 2]) {
         self.probes.retain(|(h, _)| *h != history);
         self.probes.push((history, pixel));
+    }
+
+    /// What a listener hears, as [`Renderer::heard`] gives it.
+    pub fn heard(&self, id: ListenerId) -> Option<Heard<'_>> {
+        self.scenes.heard(id)
+    }
+
+    /// Traces how the scene carries sound to listener `id`, once a frame, for [`Renderer::heard`]
+    /// ([`orr_scene::Frame::listen`]).
+    pub fn listen(&mut self, id: ListenerId, desc: &ListenerDesc<'_>) -> Result<()> {
+        Ok(self.scenes.listen(id, desc)?)
     }
 
     /// Whether [`Frame::render_view`] renders `view` lit this frame under `lighting`, or black
@@ -1778,6 +1823,13 @@ impl<'a> Frame<'a> {
             view.projection,
             render[1],
         )?;
+        let state = &self.output.views[&view.history];
+        let scene = self.lighting.scenes.get(&view.scene);
+        let cut = scene.is_some_and(|l| state.lit_anew((view.scene, l.resets())));
+        let desc = state.raster_desc(view, extent, render, lighting);
+        // A reference gathers what every ray meets, so nothing may be missing from any frame of it.
+        self.scenes
+            .expect_view(&desc, cut || lighting.reference.is_some())?;
         Ok((extent, render))
     }
 
@@ -1823,7 +1875,9 @@ impl<'a> Frame<'a> {
             view.position,
             view.projection,
             view.render_extent.y,
-        )
+        )?;
+        self.scenes.expect_view(view, false)?;
+        Ok(())
     }
 
     /// Steps 4-5 for one view: its raster half; the scene's lighting pass before the scene's
@@ -1976,11 +2030,8 @@ impl<'a> Frame<'a> {
             .scenes
             .get_mut(&view.scene)
             .ok_or(orr_scene::Error::UnknownScene(view.scene))?;
-        // The view's first lit render, whatever raster-only frames came before it while the path
-        // kernels compiled, its first on another scene and a lighting reset since its last are
-        // all cuts.
         let scene_resets = (view.scene, scene.resets());
-        desc.camera_cut |= state.scene_resets != Some(scene_resets);
+        desc.camera_cut |= state.lit_anew(scene_resets);
         self.recorded.views.push(ViewBefore {
             history: view.history,
             samples: state.samples,

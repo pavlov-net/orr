@@ -25,7 +25,7 @@ pub struct BlobIn<'a> {
     pub codec: Codec,
     /// The transform applied to each chunk before compression.
     pub filter: Filter,
-    /// Store the blob in the mount section, resident from mount.
+    /// Store the blob in the mount section, with the others that a mount reads first.
     pub mount: bool,
     /// The CPU parses the decoded bytes, so a writer with a GDeflate encoder keeps the blob
     /// as asked instead of storing it as GDeflate pages for the GPU.

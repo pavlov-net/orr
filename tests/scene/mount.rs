@@ -48,7 +48,8 @@ use tests::renderer::{
     Workers, empty_frame, load_meshes, mounted_with, ready, renderer_desc, settle, time,
 };
 use tests::scene::{
-    empty_root, focus, linked, pinned_page_bytes, streamed_page_bytes, table_entries,
+    empty_root, focus, linked, pinned_page_bytes, place_copies_as, streamed_page_bytes,
+    table_entries,
 };
 
 mod paged;
@@ -680,10 +681,8 @@ fn mounts_wait_for_workers() {
 fn truncated_archives_fail() {
     let _serial = serial();
     let bytes = pack();
-    let index_len = Archive::index_range(&bytes[..Archive::HEAD_LEN])
-        .unwrap()
-        .len as usize;
-    let short: Arc<[u8]> = bytes[..bytes.len() - index_len / 4].into();
+    let toc_len = Archive::toc_range(&bytes[..Archive::HEAD_LEN]).unwrap().len as usize;
+    let short: Arc<[u8]> = bytes[..bytes.len() - toc_len / 4].into();
     let path = write_pack("short.orr", &short);
     for positioned_reads in [false, true] {
         let desc = RendererDesc {
@@ -1058,7 +1057,7 @@ fn copies_and_producers_have_indices_of_their_own_without_a_ptlas() {
         };
         let mut entry = 0;
         let root = frame_with_on(&untraced, &mut scenes, s, |w| {
-            place_copies_as(w, &[quad], InstanceFlags::RASTER);
+            place_copies_as(w, DVec3::ZERO, &[quad], InstanceFlags::RASTER);
             w.set_producer(ProducerId(5), Some(&producer)).unwrap();
             entry = w.producer_entry(ProducerId(5)).unwrap();
         });
@@ -2571,7 +2570,6 @@ fn tiled(gdeflate: bool) -> Arc<[u8]> {
         .unwrap();
     }
     let (texels, data) = consumer_blobs();
-    let head = [0u8; 16];
     w.add(
         CONSUMER,
         CONSUMER_CLASS,
@@ -2580,7 +2578,7 @@ fn tiled(gdeflate: bool) -> Arc<[u8]> {
         &[
             BlobIn {
                 mount: true,
-                ..BlobIn::new(&head)
+                ..BlobIn::new(&CONSUMER_HEAD)
             },
             BlobIn::new(&texels),
             // Stored as it decodes, so file mounts read it straight into staging.
@@ -2599,6 +2597,8 @@ fn tiled(gdeflate: bool) -> Arc<[u8]> {
 const CONSUMER: &str = "cells/0";
 const CONSUMER_CLASS: u16 = 0x4000;
 const CONSUMER_TEXELS: [u32; 2] = [64, 32];
+/// Blob 0, in the mount section, too short to compress.
+const CONSUMER_HEAD: [u8; 16] = *b"a consumer's own";
 
 fn consumer_blobs() -> (Vec<u8>, Vec<u8>) {
     let [w, h] = CONSUMER_TEXELS;
@@ -4278,6 +4278,16 @@ fn requested_blobs_land_in_consumer_buffers_and_images_under_their_budget() {
             LoadState::Failed(e) if matches!(*e, Error::UnknownBlob(_))
         );
         scenes.release_blob(into_image);
+
+        // A mount blob shares its sectors of the file with others.
+        let target = BlobTarget::Buffer {
+            at: buffer.gpu(),
+            len: CONSUMER_HEAD.len() as u64,
+        };
+        let head = scenes.request_blob(m, id, 0, target).unwrap();
+        assert_matches!(settle_blob(&mut scenes, head), LoadState::Ready);
+        assert!(gpu.bytes(buffer.gpu().address().0, CONSUMER_HEAD.len()) == CONSUMER_HEAD);
+        scenes.release_blob(head);
         empty_frame(&mut scenes);
         let blobs = *scenes.residency().class(ResidencyClass::UserBlobs);
         assert_eq!((blobs.resident_bytes, blobs.loading_bytes), (0, 0));
@@ -4503,42 +4513,12 @@ fn viewed_frame(
 
 /// Places one copy of each of `models` at the origin, drawn and traced.
 fn place_copies(s: &mut SceneWriter<'_>, models: &[ModelId]) -> TransformGroupId {
-    place_copies_as(s, models, InstanceFlags::RASTER | InstanceFlags::RAY)
-}
-
-/// Places one copy of each of `models` at the origin with `flags`.
-fn place_copies_as(
-    s: &mut SceneWriter<'_>,
-    models: &[ModelId],
-    flags: InstanceFlags,
-) -> TransformGroupId {
-    let group = s
-        .create_transform_group(&TransformGroupDesc {
-            count: models.len() as u32,
-            writer: GroupWriter::Cpu,
-            kind: GroupKind::Placements,
-            anchor: DVec3::ZERO,
-        })
-        .unwrap();
-    s.transforms(group, 0, models.len() as u32)
-        .unwrap()
-        .fill(Affine3::IDENTITY.into());
-    for (i, &model) in models.iter().enumerate() {
-        s.add_instances(&InstancesDesc {
-            model,
-            copies: 1,
-            transforms: group,
-            first: i as u32,
-            pose: None,
-            material_set: None,
-            flags,
-            rt_range: 1000.0,
-            animation_range: 0.0,
-            user_tag: 0,
-        })
-        .unwrap();
-    }
-    group
+    place_copies_as(
+        s,
+        DVec3::ZERO,
+        models,
+        InstanceFlags::RASTER | InstanceFlags::RAY,
+    )
 }
 
 /// Moves copy `i` of `group` to `x` m along the x axis.
@@ -5293,7 +5273,7 @@ fn a_finer_cut_whose_pages_no_view_loaded_builds_once_they_land() {
     let model = scenes.model(m, AssetId::from_name(SHEET)).unwrap();
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     streamed_frame(&mut scenes, scene, |s| {
-        place_copies_as(s, &[model], InstanceFlags::RAY);
+        place_copies_as(s, DVec3::ZERO, &[model], InstanceFlags::RAY);
     });
     let root = empty_root(&mut scenes);
     let start = Instant::now();

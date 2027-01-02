@@ -53,6 +53,8 @@
 //! Its fields of Gaussian splats, glTF's `KHR_gaussian_splatting` primitives and USD's
 //! `ParticleField` prims with a Gaussian ellipsoid kernel, cook as `N/splats/<mesh>_<primitive>` and
 //! `N/splats/<prim path>` ([`orr_pack::splats`]), which the partitions place.
+//! The files USD's `SpatialAudio` prims play cook as `sound/<hash>` ([`orr_pack::sound`]), named by
+//! their content, which sources share, and the partitions say where and when they play.
 //! The part of a partition's scene no instancer places is a model of its own, `N` for the
 //! partition in no group and `N/model/partition/<p>` for partition `p`, which an identity record
 //! on the partition's instance source places at the origin, or which the layout lists as posed
@@ -90,7 +92,8 @@
 //!   above its meshes and the nodes between them,
 //! - `<model>/clip/<animation>`: each animation that moves the skeleton, resampled at
 //!   [`ClipSettings`], running over the whole animation so its clips keep time; an animation
-//!   without a unique name that is not all digits is named by its glTF animation index,
+//!   without a unique name that is not all digits is named by its glTF animation index. It holds
+//!   the events that the animation's `extras.orr_events` and [`ClipSettings::events`] name,
 //! - `N/material/<i>`: glTF material `i`, or `N/material/default` for primitives without one,
 //! - `N/texture/<material>/<role>`: the textures of material `N/material/<material>` (roles
 //!   `base_color`, `opacity`, `normal`, `roughness`, `metalness`, `roughness_metalness`,
@@ -122,6 +125,11 @@
 //! listing the mesh's sections, then the cage's, and last those of its strands, which a USD
 //! model holding curves has as `<model>/groom`. A material source emits one material `N`.
 //! A texture source emits one texture `N`.
+//!
+//! A sound source emits one sound `N` ([`orr_pack::sound`]). Wherever a sound file comes from, a WAV
+//! or AIFF file of 16 or 24 bit samples is stored as FLAC, which loses nothing, unless it marks
+//! loops or other points in time, its channels are for other speakers than FLAC's, or FLAC makes
+//! it no smaller. Other files keep their bytes.
 //!
 //! With [`MeshSettings::assemblies`], a model `M` whose mesh repeats a rigid piece emits
 //! each repeated unit once as model `M/unit/<i>` with mesh `M/unit/<i>/mesh`, and `M/mesh`
@@ -208,12 +216,14 @@ mod patch;
 mod profile;
 mod quality;
 mod raster;
+mod recording;
 mod report;
 mod run;
 mod shading;
 mod shading_model;
 mod simd;
 mod skin;
+mod sound;
 mod splats;
 mod state;
 mod subd;
@@ -253,7 +263,7 @@ pub use report::{
     TextureReport,
 };
 pub use simd::force_level as force_simd_level;
-pub use skin::ClipSettings;
+pub use skin::{ClipEventSettings, ClipSettings};
 pub use subd::{
     Boundary, CageColor, CageInput, CageUv, CageValues, Corner, Crease, FaceVarying, SubdSettings,
     UvLinear,
@@ -396,6 +406,11 @@ pub enum Source {
         /// How it cooks.
         #[serde(default)]
         settings: TextureSettings,
+    },
+    /// A sound file: WAV, AIFF, FLAC, MP3 or Ogg Vorbis.
+    Sound {
+        /// The sound file.
+        path: PathBuf,
     },
     /// Placements of models cooked by the same manifest.
     Instances(Instances),

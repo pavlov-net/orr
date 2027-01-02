@@ -13,6 +13,8 @@ mod probe;
 mod render;
 mod scene;
 mod session;
+#[cfg_attr(not(feature = "fmod"), path = "silent.rs")]
+mod sound;
 mod stop;
 mod view;
 

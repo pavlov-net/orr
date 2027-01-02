@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 use glb::{Glb, U16};
 use orr_cook::{
-    ArchiveSpec, AssetSpec, CookReport, GltfLayout, GltfNormals, GltfSettings, Manifest,
-    NodeSelect, Source,
+    ArchiveSpec, AssetSpec, ClipEventSettings, CookReport, GltfLayout, GltfNormals, GltfSettings,
+    Manifest, NodeSelect, Source,
 };
 use orr_math::{Affine3, Mat4, Vec3};
 use orr_pack::clip::Clip;
@@ -2634,6 +2634,76 @@ fn a_rigid_mesh_sits_on_a_joint_whatever_its_skin_binds() {
                 "{name}: {w} not in {got:?}"
             );
         }
+    }
+}
+
+/// The spec leaves `extras` to applications, and the cook reads a clip's events from
+/// `orr_events` in an animation's: their times stand on the timeline of its keys, and the clip
+/// starts at the first. The settings add more, and what names no moment of a clip is refused.
+#[test]
+fn clips_take_events_from_extras_and_settings() {
+    let cook_with = |extras: &str, added: &[(&str, f32)]| {
+        let path = dir("events").join("events.glb");
+        let mut g = Glb::default();
+        let corners = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let pa = g.floats(&corners, "VEC3");
+        let times = g.floats(&[[0.2f32], [1.4]], "SCALAR");
+        let moves = g.floats(&[[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0]], "VEC3");
+        g.write(
+            &path,
+            &format!(
+                r#""scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"name":"box","mesh":0}}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":{pa}}}}}]}}],
+"animations":[{{"name":"walk","extras":{extras},
+"channels":[{{"sampler":0,"target":{{"node":0,"path":"translation"}}}}],
+"samplers":[{{"input":{times},"output":{moves}}}]}}]"#
+            ),
+        );
+        let mut settings = GltfSettings::default();
+        let events = added.iter().map(|&(clip, time)| ClipEventSettings {
+            clip: clip.into(),
+            name: "added".into(),
+            time,
+        });
+        settings.clips.events = events.collect();
+        cook(&path, settings).map(|(a, _)| a)
+    };
+    // The f32 nearest 0.2 and 1.4 are above and below them, and in f32 0.2 and 1.2 add up to more
+    // than 1.4.
+    let a = cook_with(
+        r#"{"orr_events":{"land":1.4,"step":[1.2,0.2]},"rating":5}"#,
+        &[("walk", 0.25), ("walk", 1.2)],
+    );
+    let clip = clip_of(&a.unwrap(), &ModelName::WHOLE, "walk");
+    let events: Vec<_> = clip.events.iter().map(|e| (&*e.name, e.time)).collect();
+    let duration = clip.header.duration;
+    assert_eq!(
+        events,
+        [
+            ("step", 0.0),
+            ("added", 0.25),
+            ("step", 1.0),
+            ("land", duration),
+            ("added", duration)
+        ]
+    );
+
+    for (extras, added, why) in [
+        (r#"{"orr_events":{"land":2.5}}"#, None, "outside its clip"),
+        (r#"{"orr_events":{"land":0.1}}"#, None, "outside its clip"),
+        (r#"{"orr_events":["land"]}"#, None, "names to times"),
+        (r#"{"orr_events":{"land":"1"}}"#, None, "names to times"),
+        (
+            "{}",
+            Some(("run", 0.0)),
+            r#"none of the source's clips {"walk"}"#,
+        ),
+        ("{}", Some(("walk", 1.5)), "outside its clip"),
+    ] {
+        let Err(e) = cook_with(extras, added.as_slice()) else {
+            panic!("cooked {extras} and {added:?}");
+        };
+        assert!(e.to_string().contains(why), "{e}");
     }
 }
 
