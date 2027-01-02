@@ -31,6 +31,12 @@ area_package(
     for name, deps in {
         "deferred_free": [],
         "diagnostics": ["@crates//log"],
+        "leaks": [
+            "//crates/orr_memory",
+            "@crates//log",
+            "@crates//lye",
+            "@crates//serde_json",
+        ],
         "memory": [],
         "ptlas_reject": [],
     }.items()

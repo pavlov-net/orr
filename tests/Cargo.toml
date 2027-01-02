@@ -105,6 +105,7 @@ orr_animation.workspace = true
 orr_egui.workspace = true
 orr_gpui.workspace = true
 orr_jolt.workspace = true
+orr_memory.workspace = true
 orr_shaders = { workspace = true, features = ["hot-reload"] }
 shader_math.workspace = true
 
@@ -138,6 +139,10 @@ path = "gpu/deferred_free.rs"
 [[test]]
 name = "gpu_diagnostics"
 path = "gpu/diagnostics.rs"
+
+[[test]]
+name = "gpu_leaks"
+path = "gpu/leaks.rs"
 
 [[test]]
 name = "gpu_memory"

@@ -436,6 +436,7 @@ LIGHTING_APART = {
         for name in [
             "deferred_free",
             "diagnostics",
+            "leaks",
             "memory",
             "ptlas_reject",
             "ray_pipeline_static",

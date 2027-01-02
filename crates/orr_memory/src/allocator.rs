@@ -24,6 +24,8 @@ pub struct AllocatorDesc<'a> {
     pub device: &'a lye::Device,
     /// The API version the instance and device were created with, Vulkan 1.4 at most.
     pub api_version: u32,
+    /// What its leak report calls it.
+    pub name: &'a str,
     /// `VK_EXT_memory_priority` is enabled with `memoryPriority`: pools pass their priority.
     pub memory_priority: bool,
 }
@@ -32,6 +34,7 @@ pub struct AllocatorDesc<'a> {
 /// Every method may be called from any thread.
 pub struct Allocator {
     raw: sys::VmaAllocator,
+    name: Box<str>,
     /// `vkAllocateMemory` calls, counted by VMA's callback; boxed so its address is stable.
     allocations: Box<AtomicU64>,
     pools: Mutex<Vec<(sys::VmaPool, Box<str>, u32)>>,
@@ -209,6 +212,7 @@ impl Allocator {
         })?;
         Ok(Self {
             raw: allocator,
+            name: desc.name.into(),
             allocations,
             pools: Mutex::default(),
         })
@@ -227,6 +231,10 @@ impl Allocator {
         check("vmaCreatePool", unsafe {
             sys::vmaCreatePool(self.raw, &raw const info, &raw mut pool)
         })?;
+        if let Ok(name) = CString::new(desc.name) {
+            // SAFETY: a live pool; VMA copies the name.
+            unsafe { sys::vmaSetPoolName(self.raw, pool, name.as_ptr()) };
+        }
         self.pools
             .lock()
             .unwrap()
@@ -339,29 +347,6 @@ impl Allocator {
         Ok((sys::from_raw(image), self.finish(allocation, name)))
     }
 
-    /// Memory from `pool` meeting `requirements`, bound to nothing.
-    pub fn allocate(
-        &self,
-        pool: Pool,
-        requirements: &vk::MemoryRequirements,
-        flags: AllocationFlags,
-        name: &str,
-    ) -> Result<Allocation> {
-        let create = Self::create_info(pool, flags, 1);
-        let mut allocation = ptr::null_mut();
-        // SAFETY: a live allocator and valid create info.
-        check("vmaAllocateMemory", unsafe {
-            sys::vmaAllocateMemory(
-                self.raw,
-                sys::memory_requirements(requirements),
-                &raw const create,
-                &raw mut allocation,
-                ptr::null_mut(),
-            )
-        })?;
-        Ok(self.finish(allocation, name))
-    }
-
     /// Binds `image` at `offset` bytes into `a`.
     ///
     /// # Safety
@@ -392,16 +377,6 @@ impl Allocator {
     pub unsafe fn destroy_image(&self, image: vk::Image, a: Allocation) {
         // SAFETY: as above.
         unsafe { sys::vmaDestroyImage(self.raw, sys::to_raw(image), a.raw) };
-    }
-
-    /// Frees `a` at once: nothing here waits for the GPU.
-    ///
-    /// # Safety
-    ///
-    /// No pending GPU work uses it, and nothing bound to it is used again.
-    pub unsafe fn deallocate(&self, a: Allocation) {
-        // SAFETY: as above.
-        unsafe { sys::vmaFreeMemory(self.raw, a.raw) };
     }
 
     /// Starts frame `index`: the budget is fetched again from the OS.
@@ -456,13 +431,13 @@ impl Allocator {
             .collect()
     }
 
-    /// VMA's JSON statistics: totals per heap and memory type.
-    pub fn stats_json(&self) -> String {
+    /// VMA's JSON statistics: totals per heap and memory type, and if `detailed` every pool's
+    /// blocks and live allocations, by name.
+    pub fn stats_json(&self, detailed: bool) -> String {
         let mut s = ptr::null_mut();
         // SAFETY: a live allocator; the string is freed once, after the copy.
         unsafe {
-            // 0 leaves out the map of every block and allocation.
-            sys::vmaBuildStatsString(self.raw, &raw mut s, 0);
+            sys::vmaBuildStatsString(self.raw, &raw mut s, u32::from(detailed));
             let json = CStr::from_ptr(s).to_string_lossy().into_owned();
             sys::vmaFreeStatsString(self.raw, s);
             json
@@ -477,6 +452,18 @@ impl Allocator {
 
 impl Drop for Allocator {
     fn drop(&mut self) {
+        // VMA's own report names neither the allocator nor what has device memory of its own.
+        let live: u64 = (self.pool_stats().iter())
+            .map(|p| u64::from(p.allocations))
+            .sum();
+        if live > 0 {
+            log::error!(
+                target: crate::LOG_TARGET,
+                "the allocator of {} ends with {live} live allocations: {}",
+                self.name,
+                self.stats_json(true)
+            );
+        }
         // SAFETY: the pools and allocator are live and destroyed once, pools first.
         unsafe {
             for (pool, ..) in self.pools.get_mut().unwrap().drain(..) {

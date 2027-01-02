@@ -62,6 +62,11 @@
 //! the environment. [`Device::memory_report`] tells where memory goes, and [`profile`] marks spans
 //! for a profiler. [`interop`] gives the raw backend objects to SDKs that need them.
 //!
+//! On Vulkan, memory still allocated as a device ends is reported to [`log`] at error level, with
+//! the target [`LEAK_LOG_TARGET`]. Records of that target can come from inside the allocator, with
+//! its locks held, so a logger that takes them must neither make nor free a GPU resource as it does,
+//! and a panic in it aborts the process.
+//!
 //! # Feature flags
 //!
 //! - `compile-kernels` — compiles missing Slang kernel code on demand using `orr_shaders/build`
@@ -94,13 +99,13 @@ mod raster;
 mod ray;
 pub mod rtas;
 mod rtas_ops;
+mod slots;
 mod specialize;
 mod steps;
 mod sync;
 mod texture;
 mod workspace;
 
-mod slots;
 #[cfg(all(feature = "nsight-perf", target_vendor = "apple"))]
 compile_error!("the nsight-perf feature needs the Vulkan backend; Apple targets have none");
 
@@ -167,6 +172,7 @@ pub use memory::{
     HeapReport, LabelUsage, MemoryBreakdown, MemoryKind, MemoryPriority, MemoryReport, MemoryUsage,
     PoolUsage,
 };
+pub use orr_memory::LOG_TARGET as LEAK_LOG_TARGET;
 pub use orr_shaders::abi::{
     FIRST_FREE_IMAGE_SLOT, GpuAddress, GpuPtr, LIGHTING_TABLE_SLOT, LIGHTING_TABLE_SLOTS,
     MAX_INLINE_ROOT_BYTES, SamplerIndex, SpecData, SpecEntry, StorageImageIndex, TextureIndex,

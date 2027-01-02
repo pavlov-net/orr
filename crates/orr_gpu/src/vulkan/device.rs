@@ -665,6 +665,7 @@ impl Device {
             physical,
             device: &device,
             api_version: vk::API_VERSION_1_4,
+            name: &caps.device_name,
             memory_priority: optional.memory_priority,
         };
         let placement = placement_align(

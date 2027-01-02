@@ -28,8 +28,9 @@
 //! # Diagnostics and leak reporting
 //!
 //! Live allocations remaining when an [`Allocator`] drops are logged at error level under
-//! [`LOG_TARGET`] (or written to stderr if unhandled), one line per non-dedicated allocation,
-//! and the logger is flushed. Ranges left in a [`VirtualBlock`] are freed silently with it.
+//! [`LOG_TARGET`]: one record with the allocator's name and the map of its pools and every live
+//! allocation, by name and size, then VMA's own lines (written to stderr if unhandled). The logger
+//! is flushed after them. Ranges left in a [`VirtualBlock`] are freed silently with it.
 //! With debug assertions enabled, failed VMA assertions log and abort. Because logging can run
 //! inside VMA calls, loggers must not call back into an [`Allocator`] or [`VirtualBlock`] (and
 //! panicking inside one aborts).

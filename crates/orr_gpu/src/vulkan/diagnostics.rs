@@ -320,7 +320,7 @@ impl Shared {
             faults,
             abort,
             crash_dump,
-            memory: lost.then(|| self.pools.allocator.stats_json()),
+            memory: lost.then(|| self.pools.allocator.stats_json(false)),
         }
     }
 

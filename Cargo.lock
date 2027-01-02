@@ -5070,6 +5070,7 @@ dependencies = [
  "orr_jolt",
  "orr_lighting",
  "orr_math",
+ "orr_memory",
  "orr_output",
  "orr_pack",
  "orr_scene",
