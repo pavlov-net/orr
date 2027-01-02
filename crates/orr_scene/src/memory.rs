@@ -3,7 +3,7 @@
 
 use std::alloc::Layout;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 
@@ -18,79 +18,6 @@ use orr_io::ReadBuffers;
 use crate::{Error, Result, SceneId};
 
 pub use orr_io::RangeAllocator;
-
-/// Ranges of indices handed out best fit: the shortest free run that holds a request, the
-/// lowest of those, so runs freed and taken in any order cost a search of the runs by length.
-pub(crate) struct BestFit {
-    /// Free runs by start: start -> end.
-    free: BTreeMap<u32, u32>,
-    /// The same runs by length, then start.
-    by_len: BTreeSet<(u32, u32)>,
-}
-
-impl BestFit {
-    pub(crate) fn new(capacity: u32) -> Self {
-        let mut s = Self {
-            free: BTreeMap::new(),
-            by_len: BTreeSet::new(),
-        };
-        if capacity > 0 {
-            s.insert(0, capacity);
-        }
-        s
-    }
-
-    fn insert(&mut self, start: u32, end: u32) {
-        self.free.insert(start, end);
-        self.by_len.insert((end - start, start));
-    }
-
-    fn remove(&mut self, start: u32, end: u32) {
-        self.free.remove(&start);
-        self.by_len.remove(&(end - start, start));
-    }
-
-    /// The start of `count` free indices, or `None` when no free run is that long. No indices
-    /// take none, from 0, however full the runs are.
-    pub(crate) fn alloc(&mut self, count: u32) -> Option<u32> {
-        if count == 0 {
-            return Some(0);
-        }
-        let &(len, start) = self.by_len.range((count, 0)..).next()?;
-        self.remove(start, start + len);
-        if len > count {
-            self.insert(start + count, start + len);
-        }
-        Some(start)
-    }
-
-    /// Returns `start..start + count` to the free runs.
-    pub(crate) fn free(&mut self, start: u32, count: u32) {
-        if count == 0 {
-            return;
-        }
-        let (mut s, mut e) = (start, start + count);
-        if let Some((&ps, &pe)) = self.free.range(..s).next_back() {
-            debug_assert!(pe <= s, "range {start}+{count} freed twice");
-            if pe == s {
-                self.remove(ps, pe);
-                s = ps;
-            }
-        }
-        debug_assert!(
-            self.free
-                .range(start..)
-                .next()
-                .is_none_or(|(&ns, _)| ns >= e),
-            "range {start}+{count} freed twice"
-        );
-        if let Some(&ne) = self.free.get(&e) {
-            self.remove(e, ne);
-            e = ne;
-        }
-        self.insert(s, e);
-    }
-}
 
 /// Memory loading jobs write into: mapped Upload or Staging memory, a range of the read arena
 /// the device imports, or DeviceLocal memory (no mapped address) that a copy fills from
@@ -1131,7 +1058,7 @@ impl SlotFrames {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{BestFit, Placement, PoolSlot};
+    use super::{Placement, PoolSlot};
 
     /// Numbers below what each call asks, the same for the same `seed`, which isn't 0.
     pub(crate) fn random(mut seed: u64) -> impl FnMut(u32) -> u32 {
@@ -1140,48 +1067,6 @@ pub(crate) mod tests {
             seed ^= seed >> 7;
             seed ^= seed << 17;
             (seed % u64::from(below)) as u32
-        }
-    }
-
-    /// Runs of random lengths, none among them, taken and freed at random against a map of the
-    /// taken units: each is the start of the shortest free run that holds it, and none is refused
-    /// that one would hold.
-    #[test]
-    fn best_fit_takes_the_shortest_run_that_holds_a_request_and_frees_merge() {
-        const UNITS: u32 = 64;
-        let mut rng = random(0x9e37_79b9_7f4a_7c15);
-        let mut a = BestFit::new(UNITS);
-        let mut taken = 0_u64;
-        let mut live = Vec::new();
-        let units = |start: u32, count: u32| (((1_u128 << count) - 1) << start) as u64;
-        for step in 0..8_000 {
-            if !live.is_empty() && rng(2) == 0 {
-                let (start, count) = live.swap_remove(rng(live.len() as u32) as usize);
-                a.free(start, count);
-                taken &= !units(start, count);
-                continue;
-            }
-            let count = rng(12);
-            // The start and the length of each free run.
-            let mut runs = Vec::new();
-            let mut at = 0;
-            while at < UNITS {
-                let len = (taken >> at).trailing_zeros().min(UNITS - at);
-                runs.push((len, at));
-                at += len;
-                at += (!(taken.checked_shr(at).unwrap_or(0))).trailing_zeros();
-            }
-            let best = runs.into_iter().filter(|r| r.0 >= count).min();
-            let start = a.alloc(count);
-            if count == 0 {
-                assert!(start.is_some(), "step {step}: no room for nothing");
-            } else {
-                assert_eq!(start, best.map(|r| r.1), "step {step}: {count} units");
-            }
-            if let Some(start) = start {
-                taken |= units(start, count);
-                live.push((start, count));
-            }
         }
     }
 

@@ -7,7 +7,7 @@
 //! # Components
 //!
 //! - Buffers: [`ReadBuffers`] manages a single arena and hands out [`SECTOR`]-aligned
-//!   [`AlignedBuf`]s using [`RangeAllocator`] (first-fit).
+//!   [`AlignedBuf`]s using [`RangeAllocator`], first fit.
 //! - Files: [`ReadFile`] opens files for unbuffered reads, [`open_shared`] opens plain handles
 //!   that permit concurrent replace-by-rename, and [`read_at`] / [`read_exact_at`] perform
 //!   stateless positioned reads.

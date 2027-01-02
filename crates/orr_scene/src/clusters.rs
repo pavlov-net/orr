@@ -16,7 +16,7 @@ use rustc_hash::FxHashMap;
 
 use crate::accel::AccelShared;
 use crate::clas_pool::RESERVE_STEPS;
-use crate::memory::{BestFit, Pool, PoolFill, PoolSlot};
+use crate::memory::{Pool, PoolFill, PoolSlot, RangeAllocator};
 use crate::mount::Apply;
 use crate::{ClusterRef, Error, Result};
 
@@ -93,7 +93,7 @@ impl Drop for ClusterIds {
 }
 
 struct State {
-    ids: BestFit,
+    ids: RangeAllocator,
     /// By page of the range, the entries and the CLAS of ids taken that lie at least partly in it.
     live: FxHashMap<u32, u32>,
     /// By page, the memory taken for it while it holds an id, or held one a few steps ago.
@@ -130,7 +130,7 @@ impl ClusterTable {
             range,
             ids,
             state: Mutex::new(State {
-                ids: BestFit::new(ids),
+                ids: RangeAllocator::best_fit(ids),
                 live: FxHashMap::default(),
                 pages: FxHashMap::default(),
                 unbound: BTreeSet::new(),
