@@ -378,7 +378,7 @@ float mean_unit(float mean, float deviation)
 }
 
 // How sharply extinction rises from a cloud's edge, per standard deviation of the noise.
-static const float EDGE = 2.5;
+static const float EDGE = 4.0;
 // Extinction of high ice cloud over `CloudsGpu.density`, and the altitudes it lies between as
 // shares of the shell.
 static const float ICE = 0.012;
@@ -588,22 +588,30 @@ float2 map_uv(ShadowFrame* f, uint level, float2 at)
     return (at - f.levels[level].xy) / f.levels[level].z + 0.5;
 }
 
+// Map weights for direct sunlight in x and for the slab and air in y.
 // The maps march the sunward half of each line. At the limb a texel can straddle the
 // shell's edge, and on the far half the same altitude would read the opposite point.
 // Give the map its full weight once the whole bilinear footprint is inside the limb.
-float shadow_share(CloudsGpu* c, PlanetPoint p)
+float2 shadow_share(CloudsGpu* c, PlanetPoint p)
 {
     ShadowFrame* f = c.frame;
     float mu = dot(p.up, f.to_sun.xyz);
     if (mu <= 0.0)
-        return 0.0;
+        return float2(0.0);
     float outer = c.atmosphere.planet_radius + c.top;
-    float2 top = outer * across_maps(f, p.up);
+    float2 across = across_maps(f, p.up);
+    float2 top = outer * across;
     float texel = f.levels[shadow_level(f, top)].w;
-    return saturate((outer - length(top)) / (sqrt(2.0) * texel));
+    float limb = saturate((outer - length(top)) / (sqrt(2.0) * texel));
+    // The whole column still informs the slab where a texel spans several clouds.
+    // Fade out the direct shadow over distance, independently of the map boundaries.
+    float2 at = (c.atmosphere.planet_radius + p.altitude) * across;
+    float2 offset = abs(at - f.levels[0].xy);
+    float width = 2.0 * max(offset.x, offset.y);
+    return limb * float2(1.0 - smoothstep(f.levels[2].z, f.levels[3].z, width), 1.0);
 }
 
-float3 mapped_depths(CloudsGpu* c, PlanetPoint p)
+float3 mapped_depths(CloudsGpu* c, PlanetPoint p, bool direct)
 {
     ShadowFrame* f = c.frame;
     float2 across = across_maps(f, p.up);
@@ -619,7 +627,7 @@ float3 mapped_depths(CloudsGpu* c, PlanetPoint p)
     uint over = shadow_level(f, top);
     float3 column = float3(map_uv(f, over, top), float(over * SHADOW_LAYERS) + 2.0);
     float3 depths = float3(last.z, last.z, map.SampleLevel(s, column, 0.0).w);
-    if (p.altitude > c.bottom)
+    if (direct && p.altitude > c.bottom)
     {
         float4 a = map.SampleLevel(s, float3(uv, base), 0.0);
         float4 b = map.SampleLevel(s, float3(uv, base + 1.0), 0.0);
@@ -670,44 +678,58 @@ public float ground_light(CloudsGpu* c, PlanetPoint p)
 // Steps of a march toward a light the shadow maps are not made for.
 static const uint LIGHT_STEPS = 12;
 
-/// The clouds' optical depth over `t` m, possibly +inf, from `p_render` along unit `dir`, marched in
-/// `n` steps.
-public float cloud_depth(CloudsGpu* c, float3 p_render, float3 dir, float t, uint n)
+float march_depth(CloudsGpu* c, float3 p_render, float3 dir, float t, uint n, bool local)
 {
     AtmosphereGpu* a = c.atmosphere;
     PlanetPoint p = planet_point(a, p_render);
     float2 span = cloud_span(c, p.altitude, dot(dir, p.up), t);
     if (!(span.y > span.x))
         return 0.0;
-    float dt = (span.y - span.x) / float(n);
     float depth = 0.0;
     for (uint i = 0; i < n; ++i)
-        depth += cloud_extinction(c, planet_point(a, p_render + dir * (span.x + (float(i) + 0.5) * dt)), dt);
-    return depth * dt;
+    {
+        // A lit edge can be much thinner than the rest of the way out of the shell.
+        // Cubic spacing near the edge, easing off to also resolve the ice aloft.
+        float2 ends = float2(float(i), float(i + 1)) / float(n);
+        if (local)
+            ends *= ends * ends * (2.0 - ends);
+        ends *= span.y - span.x;
+        float dt = ends.y - ends.x;
+        float s = span.x + 0.5 * (ends.x + ends.y);
+        depth += cloud_extinction(c, planet_point(a, p_render + dir * s), local ? 0.25 * dt : dt) * dt;
+    }
+    return depth;
+}
+
+/// The clouds' optical depth over `t` m, possibly +inf, from `p_render` along unit `dir`, marched in
+/// `n` steps.
+public float cloud_depth(CloudsGpu* c, float3 p_render, float3 dir, float t, uint n)
+{
+    return march_depth(c, p_render, dir, t, n, false);
 }
 
 /// The optical depth toward the sun in x, across the shell on that line in y and along
 /// the local vertical in z. Beyond the maps a ray can cross both sides of the shell.
 public float3 cloud_shadow(CloudsGpu* c, float3 p_render, PlanetPoint p)
 {
-    float share = shadow_share(c, p);
+    float2 share = shadow_share(c, p);
     float3 depths = float3(0.0);
-    if (share > 0.0)
-        depths = mapped_depths(c, p);
-    if (share < 1.0)
+    if (share.y > 0.0)
+        depths = mapped_depths(c, p, share.x > 0.0);
+    if (share.x < 1.0)
     {
         float3 sun = c.frame.to_sun.xyz;
         float3 base = p_render - p.up * p.altitude;
         float3 marched = float3(0.0);
         // Keep one copy of the march in the view kernel.
         [MaxIters(3)]
-        for (uint i = 0; i < 3; ++i)
+        for (uint i = 0; i < (share.y < 1.0 ? 3u : 1u); ++i)
         {
             float3 dir = i == 0 ? sun : i == 1 ? -sun : p.up;
-            marched[i] = cloud_depth(c, i == 2 ? base : p_render, dir, positive_infinity(), LIGHT_STEPS);
+            marched[i] = march_depth(c, i == 2 ? base : p_render, dir, positive_infinity(), LIGHT_STEPS, i == 0);
         }
         marched.y += marched.x;
-        depths = lerp(marched, depths, share);
+        depths = lerp(marched, depths, share.xyy);
     }
     return depths;
 }
@@ -725,8 +747,8 @@ bool mapped(ShadowFrame* f, float3 dir)
 }
 
 /// The share of a directional light toward unit `dir` that the clouds let through to `p_render`, with
-/// the light droplets barely turn counted as let through. The sun's comes from the shadow maps.
-public float cloud_light(CloudsGpu* c, float3 p_render, float3 dir)
+/// the light droplets barely turn counted as let through. Air can use coarser shadows than surfaces.
+public float cloud_light(CloudsGpu* c, float3 p_render, float3 dir, bool diffuse_air = false)
 {
     PlanetPoint p = planet_point(c.atmosphere, p_render);
     if (p.altitude >= c.top && dot(dir, p.up) >= 0.0)
@@ -735,14 +757,15 @@ public float cloud_light(CloudsGpu* c, float3 p_render, float3 dir)
     float depth = 0.0;
     if (mapped(c.frame, dir))
     {
-        share = shadow_share(c, p);
+        float2 weights = shadow_share(c, p);
+        share = diffuse_air ? weights.y : weights.x;
         if (share > 0.0)
-            depth = mapped_depths(c, p).x;
+            depth = mapped_depths(c, p, true).x;
     }
     if (share < 1.0)
     {
         // One call site: a path kernel holds a copy of this march for each.
-        float marched = cloud_depth(c, p_render, dir, positive_infinity(), LIGHT_STEPS);
+        float marched = march_depth(c, p_render, dir, positive_infinity(), LIGHT_STEPS, !diffuse_air);
         depth = lerp(marched, depth, share);
     }
     return exp(-c.broad_share * depth);
@@ -752,7 +775,7 @@ public float cloud_light(CloudsGpu* c, float3 p_render, float3 dir)
 // the clouds let through, and of the sun's what the ground does.
 float air_light(CloudsGpu* c, float3 p_render, float3 to_light)
 {
-    float light = cloud_light(c, p_render, to_light);
+    float light = cloud_light(c, p_render, to_light, true);
     if (light > 0.0 && mapped(c.frame, to_light))
         light *= ground_light(c, planet_point(c.atmosphere, p_render));
     return light;
@@ -1090,7 +1113,9 @@ public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, fl
         if (!bounds.holds(share, share))
             continue;
         float ice;
-        float extinction = cloud_extinction(c, p, max(s * spread, 0.5 * dt), ice);
+        // The jittered view rays integrate across the pixel. Filtering extinction over
+        // the full pixel first makes thin opaque clouds fill the gaps between them.
+        float extinction = cloud_extinction(c, p, 0.5 * max(s * spread, dt), ice);
         if (!(extinction > 0.0))
             continue;
         float passed = exp(-c.broad_share * extinction * dt);

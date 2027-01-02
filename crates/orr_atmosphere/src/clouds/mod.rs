@@ -94,8 +94,9 @@ pub struct Ground<'a> {
 /// - Light scattered before comes from a solution for a uniform slab ([`slab::Slab`]) as deep as the cloud
 ///   is toward the sun. It holds inside wide sheets. A cloud that stands alone leans its slab toward
 ///   the sun by an amount fitted to the reference, and light that leaves its other sides is missing.
-/// - Sunlight on the clouds, the air and the ground passes the clouds in front by nested maps of
-///   their depth toward the sun, made around the scene's focus.
+/// - Nested maps around the scene's focus hold cloud depth toward the sun. Where the maps
+///   grow coarse, a short march resolves direct shadows on clouds and surfaces. The air
+///   and the slab's total depth still use the maps.
 /// - The ground's shadow on the clouds and the air comes from its height map, by the same nested maps.
 ///   Light the air scatters more than once is in no shadow.
 /// - The sky lights clouds evenly from above, and the ground below them by its albedo.

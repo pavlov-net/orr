@@ -30,18 +30,40 @@ const MEAN_COSINE: f32 = 0.8;
 const BACKWARD: f32 = 0.0507;
 /// The path `transmission_color` is stated over, m.
 const DEPTH: f32 = 10.0;
+const SEAWATER_IOR: f32 = 1.34;
+
+fn backscattering() -> [f32; 3] {
+    MOLECULES.map(|m| 0.5 * m + PARTICLES_BACKWARD * PARTICLES)
+}
+
+/// Open water seen from above, with the far side of the water column out of sight.
+pub fn deep_water() -> Material {
+    // Gordon et al. (1975) approximate the upward share below the surface by
+    // 0.33 b_b / (a + b_b). Radiance leaving the water falls by the squared index.
+    let back = backscattering();
+    let base_color =
+        std::array::from_fn(|i| 0.33 * back[i] / (ABSORPTION[i] + back[i]) / SEAWATER_IOR.powi(2));
+    Material {
+        base_color,
+        specular_ior: SEAWATER_IOR,
+        // Match the peak of a sea with Cox and Munk's mean square slope in
+        // a light wind (1 m/s). OpenPBR squares roughness to get GGX alpha.
+        specular_roughness: (0.003_f32 + 0.00512).sqrt().sqrt(),
+        ..Material::default()
+    }
+}
 
 /// Clear ocean water over `ocean`'s waves, with the ocean's whitecaps and wave-slope roughness
 /// from the linked `OceanSurface`, whose id is `surface`: a smooth dielectric of seawater's index
 /// over a medium that absorbs as pure water does and scatters as much light back up as clear ocean
 /// water does, which is what gives the sea its color.
 pub fn water(ocean: &OceanState, surface: u8) -> MaterialGpu {
-    let scattering = MOLECULES.map(|m| (0.5 * m + PARTICLES_BACKWARD * PARTICLES) / BACKWARD);
+    let scattering = backscattering().map(|b| b / BACKWARD);
     let extinction: [f32; 3] = std::array::from_fn(|i| ABSORPTION[i] + scattering[i]);
     let water = Material {
         base_color: [1.0; 3],
         specular_roughness: 0.0,
-        specular_ior: 1.34,
+        specular_ior: SEAWATER_IOR,
         transmission_weight: 1.0,
         transmission_color: extinction.map(|e| (-e * DEPTH).exp()),
         transmission_depth: DEPTH,

@@ -263,6 +263,11 @@ drift east until you move or look around. Press **1–6** to restart a view (`or
 `terminator`, `globe`, `low`, `above`). Use `--drift` to set the drift in degrees per second
 or `--rate` to speed up the weather.
 
+The `orbit` view looks across a smooth sphere of deep water. OpenPBR roughness sets
+the width of the sun's reflection without a wave simulation. Use `--sun` for the sun's
+elevation over the view's target and `--azimuth` for its bearing clockwise from north,
+both in degrees. Add `--clear` to see the reflection without clouds.
+
 `--still` freezes the weather and stops the drift. You can fly to a new viewpoint and
 let frames accumulate there. To compare the real-time march with the path-traced
 reference, run the same still view with and without `--reference`. The

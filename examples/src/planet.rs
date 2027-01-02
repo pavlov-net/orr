@@ -211,7 +211,7 @@ impl Flight {
 /// coast and the planet's edge.
 pub const SPACE: PlanetCamera = PlanetCamera {
     eye: Geodetic::new(-46.2, 176.6, 400_000.0),
-    target: Geodetic::new(-41.6, 173.2, 0.0),
+    target: Geodetic::new(-40.5, 172.4, 0.0),
     fov_y: 0.63,
 };
 

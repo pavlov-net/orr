@@ -162,7 +162,9 @@ void map(uint3 id: SV_DispatchThreadID)
             }
             PlanetPoint p = point_at(a, base + (above - 0.5 * dt) * f.to_sun.xyz);
             float share = (p.altitude - c.bottom) / (c.top - c.bottom);
-            float more = bounds.holds(share, share) ? cloud_extinction(c, p, max(level.w, 0.5 * dt)) * dt : 0.0;
+            // The lookup filters neighboring depths again. A full texel of
+            // extinction here darkens the gaps between opaque clouds twice.
+            float more = bounds.holds(share, share) ? cloud_extinction(c, p, 0.5 * max(level.w, dt)) * dt : 0.0;
             while (next < SHADOW_DEPTHS && more > 0.0 && cloud_shadow_depth(next) <= depth + more)
             {
                 float s = above - dt * (cloud_shadow_depth(next) - depth) / more;
@@ -203,7 +205,7 @@ void map(uint3 id: SV_DispatchThreadID)
             float share = 0.5 * (high + low);
             PlanetPoint p = { up, c.bottom + share * (c.top - c.bottom) };
             if (bounds.holds(share, share))
-                column += cloud_extinction(c, p, max(level.w, 0.5 * rise)) * rise;
+                column += cloud_extinction(c, p, 0.5 * max(level.w, rise)) * rise;
             high = low;
         }
     }

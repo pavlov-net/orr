@@ -566,6 +566,31 @@ fn shadow_maps_hold_the_depth_toward_the_sun() {
     assert_clean();
 }
 
+/// Near a cloud top seen from orbit, the nearest shadow texel can span the whole cloud.
+#[test]
+fn sunlight_on_distant_clouds_matches_a_fine_march() {
+    let to_sun = dir(25.0, 30.0);
+    let rig = Rig::new(&airless(), &Clouds::default(), to_sun, DVec3::Y * 400_000.0);
+    let n = 8192;
+    let input: Vec<_> = (0..n)
+        .map(|i| {
+            let up = spiral(i, 0.99 + 0.008 * f64::from(i) / f64::from(n));
+            let height = 1_000.0 + f64::from(i % 8) * 350.0;
+            rig.render(up * (RADIUS + height) - DVec3::Y * RADIUS)
+                .extend(0.0)
+                .to_array()
+        })
+        .collect();
+    let out = rig.probe("shadow", &input, to_sun.as_vec3(), 0.0, 0);
+    let error = out
+        .iter()
+        .map(|p| f64::from(((-p[0]).exp() - (-p[1]).exp()).abs()))
+        .sum::<f64>()
+        / out.len() as f64;
+    assert!(error < 0.08, "mean error in sun transmittance {error:.3}");
+    assert_clean();
+}
+
 /// From above the clouds, sunlight grazing the planet crosses the ice on both sides of the limb.
 #[test]
 fn twilight_is_shaded_above_the_shell() {

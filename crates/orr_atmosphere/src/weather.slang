@@ -148,6 +148,9 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
     float reach = 0.13 + 0.09 * saturate(0.5 + 0.5 * fractal(warped * 12.0, 4, 0.6, seed + 330))
         + 0.55 * tropics * smoothstep(0.4, 1.8, cover) + 0.35 * tracks * smoothstep(0.2, 1.6, cover) + 0.2 * saturate(storm);
     reach = lerp(reach, 0.12, dry * sheets);
+    // Within a front, local lift groups the billows into banks below the
+    // same ceiling. Sinking air leaves shallow, broken cloud between them.
+    cover += 0.45 * fractal(d * 64.0, 3, 0.5, seed + 350);
     // Ice in long fibers, over the storms' outflow and the towers.
     float3 fibers = warped * float3(1.0, 1.0, 5.0);
     float ice = saturate(0.32 + 0.30 * fractal(fibers * 7.0, 7, 0.68, seed + 340) + 0.18 * storm + 0.12 * tropics - 0.12 * dry);

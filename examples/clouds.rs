@@ -1,5 +1,6 @@
 //! The planet's sky and clouds seen from the ground up to orbit. `--view NAME` picks a [`VIEWS`]
-//! entry, `--sun DEGREES` the sun's elevation over the view's target, `--ev EV100` the exposure,
+//! entry, `--sun DEGREES` the sun's elevation over the view's target, `--azimuth DEGREES`
+//! its bearing clockwise from north, `--ev EV100` the exposure,
 //! `--seed N`, `--cover X`, `--ice X` and `--convection X` the weather.
 //! `--clear` leaves the clouds out, `--calm` stops the wind,
 //! `--clock S` starts the clouds S seconds in and `--rate X` runs them X times real time.
@@ -35,11 +36,10 @@ use orr_cook::{ArchiveSpec, AssetSpec, Manifest, MeshSettings, Source};
 use orr_examples::linked_clouds::KERNELS;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::planet::{self, Geodetic, PlanetCamera};
-use orr_examples::weather;
 use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     LensSwitches, Options, StartingReconstruction, Workers, assert_clean, device, fixed_time,
-    mount_at, spawn_cook,
+    mount_at, sea, spawn_cook, weather,
 };
 
 const GROUND: &str = "ground";
@@ -51,7 +51,7 @@ const FIRST_FRAME: u64 = 500;
 /// Frames a still camera renders before it starts averaging, while exposure settles.
 const ACCUMULATE_AFTER: u32 = 30;
 /// The exposure of sunlit clouds: a black sky in view would brighten a metered one.
-const EV100: f32 = 15.0;
+const EV100: f32 = 14.5;
 
 /// A camera and the sun over its target.
 struct View {
@@ -73,7 +73,7 @@ const VIEWS: [View; 6] = [
         name: "orbit",
         key: KeyCode::Digit1,
         camera: planet::SPACE,
-        sun: planet::SUN,
+        sun: [24.0, 5.0],
         drift: 0.02,
     },
     View {
@@ -125,8 +125,8 @@ const VIEWS: [View; 6] = [
         name: "above",
         key: KeyCode::Digit6,
         camera: PlanetCamera {
-            eye: at(-42.0, 174.0, 3_000.0),
-            target: at(-41.8, 174.0, 2_600.0),
+            eye: at(-42.0, 174.0, 6_500.0),
+            target: at(-41.8, 174.0, 1_500.0),
             fov_y: 1.05,
         },
         sun: [30.0, 53.0],
@@ -161,7 +161,8 @@ fn sun_over(at: Geodetic, [elevation, azimuth]: [f32; 2]) -> Vec3 {
 
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Screenshot> {
-    let pack = spawn_cook(cook);
+    let water = sea::deep_water();
+    let pack = spawn_cook(move || cook(water));
     let gpu = device();
     let reference = options.has("--reference");
     let still = options.headless || options.has("--still");
@@ -194,13 +195,19 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let elevation = options
         .value("--sun")
         .map(|e| e.parse().expect("--sun takes degrees"));
+    let bearing = options
+        .value("--azimuth")
+        .map(|a| a.parse().expect("--azimuth takes degrees"));
     let sunlight = |view: &View| {
         let [altitude, azimuth] = view.sun;
-        let angles = [elevation.unwrap_or(altitude), azimuth];
+        let angles = [elevation.unwrap_or(altitude), bearing.unwrap_or(azimuth)];
         Light::Directional(solar_disc(sun_over(view.camera.target, angles)))
     };
     let extent = options.extent(HEADLESS_EXTENT);
-    let atmosphere = planet::atmosphere();
+    let atmosphere = orr_atmosphere::Atmosphere {
+        ground_albedo: Vec3::from_array(water.base_color),
+        ..planet::atmosphere()
+    };
     let mut sky =
         AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
     let number = |name: &str, default: f32| {
@@ -210,7 +217,13 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         })
     };
     let clear = ClearAir::new(gpu, &sky).expect("clear air");
-    let weather = weather::clouds();
+    let weather = Clouds {
+        seed: 4,
+        cover: -0.15,
+        ice: -0.35,
+        convection: 0.45,
+        ..weather::clouds()
+    };
     let mut clouds = (!options.has("--clear")).then(|| {
         CloudState::new(
             &renderer.pipeline_jobs(),
@@ -473,7 +486,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
 
 /// The planet's surface around the anchor, in rings whose spacing grows with their distance, out
 /// past the horizon of the highest orbit and all the way around.
-fn cook() -> Arc<[u8]> {
+fn cook(water: Material) -> Arc<[u8]> {
     const SPOKES: u32 = 192;
     /// The first ring's distance from the anchor, m, and how much farther each next ring is.
     const FIRST: f64 = 200.0;
@@ -496,11 +509,6 @@ fn cook() -> Arc<[u8]> {
         let p = DVec3::new(n.x, -2.0 * half * half, n.z) * planet::RADIUS;
         (p.as_vec3(), n.as_vec3(), Vec2::new(i as f32, j as f32))
     });
-    let material = Material {
-        base_color: orr_examples::rec2020([0.03, 0.05, 0.08]).to_array(),
-        specular_roughness: 0.4,
-        ..Material::default()
-    };
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
             Target::Memory,
@@ -508,7 +516,7 @@ fn cook() -> Arc<[u8]> {
                 name: GROUND.into(),
                 source: Source::Mesh {
                     mesh: mesh.finish(),
-                    materials: vec![material],
+                    materials: vec![water],
                     settings: MeshSettings::default(),
                 },
             }],
