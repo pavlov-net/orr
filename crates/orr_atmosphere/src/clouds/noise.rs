@@ -1,11 +1,9 @@
 //! Tiling noise and its mips.
 
 use crate::parallel::parallel;
-use crate::shaders::clouds::{NOISE_MIPS, NOISE_SIZE};
+use crate::shaders::clouds::{NOISE_CELLS, NOISE_MIPS, NOISE_SIZE, WARP_SIZE};
 
 const SIZE: usize = NOISE_SIZE as usize;
-/// Lattice cells across the tile of the coarsest octave, and the octaves.
-pub(crate) const CELLS: u32 = 4;
 const OCTAVES: u32 = 4;
 /// Each octave's weight over the one before: that of a field whose spectrum falls as $k^{-5/3}$.
 const GAIN: f32 = 0.794;
@@ -15,6 +13,8 @@ const GAIN: f32 = 0.794;
 pub(crate) struct Noise {
     pub(crate) mips: Vec<Vec<[f32; 2]>>,
     pub(crate) kept: [f32; NOISE_MIPS as usize],
+    /// Uniform offsets in RGB, one texel per lattice point.
+    pub(crate) warp: Vec<u8>,
 }
 
 pub(crate) fn hash(x: u32, y: u32, z: u32, seed: u32) -> [u32; 3] {
@@ -101,7 +101,7 @@ impl Noise {
                     let mut v = [0.0; 2];
                     let mut weight = 1.0;
                     for o in 0..OCTAVES {
-                        let period = CELLS << o;
+                        let period = NOISE_CELLS << o;
                         let p = [x, y, z].map(|c| (c as f32 + 0.5) * period as f32 / SIZE as f32);
                         v[0] += weight * billow(p, period, 17 + o);
                         v[1] += weight * gradient(p, period, 61 + o);
@@ -142,6 +142,9 @@ impl Noise {
                 .sum::<f32>()
                 / mip.len() as f32
         });
-        Self { mips, kept }
+        let warp = (0..WARP_SIZE.pow(3))
+            .flat_map(|i| hash(i, 0, 0, 97)[0].to_le_bytes())
+            .collect();
+        Self { mips, kept, warp }
     }
 }

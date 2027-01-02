@@ -33,10 +33,14 @@ import orr_atmosphere.atmosphere;
 public static const uint WEATHER_REACH = WEATHER_BLOCK - 1;
 /// Texels across the tiling noise.
 [Host] public static const uint NOISE_SIZE = 128;
+/// Lattice cells across the tile in its coarsest octave.
+[Host] public static const uint NOISE_CELLS = 4;
 /// Mips of the tiling noise.
 [Host] public static const uint NOISE_MIPS = 8;
-/// Sizes the noise repeats at, one inside the other.
+/// Sizes of the noise tiles, one inside the other.
 [Host] public static const uint NOISE_SCALES = 4;
+/// Texels across the field that bends the tiles.
+[Host] public static const uint WARP_SIZE = 32;
 /// Cells across the airflow's square, and its levels.
 [Host] public static const uint FLOW_CELLS = 384;
 /// See `FLOW_CELLS`.
@@ -81,8 +85,7 @@ public struct CloudsGpu
     /// Rows of the rotation from the frame to the weather map's axes: longitude 0 on the equator,
     /// longitude 90 degrees east, the north pole.
     public float4 weather_axes[3];
-    /// Rows of a rotation by no simple angle, which turns each scale's noise once more than the one
-    /// before: no level surface meets a tile the same way twice.
+    /// Rows of a rotation that turns each scale's noise once more than the one before.
     public float4 noise_turn[3];
     /// Rows of the rotation that takes the water clouds back to where the wind found them at
     /// clock 0, in the frame.
@@ -105,7 +108,7 @@ public struct CloudsGpu
     public float4 rising[2 * NOISE_SCALES];
     /// How far each scale's change of generation is, 0 to 1: water in x, ice in y.
     public float4 change[NOISE_SCALES];
-    /// Per scale: 1 / the size it repeats at in 1/m, and its standard deviation.
+    /// Per scale: tiles per meter and the noise's standard deviation.
     public float4 scales[NOISE_SCALES];
     /// Rows of the rotation from the frame to the ground map's axes: along its rows, along its
     /// columns, and its middle's zenith. w of the first is the planet's radius over the map's width,
@@ -120,6 +123,8 @@ public struct CloudsGpu
     public TextureIndex weather_bounds;
     /// Tiling noise of mean 0 and variance 1: billows, then plain.
     public TextureIndex noise;
+    /// Independent offsets in three directions, each in [0, 1].
+    public TextureIndex warp;
     /// Repeats in every direction.
     public SamplerIndex wrap;
     /// Clamps in every direction.
@@ -145,7 +150,6 @@ public struct CloudsGpu
     public float highest;
     /// Shifts how convective every column is.
     public float convection;
-    uint _pad0;  ///< zero
     /// What the shadow maps were made for.
     public ShadowFrame* frame;
     /// Per block of the airflow, the farthest it moved air along the ground and up or down, m.
@@ -393,6 +397,16 @@ struct NoiseSum
     float unresolved;
 }
 
+// Offset each axis by up to one coarse cell. The lattice spacing keeps it out of step with
+// the noise tiles. Ease between offsets so the slope meets across cell faces.
+float3 noise_offset(CloudsGpu* c, float3 p)
+{
+    float3 cell = p * sqrt(2.0);
+    float3 uvw = (floor(cell) + smoothstep(0.0, 1.0, frac(cell)) + 0.5) / float(WARP_SIZE);
+    float3 shift = c.warp.get<Texture3D<float4>>().SampleLevel(c.wrap.get(), uvw, 0.0).xyz;
+    return (2.0 * shift - 1.0) / float(NOISE_CELLS);
+}
+
 // The noise at `q`, m from the planet's center in air the wind has not moved yet, of the water
 // clouds (0) or of the ice (1).
 NoiseSum noise_sum(CloudsGpu* c, float3 q, float width, uint kind)
@@ -413,12 +427,16 @@ NoiseSum noise_sum(CloudsGpu* c, float3 q, float width, uint kind)
             left = lerp(a, b, lod - float(m));
             uint i = kind * NOISE_SCALES + k;
             Texture3D<float4> noise = c.noise.get<Texture3D<float4>>();
-            float2 v = noise.SampleLevel(c.wrap.get(), q * (frequency * (1.0 - c.risen[i].w)) + c.risen[i].xyz, lod).xy;
+            // The offsets move with the wind. The noise rises through them at its own speed.
+            float3 offset = noise_offset(c, q * frequency);
+            float3 p = q * (frequency * (1.0 - c.risen[i].w)) + c.risen[i].xyz;
+            float2 v = noise.SampleLevel(c.wrap.get(), p + offset, lod).xy;
             float change = c.change[k][kind];
             if (change > 0.0)
             {
                 // Two independent normal variables mixed to the variance of one.
-                float2 next = noise.SampleLevel(c.wrap.get(), q * (frequency * (1.0 - c.rising[i].w)) + c.rising[i].xyz, lod).xy;
+                p = q * (frequency * (1.0 - c.rising[i].w)) + c.rising[i].xyz;
+                float2 next = noise.SampleLevel(c.wrap.get(), p + offset, lod).xy;
                 v = v * cos(0.5 * PI * change) + next * sin(0.5 * PI * change);
             }
             n.billows += deviation * v.x;

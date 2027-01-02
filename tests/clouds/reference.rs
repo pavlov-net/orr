@@ -267,6 +267,42 @@ fn a_coarse_look_has_the_mean_of_a_fine_one() {
     assert_clean();
 }
 
+/// With uniform ice cover and the finer scales filtered out, only the coarse noise shapes the clouds.
+#[test]
+fn cloud_shapes_do_not_repeat_one_tile_away() {
+    let clouds = Clouds {
+        cover: -30.0,
+        ice: 1.0,
+        ..Clouds::default()
+    };
+    let rig = Rig::at_clock(&airless(), &clouds, 0.0);
+    let n = 8192;
+    let points: Vec<_> = (0..n)
+        .flat_map(|i| {
+            let angle = std::f32::consts::TAU * i as f32 / n as f32;
+            [-1.0, 1.0].map(|side| [angle.cos(), angle.sin(), side, 10_500.0])
+        })
+        .collect();
+    let out = rig.probe("tile", &points, Vec3::ZERO, 15_000.0, 0);
+    let mean = out.iter().map(|p| f64::from(p[0])).sum::<f64>() / out.len() as f64;
+    let variance = out
+        .iter()
+        .map(|p| (f64::from(p[0]) - mean).powi(2))
+        .sum::<f64>();
+    let difference = out
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[a, b]| f64::from(a[0] - b[0]).powi(2))
+        .sum::<f64>();
+    let correlation = 1.0 - difference / variance;
+    assert!(
+        correlation.abs() < 0.35,
+        "correlation one tile apart: {correlation:.3}"
+    );
+    assert_clean();
+}
+
 /// Clouds as wide as the noise's finer scales are gone within the hour, those as wide as its coarsest are
 /// not.
 #[test]

@@ -94,6 +94,24 @@ void extinction(uint3 id: SV_DispatchThreadID)
     root.output[id.x] = float4(cloud_extinction(root.clouds, p, root.eye.w), 0.0, 0.0, 0.0);
 }
 
+// Endpoints of a chord one coarse noise tile long along a tile axis, at equal altitude.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void tile(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    CloudsGpu* c = root.clouds;
+    float4 at = root.input[id.x];
+    float3 axis = c.noise_turn[(id.x / 2) % 3].xyz;
+    float3 x, y;
+    orthonormal_basis(axis, x, y);
+    float half_chord = 0.5 / (c.scales[0].x * (c.atmosphere.planet_radius + at.w));
+    float3 up = sqrt(1.0 - half_chord * half_chord) * (at.x * x + at.y * y) + at.z * half_chord * axis;
+    PlanetPoint p = { up, at.w };
+    root.output[id.x] = float4(cloud_extinction(c, p, root.eye.w), 0.0, 0.0, 0.0);
+}
+
 // At each point as `extinction` takes it, how far the ground raised its air, how far it moved it along
 // the ground, and the share of the sun it leaves there.
 [shader("compute")]

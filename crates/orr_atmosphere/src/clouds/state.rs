@@ -16,20 +16,19 @@ use orr::scene::SceneCompute;
 use orr_shaders::bytemuck::Zeroable;
 
 use super::flow::{Flow, Planet, STATE_BYTES, ground_axes};
-use super::noise::{CELLS, Noise, hash};
+use super::noise::{Noise, hash};
 use super::slab::{Droplets, MODES, SUN_SIZE, Slab};
 use super::store;
 use super::{ClearGpu, Clouds, Ground};
 use crate::shaders::clouds::{
-    NOISE_MIPS, NOISE_SCALES, NOISE_SIZE, SHADOW_LAYERS, SHADOW_LEVELS, SHADOW_SIZE, WEATHER_BLOCK,
-    WEATHER_HEIGHT, WEATHER_WIDTH,
+    NOISE_CELLS, NOISE_MIPS, NOISE_SCALES, NOISE_SIZE, SHADOW_LAYERS, SHADOW_LEVELS, SHADOW_SIZE,
+    WARP_SIZE, WEATHER_BLOCK, WEATHER_HEIGHT, WEATHER_WIDTH,
 };
 use crate::shaders::{shadow, weather};
 use crate::{Atmosphere, AtmosphereGpu, AtmosphereState, CloudsGpu, ShadowFrame, Wind};
 
-/// The size the noise repeats at in its coarsest scale, m, whose features span a few texels of
-/// the weather map, and how many times smaller each next scale's is: not a whole number, so the tiles never line
-/// up.
+/// The coarsest tile's width, m, whose features span a few texels of the weather map,
+/// and how many times smaller each next scale's is.
 const COARSEST: f64 = 97_000.0;
 const FINER: f64 = 7.1;
 /// The noise's standard deviation at the coarsest scale over the weather map's.
@@ -186,7 +185,7 @@ pub struct CloudState {
     shown: Option<f64>,
     block: Allocation<CloudsGpu>,
     frame_block: Allocation<ShadowFrame>,
-    /// The noise, then the slab tables, as `staged` indexes them.
+    /// The noise, slab tables and warp as `staged` indexes them.
     images: Vec<Image>,
     staged: Vec<Staged>,
     weather_map: Image,
@@ -269,6 +268,11 @@ impl CloudState {
             &TextureDesc::d2(Format::Rgba16Float, suns, totals, COPIED),
             "cloud slab flux",
         )?);
+        images.push(Image::new(
+            device,
+            &volume(Format::Rgba8Unorm, [WARP_SIZE; 3], 1),
+            "cloud noise offsets",
+        )?);
         let mut texels: Vec<(usize, u32, Vec<u8>)> = noise
             .mips
             .iter()
@@ -287,6 +291,7 @@ impl CloudState {
             0,
             halves(slab.flux_texels().iter().map(|&[r, t]| [r, t, 0.0, 0.0])),
         ));
+        texels.push((5, 0, noise.warp));
         let staged = texels
             .into_iter()
             .map(|(image, mip, bytes)| {
@@ -362,6 +367,7 @@ impl CloudState {
         record.slab_sun = [images[1].sampled, images[2].sampled];
         record.slab_sky = images[3].sampled;
         record.slab_flux = images[4].sampled;
+        record.warp = images[5].sampled;
         record.weather = weather_map.sampled;
         record.weather_bounds = weather_bounds.sampled;
         record.shadow = shadow_map.sampled;
@@ -682,7 +688,7 @@ impl CloudState {
             .to_array();
         let scales = NOISE_SCALES as usize;
         for k in 0..scales {
-            let feature = COARSEST / FINER.powi(k as i32) / f64::from(CELLS);
+            let feature = COARSEST / FINER.powi(k as i32) / f64::from(NOISE_CELLS);
             let turnover = (DISSIPATION * feature).cbrt();
             for (kind, speed) in [turnover, -ICE_FALL].into_iter().enumerate() {
                 let i = kind * scales + k;
