@@ -42,10 +42,11 @@ impl Blocks {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Frees the unused blocks that `goes` picks.
+    /// Frees the unused blocks that `goes` picks. Under the lock, so that whoever looks for memory to
+    /// free finds them either here or among what waits for the GPU.
     fn free(&self, goes: impl Fn(&Unused) -> bool) {
-        let gone: Vec<_> = self.unused().extract_if(.., |u| goes(u)).collect();
-        for u in gone {
+        let mut unused = self.unused();
+        for u in unused.extract_if(.., |u| goes(u)) {
             u.memory.free_at(u.after);
         }
     }

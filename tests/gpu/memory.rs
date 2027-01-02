@@ -164,6 +164,7 @@ fn labels_add_up_to_the_pools_allocations() {
         assert_eq!(kinds, labels, "{when}: kinds against labels");
         b
     };
+    settle();
     check("at creation");
     let mut held = Vec::new();
     for (i, kind) in MemoryKind::ALL.into_iter().enumerate() {
