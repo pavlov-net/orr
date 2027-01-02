@@ -61,6 +61,9 @@ fn deferred_free_waits_for_its_point() {
     gate.signal(1);
     tells.recv_timeout(WAIT).unwrap();
     assert!(d.is_complete(point), "told before the point");
+    let (told, tells) = mpsc::channel();
+    d.when_complete(point, move || told.send(()).unwrap());
+    (tells.recv_timeout(WAIT)).expect("told of a point that completed before the call");
     eventually(|| device_local_allocations() == live - 1, "not freed");
     // Each view keeps its slot, so the next one takes another.
     let taken = RefCell::new(Vec::new());
