@@ -7,8 +7,8 @@
 
 use orr_gpu::OutputFormat;
 use orr_gpu::{
-    ClearColor, ColorAttachment, ColorLoad, Format, ImageSlots, QueueKind, Rendering, StoreOp,
-    Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
+    ClearColor, ColorAttachment, ColorLoad, Format, ImageSlot, QueueKind, Rendering, StoreOp,
+    Texture, TextureDesc, TextureMemory, TextureUsage,
 };
 use orr_output::window::{DisplayFeed, DisplayInfo};
 use orr_output::{
@@ -35,8 +35,7 @@ struct Renderer {
     kernels: OutputKernels,
     roots: Vec<ComposeRoot>,
     /// A display-linear gray, smaller than the window: compose stretches its edge.
-    linear: (Texture, TextureIndex),
-    _slots: ImageSlots,
+    linear: (ImageSlot, Texture),
     frame: u64,
     last_present_id: u64,
 }
@@ -53,8 +52,6 @@ impl Renderer {
         let texture = gpu
             .create_texture(&desc, TextureMemory::Dedicated, "display linear")
             .unwrap();
-        let mut slots = ImageSlots::new(gpu);
-        let index = slots.sampled(&texture, &ViewDesc::default()).unwrap();
         let queue = gpu.queue(QueueKind::Render).unwrap();
         let mut list = queue.command_list().unwrap();
         list.discard(&texture);
@@ -74,8 +71,7 @@ impl Renderer {
             roots: (0..FRAMES_IN_FLIGHT)
                 .map(|_| ComposeRoot::new(gpu).unwrap())
                 .collect(),
-            linear: (texture, index),
-            _slots: slots,
+            linear: (ImageSlot::new(gpu, &texture).unwrap(), texture),
             frame: 0,
             last_present_id: 0,
         }
@@ -101,7 +97,7 @@ impl Renderer {
                 &mut list,
                 root,
                 &ComposePass {
-                    source: ComposeSource::Linear(self.linear.1, f.display.primaries()),
+                    source: ComposeSource::Linear(self.linear.0.index(), f.display.primaries()),
                     ui: None,
                     target,
                     extent: f.extent,

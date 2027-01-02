@@ -136,13 +136,18 @@ impl Device {
     }
 
     /// Writes a sampled view of `tex` into `slot`.
-    pub fn write_sampled(&self, slot: u32, tex: &Texture, view: &ViewDesc) -> TextureIndex {
+    pub(crate) fn write_sampled(&self, slot: u32, tex: &Texture, view: &ViewDesc) -> TextureIndex {
         self.write_view(slot, tex, view);
         TextureIndex(slot)
     }
 
     /// Writes a storage view of `tex` into `slot`.
-    pub fn write_storage(&self, slot: u32, tex: &Texture, view: &ViewDesc) -> StorageImageIndex {
+    pub(crate) fn write_storage(
+        &self,
+        slot: u32,
+        tex: &Texture,
+        view: &ViewDesc,
+    ) -> StorageImageIndex {
         self.write_view(slot, tex, view);
         StorageImageIndex(slot)
     }

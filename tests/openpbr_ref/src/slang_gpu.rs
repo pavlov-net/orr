@@ -287,7 +287,7 @@ impl Luts {
                 .copy_from_slice(lut.bytes);
             list.discard(&texture);
             list.copy_to_texture(&texture, &TextureRegion::whole_mip(&desc, 0), bytes.gpu());
-            device.write_sampled(LIGHTING_TABLE_SLOT + lut.id, &texture, &ViewDesc::default());
+            device.write_reserved(LIGHTING_TABLE_SLOT + lut.id, &texture, &ViewDesc::default());
             staging.push(bytes);
             textures.push(texture);
         }

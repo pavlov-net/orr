@@ -32,10 +32,10 @@ use std::sync::Arc;
 
 use gpui::{PlatformAtlas, Scene};
 use orr_gpu::{
-    Blend, ClearTarget, ColorTarget, CommandList, Device, Error, Format, Hazards, ImageSlots,
+    Blend, ClearTarget, ColorTarget, CommandList, Device, Error, Format, Hazards, ImageSlot,
     MemoryKind, PrimitiveTopology, QueueKind, ROOT_ALIGN, SamplerDesc, SamplerIndex, ShaderStage,
     SpecData, Stages, Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion,
-    TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc, interop::defer_after_submitted,
+    TextureUsage, VertexPipeline, VertexPipelineDesc, interop::defer_after_submitted,
 };
 
 use atlas::{Atlas, Page, Tile};
@@ -59,8 +59,7 @@ pub struct Painter {
 
 struct PageTexture {
     texture: Texture,
-    index: TextureIndex,
-    _slots: ImageSlots,
+    slot: ImageSlot,
     initialized: bool,
 }
 
@@ -76,12 +75,9 @@ impl PageTexture {
             TextureMemory::Dedicated,
             "GPUI sprite atlas",
         )?;
-        let mut slots = ImageSlots::new(device);
-        let index = slots.sampled(&texture, &ViewDesc::default())?;
         Ok(Self {
+            slot: ImageSlot::new(device, &texture)?,
             texture,
-            index,
-            _slots: slots,
             initialized: false,
         })
     }
@@ -178,7 +174,7 @@ impl Painter {
         for (i, batch) in scene.batches.iter().enumerate() {
             let texture = batch
                 .page
-                .map_or(TextureIndex::NONE, |page| self.textures[&page].index);
+                .map_or(TextureIndex::NONE, |page| self.textures[&page].slot.index());
             let root = Root {
                 instances: gpu.cast(),
                 curves: gpu.offset(curves_offset).cast(),

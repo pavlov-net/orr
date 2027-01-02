@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use orr_gpu::{
-    Allocation, ComputePipeline, Device, GpuPtr, Hazards, ImageSlots, MemoryKind, MemoryPriority,
+    Allocation, ComputePipeline, Device, GpuPtr, Hazards, ImageSlot, MemoryKind, MemoryPriority,
     QueueKind, SamplerIndex, SparseBinds, Stages, Texture, TextureDesc, TextureIndex, TextureKind,
-    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
+    TextureMemory, TextureRegion, TextureUsage, TimelinePoint,
 };
 use orr_io::{AlignedBuf, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
@@ -122,20 +122,6 @@ pub struct MountId(pub(crate) u32);
 pub struct PageId {
     pub(crate) slot: u32,
     pub(crate) generation: u32,
-}
-
-/// A heap image slot, sampling a texture.
-struct ImageSlot {
-    _slot: ImageSlots,
-    index: TextureIndex,
-}
-
-impl ImageSlot {
-    fn sampling(device: &Device, texture: &Texture) -> Result<Self> {
-        let mut slot = ImageSlots::new(device);
-        let index = slot.sampled(texture, &ViewDesc::default())?;
-        Ok(Self { _slot: slot, index })
-    }
 }
 
 /// Heap image slots and their textures.
@@ -1999,7 +1985,7 @@ fn place_texture(
         TextureMemory::Dedicated,
         "cooked texture",
     )?);
-    let slot = ImageSlot::sampling(&t.device, &texture)?;
+    let slot = ImageSlot::new(&t.device, &texture)?;
     t.placed.lock().unwrap().textures.push(PlacedTexture {
         id,
         texture: Arc::clone(&texture),
@@ -2163,10 +2149,10 @@ fn place_streamed(
             scene_malloc::<u8>(&t.device, MemoryPriority::High, bytes, "texture mip tails")?,
         )),
     };
-    let slot = ImageSlot::sampling(&t.device, &texture)?;
+    let slot = ImageSlot::new(&t.device, &texture)?;
     let stream = Arc::new(TexStream {
         texture: Arc::clone(&texture),
-        index: slot.index,
+        index: slot.index(),
         layout,
         grid,
         entry: entry as u32,
@@ -2502,7 +2488,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
         .iter()
         .map(|t| {
             let b = BoundTexture {
-                index: t.slot.index,
+                index: t.slot.index(),
                 primaries: t.primaries,
                 ..BoundTexture::NONE
             };
@@ -2889,7 +2875,7 @@ fn link_neural(r: &mut Resolved) -> Result<()> {
         if d.format != orr_gpu::Format::A4r4g4b4Unorm || d.layers != n.gpu.latent_layers {
             return Err(orr_pack::Error::Malformed("neural set latents").into());
         }
-        n.gpu.latents = latents.slot.index;
+        n.gpu.latents = latents.slot.index();
     }
     let streams: HashMap<AssetId, Option<Arc<TexStream>>> = r
         .textures
@@ -5709,7 +5695,7 @@ impl Mounts {
     fn place(&mut self, mount: MountId, r: Resolved, w: &mut Apply<'_>) -> Result<Resident> {
         let mut res = Resident {
             models: BTreeMap::new(),
-            textures: r.textures.iter().map(|t| (t.id, t.slot.index)).collect(),
+            textures: r.textures.iter().map(|t| (t.id, t.slot.index())).collect(),
             texture_primaries: r.textures.iter().map(|t| (t.id, t.primaries)).collect(),
             materials: BTreeMap::new(),
             pages: BTreeMap::new(),
@@ -6050,7 +6036,7 @@ impl Mounts {
         let neural: Vec<(u32, &NeuralLink)> = res
             .placed_textures
             .iter()
-            .filter_map(|t| Some((t.slot.index.0, t.neural.as_ref()?)))
+            .filter_map(|t| Some((t.slot.index().0, t.neural.as_ref()?)))
             .collect();
         self.streaming
             .register(mount, Arc::clone(source), units, &neural, w)?;

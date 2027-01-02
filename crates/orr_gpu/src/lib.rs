@@ -205,9 +205,9 @@ pub use rtas_ops::{
 pub use specialize::{called_records, handed_instructions};
 pub use sync::{Hazards, Stages, TimelinePoint};
 pub use texture::{
-    AddressMode, CompareOp, Filter, ImageSlots, PageBind, SamplerDesc, SparseLayout, TextureDesc,
-    TextureKind, TextureLayers, TextureMemory, TextureRegion, TextureUsage, TileBind, ViewDesc,
-    ViewKind,
+    AddressMode, CompareOp, Filter, ImageSlot, ImageSlots, PageBind, SamplerDesc, SparseLayout,
+    TextureDesc, TextureKind, TextureLayers, TextureMemory, TextureRegion, TextureUsage, TileBind,
+    ViewDesc, ViewKind,
 };
 #[cfg(all(feature = "nsight-perf", not(target_vendor = "apple")))]
 pub use vulkan::CounterSession;

@@ -192,14 +192,19 @@ impl Device {
 
     /// Writes a sampled view of `tex` into `slot`. A slot is written once while live; a
     /// changed view takes a new slot.
-    pub fn write_sampled(&self, slot: u32, tex: &Texture, view: &ViewDesc) -> TextureIndex {
+    pub(crate) fn write_sampled(&self, slot: u32, tex: &Texture, view: &ViewDesc) -> TextureIndex {
         self.write_image(slot, tex, view, vk::DescriptorType::SAMPLED_IMAGE);
         TextureIndex(slot)
     }
 
     /// Writes a storage view of `tex` into `slot`; `tex` needs
     /// [`TextureUsage::STORAGE`](crate::TextureUsage::STORAGE).
-    pub fn write_storage(&self, slot: u32, tex: &Texture, view: &ViewDesc) -> StorageImageIndex {
+    pub(crate) fn write_storage(
+        &self,
+        slot: u32,
+        tex: &Texture,
+        view: &ViewDesc,
+    ) -> StorageImageIndex {
         self.write_image(slot, tex, view, vk::DescriptorType::STORAGE_IMAGE);
         StorageImageIndex(slot)
     }

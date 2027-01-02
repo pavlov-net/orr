@@ -113,7 +113,7 @@ fn upload(device: &Device) -> Result<Vec<Texture>, Error> {
             &TextureRegion::whole_mip(&desc, 0),
             base.offset(offset as u64),
         );
-        device.write_sampled(LIGHTING_TABLE_SLOT + lut.id, &texture, &ViewDesc::default());
+        device.write_reserved(LIGHTING_TABLE_SLOT + lut.id, &texture, &ViewDesc::default());
         offset += lut.bytes.len();
         textures.push(texture);
     }

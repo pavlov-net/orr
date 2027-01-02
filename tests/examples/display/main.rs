@@ -11,8 +11,8 @@ use egui::{Color32, Context, FullOutput, Pos2, RawInput, Rect, RichText, vec2};
 use half::f16;
 use orr_egui::Painter;
 use orr_gpu::{
-    Allocation, Format, Hazards, ImageSlots, MemoryKind, QueueKind, Stages, Texture, TextureDesc,
-    TextureIndex, TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
+    Allocation, Format, Hazards, ImageSlot, MemoryKind, QueueKind, Stages, Texture, TextureDesc,
+    TextureMemory, TextureRegion, TextureUsage, TimelinePoint,
 };
 use orr_output::{
     CalibrationPattern, ComposePass, ComposeRoot, ComposeSource, Display, DisplayRequest,
@@ -60,8 +60,7 @@ fn image(
 /// The display-linear image and the upload it was copied from.
 struct Linear {
     _texture: Texture,
-    _slots: ImageSlots,
-    index: TextureIndex,
+    slot: ImageSlot,
     _upload: Allocation<[u16; 4]>,
     key: (ResolvedDisplay, usize, [u32; 2]),
 }
@@ -140,8 +139,6 @@ fn main() {
             let texture = gpu
                 .create_texture(&desc, TextureMemory::Dedicated, "display linear")
                 .unwrap();
-            let mut slots = ImageSlots::new(gpu);
-            let index = slots.sampled(&texture, &ViewDesc::default()).unwrap();
             list.discard(&texture);
             list.copy_to_texture(
                 &texture,
@@ -150,9 +147,8 @@ fn main() {
             );
             list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
             linear = Some(Linear {
+                slot: ImageSlot::new(gpu, &texture).unwrap(),
                 _texture: texture,
-                _slots: slots,
-                index,
                 _upload: upload,
                 key,
             });
@@ -162,7 +158,10 @@ fn main() {
             &mut list,
             &mut roots[(frame % u64::from(FRAMES_IN_FLIGHT)) as usize],
             &ComposePass {
-                source: ComposeSource::Linear(linear.as_ref().unwrap().index, resolved.primaries()),
+                source: ComposeSource::Linear(
+                    linear.as_ref().unwrap().slot.index(),
+                    resolved.primaries(),
+                ),
                 ui: None,
                 target,
                 extent,

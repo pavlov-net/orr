@@ -29,9 +29,9 @@ use egui::{
 };
 use orr_gpu::{
     AddressMode, Allocation, Blend, ClearTarget, ColorTarget, CommandList, Device, Error, Filter,
-    Format, GpuPtr, Hazards, ImageSlots, MemoryKind, ROOT_ALIGN, SamplerDesc, SamplerIndex,
+    Format, GpuPtr, Hazards, ImageSlot, MemoryKind, ROOT_ALIGN, SamplerDesc, SamplerIndex,
     ShaderStage, SpecData, Stages, Texture, TextureDesc, TextureIndex, TextureMemory,
-    TextureRegion, TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
+    TextureRegion, TextureUsage, VertexPipeline, VertexPipelineDesc,
 };
 
 mod shaders {
@@ -67,8 +67,7 @@ pub struct Painter {
 /// A managed egui texture in the heap.
 struct Managed {
     texture: Texture,
-    _slots: ImageSlots,
-    index: TextureIndex,
+    slot: ImageSlot,
     sampler: SamplerIndex,
 }
 
@@ -159,13 +158,10 @@ impl Painter {
                         TextureMemory::Dedicated,
                         "egui texture",
                     )?;
-                    let mut slots = ImageSlots::new(&self.device);
-                    let index = slots.sampled(&texture, &ViewDesc::default())?;
                     cmd.discard(&texture);
                     let new = Managed {
+                        slot: ImageSlot::new(&self.device, &texture)?,
                         texture,
-                        _slots: slots,
-                        index,
                         sampler: self.device.sampler(&sampler_desc(d.options))?,
                     };
                     if let Some(old) = self.textures.insert(id, new) {
@@ -230,7 +226,7 @@ impl Painter {
             }
             let (texture, sampler, linear) = match mesh.texture_id {
                 TextureId::Managed(id) => match self.textures.get(&id) {
-                    Some(m) => (m.index, m.sampler, 0),
+                    Some(m) => (m.slot.index(), m.sampler, 0),
                     None => continue,
                 },
                 TextureId::User(n) => (TextureIndex(n as u32), self.user_sampler, 1),

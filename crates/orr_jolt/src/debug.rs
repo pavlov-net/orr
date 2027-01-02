@@ -4,7 +4,7 @@ use bytemuck::Pod;
 use jolt::{DebugDrawSettings, DebugFrame, Real};
 use orr::gpu::{
     Allocation, ClearColor, ColorAttachment, ColorLoad, ColorTarget, CompareOp, ComputePipeline,
-    DepthAttachment, DepthLoad, DepthTarget, Device, Format, Hazards, ImageSlots, MemoryKind,
+    DepthAttachment, DepthLoad, DepthTarget, Device, Format, Hazards, ImageSlot, MemoryKind,
     Rendering, ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureIndex,
     TextureMemory, TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
 };
@@ -72,19 +72,16 @@ struct Targets {
 
 struct Target {
     texture: Texture,
-    index: TextureIndex,
-    _slots: ImageSlots,
+    slot: ImageSlot,
 }
 
 impl Target {
     fn new(gpu: &Device, format: Format, extent: [u32; 2], usage: TextureUsage) -> Result<Self> {
         let desc = TextureDesc::d2(format, extent[0], extent[1], TextureUsage::SAMPLED | usage);
         let texture = gpu.create_texture(&desc, TextureMemory::Dedicated, "physics shapes")?;
-        let mut slots = ImageSlots::new(gpu);
         Ok(Self {
-            index: slots.sampled(&texture, &ViewDesc::default())?,
+            slot: ImageSlot::new(gpu, &texture)?,
             texture,
-            _slots: slots,
         })
     }
 }
@@ -227,8 +224,8 @@ impl DebugPainter {
         let targets = self.targets.as_ref().expect("drawn into");
         let [width, height] = pass.extent;
         let root = Overlay {
-            color: targets.color.index,
-            depth: targets.depth.index,
+            color: targets.color.slot.index(),
+            depth: targets.depth.slot.index(),
             scene_depth: pass.depth,
             source: pass.source,
             image: pass.image,

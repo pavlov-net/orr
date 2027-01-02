@@ -1,8 +1,8 @@
 //! The UI layer UI renderers draw into and compose blends over the image.
 
 use orr_gpu::{
-    ClearColor, ClearTarget, CommandList, Device, Format, ImageSlots, Texture, TextureDesc,
-    TextureIndex, TextureMemory, TextureUsage, ViewDesc,
+    ClearColor, ClearTarget, CommandList, Device, Format, ImageSlot, Texture, TextureDesc,
+    TextureIndex, TextureMemory, TextureUsage,
 };
 
 use crate::Result;
@@ -27,9 +27,8 @@ pub struct UiPass<'a, 'q> {
 /// (egui's reference blending). A display keeps one per frame in flight.
 pub struct UiLayer {
     texture: Texture,
-    index: TextureIndex,
+    slot: ImageSlot,
     fresh: bool,
-    _slots: ImageSlots,
 }
 
 impl UiLayer {
@@ -42,13 +41,10 @@ impl UiLayer {
             TextureUsage::SAMPLED | TextureUsage::COLOR,
         );
         let texture = gpu.create_texture(&desc, TextureMemory::Dedicated, "ui layer")?;
-        let mut slots = ImageSlots::new(gpu);
-        let index = slots.sampled(&texture, &ViewDesc::default())?;
         Ok(Self {
+            slot: ImageSlot::new(gpu, &texture)?,
             texture,
-            index,
             fresh: true,
-            _slots: slots,
         })
     }
 
@@ -59,7 +55,7 @@ impl UiLayer {
 
     /// The sampled view compose reads.
     pub fn index(&self) -> TextureIndex {
-        self.index
+        self.slot.index()
     }
 
     /// The layer's width and height in pixels.

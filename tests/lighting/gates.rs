@@ -292,7 +292,7 @@ fn gates() -> Vec<Row> {
                 let mask = texture(EXTENT[0], EXTENT[1], &mask, "dof mask");
                 let focus = upload(&[5.0f32], "focus distance");
                 paths.dof_background = Some(DofBackgroundPass {
-                    mask: mask.index,
+                    mask: mask.slot.index(),
                     aperture_radius: 0.05,
                     focus_distance: focus.gpu(),
                 });

@@ -70,7 +70,10 @@ impl Mounts {
     /// The pack name of the texture of heap index `index`, a tile of a tile set among them.
     pub(crate) fn texture_name(&self, index: u32) -> Option<String> {
         self.ready().find_map(|(_, r)| {
-            let t = r.placed_textures.iter().find(|t| t.slot.index.0 == index)?;
+            let t = r
+                .placed_textures
+                .iter()
+                .find(|t| t.slot.index().0 == index)?;
             name(&r.source.archive, t.id)
         })
     }

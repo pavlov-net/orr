@@ -1,4 +1,7 @@
-use crate::{Allocation, Device, Error, Format, StorageImageIndex, Texture, TextureIndex};
+use crate::{
+    Allocation, Device, Error, FIRST_FREE_IMAGE_SLOT, Format, StorageImageIndex, Texture,
+    TextureIndex,
+};
 
 /// The shape of a texture.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -356,6 +359,29 @@ pub struct TileBind<'a> {
     pub memory: Option<(&'a Allocation<u8>, u64)>,
 }
 
+/// A sampled view of a whole texture in a slot of its own, for what holds the texture to keep: see
+/// [`ImageSlots`].
+pub struct ImageSlot {
+    index: TextureIndex,
+    _slots: ImageSlots,
+}
+
+impl ImageSlot {
+    /// A view of `texture`.
+    pub fn new(device: &Device, texture: &Texture) -> Result<Self, Error> {
+        let mut slots = ImageSlots::new(device);
+        Ok(Self {
+            index: slots.sampled(texture, &ViewDesc::default())?,
+            _slots: slots,
+        })
+    }
+
+    /// The view's index, which kernels may read while this is held.
+    pub fn index(&self) -> TextureIndex {
+        self.index
+    }
+}
+
 /// Views in image slots of a device's heap, for what holds their textures to keep. The slots return
 /// to the device once the work submitted before this drops has completed, also where what was to
 /// hold it fails to be made. A slot that returned keeps its view until another takes it, and no
@@ -395,6 +421,19 @@ impl ImageSlots {
         let slot = self.device.alloc_image_slot()?;
         self.slots.push(slot);
         Ok(slot)
+    }
+}
+
+impl Device {
+    /// Writes a sampled view of `tex` into `slot`, one of those below [`FIRST_FREE_IMAGE_SLOT`] that
+    /// no [`ImageSlots`] takes: the OpenPBR tables lie there, from
+    /// [`LIGHTING_TABLE_SLOT`](crate::LIGHTING_TABLE_SLOT) on.
+    pub fn write_reserved(&self, slot: u32, tex: &Texture, view: &ViewDesc) -> TextureIndex {
+        assert!(
+            slot < FIRST_FREE_IMAGE_SLOT,
+            "image slot {slot} is not reserved"
+        );
+        self.write_sampled(slot, tex, view)
     }
 }
 

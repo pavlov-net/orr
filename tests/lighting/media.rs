@@ -2954,7 +2954,7 @@ fn a_background_layer_shows_the_smoke_behind_what_is_in_front() {
         let mut paths = fog_paths();
         paths.settings = ViewLighting::default();
         paths.dof_background = Some(DofBackgroundPass {
-            mask: mask.index,
+            mask: mask.slot.index(),
             aperture_radius: 0.01,
             focus_distance: focus.gpu(),
         });

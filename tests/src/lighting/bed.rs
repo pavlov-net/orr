@@ -2698,7 +2698,7 @@ impl Bed {
             let map = texture(2, 2, &[[c[0], c[1], c[2], 1.0]; 4], "bed environment");
             let data = upload(
                 &[DomeGpu {
-                    map: map.index,
+                    map: map.slot.index(),
                     sampler: linear_clamp(),
                     color: [1.0; 3],
                     primaries: orr_color::Primaries::Rec2020.id().into(),
