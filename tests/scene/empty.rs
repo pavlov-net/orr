@@ -105,7 +105,7 @@ const STATED: &[(&str, Follows)] = &[
     ("cut args", Fixed),
     ("cut admission buckets", Fixed),
     // The views.
-    ("preprocess", Fixed),
+    ("work memory", Fixed),
     ("view targets", Extent),
     ("view image", Extent),
     ("hzb", Extent),
