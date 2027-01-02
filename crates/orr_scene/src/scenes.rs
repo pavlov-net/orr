@@ -4609,13 +4609,8 @@ fn record_producers(
     if !tess_jobs.is_empty() || !jobs.is_empty() {
         // One scratch for the frame: a block replaced while this list records would be
         // freed before the list runs.
-        let templates = if tess_jobs.is_empty() {
-            0
-        } else {
-            core.patterns.scratch(device)
-        };
         let need = producer::scratch_bytes(device, &jobs)
-            .max(templates)
+            .max(core.patterns.scratch(device, &tess_jobs))
             .max(256);
         let mut held = core.producer_scratch.lock().unwrap();
         if held.as_ref().is_none_or(|a| a.size() < need) {

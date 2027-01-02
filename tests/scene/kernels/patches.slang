@@ -1,6 +1,6 @@
 // Emits a fixed patch mesh into a tessellated entry's patch batch: one thread per cluster
 // copies its vertices, last frame's 0.25 m toward -x where the batch keeps them, and emits it
-// with its own triangles.
+// with its own triangles and a material of its own, counting back from the entry's last.
 #include "orr_root.h"
 import orr_scene.producer;
 import orr_scene.tables;
@@ -35,5 +35,7 @@ void main(uint3 id: SV_DispatchThreadID)
         if (b.previous != nullptr)
             b.previous[first + v] = root.positions[c.x + v] - float3(0.25, 0.0, 0.0);
     }
-    emit_direct_cluster(b, c.w, c.y, first, root.triangles + 3 * c.z, 0, id.x);
+    uint materials = root.scene.producers[root.producer].material_count;
+    uint material = materials - 1 - id.x % materials;
+    emit_direct_cluster(b, c.w, c.y, first, root.triangles + 3 * c.z, material, id.x);
 }

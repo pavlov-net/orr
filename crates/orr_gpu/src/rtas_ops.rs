@@ -115,7 +115,9 @@ pub struct ClusterLimits {
     pub max_total_tris: u32,
     /// Vertices over every cluster of the batch.
     pub max_total_verts: u32,
-    /// Largest geometry index any triangle ends up with.
+    /// Largest geometry index any triangle ends up with; for templates, with the
+    /// [`geometry_index_offset`](crate::rtas::Instantiate::geometry_index_offset) of any
+    /// instantiation.
     pub max_geometry_index: u32,
     /// Distinct geometry indices in one cluster.
     pub max_geometries_per_cluster: u32,

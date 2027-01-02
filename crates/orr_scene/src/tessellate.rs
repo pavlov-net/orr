@@ -5,9 +5,11 @@
 use std::sync::Mutex;
 
 use orr_gpu::{
-    Allocation, ClusterLimits, ClusterVertexFormat, CommandList, Device, DispatchArgs, GpuAddress,
-    GpuPtr, Hazards, MemoryKind, RtasFlags, RtasLimits, RtasMode, RtasOp, RtasOpDesc, Stages,
+    Allocation, ClusterLimits, ClusterVertexFormat, CommandList, ComputePipeline, Device,
+    DispatchArgs, GpuAddress, GpuPtr, Hazards, MemoryKind, RtasFlags, RtasLimits, RtasMode, RtasOp,
+    RtasOpDesc, Stages,
 };
+use orr_pack::mesh::MAX_SECTIONS;
 
 use crate::memory::UploadWindow;
 use crate::pipelines::{PipelineId, Pipelines};
@@ -61,26 +63,42 @@ fn largest() -> (u32, u32) {
     heads().fold((0, 0), |(v, t), h| (v.max(h[2]), t.max(h[3])))
 }
 
+/// The highest geometry index each template set covers. A tessellated entry instantiates the
+/// first that covers its materials: wider indices take more memory in the templates and in every
+/// CLAS made from them, and NVIDIA's driver keeps up to 13 bits of them at no cost.
+const GEOMETRY_LIMITS: [u32; 2] = [(1 << 13) - 1, MAX_SECTIONS as u32 - 1];
+
 /// The pattern table on the GPU, its topologies for generated batches and, where the
-/// device has cluster acceleration structures, one CLAS template per pattern and opacity,
-/// built on first use.
+/// device has cluster acceleration structures, its CLAS templates.
 pub(crate) struct Patterns {
     /// Table, topologies and the `PatternTable` record, written once.
     _memory: Allocation<u8>,
     table: GpuPtr<PatternTable>,
     pub(crate) topologies: GpuPtr<TopologyGpu>,
-    /// Per pattern and opacity, its CLAS template: the opaque ones, then the others. Null
-    /// without cluster acceleration structures.
-    pub(crate) templates: GpuPtr<u64>,
-    _templates: Option<Allocation<u64>>,
-    /// The template build; none without cluster acceleration structures.
-    desc: Option<RtasOpDesc>,
-    build: Mutex<Option<TemplateBuild>>,
+    /// One per [`GEOMETRY_LIMITS`]; none without cluster acceleration structures.
+    templates: Vec<Templates>,
+    _addresses: Option<Allocation<u64>>,
     pub(crate) max_vertices: u32,
     pub(crate) max_triangles: u32,
 }
 
-/// The template build in a command list.
+/// One CLAS template per pattern and opacity, built for the first entry that instantiates them.
+struct Templates {
+    /// The opaque ones, then the others.
+    addresses: GpuPtr<u64>,
+    desc: RtasOpDesc,
+    build: Mutex<Option<TemplateBuild>>,
+}
+
+/// The template set a tessellated entry instantiates.
+#[derive(Clone, Copy)]
+pub(crate) struct TemplateSet {
+    index: usize,
+    pub(crate) addresses: GpuPtr<u64>,
+    pub(crate) max_geometry_index: u32,
+}
+
+/// A template build in a command list.
 struct TemplateBuild {
     /// Its records and the positions they name.
     _records: Allocation<u8>,
@@ -104,11 +122,12 @@ impl Patterns {
             device.gpu_malloc::<u8>(MemoryKind::Upload, len, "tessellation patterns")?;
         let base = memory.gpu();
         let at = |o: u64| base.offset(o);
-        let templates = traced
+        let limits = if traced { &GEOMETRY_LIMITS[..] } else { &[] };
+        let addresses = traced
             .then(|| {
                 device.gpu_malloc::<u64>(
                     MemoryKind::DeviceLocal,
-                    2 * n,
+                    2 * n * limits.len() as u64,
                     "tessellation template addresses",
                 )
             })
@@ -135,48 +154,91 @@ impl Patterns {
             let r = bytemuck::bytes_of(&record);
             bytes[record_at as usize..][..r.len()].copy_from_slice(r);
         }
-        let desc = traced.then(|| {
-            let total_tris: u32 = heads().map(|h| h[3]).sum();
-            let total_verts: u32 = heads().map(|h| h[2]).sum();
-            RtasOpDesc {
-                op: RtasOp::BuildTemplates,
-                mode: RtasMode::Implicit,
-                flags: RtasFlags::FAST_TRACE | RtasFlags::ALLOW_DATA_ACCESS,
-                vertex_format: ClusterVertexFormat::F32x3,
-                limits: RtasLimits::Cluster(ClusterLimits {
-                    max_args: 2 * PATTERNS as u32,
-                    max_tris_per_cluster: max_triangles,
-                    max_verts_per_cluster: max_vertices,
-                    max_total_tris: 2 * total_tris,
-                    max_total_verts: 2 * total_verts,
-                    max_geometry_index: 0,
-                    max_geometries_per_cluster: 1,
-                    min_truncate_bits: 0,
-                }),
-            }
-        });
+        let total_tris: u32 = heads().map(|h| h[3]).sum();
+        let total_verts: u32 = heads().map(|h| h[2]).sum();
+        let templates = (limits.iter().zip(0u64..))
+            .map(|(&max_geometry_index, i)| Templates {
+                addresses: (addresses.as_ref()).map_or(GpuPtr::NULL, |a| a.gpu().offset(2 * n * i)),
+                desc: RtasOpDesc {
+                    op: RtasOp::BuildTemplates,
+                    mode: RtasMode::Implicit,
+                    flags: RtasFlags::FAST_TRACE | RtasFlags::ALLOW_DATA_ACCESS,
+                    vertex_format: ClusterVertexFormat::F32x3,
+                    limits: RtasLimits::Cluster(ClusterLimits {
+                        max_args: 2 * PATTERNS as u32,
+                        max_tris_per_cluster: max_triangles,
+                        max_verts_per_cluster: max_vertices,
+                        max_total_tris: 2 * total_tris,
+                        max_total_verts: 2 * total_verts,
+                        max_geometry_index,
+                        max_geometries_per_cluster: 1,
+                        min_truncate_bits: 0,
+                    }),
+                },
+                build: Mutex::new(None),
+            })
+            .collect();
         let table = at(record_at).cast();
         Ok(Self {
             _memory: memory,
             table,
             topologies: at(topologies_at).cast(),
-            templates: templates.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
-            _templates: templates,
-            desc,
-            build: Mutex::new(None),
+            templates,
+            _addresses: addresses,
             max_vertices,
             max_triangles,
         })
     }
 
-    /// Scratch bytes the template build takes.
-    pub(crate) fn scratch(&self, device: &Device) -> u64 {
-        match self.desc {
-            Some(d) if !self.built() => device.rtas_sizes(&d).scratch,
-            _ => 0,
+    /// The templates of an entry whose clusters take materials up to `max_material`; none
+    /// without cluster acceleration structures.
+    pub(crate) fn templates(&self, max_material: u32) -> Option<TemplateSet> {
+        let covers = |t: &(usize, u32)| t.1 >= max_material;
+        let (index, max_geometry_index) = GEOMETRY_LIMITS.into_iter().enumerate().find(covers)?;
+        Some(TemplateSet {
+            index,
+            addresses: self.templates.get(index)?.addresses,
+            max_geometry_index,
+        })
+    }
+
+    /// The template sets that `jobs` instantiate and no submitted list has built.
+    fn unbuilt(&self, jobs: &[Job]) -> impl Iterator<Item = &Templates> {
+        (self.templates.iter().enumerate())
+            .filter(move |&(i, t)| {
+                let needs = |j: &Job| j.tess.templates.is_some_and(|s| s.index == i);
+                !t.built() && jobs.iter().any(needs)
+            })
+            .map(|(_, t)| t)
+    }
+
+    /// Scratch bytes the template builds of `jobs` take, one after the other.
+    pub(crate) fn scratch(&self, device: &Device, jobs: &[Job]) -> u64 {
+        self.unbuilt(jobs)
+            .map(|t| device.rtas_sizes(&t.desc).scratch)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The list that carried the template builds, if any were recorded, was submitted.
+    pub(crate) fn submitted(&self) {
+        for t in &self.templates {
+            if let Some(build) = &mut *t.build.lock().unwrap() {
+                build.submitted = true;
+            }
         }
     }
 
+    /// The list that carried the template builds, if any were recorded, was dropped.
+    pub(crate) fn lost(&self) {
+        for t in &self.templates {
+            t.build.lock().unwrap().take_if(|b| !b.submitted);
+        }
+    }
+}
+
+impl Templates {
+    /// Whether a submitted list carried the build.
     fn built(&self) -> bool {
         self.build
             .lock()
@@ -185,34 +247,16 @@ impl Patterns {
             .is_some_and(|b| b.submitted)
     }
 
-    /// The list that carried the template build, if one was recorded, was submitted.
-    pub(crate) fn submitted(&self) {
-        if let Some(build) = &mut *self.build.lock().unwrap() {
-            build.submitted = true;
-        }
-    }
-
-    /// The list that carried the template build, if one was recorded, was dropped.
-    pub(crate) fn lost(&self) {
-        self.build.lock().unwrap().take_if(|b| !b.submitted);
-    }
-
-    /// Records the template build, until a list that carries it is submitted.
-    fn record_templates(
+    /// Records the build into `list`.
+    fn record(
         &self,
         device: &Device,
         window: &UploadWindow,
         list: &mut CommandList<'_>,
-        p: &Pipelines,
-        k: &TessKernels,
+        kernel: &ComputePipeline,
+        patterns: GpuPtr<PatternTable>,
         scratch: GpuAddress,
     ) -> Result<()> {
-        if self.built() {
-            return Ok(());
-        }
-        let Some(desc) = self.desc else {
-            return Ok(());
-        };
         let n = 2 * PATTERNS as u64;
         let stride = u64::from(device.rtas_args_stride(RtasOp::BuildTemplates));
         // The records, their count and the positions they name.
@@ -226,23 +270,23 @@ impl Patterns {
         let count = records.gpu().offset(count_at).cast::<u32>();
         let op = Op::new(
             device,
-            desc,
+            self.desc,
             records.gpu().address(),
             count,
-            self.templates,
+            self.addresses,
             "tessellation templates",
         )?;
         let root = window.put_root(
             device,
             &TemplatesRoot {
-                patterns: self.table,
+                patterns,
                 records: records.gpu(),
                 positions: records.gpu().offset(positions_at).cast(),
                 count,
             },
         )?;
         let count = 2 * PATTERNS as u32;
-        list.dispatch(p.get(k.templates), root, [count.div_ceil(64), 1, 1]);
+        list.dispatch(kernel, root, [count.div_ceil(64), 1, 1]);
         list.barrier(Stages::COMPUTE, Stages::AS_BUILD, Hazards::empty());
         op.record(list, scratch);
         list.barrier(Stages::AS_BUILD, Stages::ALL, Hazards::ACCEL_STRUCT);
@@ -261,6 +305,7 @@ pub(crate) struct EntryTess {
     pub(crate) record: GpuPtr<TessGpu>,
     pub(crate) args: GpuPtr<u32>,
     pub(crate) weld_slots: u32,
+    pub(crate) templates: Option<TemplateSet>,
 }
 
 /// The pieces of a tessellated entry's allocation and its `TessGpu` record.
@@ -418,8 +463,8 @@ pub(crate) struct Job {
     pub(crate) subd: Option<(GpuPtr<SubdCopyGpu>, CageShape)>,
 }
 
-/// Records the template builds once, the fill of every subdivision copy's patch batch, then
-/// the passes that dice every job's patches into its generated batch, each stage's
+/// Records the template builds the jobs still need, the fill of every subdivision copy's patch
+/// batch, then the passes that dice every job's patches into its generated batch, each stage's
 /// dispatches side by side.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record(
@@ -437,7 +482,16 @@ pub(crate) fn record(
         return Ok(());
     }
     list.begin_pass("tessellate", false);
-    patterns.record_templates(device, window, list, p, k, scratch)?;
+    for templates in patterns.unbuilt(jobs) {
+        templates.record(
+            device,
+            window,
+            list,
+            p.get(k.templates),
+            patterns.table,
+            scratch,
+        )?;
+    }
     let roots = |level: u32| -> Result<Vec<GpuPtr<TessRoot>>> {
         jobs.iter()
             .map(|j| {
