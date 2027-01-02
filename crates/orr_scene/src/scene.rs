@@ -2166,8 +2166,12 @@ impl SceneCpu {
         let held = cuts.blocks();
         let ptlas = &mut self.ptlas;
         self.awake.fit(held, total, more, |blocks| {
-            ptlas.fit_list(device, blocks)?;
-            cuts.fit_blocks(device, blocks)
+            let list = ptlas.list_room(device, blocks)?;
+            cuts.fit_blocks(device, blocks)?;
+            if let Some(room) = list {
+                ptlas.take_list(device, room);
+            }
+            Ok(())
         })
     }
 
@@ -2623,6 +2627,7 @@ impl Scene {
         self.tables.slot_ptlas.land(to)?;
         self.tables.blocks.land(to)?;
         cpu.ptlas.land(to)?;
+        cpu.cuts.as_ref().map_or(Ok(()), |c| c.land(to))?;
         self.tables.groups.land(to)?;
         self.tables.turned.land(to)?;
         self.tables.material_sets.land(to)?;

@@ -321,29 +321,40 @@ struct Storage {
 /// The records of the instances a frame writes and updates (`PtlasRoot.writes`), for each of which
 /// a build reads one.
 struct WriteList {
-    memory: Allocation<u8>,
-    /// The slots, those of the awake blocks, and the instances that are no slot's it has room for.
+    memory: Column<u32>,
+    shape: ListShape,
+}
+
+/// What a [`WriteList`] has room for.
+#[derive(Clone, Copy, PartialEq)]
+struct ListShape {
+    /// The slots, those of the awake blocks, and the instances that are no slot's.
     slots: u32,
     others: u32,
-    /// Bytes a write and an update take.
+    /// Words a write and an update take.
     strides: [u32; 2],
-    /// Whether a frame has read it.
-    used: bool,
 }
 
 impl WriteList {
     fn writes(&self) -> u32 {
-        self.slots + self.others
+        self.shape.slots + self.shape.others
     }
 
     /// `PtlasRoot.updates`: they fill the memory from its end.
-    fn updates(&self) -> GpuPtr<u8> {
-        let update = u64::from(self.strides[1]);
-        let end = self.memory.size() / update * update;
-        self.memory
-            .gpu()
-            .offset(end - update * u64::from(self.slots))
+    fn updates(&self) -> GpuPtr<u32> {
+        let update = self.shape.strides[1];
+        let end = self.memory.capacity() / update;
+        self.memory.entry((end - self.shape.slots) * update)
     }
+}
+
+/// The memory a [`WriteList`] takes.
+pub(crate) struct ListRoom {
+    /// The list it is for, where that is a new one.
+    list: Option<Column<u32>>,
+    room: Option<TableRoom<u32>>,
+    words: u32,
+    shape: ListShape,
 }
 
 /// The size classes of runs for runs of `sizes` instances: at most [`MAX_CLASSES`], the largest
@@ -1156,13 +1167,13 @@ impl Ptlas {
         )
     }
 
-    /// Moves the run state tables when they have grown: see [`Column::land`].
+    /// Brings up the tables that have grown: see [`Column::land`].
     pub(crate) fn land(&self, to: &mut Landing<'_>) -> Result<()> {
         self.slot_table.land(to)?;
         self.run_states.land(to)?;
         self.run_state_free.land(to)?;
         self.run_state_released.land(to)?;
-        Ok(())
+        self.list.as_ref().map_or(Ok(()), |l| l.memory.land(to))
     }
 
     /// What each table of `scene`, whose PTLAS this is, holds here.
@@ -1180,6 +1191,7 @@ impl Ptlas {
         self.run_states.submitted();
         self.run_state_free.submitted();
         self.run_state_released.submitted();
+        self.list.iter().for_each(|l| l.memory.submitted());
     }
 
     /// The PTLAS limits of `layout` with `partitions` cell partitions. One zone partition, or the
@@ -1531,8 +1543,9 @@ impl Ptlas {
             self.place_zone(first, count, region);
             return;
         }
-        for slot in first..first + count {
-            self.place_one(slot, cell);
+        let mut slots = first..first + count;
+        while !slots.is_empty() {
+            slots.start += self.place_some(slots.clone(), cell);
         }
     }
 
@@ -1672,13 +1685,15 @@ impl Ptlas {
         self.open.insert(cell, open);
     }
 
-    /// Puts slot `slot`'s copy into a partition of `cell`.
-    fn place_one(&mut self, slot: u32, cell: IVec3) {
+    /// Puts the copies of the first of `slots` into a partition of `cell`, as many as it has room
+    /// for, and gives their number.
+    fn place_some(&mut self, slots: std::ops::Range<u32>, cell: IVec3) -> u32 {
+        let per = self.max_per_partition.max(1);
         let open = self
             .open
             .get(&cell)
             .copied()
-            .filter(|&p| self.partitions[p as usize].count < self.max_per_partition);
+            .filter(|&p| self.partitions[p as usize].count < per);
         let p = open.unwrap_or_else(|| {
             self.free
                 .pop()
@@ -1689,10 +1704,12 @@ impl Ptlas {
             part.cell = cell;
             self.assigned.insert(p);
         }
-        part.count += 1;
+        let count = (slots.len() as u32).min(per - part.count);
+        part.count += count;
         self.open.insert(cell, p);
         self.changed.insert(p);
-        self.slot_partition[slot as usize] = SlotHome(p);
+        self.slot_partition[slots.start as usize..][..count as usize].fill(SlotHome(p));
+        count
     }
 
     /// Whether slot `slot` sits in a cell partition, or would were there room: not a skinned
@@ -1710,7 +1727,7 @@ impl Ptlas {
     ) -> Result<()> {
         // Keep spatial neighbors together when their anchor crosses a cell boundary.
         slots.sort_unstable_by_key(|&slot| (self.slot_partition[slot as usize].word(), slot));
-        // The partitions `place_one` would open, taking them in order.
+        // The partitions `place_some` would open, taking them in order.
         let max = self.max_per_partition.max(1);
         let room = self.open.get(&cell).map_or(0, |&p| {
             max.saturating_sub(self.partitions[p as usize].count)
@@ -1724,7 +1741,7 @@ impl Ptlas {
     pub(crate) fn replace(&mut self, slots: &[u32], cell: IVec3, frame: u64) {
         for &slot in slots {
             self.remove(slot, 1, frame);
-            self.place_one(slot, cell);
+            self.place_some(slot..slot + 1, cell);
         }
     }
 
@@ -2022,8 +2039,17 @@ impl Ptlas {
     /// instance that is no slot's, once the scene has a PTLAS. Fails without device memory, changing
     /// nothing.
     pub(crate) fn fit_list(&mut self, device: &Device, blocks: u32) -> Result<()> {
+        if let Some(room) = self.list_room(device, blocks)? {
+            self.take_list(device, room);
+        }
+        Ok(())
+    }
+
+    /// The memory that [`Self::fit_list`] takes for `blocks`, for [`Self::take_list`]: none where
+    /// the list has the room it should have.
+    pub(crate) fn list_room(&self, device: &Device, blocks: u32) -> Result<Option<ListRoom>> {
         let Some(s) = &self.storage else {
-            return Ok(());
+            return Ok(None);
         };
         let slots = blocks * SLOT_BLOCK;
         let others = s.limits.instances - s.layout.slots;
@@ -2031,32 +2057,48 @@ impl Ptlas {
             [device.ptlas_named_stride(); 2]
         } else {
             [PtlasArgs::Write, PtlasArgs::Update].map(|a| device.ptlas_args_stride(a))
-        };
-        let fits = |l: &WriteList| (l.slots, l.others, l.strides) == (slots, others, strides);
-        if self.list.as_ref().is_some_and(fits) {
-            return Ok(());
         }
-        let [write, update] = strides.map(u64::from);
-        let bytes = write * (u64::from(slots) + u64::from(others));
-        let list = WriteList {
-            memory: scene_malloc(
-                device,
-                MemoryPriority::Normal,
-                bytes.next_multiple_of(update).max(16),
-                "PTLAS writes and updates",
-            )?,
+        .map(|bytes| bytes / 4);
+        let shape = ListShape {
             slots,
             others,
             strides,
-            used: false,
         };
-        // Slots taken bit by bit in one frame outgrow a list that no frame reads.
-        if let Some(old) = self.list.replace(list)
-            && !old.used
-        {
-            device.gpu_free_unused(old.memory);
+        if self.list.as_ref().is_some_and(|l| l.shape == shape) {
+            return Ok(None);
         }
-        Ok(())
+        let [write, update] = strides.map(u64::from);
+        let words = (write * (u64::from(slots) + u64::from(others))).next_multiple_of(update);
+        let name = "PTLAS writes and updates";
+        let words = u32::try_from(words).map_err(|_| Error::Capacity {
+            what: name,
+            capacity: u32::MAX,
+        })?;
+        let held = (self.list.as_ref()).filter(|l| l.memory.capacity() <= words);
+        let (room, list) = match held {
+            Some(l) => (l.memory.room(device, words)?, None),
+            None => {
+                let memory = Column::new(device, MemoryPriority::Normal, name, false)?;
+                (memory.room(device, words)?, Some(memory))
+            }
+        };
+        Ok(Some(ListRoom {
+            list,
+            room,
+            words,
+            shape,
+        }))
+    }
+
+    /// Gives the list `room`, from [`Self::list_room`].
+    pub(crate) fn take_list(&mut self, device: &Device, room: ListRoom) {
+        let held = self.list.take().map(|l| l.memory);
+        let memory = (room.list.or(held)).expect("room is for the list held or for its own");
+        memory.grow_with(device, room.room, room.words, &mut []);
+        self.list = Some(WriteList {
+            memory,
+            shape: room.shape,
+        });
     }
 
     fn create(&self, device: &Device, limits: PtlasLimits, layout: Layout) -> Result<Storage> {
@@ -2249,7 +2291,7 @@ impl Ptlas {
         let (blocks, written) = self.readback.as_ref()?;
         let c = &blocks.as_slice().expect("readback is mapped")[written.get(frame)?];
         let slots = 4 * u64::from(self.slot_table.capacity());
-        let list = self.list.as_ref().map_or(0, |l| l.memory.size());
+        let list = (self.list.as_ref()).map_or(0, |l| 4 * u64::from(l.memory.capacity()));
         let tables = self.partition_table.size() + slots + list;
         Some(PtlasFigures {
             frame,
@@ -2367,10 +2409,9 @@ impl Ptlas {
         for (_, r) in self.zone_regions.values_mut() {
             r.recorded.get_or_insert(f.frame);
         }
-        let records = self.list.as_mut().expect("made with the storage");
-        records.used = true;
-        let (writes, updates) = (records.memory.gpu(), records.updates());
-        let (write_capacity, update_capacity) = (records.writes(), records.slots);
+        let records = self.list.as_ref().expect("made with the storage");
+        let (writes, updates) = (records.memory.gpu().cast(), records.updates().cast());
+        let (write_capacity, update_capacity) = (records.writes(), records.shape.slots);
         let s = self.storage.as_ref().expect("checked above");
         let (limits, layout, built, in_place, ptlas, tlas) = (
             s.limits,

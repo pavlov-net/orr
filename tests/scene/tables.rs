@@ -385,7 +385,8 @@ fn copies_share_an_entry_while_they_show_one_material_set() {
     assert_clean();
 }
 
-/// The tables of a scene of many copies stay where they are as it takes more, and hold those it had.
+/// The tables of a scene of many copies stay where they are as it takes more, those that only hold
+/// what a frame writes too, and hold the copies it had.
 #[test]
 fn large_copy_tables_grow_in_place() {
     const MORE: u32 = 40_000;
@@ -426,7 +427,9 @@ fn large_copy_tables_grow_in_place() {
                 .find(|&i| (held[i as usize].group, held[i as usize].group_index) != (group, i));
             assert_eq!(wrong, None, "of {} copies", groups.len() as u32 * MORE);
         }
-        tables.push([root.copies.address(), root.slot_state.address()]);
+        let cut = read_buffer(root.cut, 1)[0];
+        let held = [root.copies.address(), root.slot_state.address()];
+        tables.push((held, [cut.slots.address(), cut.listed.address()]));
     }
     assert_eq!(tables[1..], [tables[1]; 4], "{tables:?}");
     assert_clean();

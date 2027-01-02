@@ -264,14 +264,28 @@ impl<T> Memory<T> {
     }
 }
 
-/// The memory a table grows into.
-pub(crate) struct TableRoom<T: 'static>(Taken<T>);
+/// The memory a table grows into, freed at once where no table takes it.
+pub(crate) struct TableRoom<T: 'static> {
+    device: Device,
+    /// `None` once a table has it.
+    taken: Option<Taken<T>>,
+}
 
 enum Taken<T: 'static> {
     /// Where the table moves.
     New(Memory<T>),
     /// The pages that follow those of its range, none where these have room.
     Pages(Option<Allocation<u8>>),
+}
+
+impl<T> Drop for TableRoom<T> {
+    fn drop(&mut self) {
+        match self.taken.take() {
+            Some(Taken::New(m)) => m.free_unused(&self.device),
+            Some(Taken::Pages(Some(a))) => self.device.gpu_free_unused(a),
+            Some(Taken::Pages(None)) | None => {}
+        }
+    }
 }
 
 /// The device memory of a table of `T`, whose owner names the entries.
@@ -385,7 +399,10 @@ impl<T: Pod> Column<T> {
                 Taken::New(Memory::Paged(p))
             }
         };
-        Ok(Some(TableRoom(taken)))
+        Ok(Some(TableRoom {
+            device: device.clone(),
+            taken: Some(taken),
+        }))
     }
 
     /// Makes `room`, from [`Self::room`] for `capacity` entries, the table.
@@ -477,7 +494,7 @@ impl<T> State<T> {
     /// Gives the table `room` for `capacity` entries: the memory it leaves, with its entries, where
     /// it moves.
     fn take(&mut self, room: Option<TableRoom<T>>, capacity: u32) -> Option<(Memory<T>, u32)> {
-        let TableRoom(taken) = room?;
+        let taken = room?.taken.take()?;
         let entries = std::mem::replace(&mut self.capacity, capacity);
         match (taken, &mut self.current) {
             (Taken::New(next), current) => Some((std::mem::replace(current, next), entries)),
