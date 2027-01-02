@@ -5,8 +5,8 @@
 use std::time::Duration;
 
 use orr_gpu::{
-    Filter, Format, Hazards, SamplerDesc, SamplerIndex, Stages, TextureDesc, TextureMemory,
-    TextureUsage, ViewDesc,
+    Filter, Format, Hazards, ImageSlots, SamplerDesc, SamplerIndex, Stages, TextureDesc,
+    TextureMemory, TextureUsage, ViewDesc,
 };
 use tests::gpu::shaders::{heap_views, rays};
 use tests::gpu::{device, pipeline, readback, render, triangle_scene, upload};
@@ -26,8 +26,9 @@ fn main() {
     let tex = d
         .create_texture(&desc, TextureMemory::Dedicated, "frames texture")
         .unwrap();
-    let target = d.write_storage(d.alloc_image_slot().unwrap(), &tex, &ViewDesc::default());
-    let source = d.write_sampled(d.alloc_image_slot().unwrap(), &tex, &ViewDesc::default());
+    let mut slots = ImageSlots::new(d);
+    let target = slots.storage(&tex, &ViewDesc::default()).unwrap();
+    let source = slots.sampled(&tex, &ViewDesc::default()).unwrap();
     let nearest = SamplerIndex(0);
     d.write_sampler(
         nearest,
@@ -106,6 +107,4 @@ fn main() {
         d.caps().frame_boundary,
         d.validation_messages()
     );
-    d.free_image_slot(target.0, last);
-    d.free_image_slot(source.0, last);
 }

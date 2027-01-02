@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::renderer::{Workers, mounted, renderer_desc};
 use orr_gpu::{
-    AddressMode, Allocation, DEFAULT_MEDIUM, Filter, Format, GpuPtr, Hazards, KernelSet,
-    SamplerDesc, SamplerIndex, ShaderModule, Stages, Texture, TextureDesc, TextureIndex,
+    AddressMode, Allocation, DEFAULT_MEDIUM, Filter, Format, GpuPtr, Hazards, ImageSlots,
+    KernelSet, SamplerDesc, SamplerIndex, ShaderModule, Stages, Texture, TextureDesc, TextureIndex,
     TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
 use orr_lighting::{SceneKernels, SceneLighting, SceneLightingSettings, ScenePass};
@@ -99,6 +99,7 @@ pub fn linear_clamp() -> SamplerIndex {
 pub struct TestTexture {
     pub index: TextureIndex,
     _texture: Texture,
+    _slots: ImageSlots,
 }
 
 /// A `width` x `height` texture holding `texels`, row-major.
@@ -118,10 +119,11 @@ pub fn texture(width: u32, height: u32, texels: &[[f32; 4]], name: &str) -> Test
     );
     list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
     run(list);
-    let slot = d.alloc_image_slot().unwrap();
+    let mut slots = ImageSlots::new(d);
     TestTexture {
-        index: d.write_sampled(slot, &texture, &ViewDesc::default()),
+        index: slots.sampled(&texture, &ViewDesc::default()).unwrap(),
         _texture: texture,
+        _slots: slots,
     }
 }
 

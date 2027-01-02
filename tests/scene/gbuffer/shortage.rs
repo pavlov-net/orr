@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use libloading::{Library, Symbol};
 use orr::Renderer;
+use orr_gpu::{Format, ImageSlots, Texture, TextureDesc, TextureMemory, TextureUsage};
 
 use super::*;
 
@@ -110,13 +111,22 @@ fn assert_nothing_left(before: &Taken) {
 }
 
 fn taken() -> Taken {
+    static TEXTURE: OnceLock<Texture> = OnceLock::new();
     let d = device();
+    let texture = TEXTURE.get_or_init(|| {
+        let desc = TextureDesc::d2(Format::R8Unorm, 1, 1, TextureUsage::SAMPLED);
+        (d.create_texture(&desc, TextureMemory::Dedicated, "slot probe")).unwrap()
+    });
     d.wait_submitted(tests::gpu::patience()).unwrap();
     d.collect_garbage();
-    let free = [(); 256].map(|()| d.alloc_image_slot().unwrap());
-    for slot in free {
-        d.free_image_slot_after_submitted(slot);
-    }
+    let mut slots = ImageSlots::new(d);
+    let free = [(); 256].map(|()| {
+        slots
+            .sampled(texture, &orr_gpu::ViewDesc::default())
+            .unwrap()
+            .0
+    });
+    drop(slots);
     d.collect_garbage();
     let report = d.memory_report();
     Taken {

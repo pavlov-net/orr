@@ -3,9 +3,9 @@
 
 use half::f16;
 use orr_gpu::{
-    Allocation, ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, OutputFormat, QueueKind,
-    Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion,
-    TextureUsage, ViewDesc,
+    Allocation, ComputePipeline, Format, GpuPtr, Hazards, ImageSlots, MemoryKind, OutputFormat,
+    QueueKind, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory,
+    TextureRegion, TextureUsage, ViewDesc,
 };
 use orr_output::{
     ChainImages, DisplayRequest, DistortionField, Exposure, ExposurePass, HookInputsPass, HookPass,
@@ -115,6 +115,7 @@ struct View {
     frame: u64,
     /// The lens tonemap gathers through; none by default.
     lens: Option<LensDistortion>,
+    _slots: ImageSlots,
 }
 
 impl View {
@@ -131,12 +132,12 @@ impl View {
         let rr_output = texture(Format::Rgba16Float, OUT, "rr output");
         let linear = texture(Format::Rgba16Float, OUT, "display linear");
         let view = ViewDesc::default();
-        let slot = || gpu.alloc_image_slot().unwrap();
+        let mut slots = ImageSlots::new(gpu);
         let chain = ChainImages {
-            rr_output: gpu.write_sampled(slot(), &rr_output, &view),
-            rr_output_store: gpu.write_storage(slot(), &rr_output, &view),
-            linear: gpu.write_sampled(slot(), &linear, &view),
-            linear_store: gpu.write_storage(slot(), &linear, &view),
+            rr_output: slots.sampled(&rr_output, &view).unwrap(),
+            rr_output_store: slots.storage(&rr_output, &view).unwrap(),
+            linear: slots.sampled(&linear, &view).unwrap(),
+            linear_store: slots.storage(&linear, &view).unwrap(),
         };
 
         let depth: Vec<u8> = pixels(RENDER)
@@ -174,8 +175,8 @@ impl View {
             constants: gpu.gpu_malloc(MemoryKind::Upload, 1, "view").unwrap(),
             sky,
             upload,
-            rr_depth_index: gpu.write_sampled(slot(), &rr_depth, &view),
-            rr_motion_index: gpu.write_sampled(slot(), &rr_motion, &view),
+            rr_depth_index: slots.sampled(&rr_depth, &view).unwrap(),
+            rr_motion_index: slots.sampled(&rr_motion, &view).unwrap(),
             rr_depth,
             rr_motion,
             rr_output,
@@ -183,6 +184,7 @@ impl View {
             chain,
             frame: 0,
             lens: None,
+            _slots: slots,
         };
         v.exposure.as_mut_slice().unwrap().fill(ExposureState {
             pre_exposure: 1.0,

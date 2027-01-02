@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use crate::gpu::read_texture_on;
 use orr_gpu::{
-    Allocation, ComputePipeline, Device, Format, Hazards, MemoryKind, OutputFormat, QueueKind,
-    ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+    Allocation, ComputePipeline, Device, Format, Hazards, ImageSlots, MemoryKind, OutputFormat,
+    QueueKind, ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc,
+    TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
 use orr_math::{DVec3, Quat};
 use orr_output::{
@@ -41,6 +41,7 @@ struct Target {
     texture: Texture,
     sampled: TextureIndex,
     storage: StorageImageIndex,
+    _slots: ImageSlots,
 }
 
 impl Target {
@@ -51,10 +52,12 @@ impl Target {
             .create_texture(&desc, TextureMemory::Dedicated, name)
             .unwrap();
         let view = ViewDesc::default();
+        let mut slots = ImageSlots::new(gpu);
         Self {
-            sampled: gpu.write_sampled(gpu.alloc_image_slot().unwrap(), &texture, &view),
-            storage: gpu.write_storage(gpu.alloc_image_slot().unwrap(), &texture, &view),
+            sampled: slots.sampled(&texture, &view).unwrap(),
+            storage: slots.storage(&texture, &view).unwrap(),
             texture,
+            _slots: slots,
         }
     }
 }

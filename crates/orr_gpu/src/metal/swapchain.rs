@@ -589,10 +589,10 @@ impl Swapchain {
             (None, None) => None,
         };
         let first = batch.is_some();
-        let point = frame
-            .submitted
-            .get()
-            .expect("a swapchain frame is presented after Queue::submit_present");
+        assert!(
+            frame.submitted.get().is_some(),
+            "a swapchain frame is presented after Queue::submit_present"
+        );
         let id = self.next_present_id;
         self.next_present_id += 1;
         let presented = Arc::clone(&self.presented);
@@ -616,7 +616,7 @@ impl Swapchain {
                 None => drawable.present(),
             }
         });
-        self.device.free_image_slot(frame.storage.0, point);
+        self.device.free_image_slot_after_submitted(frame.storage.0);
         Ok(id)
     }
 

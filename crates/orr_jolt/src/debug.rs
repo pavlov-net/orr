@@ -4,9 +4,9 @@ use bytemuck::Pod;
 use jolt::{DebugDrawSettings, DebugFrame, Real};
 use orr::gpu::{
     Allocation, ClearColor, ColorAttachment, ColorLoad, ColorTarget, CompareOp, ComputePipeline,
-    DepthAttachment, DepthLoad, DepthTarget, Device, Format, Hazards, MemoryKind, Rendering,
-    ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureIndex, TextureMemory,
-    TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
+    DepthAttachment, DepthLoad, DepthTarget, Device, Format, Hazards, ImageSlots, MemoryKind,
+    Rendering, ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureIndex,
+    TextureMemory, TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
 };
 use orr::math::{DVec3, Mat4, Quat, UVec2, Vec3};
 use orr::output::HookPass;
@@ -73,25 +73,19 @@ struct Targets {
 struct Target {
     texture: Texture,
     index: TextureIndex,
-    device: Device,
+    _slots: ImageSlots,
 }
 
 impl Target {
     fn new(gpu: &Device, format: Format, extent: [u32; 2], usage: TextureUsage) -> Result<Self> {
         let desc = TextureDesc::d2(format, extent[0], extent[1], TextureUsage::SAMPLED | usage);
         let texture = gpu.create_texture(&desc, TextureMemory::Dedicated, "physics shapes")?;
-        let slot = gpu.alloc_image_slot()?;
+        let mut slots = ImageSlots::new(gpu);
         Ok(Self {
-            index: gpu.write_sampled(slot, &texture, &ViewDesc::default()),
+            index: slots.sampled(&texture, &ViewDesc::default())?,
             texture,
-            device: gpu.clone(),
+            _slots: slots,
         })
-    }
-}
-
-impl Drop for Target {
-    fn drop(&mut self) {
-        self.device.free_image_slot_after_submitted(self.index.0);
     }
 }
 

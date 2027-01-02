@@ -31,10 +31,9 @@
 //! # Textures and the heap
 //!
 //! [`Device::create_texture`] makes a [`Texture`] from a [`TextureDesc`]. Shaders reach textures
-//! and samplers through heap slots: [`Device::write_sampled`] and [`Device::write_storage`] put a
-//! view in a slot from [`Device::alloc_image_slot`] and return its [`TextureIndex`] or
-//! [`StorageImageIndex`], [`ImageSlots`] holds such slots and frees them, and
-//! [`Device::sampler`] returns a [`SamplerIndex`]. Textures stay in one
+//! and samplers through heap slots: [`ImageSlots::sampled`] and [`ImageSlots::storage`] put a view
+//! in a slot and return its [`TextureIndex`] or [`StorageImageIndex`], which name it until the
+//! [`ImageSlots`] drops, and [`Device::sampler`] returns a [`SamplerIndex`]. Textures stay in one
 //! layout for their whole life; [`CommandList::discard`] starts one. A [`Swapchain`] presents
 //! frames to a window.
 //!

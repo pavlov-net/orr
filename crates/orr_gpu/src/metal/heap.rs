@@ -18,7 +18,7 @@ use super::texture::{Texture, pixel_format};
 use super::{Buffer, Obj, lock};
 use crate::{
     AddressMode, CompareOp, DeviceDesc, Error, FIRST_FREE_IMAGE_SLOT, Filter, SamplerDesc,
-    SamplerIndex, StorageImageIndex, TextureIndex, TextureKind, TimelinePoint, ViewDesc, ViewKind,
+    SamplerIndex, StorageImageIndex, TextureIndex, TextureKind, ViewDesc, ViewKind,
 };
 
 /// The view pool, the buffers argument-table slots 1 and 2 point at, and the free slots.
@@ -134,7 +134,7 @@ impl Device {
     }
 
     /// A free image slot.
-    pub fn alloc_image_slot(&self) -> Result<u32, Error> {
+    pub(crate) fn alloc_image_slot(&self) -> Result<u32, Error> {
         let mut s = lock(&self.shared.bindings.slots);
         if let Some(slot) = s.free.pop() {
             return Ok(slot);
@@ -146,29 +146,9 @@ impl Device {
         Ok(s.next - 1)
     }
 
-    /// `count` consecutive free image slots; returns the first.
-    pub fn alloc_image_slots(&self, count: u32) -> Result<u32, Error> {
-        let mut s = lock(&self.shared.bindings.slots);
-        if s.capacity - s.next < count {
-            return Err(Error::HeapFull("image"));
-        }
-        s.next += count;
-        Ok(s.next - count)
-    }
-
-    /// Returns `slot` once `after` has completed.
-    pub fn free_image_slot(&self, slot: u32, after: TimelinePoint) {
-        assert_freeable(slot);
-        self.shared.defer_until(
-            after.timeline,
-            after.value,
-            Box::new(move |shared| lock(&shared.bindings.slots).free.push(slot)),
-        );
-    }
-
     /// Returns `slot` once the GPU is done with the work submitted so far and with the
     /// command lists open now.
-    pub fn free_image_slot_after_submitted(&self, slot: u32) {
+    pub(crate) fn free_image_slot_after_submitted(&self, slot: u32) {
         assert_freeable(slot);
         self.shared.defer(Box::new(move |shared| {
             lock(&shared.bindings.slots).free.push(slot);

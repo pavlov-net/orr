@@ -4,9 +4,9 @@
 
 use orr_color::srgb_encode;
 use orr_gpu::{
-    Allocation, ComputePipeline, Format, Hazards, MemoryKind, QueueKind, ShaderStage, SpecData,
-    Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage,
-    ViewDesc,
+    Allocation, ComputePipeline, Format, Hazards, ImageSlots, MemoryKind, QueueKind, ShaderStage,
+    SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory,
+    TextureUsage, ViewDesc,
 };
 use orr_math::{Vec2, Vec3, Vec4};
 use orr_output::{
@@ -88,6 +88,7 @@ struct Blur {
     reference_out: Allocation<f32>,
     frame: u64,
     _targets: [Texture; 6],
+    _slots: ImageSlots,
 }
 
 impl Blur {
@@ -108,12 +109,12 @@ impl Blur {
         let overlay_motion = texture(Format::Rg16Float, "overlay motion");
         let overlay_weight = texture(Format::R16Float, "overlay weight");
         let view = ViewDesc::default();
-        let slot = || gpu.alloc_image_slot().unwrap();
+        let mut slots = ImageSlots::new(gpu);
         let chain = ChainImages {
-            rr_output: gpu.write_sampled(slot(), &rr_output, &view),
-            rr_output_store: gpu.write_storage(slot(), &rr_output, &view),
-            linear: gpu.write_sampled(slot(), &linear, &view),
-            linear_store: gpu.write_storage(slot(), &linear, &view),
+            rr_output: slots.sampled(&rr_output, &view).unwrap(),
+            rr_output_store: slots.storage(&rr_output, &view).unwrap(),
+            linear: slots.sampled(&linear, &view).unwrap(),
+            linear_store: slots.storage(&linear, &view).unwrap(),
         };
         let pipeline = |entry, name| {
             let stage =
@@ -154,23 +155,23 @@ impl Blur {
             root: gpu.gpu_malloc(MemoryKind::Upload, 1, "scene root").unwrap(),
             constants,
             radiance_store: chain.rr_output_store,
-            depth: gpu.write_sampled(slot(), &depth, &view),
-            motion: gpu.write_sampled(slot(), &motion, &view),
-            depth_store: gpu.write_storage(slot(), &depth, &view),
-            motion_store: gpu.write_storage(slot(), &motion, &view),
-            turns: gpu.write_sampled(slot(), &turns, &view),
-            turns_store: gpu.write_storage(slot(), &turns, &view),
+            depth: slots.sampled(&depth, &view).unwrap(),
+            motion: slots.sampled(&motion, &view).unwrap(),
+            depth_store: slots.storage(&depth, &view).unwrap(),
+            motion_store: slots.storage(&motion, &view).unwrap(),
+            turns: slots.sampled(&turns, &view).unwrap(),
+            turns_store: slots.storage(&turns, &view).unwrap(),
             turning,
             wheel: Wheel::default(),
             overlay: OverlayFront {
-                depth: gpu.write_sampled(slot(), &overlay_depth, &view),
-                motion: gpu.write_sampled(slot(), &overlay_motion, &view),
-                weight: gpu.write_sampled(slot(), &overlay_weight, &view),
+                depth: slots.sampled(&overlay_depth, &view).unwrap(),
+                motion: slots.sampled(&overlay_motion, &view).unwrap(),
+                weight: slots.sampled(&overlay_weight, &view).unwrap(),
             },
             overlay_store: [
-                gpu.write_storage(slot(), &overlay_depth, &view),
-                gpu.write_storage(slot(), &overlay_motion, &view),
-                gpu.write_storage(slot(), &overlay_weight, &view),
+                slots.storage(&overlay_depth, &view).unwrap(),
+                slots.storage(&overlay_motion, &view).unwrap(),
+                slots.storage(&overlay_weight, &view).unwrap(),
             ],
             chain,
             reference_out: gpu
@@ -191,6 +192,7 @@ impl Blur {
                 overlay_motion,
                 overlay_weight,
             ],
+            _slots: slots,
         }
     }
 
@@ -452,9 +454,9 @@ fn closed_shutter_and_a_cut_record_nothing() {
 mod depth_of_field {
     use orr_color::srgb_encode;
     use orr_gpu::{
-        Allocation, ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderStage,
-        SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory,
-        TextureRegion, TextureUsage, ViewDesc,
+        Allocation, ComputePipeline, Format, GpuPtr, Hazards, ImageSlots, MemoryKind, QueueKind,
+        ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
+        TextureMemory, TextureRegion, TextureUsage, ViewDesc,
     };
     use orr_math::jitter::pixel_jitter;
     use orr_output::{
@@ -573,6 +575,7 @@ mod depth_of_field {
         rare: u32,
         /// Depth, motion and the front layer's depth, motion and weight.
         targets: [Texture; 5],
+        _slots: ImageSlots,
     }
 
     impl Bed {
@@ -594,12 +597,12 @@ mod depth_of_field {
             let overlay_weight = texture(Format::R16Float, "overlay weight");
             let guide = texture(Format::R16Float, "rr guide");
             let view = ViewDesc::default();
-            let slot = || gpu.alloc_image_slot().unwrap();
+            let mut slots = ImageSlots::new(gpu);
             let chain = ChainImages {
-                rr_output: gpu.write_sampled(slot(), &rr_output, &view),
-                rr_output_store: gpu.write_storage(slot(), &rr_output, &view),
-                linear: gpu.write_sampled(slot(), &linear, &view),
-                linear_store: gpu.write_storage(slot(), &linear, &view),
+                rr_output: slots.sampled(&rr_output, &view).unwrap(),
+                rr_output_store: slots.storage(&rr_output, &view).unwrap(),
+                linear: slots.sampled(&linear, &view).unwrap(),
+                linear_store: slots.storage(&linear, &view).unwrap(),
             };
             let pipeline = |entry, name| {
                 let stage =
@@ -662,19 +665,19 @@ mod depth_of_field {
                 exposure,
                 pre_exposure: 1.0,
                 adapted: [1.0; 2],
-                depth: gpu.write_sampled(slot(), &depth, &view),
-                depth_store: gpu.write_storage(slot(), &depth, &view),
-                motion: gpu.write_sampled(slot(), &motion, &view),
-                motion_store: gpu.write_storage(slot(), &motion, &view),
+                depth: slots.sampled(&depth, &view).unwrap(),
+                depth_store: slots.storage(&depth, &view).unwrap(),
+                motion: slots.sampled(&motion, &view).unwrap(),
+                motion_store: slots.storage(&motion, &view).unwrap(),
                 overlay: OverlayFront {
-                    depth: gpu.write_sampled(slot(), &overlay_depth, &view),
-                    motion: gpu.write_sampled(slot(), &overlay_motion, &view),
-                    weight: gpu.write_sampled(slot(), &overlay_weight, &view),
+                    depth: slots.sampled(&overlay_depth, &view).unwrap(),
+                    motion: slots.sampled(&overlay_motion, &view).unwrap(),
+                    weight: slots.sampled(&overlay_weight, &view).unwrap(),
                 },
                 overlay_store: [
-                    gpu.write_storage(slot(), &overlay_depth, &view),
-                    gpu.write_storage(slot(), &overlay_motion, &view),
-                    gpu.write_storage(slot(), &overlay_weight, &view),
+                    slots.storage(&overlay_depth, &view).unwrap(),
+                    slots.storage(&overlay_motion, &view).unwrap(),
+                    slots.storage(&overlay_weight, &view).unwrap(),
                 ],
                 layered: false,
                 chain,
@@ -688,10 +691,10 @@ mod depth_of_field {
                 frame: 0,
                 rr_output,
                 linear,
-                layer_index: gpu.write_sampled(slot(), &layer, &view),
-                layer_store: gpu.write_storage(slot(), &layer, &view),
+                layer_index: slots.sampled(&layer, &view).unwrap(),
+                layer_store: slots.storage(&layer, &view).unwrap(),
                 layer,
-                guide_store: gpu.write_storage(slot(), &guide, &view),
+                guide_store: slots.storage(&guide, &view).unwrap(),
                 guide,
                 background_layer: pipeline("background_layer", "dof background layer"),
                 holes: false,
@@ -703,6 +706,7 @@ mod depth_of_field {
                 shift: 0.0,
                 rare: 1,
                 targets: [depth, motion, overlay_depth, overlay_motion, overlay_weight],
+                _slots: slots,
             }
         }
 
@@ -2253,8 +2257,8 @@ mod glare {
 mod lens_distortion {
     use orr_gpu::OutputFormat;
     use orr_gpu::{
-        Allocation, Format, Hazards, MemoryKind, QueueKind, Stages, StorageImageIndex, Texture,
-        TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+        Allocation, Format, Hazards, ImageSlots, MemoryKind, QueueKind, Stages, StorageImageIndex,
+        Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
     };
     use orr_output::{
         DistortionField, Exposure, ExposurePass, OutputDebug, OutputKernels, OutputView,
@@ -2293,6 +2297,7 @@ mod lens_distortion {
         source_index: TextureIndex,
         target_store: StorageImageIndex,
         frame: u64,
+        _slots: ImageSlots,
     }
 
     impl Lens {
@@ -2304,6 +2309,7 @@ mod lens_distortion {
                 gpu.create_texture(&desc, TextureMemory::Dedicated, name)
                     .unwrap()
             };
+            let mut slots = ImageSlots::new(gpu);
             let source = texture("lens source");
             let target = texture("lens target");
             let view = ViewDesc::default();
@@ -2340,11 +2346,12 @@ mod lens_distortion {
                         "lens upload",
                     )
                     .unwrap(),
-                source_index: gpu.write_sampled(gpu.alloc_image_slot().unwrap(), &source, &view),
-                target_store: gpu.write_storage(gpu.alloc_image_slot().unwrap(), &target, &view),
+                source_index: slots.sampled(&source, &view).unwrap(),
+                target_store: slots.storage(&target, &view).unwrap(),
                 source,
                 target,
                 frame: 0,
+                _slots: slots,
             }
         }
 

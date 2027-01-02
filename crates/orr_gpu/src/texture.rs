@@ -358,7 +358,9 @@ pub struct TileBind<'a> {
 
 /// Views in image slots of a device's heap, for what holds their textures to keep. The slots return
 /// to the device once the work submitted before this drops has completed, also where what was to
-/// hold it fails to be made.
+/// hold it fails to be made. A slot that returned keeps its view until another takes it, and no
+/// kernel may read it: the texture can be gone. Nothing blank is written there, which would make
+/// such a read look like a black texture where validation reports it.
 pub struct ImageSlots {
     device: Device,
     slots: Vec<u32>,

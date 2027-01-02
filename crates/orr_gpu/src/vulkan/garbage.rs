@@ -163,12 +163,6 @@ impl<T> Waiting<T> {
 }
 
 impl Shared {
-    /// Destroys `item` once every timeline reaches its value in `after`.
-    pub(super) fn defer(&self, after: After, item: Item) {
-        let queues = after;
-        self.defer_at(Progress { queues, lists: 0 }, item);
-    }
-
     /// Destroys `item` once everything submitted so far has completed and every command list
     /// open now has resolved: the lists may have recorded uses of it.
     pub(super) fn defer_after_submitted(&self, item: Item) {

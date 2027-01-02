@@ -352,8 +352,8 @@ fn assert_texels(
     let want = d
         .create_texture(desc, TextureMemory::Dedicated, "cooked texels")
         .unwrap();
-    let slot = d.alloc_image_slot().unwrap();
-    let want_index = d.write_sampled(slot, &want, &HeapViewDesc::default());
+    let mut slots = orr_gpu::ImageSlots::new(d);
+    let want_index = slots.sampled(&want, &HeapViewDesc::default()).unwrap();
     let nearest = d
         .sampler(&SamplerDesc {
             mag: Filter::Nearest,
@@ -423,7 +423,6 @@ fn assert_texels(
     }
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     wait_on(d, render.submit(vec![list], &[]).unwrap());
-    d.free_image_slot_after_submitted(slot);
     for ([mip, layer], &differs) in parts.iter().zip(differs.as_slice().unwrap()) {
         assert_eq!(
             differs, 0,

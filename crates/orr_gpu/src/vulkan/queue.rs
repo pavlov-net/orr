@@ -16,7 +16,6 @@ use super::swapchain::SwapchainFrame;
 use crate::clusters::Clusters;
 use crate::steps::{Backlog, Issued};
 use crate::sync::latest;
-use crate::workspace::Progress;
 use crate::{Error, PassResult, PipelineStats, QueueKind, TimelinePoint};
 
 /// The queries of one query pool; a list that needs more takes another pool.
@@ -996,10 +995,6 @@ impl Shared {
                 0
             }
         })
-    }
-
-    pub(super) fn after_point(&self, p: TimelinePoint) -> After {
-        Progress::at(p).queues
     }
 
     /// Whether the signal of `point` is with the driver, or a host timeline's, the CPU's to give.

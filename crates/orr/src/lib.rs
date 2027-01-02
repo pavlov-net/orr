@@ -101,8 +101,8 @@ pub use orr_pack as pack;
 pub use orr_scene as scene;
 
 use orr_gpu::{
-    CommandList, Device, Format, GpuPtr, Hazards, KernelSet, OutputFormat, PipelineJobs,
-    ShaderModule, Stages, StorageImageIndex, TextureDesc, TextureIndex, TextureUsage,
+    CommandList, Device, Format, GpuPtr, Hazards, ImageSlots, KernelSet, OutputFormat,
+    PipelineJobs, ShaderModule, Stages, StorageImageIndex, TextureDesc, TextureIndex, TextureUsage,
     TimelinePoint,
 };
 use orr_lighting::{
@@ -377,8 +377,8 @@ struct Recorded {
     lit: Vec<SceneId>,
     /// The views it rendered, as it found them.
     views: Vec<ViewBefore>,
-    /// Heap slots of texture targets' storage views, freed once the frame completes.
-    slots: Vec<u32>,
+    /// The heap slots of texture targets' storage views, which the frame holds until it is submitted.
+    slots: Vec<ImageSlots>,
 }
 
 /// A view as a frame that renders it finds it.
@@ -2866,13 +2866,9 @@ impl<'a> Frame<'a> {
             };
             d.record_frame_generation(list)?;
         }
-        let gpu = self.output.device.clone();
         let exact = self.scenes.exact_timing();
         let submits = self.scenes.end_submits(wait.as_slice())?;
         let last = *submits.last().expect("a frame submits");
-        for slot in self.recorded.slots.drain(..) {
-            gpu.free_image_slot(slot, last);
-        }
         if let Some(d) = self.display.as_deref_mut() {
             d.present(&submits, exact)?;
         }
@@ -2885,9 +2881,6 @@ impl<'a> Frame<'a> {
 impl Drop for Frame<'_> {
     fn drop(&mut self) {
         let recorded = std::mem::take(&mut self.recorded);
-        for slot in recorded.slots {
-            self.output.device.free_image_slot_after_submitted(slot);
-        }
         if self.scenes.ended() {
             return;
         }
@@ -2919,7 +2912,7 @@ struct ViewEnd<'x> {
 /// its target and a display screenshot.
 fn finish_view(
     scenes: &mut orr_scene::Frame<'_>,
-    slots: &mut Vec<u32>,
+    slots: &mut Vec<ImageSlots>,
     gpu: &Device,
     kernels: &OutputKernels,
     state: &mut ViewState,
@@ -2953,9 +2946,8 @@ fn finish_view(
     let store = match (view.target, frame) {
         (ViewTarget::Texture(t), _) => {
             list.discard_after_use(t);
-            let slot = gpu.alloc_image_slot()?;
-            slots.push(slot);
-            gpu.write_storage(slot, t, &orr_gpu::ViewDesc::default())
+            let slot = slots.push_mut(ImageSlots::new(gpu));
+            slot.storage(t, &orr_gpu::ViewDesc::default())?
         }
         (_, Some(frame)) => frame.backbuffer(list),
         _ => StorageImageIndex::NONE,

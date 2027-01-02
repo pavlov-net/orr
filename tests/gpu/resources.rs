@@ -3,14 +3,15 @@
 use std::time::Duration;
 
 use orr_gpu::{
-    Device, DeviceDesc, Filter, Format, GpuPtr, Hazards, MemoryKind, QueueKind, SamplerDesc,
-    SamplerIndex, Stages, TextureDesc, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+    Device, DeviceDesc, Filter, Format, GpuPtr, Hazards, ImageSlots, MemoryKind, QueueKind,
+    SamplerDesc, SamplerIndex, Stages, TextureDesc, TextureMemory, TextureRegion, TextureUsage,
+    ViewDesc,
 };
 use tests::gpu::shaders::{heap_views, pattern};
 use tests::gpu::{assert_clean, assert_clean_on, device, pipeline, readback, render, run, upload};
 
 #[test]
-fn sampled_and_storage_views_in_adjacent_slots() {
+fn sampled_and_storage_views_of_a_texture() {
     let d = device();
     let (w, h) = (1024u32, 1024u32);
     let desc = TextureDesc::d2(
@@ -22,10 +23,9 @@ fn sampled_and_storage_views_in_adjacent_slots() {
     let tex = d
         .create_texture(&desc, TextureMemory::Dedicated, "heap views")
         .unwrap();
-    let storage_slot = d.alloc_image_slots(2).unwrap();
-    let sampled_slot = storage_slot + 1;
-    let target = d.write_storage(storage_slot, &tex, &ViewDesc::default());
-    let source = d.write_sampled(sampled_slot, &tex, &ViewDesc::default());
+    let mut slots = ImageSlots::new(d);
+    let target = slots.storage(&tex, &ViewDesc::default()).unwrap();
+    let source = slots.sampled(&tex, &ViewDesc::default()).unwrap();
     let nearest = SamplerIndex(3);
     d.write_sampler(
         nearest,
@@ -73,7 +73,7 @@ fn sampled_and_storage_views_in_adjacent_slots() {
         Stages::HOST,
         Hazards::empty(),
     );
-    let point = run(list);
+    run(list);
 
     let expected = |x: u32, y: u32| {
         [
@@ -93,8 +93,6 @@ fn sampled_and_storage_views_in_adjacent_slots() {
         }
     }
     assert_eq!(wrong, 0, "texels differing from the pattern");
-    d.free_image_slot(storage_slot, point);
-    d.free_image_slot(sampled_slot, point);
     assert_clean();
 }
 

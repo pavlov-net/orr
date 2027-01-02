@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use orr_gpu::{
-    Allocation, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, MemoryPriority, QueueKind,
-    SamplerIndex, SparseBinds, Stages, Texture, TextureDesc, TextureIndex, TextureKind,
+    Allocation, ComputePipeline, Device, GpuPtr, Hazards, ImageSlots, MemoryKind, MemoryPriority,
+    QueueKind, SamplerIndex, SparseBinds, Stages, Texture, TextureDesc, TextureIndex, TextureKind,
     TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc, Workspace,
 };
 use orr_io::{AlignedBuf, SECTOR};
@@ -124,26 +124,17 @@ pub struct PageId {
     pub(crate) generation: u32,
 }
 
-/// A heap image slot, sampling a texture, that returns to the device once the work submitted
-/// before it drops has completed: the device can outlive the scenes that placed it.
+/// A heap image slot, sampling a texture.
 struct ImageSlot {
-    device: Device,
+    _slot: ImageSlots,
     index: TextureIndex,
 }
 
 impl ImageSlot {
     fn sampling(device: &Device, texture: &Texture) -> Result<Self> {
-        let slot = device.alloc_image_slot()?;
-        Ok(Self {
-            device: device.clone(),
-            index: device.write_sampled(slot, texture, &ViewDesc::default()),
-        })
-    }
-}
-
-impl Drop for ImageSlot {
-    fn drop(&mut self) {
-        self.device.free_image_slot_after_submitted(self.index.0);
+        let mut slot = ImageSlots::new(device);
+        let index = slot.sampled(texture, &ViewDesc::default())?;
+        Ok(Self { _slot: slot, index })
     }
 }
 

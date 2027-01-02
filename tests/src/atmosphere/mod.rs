@@ -6,8 +6,9 @@ use std::sync::{Arc, OnceLock};
 use crate::gpu::{device, read_buffer, wait};
 use crate::renderer::renderer_desc;
 use orr::gpu::{
-    ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, QueueKind, ShaderStage, SpecData, Stages,
-    Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+    ComputePipeline, Format, GpuPtr, Hazards, ImageSlots, MemoryKind, QueueKind, ShaderStage,
+    SpecData, Stages, Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion,
+    TextureUsage, ViewDesc,
 };
 use orr::scene::{
     DirectionalLight, FocusPoint, FrameTime, Light, LightId, RendererDesc, SceneDesc, SceneId,
@@ -337,6 +338,7 @@ pub fn sky_radiance(rig: &Rig, eye: DVec3, dirs: &[DVec3]) -> Vec<[f64; 3]> {
 pub struct TestTexture {
     pub index: TextureIndex,
     _texture: Texture,
+    _slots: ImageSlots,
 }
 
 /// A 4 x 4 RGBA32F texture holding `texel` everywhere.
@@ -360,9 +362,10 @@ pub fn uniform_texture(texel: [f32; 4], name: &str) -> TestTexture {
     );
     list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
     wait(render.submit(vec![list], &[]).unwrap());
-    let slot = d.alloc_image_slot().unwrap();
+    let mut slots = ImageSlots::new(d);
     TestTexture {
-        index: d.write_sampled(slot, &texture, &ViewDesc::default()),
+        index: slots.sampled(&texture, &ViewDesc::default()).unwrap(),
         _texture: texture,
+        _slots: slots,
     }
 }

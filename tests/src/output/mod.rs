@@ -7,9 +7,9 @@ use crate::gpu::{device, read_buffer, read_texture, wait};
 use half::f16;
 use orr_color::{Chromaticity, RgbPrimaries};
 use orr_gpu::{
-    Allocation, ComputePipeline, Format, GpuPtr, Hazards, MemoryKind, OutputFormat, QueueKind,
-    ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+    Allocation, ComputePipeline, Format, GpuPtr, Hazards, ImageSlots, MemoryKind, OutputFormat,
+    QueueKind, ShaderStage, SpecData, Stages, StorageImageIndex, Texture, TextureDesc,
+    TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
 use orr_math::{DMat3, DVec3};
 use orr_output::{
@@ -67,6 +67,7 @@ pub struct Harness {
     radiance: Texture,
     linear: Texture,
     textures: Vec<Texture>,
+    slots: ImageSlots,
     denoised: Option<(Denoised, [u32; 2])>,
     radiance_store: StorageImageIndex,
     radiance_index: TextureIndex,
@@ -106,11 +107,11 @@ impl Harness {
         let radiance = texture("radiance");
         let linear = texture("display linear");
         let view = ViewDesc::default();
-        let slot = || gpu.alloc_image_slot().unwrap();
-        let radiance_store = gpu.write_storage(slot(), &radiance, &view);
-        let radiance_index = gpu.write_sampled(slot(), &radiance, &view);
-        let linear_store = gpu.write_storage(slot(), &linear, &view);
-        let linear_index = gpu.write_sampled(slot(), &linear, &view);
+        let mut slots = ImageSlots::new(gpu);
+        let radiance_store = slots.storage(&radiance, &view).unwrap();
+        let radiance_index = slots.sampled(&radiance, &view).unwrap();
+        let linear_store = slots.storage(&linear, &view).unwrap();
+        let linear_index = slots.sampled(&linear, &view).unwrap();
 
         let exposure = gpu
             .gpu_malloc::<ExposureState>(MemoryKind::DeviceLocal, 2, "exposure slots")
@@ -150,6 +151,7 @@ impl Harness {
             radiance,
             linear,
             textures: Vec::new(),
+            slots,
             denoised: None,
             radiance_store,
             radiance_index,
@@ -225,8 +227,9 @@ impl Harness {
         list.copy_to_texture(&texture, &whole, upload.gpu().cast());
         list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
         wait(queue.submit(vec![list], &[]).unwrap());
-        let slot = gpu.alloc_image_slot().unwrap();
-        let index = gpu.write_sampled(slot, &texture, &ViewDesc::default());
+        let index = (self.slots)
+            .sampled(&texture, &ViewDesc::default())
+            .unwrap();
         self.textures.push(texture);
         index
     }

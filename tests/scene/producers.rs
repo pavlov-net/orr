@@ -1013,8 +1013,8 @@ fn draw_particles(camera_rays: bool) {
             "radiance",
         )
         .unwrap();
-    let slot = d.alloc_image_slot().unwrap();
-    let store = d.write_storage(slot, &radiance, &orr_gpu::ViewDesc::default());
+    let mut slots = orr_gpu::ImageSlots::new(d);
+    let store = (slots.storage(&radiance, &orr_gpu::ViewDesc::default())).unwrap();
     let draw = d
         .create_mesh_pipeline(
             &MeshPipelineDesc {
@@ -1119,7 +1119,6 @@ fn draw_particles(camera_rays: bool) {
         }),
     );
     assert!(bad * 20 <= covered, "particle mask: {bad} of {covered}");
-    d.free_image_slot_after_submitted(slot);
     assert_clean();
 }
 
@@ -2297,14 +2296,14 @@ fn moved_patches(linear: Mat3, share: f32, across: [f32; 2], uvs: bool) {
     );
     list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
     wait(render.submit(vec![list], &[]).unwrap());
-    let slot = d.alloc_image_slot().unwrap();
+    let mut slots = orr_gpu::ImageSlots::new(d);
     let mut m = MaterialGpu::zeroed();
     m.base_color = [0.5; 3];
     m.base_weight = 1.0;
     m.flags = material_flags::DOUBLE_SIDED | material_flags::DISPLACED;
     m.textures = [TextureIndex::NONE; orr_pack::material::slot::COUNT];
     m.textures[orr_pack::material::slot::DISPLACEMENT] =
-        d.write_sampled(slot, &texture, &orr_gpu::ViewDesc::default());
+        (slots.sampled(&texture, &orr_gpu::ViewDesc::default())).unwrap();
     m.samplers[orr_pack::material::slot::DISPLACEMENT].sampler =
         d.sampler(&SamplerDesc::default()).unwrap();
     m.displacement_scale = 0.2;
@@ -2338,7 +2337,6 @@ fn moved_patches(linear: Mat3, share: f32, across: [f32; 2], uvs: bool) {
         let n = Vec3::from(orr_pack::mesh::oct_decode(a[0]));
         assert!(n.dot(Vec3::Y) > 0.9999, "normal {n}");
     }
-    d.free_image_slot_after_submitted(slot);
     assert_clean();
 }
 

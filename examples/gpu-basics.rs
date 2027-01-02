@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use orr::gpu::{
     ClearColor, ColorAttachment, ColorLoad, ColorTarget, CompareOp, Cull, DepthAttachment,
-    DepthLoad, DepthTarget, Filter, Format, FrontFace, Hazards, MemoryKind, MeshPipelineDesc,
-    QueueKind, RasterState, Rendering, SamplerDesc, SamplerIndex, ShaderStage, SpecData, Stages,
-    StoreOp, TextureDesc, TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
+    DepthLoad, DepthTarget, Filter, Format, FrontFace, Hazards, ImageSlots, MemoryKind,
+    MeshPipelineDesc, QueueKind, RasterState, Rendering, SamplerDesc, SamplerIndex, ShaderStage,
+    SpecData, Stages, StoreOp, TextureDesc, TextureMemory, TextureRegion, TextureUsage,
+    TimelinePoint, ViewDesc,
 };
 use orr::math::camera::rh::{proj, view};
 use orr::math::{Mat4, Vec3};
@@ -72,8 +73,9 @@ pub(crate) fn run(options: &Options) -> Srgb8Image {
     let paint = d
         .create_texture(&paint_desc, TextureMemory::Dedicated, "paint")
         .unwrap();
-    let paint_target = d.write_storage(d.alloc_image_slot().unwrap(), &paint, &ViewDesc::default());
-    let texture = d.write_sampled(d.alloc_image_slot().unwrap(), &paint, &ViewDesc::default());
+    let mut slots = ImageSlots::new(d);
+    let paint_target = slots.storage(&paint, &ViewDesc::default()).unwrap();
+    let texture = slots.sampled(&paint, &ViewDesc::default()).unwrap();
     let sampler = SamplerIndex(1);
     d.write_sampler(
         sampler,

@@ -7,6 +7,7 @@ use orr_gpu::{
     TextureUsage, ViewDesc,
 };
 use orr_lighting::openpbr::{LUTS, LutFormat};
+use orr_shaders::abi::LIGHTING_TABLE_SLOT;
 use orr_shaders::bytemuck::Pod;
 
 use crate::gpu::openpbr_cases::{Case, CaseResult, MODULE, Root, Spec};
@@ -199,7 +200,7 @@ fn context() -> &'static Context {
         let device = device();
         let luts = Luts::upload(device);
         let spec = Spec {
-            lighting_table_slot: luts.first_slot,
+            lighting_table_slot: LIGHTING_TABLE_SLOT,
             ..Spec::default()
         };
         let bytes = spec.bytes();
@@ -246,21 +247,15 @@ fn malloc<T: Pod>(device: &Device, kind: MemoryKind, count: usize, name: &str) -
         .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-/// [`LUTS`] as textures with sampled views in consecutive heap slots, the layout
+/// [`LUTS`] as textures with sampled views in the heap slots every device reserves for them, where
 /// `orr_lighting.openpbr` reads in heap mode.
 pub struct Luts {
-    /// The value of specialization constant `lighting_table_slot`.
-    pub first_slot: u32,
-    device: Device,
     _textures: Vec<Texture>,
 }
 
 impl Luts {
     /// Uploads the tables on the render queue and waits for the copies.
     pub fn upload(device: &Device) -> Self {
-        let first_slot = device
-            .alloc_image_slots(LUTS.len() as u32)
-            .expect("heap slots");
         let queue = device.queue(QueueKind::Render).expect("render queue");
         let mut list = queue.command_list().expect("command list");
         let mut staging = Vec::new();
@@ -292,7 +287,7 @@ impl Luts {
                 .copy_from_slice(lut.bytes);
             list.discard(&texture);
             list.copy_to_texture(&texture, &TextureRegion::whole_mip(&desc, 0), bytes.gpu());
-            device.write_sampled(first_slot + lut.id, &texture, &ViewDesc::default());
+            device.write_sampled(LIGHTING_TABLE_SLOT + lut.id, &texture, &ViewDesc::default());
             staging.push(bytes);
             textures.push(texture);
         }
@@ -302,17 +297,7 @@ impl Luts {
             .wait(point, Duration::from_secs(10))
             .expect("LUT upload");
         Self {
-            first_slot,
-            device: device.clone(),
             _textures: textures,
-        }
-    }
-}
-
-impl Drop for Luts {
-    fn drop(&mut self) {
-        for slot in self.first_slot..self.first_slot + LUTS.len() as u32 {
-            self.device.free_image_slot_after_submitted(slot);
         }
     }
 }

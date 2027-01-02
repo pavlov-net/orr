@@ -6,9 +6,9 @@
 use orr_gpu::rtas::consts::GEOMETRY_CULL_DISABLE;
 use orr_gpu::{
     Allocation, ClassicDesc, ClassicGeometry, ClassicKind, ClearColor, ColorAttachment, ColorLoad,
-    ColorTarget, ComputePipeline, Filter, Format, Hazards, MeshPipelineDesc, OmmFormat, Rendering,
-    RtasFlags, SamplerDesc, ShaderStage, SpecData, Stages, StoreOp, TextureDesc, TextureMemory,
-    TextureRegion, TextureUsage, Tlas,
+    ColorTarget, ComputePipeline, Filter, Format, Hazards, ImageSlots, MeshPipelineDesc, OmmFormat,
+    Rendering, RtasFlags, SamplerDesc, ShaderStage, SpecData, Stages, StoreOp, TextureDesc,
+    TextureMemory, TextureRegion, TextureUsage, Tlas,
 };
 use orr_math::Vec2;
 use test_util::rng::Rng;
@@ -147,10 +147,9 @@ fn heap_texture_sample_and_storage_write() {
         .map(|_| [0; 4].map(|_| rng.range(-2048.0, 2048.0)))
         .collect();
     let src = upload(&texels, "abi texels");
-    let source_slot = d.alloc_image_slot().unwrap();
-    let target_slot = d.alloc_image_slot().unwrap();
-    let source = d.write_sampled(source_slot, &tex, &Default::default());
-    let target = d.write_storage(target_slot, &tex, &Default::default());
+    let mut slots = ImageSlots::new(d);
+    let source = slots.sampled(&tex, &Default::default()).unwrap();
+    let target = slots.storage(&tex, &Default::default()).unwrap();
     let nearest = d
         .sampler(&SamplerDesc {
             mag: Filter::Nearest,
@@ -191,7 +190,7 @@ fn heap_texture_sample_and_storage_write() {
         Stages::HOST,
         Hazards::empty(),
     );
-    let point = run(list);
+    run(list);
 
     let bits = |v: &[f32; 4]| v.map(f32::to_bits);
     let sampled = sampled.as_slice().unwrap();
@@ -213,8 +212,6 @@ fn heap_texture_sample_and_storage_write() {
         }
     }
     assert_eq!(wrong, 0, "texels differing from the storage writes");
-    d.free_image_slot(source_slot, point);
-    d.free_image_slot(target_slot, point);
     assert_clean();
 }
 

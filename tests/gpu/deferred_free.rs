@@ -4,7 +4,10 @@
 
 use std::time::Duration;
 
-use orr_gpu::{Hazards, MemoryKind, QueueKind, Stages, Workspace};
+use orr_gpu::{
+    Format, Hazards, ImageSlots, MemoryKind, QueueKind, Stages, TextureDesc, TextureMemory,
+    TextureUsage, ViewDesc, Workspace,
+};
 use tests::gpu::{assert_clean, device, readback, render, serial, upload};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -24,7 +27,15 @@ fn deferred_free_waits_for_its_point() {
     let victim = d
         .gpu_malloc::<u32>(MemoryKind::DeviceLocal, 1024, "victim")
         .unwrap();
-    let slot = d.alloc_image_slot().unwrap();
+    let desc = TextureDesc::d2(Format::R8Unorm, 1, 1, TextureUsage::SAMPLED);
+    let texture = d.create_texture(&desc, TextureMemory::Dedicated, "viewed");
+    let texture = texture.unwrap();
+    let view = || {
+        let mut slots = ImageSlots::new(d);
+        let index = slots.sampled(&texture, &ViewDesc::default()).unwrap().0;
+        (slots, index)
+    };
+    let (slots, slot) = view();
     d.collect_garbage();
     let live = device_local_allocations();
 
@@ -32,21 +43,17 @@ fn deferred_free_waits_for_its_point() {
     let list = queue.command_list().unwrap();
     let point = queue.submit(vec![list], &[gate.point(1)]).unwrap();
     d.gpu_free(victim, point);
-    d.free_image_slot(slot, point);
+    drop(slots);
     d.collect_garbage();
     assert_eq!(device_local_allocations(), live, "freed before its point");
-    let other = d.alloc_image_slot().unwrap();
+    let (_other, other) = view();
     assert_ne!(other, slot, "slot reused before its point");
 
     gate.signal(1);
     queue.wait(point, WAIT).unwrap();
     d.collect_garbage();
     assert_eq!(device_local_allocations(), live - 1);
-    assert_eq!(
-        d.alloc_image_slot().unwrap(),
-        slot,
-        "slot not returned after its point"
-    );
+    assert_eq!(view().1, slot, "slot not returned after its point");
     assert_clean();
 }
 

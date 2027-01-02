@@ -29,9 +29,9 @@ use egui::{
 };
 use orr_gpu::{
     AddressMode, Allocation, Blend, ClearTarget, ColorTarget, CommandList, Device, Error, Filter,
-    Format, GpuPtr, Hazards, MemoryKind, ROOT_ALIGN, SamplerDesc, SamplerIndex, ShaderStage,
-    SpecData, Stages, Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion,
-    TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
+    Format, GpuPtr, Hazards, ImageSlots, MemoryKind, ROOT_ALIGN, SamplerDesc, SamplerIndex,
+    ShaderStage, SpecData, Stages, Texture, TextureDesc, TextureIndex, TextureMemory,
+    TextureRegion, TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
 };
 
 mod shaders {
@@ -67,7 +67,8 @@ pub struct Painter {
 /// A managed egui texture in the heap.
 struct Managed {
     texture: Texture,
-    slot: u32,
+    _slots: ImageSlots,
+    index: TextureIndex,
     sampler: SamplerIndex,
 }
 
@@ -158,13 +159,13 @@ impl Painter {
                         TextureMemory::Dedicated,
                         "egui texture",
                     )?;
-                    let slot = self.device.alloc_image_slot()?;
-                    self.device
-                        .write_sampled(slot, &texture, &ViewDesc::default());
+                    let mut slots = ImageSlots::new(&self.device);
+                    let index = slots.sampled(&texture, &ViewDesc::default())?;
                     cmd.discard(&texture);
                     let new = Managed {
                         texture,
-                        slot,
+                        _slots: slots,
+                        index,
                         sampler: self.device.sampler(&sampler_desc(d.options))?,
                     };
                     if let Some(old) = self.textures.insert(id, new) {
@@ -229,7 +230,7 @@ impl Painter {
             }
             let (texture, sampler, linear) = match mesh.texture_id {
                 TextureId::Managed(id) => match self.textures.get(&id) {
-                    Some(m) => (TextureIndex(m.slot), m.sampler, 0),
+                    Some(m) => (m.index, m.sampler, 0),
                     None => continue,
                 },
                 TextureId::User(n) => (TextureIndex(n as u32), self.user_sampler, 1),
@@ -287,13 +288,10 @@ impl Painter {
             }
         }
         self.frame = Some(frame_id);
-        let device = self.device.clone();
         let slot = self.slot(frame_id);
         slot.block = 0;
         slot.used = 0;
-        for m in slot.released.drain(..) {
-            device.free_image_slot_after_submitted(m.slot);
-        }
+        slot.released.clear();
     }
 
     /// Copies `bytes` into the frame slot's upload blocks at `align` and returns their
@@ -318,15 +316,6 @@ impl Painter {
             let size = BLOCK_BYTES.max(len);
             slot.blocks
                 .push(device.gpu_malloc(MemoryKind::Upload, size, "egui upload")?);
-        }
-    }
-}
-
-impl Drop for Painter {
-    fn drop(&mut self) {
-        let released = self.slots.iter_mut().flat_map(|s| s.released.drain(..));
-        for m in released.chain(self.textures.drain().map(|(_, m)| m)) {
-            self.device.free_image_slot_after_submitted(m.slot);
         }
     }
 }

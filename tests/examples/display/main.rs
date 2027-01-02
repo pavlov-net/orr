@@ -11,8 +11,8 @@ use egui::{Color32, Context, FullOutput, Pos2, RawInput, Rect, RichText, vec2};
 use half::f16;
 use orr_egui::Painter;
 use orr_gpu::{
-    Allocation, Format, Hazards, MemoryKind, QueueKind, Stages, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
+    Allocation, Format, Hazards, ImageSlots, MemoryKind, QueueKind, Stages, Texture, TextureDesc,
+    TextureIndex, TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
 };
 use orr_output::{
     CalibrationPattern, ComposePass, ComposeRoot, ComposeSource, Display, DisplayRequest,
@@ -60,6 +60,7 @@ fn image(
 /// The display-linear image and the upload it was copied from.
 struct Linear {
     _texture: Texture,
+    _slots: ImageSlots,
     index: TextureIndex,
     _upload: Allocation<[u16; 4]>,
     key: (ResolvedDisplay, usize, [u32; 2]),
@@ -139,11 +140,8 @@ fn main() {
             let texture = gpu
                 .create_texture(&desc, TextureMemory::Dedicated, "display linear")
                 .unwrap();
-            let index = gpu.write_sampled(
-                gpu.alloc_image_slot().unwrap(),
-                &texture,
-                &ViewDesc::default(),
-            );
+            let mut slots = ImageSlots::new(gpu);
+            let index = slots.sampled(&texture, &ViewDesc::default()).unwrap();
             list.discard(&texture);
             list.copy_to_texture(
                 &texture,
@@ -151,11 +149,9 @@ fn main() {
                 upload.gpu().cast(),
             );
             list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
-            if let Some(old) = linear.take() {
-                gpu.free_image_slot_after_submitted(old.index.0);
-            }
             linear = Some(Linear {
                 _texture: texture,
+                _slots: slots,
                 index,
                 _upload: upload,
                 key,
@@ -233,9 +229,7 @@ fn main() {
     if let Some(p) = last {
         render.wait(p, Duration::from_secs(10)).unwrap();
     }
-    if let Some(l) = linear {
-        gpu.free_image_slot_after_submitted(l.index.0);
-    }
+    drop(linear);
     drop(painter);
     gpu.collect_garbage();
     assert_clean();
