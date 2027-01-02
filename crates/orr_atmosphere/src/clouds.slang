@@ -17,6 +17,8 @@ import orr_atmosphere.atmosphere;
 [Host] public static const uint SHADOW_LEVELS = 6;
 /// Texels across a shadow map.
 [Host] public static const uint SHADOW_SIZE = 512;
+/// Shadow texels across one sample of the light the clouds reflect back into the air.
+[Host] public static const uint SHADOW_BLOCK = 8;
 /// Optical depths toward the sun whose altitudes a shadow map holds (`cloud_shadow_depth`).
 [Host] public static const uint SHADOW_DEPTHS = 10;
 /// Layers of a shadow map: the altitudes, then the whole line's optical depth and that of the column
@@ -133,10 +135,12 @@ public struct CloudsGpu
     public TextureIndex slab_sun[2];
     /// Sky light scattered (`Slab::sky_texels`).
     public TextureIndex slab_sky;
-    /// The share of sunlight a slab sends up, and the share that leaves it below.
+    /// The shares of sunlight a slab sends up and down, and its diffuse reflectance.
     public TextureIndex slab_flux;
     /// Optical depth toward the sun: `SHADOW_LAYERS` layers per level.
     public TextureIndex shadow;
+    /// Change in upward irradiance per unit sunlight and the reflecting altitude in m.
+    public TextureIndex reflected;
     /// Heights of the ground above sea level, m.
     public TextureIndex ground;
     /// Per level of the shadow maps, the altitude at which a line from the sun meets the ground, m;
@@ -150,6 +154,7 @@ public struct CloudsGpu
     public float highest;
     /// Shifts how convective every column is.
     public float convection;
+    uint _pad; ///< zero
     /// What the shadow maps were made for.
     public ShadowFrame* frame;
     /// Per block of the airflow, the farthest it moved air along the ground and up or down, m.
@@ -797,13 +802,69 @@ float air_light(CloudsGpu* c, float3 p_render, float3 to_light)
     return light;
 }
 
+// Seen from higher in the air, a hemisphere of reflected light covers more of the deck.
+// Blend to the next coarser map both at its scale and at the edge of the finer one.
+float4 reflected_deck(CloudsGpu* c, PlanetPoint p)
+{
+    ShadowFrame* f = c.frame;
+    float2 at = across_maps(f, p.up) * (c.atmosphere.planet_radius + c.bottom);
+    uint i = 0;
+    float blend = 0.0;
+    for (; i < SHADOW_LEVELS - 1; ++i)
+    {
+        float4 level = f.levels[i];
+        float2 offset = abs(at - level.xy) / level.z;
+        float extent = (p.altitude - c.bottom) / (level.w * float(SHADOW_BLOCK));
+        blend = max(smoothstep(1.0, 4.0, extent), smoothstep(0.25, 0.5, max(offset.x, offset.y)));
+        if (blend < 1.0)
+            break;
+    }
+    Texture2DArray<float4> map = c.reflected.get<Texture2DArray<float4>>();
+    float4 light = map.SampleLevel(c.clamped.get(), float3(map_uv(f, i, at), float(i)), 0.0);
+    if (i + 1 == SHADOW_LEVELS)
+        return light;
+    float4 next = map.SampleLevel(c.clamped.get(), float3(map_uv(f, i + 1, at), float(i + 1)), 0.0);
+    return lerp(light, next, blend);
+}
+
+// Light reflected by the clouds and scattered back by the air. For Rayleigh scattering
+// exactly half the phase integral lies in the lower hemisphere. Approximate the other
+// scatterers as isotropic and the air path by the cosine-weighted mean secant.
+float3 cloud_bounce(CloudsGpu* c, float3 pos, float3 to_light)
+{
+    AtmosphereGpu* a = c.atmosphere;
+    if (!mapped(c.frame, to_light))
+        return float3(0.0);
+    PlanetPoint p = planet_point(a, pos);
+    if (p.altitude <= c.bottom || dot(p.up, to_light) <= 0.0)
+        return float3(0.0);
+    float4 deck = reflected_deck(c, p);
+    if (p.altitude <= deck.w)
+        return float3(0.0);
+    float3 depth = atmosphere_optical_depth(a, pos, -p.up, p.altitude - deck.w);
+    return a.multiple_scattering_scale * (0.5 * INV_PI) * deck.rgb * exp(-2.0 * depth);
+}
+
+// The two-stream reflectance of the molecular column above the cloud. A diffuse
+// stream travels twice the vertical depth and half its scattering changes streams.
+float3 returned_skylight(CloudsGpu* c, PlanetPoint p)
+{
+    AtmosphereGpu* a = c.atmosphere;
+    float top = a.top_radius - a.planet_radius;
+    if (p.altitude >= top)
+        return float3(0.0);
+    float column = a.rayleigh_scale * (exp(-p.altitude * a.inv_rayleigh_scale) - exp(-top * a.inv_rayleigh_scale));
+    float3 tau = a.rayleigh.rgb * column;
+    PlanetPoint air = { p.up, p.altitude + a.rayleigh_scale };
+    return a.multiple_scattering_scale * reflected_deck(c, air).rgb * tau / (1.0 + tau);
+}
+
 // Steps of `air_lit`'s march.
 static const uint AIR_STEPS = 64;
 
-// The share of its light that the air past `origin` sends back along unit `dir` where the clouds and
-// the ground shade it, from a march offset by `jitter`. What it scatters more than once counts as
-// unshaded.
-float3 air_lit(CloudsGpu* c, float3 origin, float3 dir, float jitter)
+// The ratio to clear air of the radiance past `origin` along unit `dir`, in shadow and
+// lit from below by the clouds, from a march offset by `jitter`.
+float3 air_lit(CloudsGpu* c, float3 origin, float3 dir, float jitter, uint steps)
 {
     AtmosphereGpu* a = c.atmosphere;
     uint64_t air = (uint64_t)a;
@@ -811,13 +872,15 @@ float3 air_lit(CloudsGpu* c, float3 origin, float3 dir, float jitter)
     float h = max(atmosphere_altitude(a, origin), 0.0);
     float mu = dot(dir, atmosphere_zenith(a, origin));
     float end = atmosphere_ray_hits_ground(a, h, mu) ? atmosphere_distance_to_ground(a, h, mu) : atmosphere_span(a, h, mu).y;
+    if (end <= 0.0)
+        return float3(1.0);
     float3 open = float3(0.0);
     float3 shaded = float3(0.0);
     float3 open_through = float3(1.0);
     float3 shaded_through = float3(1.0);
-    for (uint i = 0; i < AIR_STEPS; ++i)
+    for (uint i = 0; i < steps; ++i)
     {
-        float2 s = AtmosphereMedium.step(air, origin, dir, end, i, AIR_STEPS, jitter);
+        float2 s = AtmosphereMedium.step(air, origin, dir, end, i, steps, jitter);
         float3 p = origin + dir * s.x;
         MediumPoint m = AtmosphereMedium.sample(air, p);
         float3 all = float3(0.0);
@@ -831,7 +894,7 @@ float3 air_lit(CloudsGpu* c, float3 origin, float3 dir, float jitter)
             all += once + often;
             if (any(once > 0.0))
                 once *= air_light(c, p, to_light);
-            left += once + often;
+            left += once + often + e * cloud_bounce(c, p, to_light);
         }
         march_step(m.sigma_t, m.sigma_s * all, s.y, open, open_through);
         march_step(m.sigma_t, m.sigma_s * left, s.y, shaded, shaded_through);
@@ -906,12 +969,20 @@ float slab_skylight(CloudsGpu* c, SlabPoint p, float mu_view)
     return c.slab_sky.get<Texture3D<float4>>().SampleLevel(c.clamped.get(), float3(p.uv(), view), 0.0).x;
 }
 
-// The shares of sunlight a slab of broad depth `total` sends up and lets out below.
-float2 slab_flux(CloudsGpu* c, float total, float mu_sun)
+/// Direct reflectance, direct transmittance and diffuse reflectance at broad depth `total`.
+public float3 slab_flux(CloudsGpu* c, float total, float mu_sun)
 {
     float2 uv = float2(texel_center(sqrt(asin(mu_sun) * 2.0 / PI), SLAB_SUNS),
                        texel_center(slab_log(min(total, SLAB_MOST)) / slab_log(SLAB_MOST), SLAB_TOTALS));
-    return c.slab_flux.get<Texture2D<float4>>().SampleLevel(c.clamped.get(), uv, 0.0).xy;
+    return c.slab_flux.get<Texture2D<float4>>().SampleLevel(c.clamped.get(), uv, 0.0).xyz;
+}
+
+/// Sum the exchanges between the ground and the slab. The droplets conserve light, so the
+/// complement of diffuse reflectance is diffuse transmittance from either side.
+public float3 ground_return(CloudsGpu* c, float3 flux, float3 sun, float3 sky)
+{
+    float3 albedo = c.ground_albedo.rgb;
+    return albedo * (sun * flux.y + sky * (1.0 - flux.z)) / (1.0 - albedo * flux.z);
 }
 
 /// The broad phase function (`Droplets::phase`) at the cosine between the view ray and the
@@ -1008,8 +1079,10 @@ public float3 cloud_source(CloudsGpu* c, float3 p_render, PlanetPoint p, float e
         SlabPoint s = { depths.z, depths.z * depths.x / depths.y };
         // The sky's light, taken as even over the hemisphere, and the ground's.
         float3 sky = e * atmosphere_sky_irradiance(a, mu);
-        float3 ground = c.ground_albedo.rgb * (sky + e * atmosphere_transmittance_to_space(a, 0.0, mu) * max(mu, 0.0))
-            * slab_flux(c, s.total, low).y;
+        if (mu > 0.0 && mapped(c.frame, to_light))
+            sky += e * returned_skylight(c, p);
+        float3 sun = e * atmosphere_transmittance_to_space(a, 0.0, mu) * max(mu, 0.0);
+        float3 ground = ground_return(c, slab_flux(c, s.total, low), sun, sky);
         SlabPoint below = { s.total, s.total - s.above };
         light += INV_PI * (sky * slab_skylight(c, s, mu_view) + ground * slab_skylight(c, below, -mu_view));
     }
@@ -1340,7 +1413,7 @@ public struct CloudySky : IEnvironment
         float3 clear = AtmosphereSky.radiance((uint64_t)c.atmosphere, dir, eye_render, jitter);
         if (!clouds_present(c))
             return clear;
-        return clear * air_lit(c, eye_render + dir * atmosphere_scene(c.atmosphere).near_range, dir, jitter);
+        return clear * air_lit(c, eye_render + dir * atmosphere_scene(c.atmosphere).near_range, dir, jitter, AIR_STEPS);
     }
 
     /// The clouds lie inside the atmosphere.
@@ -1376,6 +1449,7 @@ public struct CloudySky : IEnvironment
             return clear;
         float3 up = atmosphere_zenith(a, focus);
         float3 eye = focus - up * (a.ground_weight * max(atmosphere_altitude(a, focus), 0.0));
+        clear *= air_lit(c, eye, dir, 0.5, BAKED_STEPS);
         MediumLayer l = clouds_seen(c, eye, dir, positive_infinity(), BAKED_SPREAD, BAKED_STEPS, float4(0.5), 0.0);
         if (!any(l.transmittance < 1.0))
             return clear;
@@ -1432,10 +1506,13 @@ public struct CloudyAir : IMedium
         return lerp(p, float3(cloud_phase(clouds(data), cos_theta)), droplets(m));
     }
 
-    /// The clear air's.
+    /// The clear air's, plus the light the clouds return to the air.
     static float3 multiple_scattering(uint64_t data, float3 p_render, float3 dir_to_light, float3 dir)
     {
-        return AtmosphereMedium.multiple_scattering(air(data), p_render, dir_to_light, dir);
+        float3 light = AtmosphereMedium.multiple_scattering(air(data), p_render, dir_to_light, dir);
+        if (clouds_present(clouds(data)))
+            light += cloud_bounce(clouds(data), p_render, dir_to_light);
+        return light;
     }
 
     /// The air's.

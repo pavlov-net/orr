@@ -17,15 +17,17 @@ struct Root
     CloudsGpu* clouds;
     ShadowFrame* frame;
     WImage2DArray<float4> shadow;
+    WImage2DArray<float4> reflected;
     WImage2DArray<float> ground;
-    // Width of the nearest map, m.
-    float nearest;
     // Steps along a line at least, and up a column.
     uint steps;
     // The focus's zenith, and the altitude in the clouds' shell nearest to it, m.
     float4 focus;
 }
 ORR_ROOT(Root);
+
+// Width of the nearest map, m.
+static const float NEAREST_SHADOW = 12000.0;
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
@@ -63,7 +65,7 @@ void frame(uint3 id: SV_DispatchThreadID)
             bool whole = i + 1 == SHADOW_LEVELS;
             // The last map holds the planet and its air.
             float width = whole ? 2.0 * (a.planet_radius + root.clouds.top) * float(SHADOW_SIZE) / float(SHADOW_SIZE - 4)
-                                : root.nearest * float(1u << (2 * i));
+                                : NEAREST_SHADOW * float(1u << (2 * i));
             float texel = width / float(SHADOW_SIZE);
             f.levels[i] = float4(whole ? float2(0.0) : round(at / texel) * texel, width, texel);
         }
@@ -100,9 +102,47 @@ float altitude_along(AtmosphereGpu* a, float across, float s)
     return sqrt(across + s * s) - a.planet_radius;
 }
 
+static const uint LINES = SHADOW_BLOCK * SHADOW_BLOCK;
+groupshared float4 returns[LINES];
+
+// The clear sky already includes the ground. Replace its upward flux with the cloud and
+// the ground underneath it. Average reflectances over the footprint before lighting the air.
+void reflected_light(uint3 id, uint lane, float4 line)
+{
+    returns[lane] = line;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint stride = LINES / 2; stride > 0; stride >>= 1)
+    {
+        if (lane < stride)
+            returns[lane] += returns[lane + stride];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (lane == 0)
+    {
+        CloudsGpu* c = root.clouds;
+        float4 mean = returns[0] / float(LINES);
+        float4 result = float4(0.0, 0.0, 0.0, c.bottom);
+        if (mean.x + mean.z > 0.0)
+        {
+            AtmosphereGpu* a = c.atmosphere;
+            float h = mean.w / (mean.x + mean.z);
+            float4 level = root.frame.levels[id.z];
+            float2 at = level.xy + (float2(id.xy) + 0.5 * (float(SHADOW_BLOCK) - float(SHADOW_SIZE))) * level.w;
+            // A block can straddle the sunlit limb.
+            float mu = sqrt(max(1.0 - dot(at, at) / ((a.planet_radius + h) * (a.planet_radius + h)), 0.0));
+            float3 sun = mu * atmosphere_transmittance_to_space(a, h, mu);
+            float3 sky = atmosphere_sky_irradiance(a, mu);
+            float3 ground = ground_return(c, mean.xyz, sun, sky);
+            float3 reflected = mean.x * sun + mean.z * sky + (1.0 - mean.z) * ground;
+            result = float4(reflected - c.ground_albedo.rgb * (sun + sky), h);
+        }
+        root.reflected.store(uint3(id.xy / SHADOW_BLOCK, id.z), result);
+    }
+}
+
 [shader("compute")]
-[numthreads(8, 8, 1)]
-void map(uint3 id: SV_DispatchThreadID)
+[numthreads(SHADOW_BLOCK, SHADOW_BLOCK, 1)]
+void map(uint3 id: SV_DispatchThreadID, uint lane: SV_GroupIndex)
 {
     CloudsGpu* c = root.clouds;
     AtmosphereGpu* a = c.atmosphere;
@@ -119,6 +159,7 @@ void map(uint3 id: SV_DispatchThreadID)
     float depth = 0.0;
     float column = 0.0;
     float ground = NO_GROUND;
+    float4 line = float4(0.0, 1.0, 0.0, 0.0);
     if (f.to_sun.w > 0.0 && across < outer * outer)
     {
         float inner = a.planet_radius + c.bottom;
@@ -174,6 +215,14 @@ void map(uint3 id: SV_DispatchThreadID)
             depth += more;
             above = below;
         }
+        if (next > 0)
+        {
+            // The illuminated skin, down to about one transport mean free path.
+            float h = altitudes[min(next - 1, 3u)];
+            float mu = sqrt(max(1.0 - across / ((a.planet_radius + h) * (a.planet_radius + h)), 0.0));
+            float3 flux = slab_flux(c, mu * c.broad_share * depth, mu);
+            line = float4(flux, h * (flux.x + flux.z));
+        }
         // Under the clouds only the ground is left to meet.
         float sea = across < a.planet_radius * a.planet_radius ? sqrt(a.planet_radius * a.planet_radius - across) : 0.0;
         if (c.ground_axes[0].w > 0.0 && ground == NO_GROUND && next < SHADOW_DEPTHS && to > sea)
@@ -214,4 +263,5 @@ void map(uint3 id: SV_DispatchThreadID)
     root.shadow.store(uint3(id.xy, layer), float4(altitudes[0], altitudes[1], altitudes[2], altitudes[3]));
     root.shadow.store(uint3(id.xy, layer + 1), float4(altitudes[4], altitudes[5], altitudes[6], altitudes[7]));
     root.shadow.store(uint3(id.xy, layer + 2), float4(altitudes[8], altitudes[9], depth, column));
+    reflected_light(id, lane, line);
 }

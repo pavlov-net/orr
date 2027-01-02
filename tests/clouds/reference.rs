@@ -636,6 +636,34 @@ fn shadow_maps_filter_the_transmitted_light() {
     assert_clean();
 }
 
+/// Over a perfectly white surface a conservative slab cannot add to the reflected flux.
+/// Over black, its upward radiance fills half of the air's phase integral.
+#[test]
+fn cloud_reflection_accounts_for_the_ground_already_in_the_sky() {
+    let clouds = Clouds {
+        cover: 30.0,
+        ice: -1.0,
+        ..Clouds::default()
+    };
+    for white in [false, true] {
+        let mut air = airless();
+        if white {
+            air.ground_albedo = Vec3::ONE;
+        }
+        let rig = Rig::new(&air, &clouds, DVec3::Y, DVec3::ZERO);
+        let input = [0.0, 15_000.0].map(|h| rig.render(DVec3::Y * h).extend(0.0).to_array());
+        let out = rig.probe("returned", &input, Vec3::Y, 0.0, 0);
+        assert_eq!(out[0], [0.0; 4]);
+        let added = luminance(&out[1]) * std::f64::consts::TAU;
+        if white {
+            assert!(added.abs() < 0.001, "extra reflected flux {added}");
+        } else {
+            assert!((0.25..=1.0).contains(&added), "reflected flux {added}");
+        }
+    }
+    assert_clean();
+}
+
 /// Near a cloud top seen from orbit, the nearest shadow texel can span the whole cloud.
 #[test]
 fn sunlight_on_distant_clouds_matches_a_fine_march() {

@@ -21,8 +21,8 @@ use super::slab::{Droplets, MODES, SUN_SIZE, Slab};
 use super::store;
 use super::{ClearGpu, Clouds, Ground};
 use crate::shaders::clouds::{
-    NOISE_CELLS, NOISE_MIPS, NOISE_SCALES, NOISE_SIZE, SHADOW_LAYERS, SHADOW_LEVELS, SHADOW_SIZE,
-    WARP_SIZE, WEATHER_BLOCK, WEATHER_HEIGHT, WEATHER_WIDTH,
+    NOISE_CELLS, NOISE_MIPS, NOISE_SCALES, NOISE_SIZE, SHADOW_BLOCK, SHADOW_LAYERS, SHADOW_LEVELS,
+    SHADOW_SIZE, WARP_SIZE, WEATHER_BLOCK, WEATHER_HEIGHT, WEATHER_WIDTH,
 };
 use crate::shaders::{shadow, weather};
 use crate::{Atmosphere, AtmosphereGpu, AtmosphereState, CloudsGpu, ShadowFrame, Wind};
@@ -97,8 +97,6 @@ fn risen(speed: f64, feature: f64, seconds: f64, radius: f64, salt: u32) -> Rise
     }
 }
 
-/// Width of the nearest shadow map, m.
-const NEAREST_SHADOW: f32 = 12_000.0;
 /// The fewest steps of a shadow map's lines.
 const SHADOW_STEPS: u32 = 64;
 
@@ -192,6 +190,7 @@ pub struct CloudState {
     weather_blocks: Image,
     weather_bounds: Image,
     shadow_map: Image,
+    reflected: Image,
     ground_map: Image,
     relief: Option<Relief>,
     air_store: Option<PathBuf>,
@@ -289,7 +288,12 @@ impl CloudState {
         texels.push((
             4,
             0,
-            halves(slab.flux_texels().iter().map(|&[r, t]| [r, t, 0.0, 0.0])),
+            halves(
+                slab.flux_texels()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &[r, t])| [r, t, slab.diffuse_texels()[i / SUN_SIZE[2]], 0.0]),
+            ),
         ));
         texels.push((5, 0, noise.warp));
         let staged = texels
@@ -332,6 +336,15 @@ impl CloudState {
             },
             "cloud shadows",
         )?;
+        let side = SHADOW_SIZE / SHADOW_BLOCK;
+        let reflected = Image::new(
+            device,
+            &TextureDesc {
+                layers: SHADOW_LEVELS,
+                ..TextureDesc::d2(Format::Rgba16Float, side, side, written)
+            },
+            "light reflected by clouds",
+        )?;
         let ground_map = Image::new(
             device,
             &TextureDesc {
@@ -371,6 +384,7 @@ impl CloudState {
         record.weather = weather_map.sampled;
         record.weather_bounds = weather_bounds.sampled;
         record.shadow = shadow_map.sampled;
+        record.reflected = reflected.sampled;
         record.ground_shadow = ground_map.sampled;
         record.wrap = sampler(AddressMode::Repeat)?;
         record.clamped = sampler(AddressMode::ClampToEdge)?;
@@ -394,6 +408,7 @@ impl CloudState {
             weather_blocks,
             weather_bounds,
             shadow_map,
+            reflected,
             ground_map,
             relief: None,
             air_store: None,
@@ -530,6 +545,7 @@ impl CloudState {
                 &self.weather_blocks,
                 &self.weather_bounds,
                 &self.shadow_map,
+                &self.reflected,
                 &self.ground_map,
             ];
             for i in self.images.iter().chain(written) {
@@ -729,19 +745,17 @@ impl CloudState {
             clouds: self.block.gpu(),
             frame: self.frame_block.gpu(),
             shadow: self.shadow_map.storage,
+            reflected: self.reflected.storage,
             ground: self.ground_map.storage,
-            nearest: NEAREST_SHADOW,
             steps: SHADOW_STEPS,
             focus,
         })?;
         cx.cmd.dispatch(&self.frame, root, [1, 1, 1]);
         cx.cmd
             .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
-        cx.cmd.dispatch(
-            &self.map,
-            root,
-            [SHADOW_SIZE / 8, SHADOW_SIZE / 8, SHADOW_LEVELS],
-        );
+        let side = SHADOW_SIZE / SHADOW_BLOCK;
+        cx.cmd
+            .dispatch(&self.map, root, [side, side, SHADOW_LEVELS]);
         cx.cmd
             .barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         cx.cmd.end_pass();

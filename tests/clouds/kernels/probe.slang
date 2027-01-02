@@ -173,6 +173,21 @@ void sunlight(uint3 id: SV_DispatchThreadID)
     root.output[id.x] = float4(cloud_light(c, p, f.to_sun.xyz), cloud_shadow(c, p, planet_point(c.atmosphere, p)).w, 0.0, 0.0);
 }
 
+// The change in the air's in-scattering per unit illuminance from the sun in direction `eye`.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void returned(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    uint64_t data = (uint64_t)root.clouds;
+    float3 p = root.input[id.x].xyz;
+    float3 sun = root.eye.xyz;
+    float3 sky = CloudyAir.multiple_scattering(data, p, sun, sun);
+    float3 clear = AtmosphereMedium.multiple_scattering((uint64_t)root.clouds.atmosphere, p, sun, sun);
+    root.output[id.x] = float4(sky - clear, 0.0);
+}
+
 // At each render-space point, the clouds' optical depth toward unit `eye` and that of the column
 // over and under it: each from the maps, then marched.
 [shader("compute")]

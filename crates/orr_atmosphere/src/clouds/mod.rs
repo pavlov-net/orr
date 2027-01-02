@@ -99,8 +99,10 @@ pub struct Ground<'a> {
 ///   and the slab's total depth still use the maps.
 /// - The ground's shadow on the clouds and the air comes from its height map, by the same nested maps.
 ///   Light the air scatters more than once is in no shadow.
-/// - The sky lights clouds evenly from above, and the ground below them by its albedo.
-/// - Surfaces take light from the clouds by lighting's one bake at the scene's focus.
+/// - The sky lights clouds evenly from above. The ground and the slab exchange diffuse light.
+///   For the brightest light, the air sees a diffuse reflector at the clouds' sunlit height.
+///   A two-stream estimate returns the molecular part of that light to the clouds.
+/// - Surfaces take light from the clouds by one bake at the focus or at the ground below it.
 ///
 /// # Air over relief
 ///
