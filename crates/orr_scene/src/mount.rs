@@ -42,7 +42,7 @@ use crate::accel::{
     self, AccelShared, CardSetInput, ClusterInfo, CutRow, MaskBlas, MeshInput, MeshRt, MountAccel,
     PageMicromap, Step,
 };
-use crate::clusters::ClusterEntries;
+use crate::clusters::{ClusterEntries, ClusterIds};
 use crate::edit::{
     self, ClasInputs, EDIT_SPHERES, EditBatch, EditClas, EditDesc, EditDone, EditId, EditLoaded,
     EditRecorder, EditRef, EditRest, EditSkin, EditSource, EditTables, EditTablesDesc, EditTask,
@@ -2511,8 +2511,8 @@ struct Resolved {
     layouts: Vec<(AssetId, Arc<LayoutInfo>)>,
     card_sets: Vec<PlacedCards>,
     accel: MountAccel,
-    /// Resident cluster id ranges taken for the mount's meshes.
-    cluster_ranges: Vec<(u32, u32)>,
+    /// The resident cluster ids taken for the mount's meshes.
+    cluster_ids: Vec<ClusterIds>,
 }
 
 fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
@@ -2893,7 +2893,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
         layouts: p.layouts,
         card_sets: p.card_sets,
         accel: MountAccel::default(),
-        cluster_ranges: Vec::new(),
+        cluster_ids: Vec::new(),
     })
 }
 
@@ -2939,7 +2939,7 @@ fn link_neural(r: &mut Resolved) -> Result<()> {
 /// last work signal.
 async fn build_accel(
     device: &Device,
-    shared: &AccelShared,
+    shared: &Arc<AccelShared>,
     r: &mut Resolved,
     wait: Option<TimelinePoint>,
 ) -> Result<Vec<TimelinePoint>> {
@@ -2975,10 +2975,9 @@ async fn build_accel(
         }
     }
     for m in &mut r.meshes {
-        let n = m.clusters.len() as u32;
-        let base = shared.clusters.take(device, n)?;
-        r.cluster_ranges.push((base, n));
-        m.cluster_base = base;
+        let ids = ClusterIds::take(shared, device, m.clusters.len() as u32)?;
+        m.cluster_base = ids.first;
+        r.cluster_ids.push(ids);
     }
     let bound = shared.clusters.bind(device)?;
     let inputs: Vec<MeshInput<'_>> = r
@@ -3261,11 +3260,9 @@ async fn finish_mount(loading: &Loading, device: &Device, task: &MountTask) {
         Some(e) => Err(e),
         None => Ok(()),
     };
-    let mut ranges = Vec::new();
     let result = match state.and_then(|()| resolve(task.source(), placed, device)) {
         Ok(mut r) => {
             let built = build_resolved(device, task, copied, &mut r).await;
-            ranges.clone_from(&r.cluster_ranges);
             built.map(|point| (point, r))
         }
         Err(e) => Err(e),
@@ -3276,7 +3273,6 @@ async fn finish_mount(loading: &Loading, device: &Device, task: &MountTask) {
             Ok(r)
         }
         Err(e) => {
-            task.accel.clusters.free_all(&ranges);
             points.clear();
             Err(Arc::new(e))
         }
@@ -3392,7 +3388,7 @@ pub(crate) struct Resident {
     card_set_ranges: Vec<(u32, u32)>,
     /// The bytes of each card set's region, pinned with the mount.
     card_set_bytes: Vec<u64>,
-    cluster_ranges: Vec<(u32, u32)>,
+    _cluster_ids: Vec<ClusterIds>,
     _blocks: Vec<Allocation<u8>>,
     _accel: MountAccel,
     placed_textures: Vec<PlacedTexture>,
@@ -4378,14 +4374,7 @@ impl Mounts {
         });
         let shapes = private_shapes(m, &r.edit_sources, desc.shapes, desc.expanded);
         let elements = EditElements::new(m, &r.edit_sources, &shapes);
-        let copied = |mesh: u32, own: &[u32]| -> u32 {
-            let pages = &r.edit_sources[mesh as usize].source.pages;
-            own.iter().map(|&q| pages[q as usize].clusters).sum()
-        };
-        let clusters = copied(mesh, &own)
-            + shapes.iter().map(|s| copied(s.mesh, &s.own)).sum::<u32>()
-            + elements.placed.len() as u32;
-        let meshes = std::iter::once(TaskMesh {
+        let meshes: Vec<TaskMesh> = std::iter::once(TaskMesh {
             source: Arc::clone(&m.source),
             own: own.clone(),
             bounds: Some(bounds),
@@ -4396,13 +4385,16 @@ impl Mounts {
             bounds: None,
         }))
         .collect();
+        let copied: u32 = (meshes.iter())
+            .flat_map(|m| m.own.iter().map(|&q| m.source.pages[q as usize].clusters))
+            .sum();
         let cancel = Arc::new(AtomicBool::new(false));
         let task = EditTask {
             id: EditId(self.edits.len() as u32),
             loading: Arc::downgrade(loading),
             source: Arc::clone(&r.source),
             meshes,
-            clusters,
+            clusters: copied + elements.placed.len() as u32,
             cancel: Arc::clone(&cancel),
             accel: Arc::clone(&self.accel),
             done: Mutex::new(EditDone::default()),
@@ -5676,7 +5668,6 @@ impl Mounts {
             materials.free(*id);
         }
         self.free_pages(&mut r);
-        self.accel.clusters.free_all(&r.cluster_ranges);
     }
 
     /// Applies a batch the loading side finished: allocates its ids and table ranges and
@@ -5684,9 +5675,6 @@ impl Mounts {
     pub(crate) fn apply(&mut self, batch: Batch, w: &mut Apply<'_>) {
         let i = batch.mount.0 as usize;
         if !matches!(self.entries.get(i), Some(Some(Entry::Pending(_)))) {
-            if let Ok(r) = batch.result {
-                self.accel.clusters.free_all(&r.cluster_ranges);
-            }
             if let Some(slot) = self.entries.get_mut(i) {
                 *slot = None;
             }
@@ -5694,10 +5682,7 @@ impl Mounts {
         }
         let entry = match (batch.result, failure(w.device, &batch.points)) {
             (Err(e), _) => Entry::Failed(e),
-            (Ok(r), Some(e)) => {
-                self.accel.clusters.free_all(&r.cluster_ranges);
-                Entry::Failed(Arc::new(e))
-            }
+            (Ok(_), Some(e)) => Entry::Failed(Arc::new(e)),
             (Ok(r), None) => match self.place(batch.mount, r, w) {
                 Ok(r) => Entry::Ready(Box::new(r)),
                 Err(e) => Entry::Failed(Arc::new(e)),
@@ -5735,7 +5720,7 @@ impl Mounts {
             element_ranges: Vec::new(),
             card_set_ranges: Vec::new(),
             card_set_bytes: r.card_sets.iter().map(|s| s.bytes).collect(),
-            cluster_ranges: r.cluster_ranges,
+            _cluster_ids: r.cluster_ids,
             _blocks: r.blocks,
             _accel: r.accel,
             placed_textures: r.textures,
