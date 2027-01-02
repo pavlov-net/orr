@@ -1,6 +1,7 @@
 //! The thread that frees what the GPU is done with, and tells who waits for a point that it has
 //! completed. Vulkan calls nobody back, so a thread has to wait.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
@@ -19,9 +20,11 @@ type Then = Box<dyn FnOnce() + Send>;
 
 /// The thread while the [`Device`] is held: once the last handle has gone, nothing more is submitted
 /// and the thread ends.
-pub(super) struct Reclaiming {
-    shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+pub(super) struct Reclaiming(Arc<Shared>);
+
+thread_local! {
+    /// Whether this is the thread of a device.
+    static RECLAIMS: Cell<bool> = const { Cell::new(false) };
 }
 
 type Queues = [Option<Queue>; MAX_TIMELINES];
@@ -30,6 +33,7 @@ type Queues = [Option<Queue>; MAX_TIMELINES];
 pub(super) struct Reclaimer {
     /// The timeline that ends the thread's wait: it waits for one value more than the last it saw.
     pub(super) wake: vk::Semaphore,
+    thread: Mutex<Option<JoinHandle<()>>>,
     state: Mutex<State>,
     /// Nothing waited to be freed when the thread last looked, so it sleeps until woken.
     idle: AtomicBool,
@@ -42,7 +46,7 @@ struct State {
     waiting: Vec<(TimelinePoint, Then)>,
     /// The device is lost, and the thread has ended.
     lost: bool,
-    /// The last handle to the device has gone.
+    /// The last handle to the device has gone, or the process exits.
     ends: bool,
 }
 
@@ -57,6 +61,7 @@ impl Reclaimer {
     pub(super) fn new(device: &lye::Device) -> Result<Self, Error> {
         Ok(Reclaimer {
             wake: timeline_semaphore(device)?,
+            thread: Mutex::default(),
             state: Mutex::default(),
             idle: AtomicBool::new(false),
         })
@@ -88,33 +93,54 @@ impl Reclaiming {
             .name("orr reclaim".into())
             .spawn(move || run(&s, &q))
             .map_err(|e| Error::Invalid(format!("the thread that frees memory: {e}")))?;
-        Ok(Reclaiming {
-            shared: Arc::clone(shared),
-            thread: Some(thread),
-        })
+        *shared.reclaimer.thread.lock().unwrap() = Some(thread);
+        #[cfg(unix)]
+        end_at_exit(shared);
+        Ok(Reclaiming(Arc::clone(shared)))
     }
 }
 
 impl Drop for Reclaiming {
-    /// Waits for the thread, unless this is it, freeing what held the last handle to the device.
     fn drop(&mut self) {
-        let r = &self.shared.reclaimer;
-        {
-            let mut state = r.state.lock().unwrap();
-            state.ends = true;
-            r.wake(&self.shared.device, &mut state);
+        self.0.end_reclaiming();
+    }
+}
+
+/// Ends the thread as the process exits while the device is still held, as by a static. The driver
+/// takes itself apart in exit handlers of its own, under the threads that still call it. The last
+/// handler added runs first, and by now the driver has added its own. Windows needs none of this: it
+/// stops the other threads before it unloads a library.
+#[cfg(unix)]
+fn end_at_exit(shared: &Arc<Shared>) {
+    static DEVICES: Mutex<Vec<Weak<Shared>>> = Mutex::new(Vec::new());
+    extern "C" fn end_all() {
+        let devices = std::mem::take(
+            &mut *DEVICES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for shared in devices.iter().filter_map(Weak::upgrade) {
+            shared.end_reclaiming();
         }
-        if let Some(thread) = self.thread.take()
-            && thread.thread().id() != std::thread::current().id()
-            && thread.join().is_err()
-        {
-            log::error!("the thread that frees memory panicked");
-        }
+    }
+    {
+        let mut devices = DEVICES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        devices.retain(|d| d.strong_count() > 0);
+        devices.push(Arc::downgrade(shared));
+    }
+    // For every device: once the last has gone the driver can be unloaded, and the next loads it
+    // again and with it its handlers.
+    // SAFETY: the handler takes nothing and is code of this program.
+    if unsafe { libc::atexit(end_all) } != 0 {
+        log::warn!("atexit took no handler: the process can crash as it exits with a device held");
     }
 }
 
 fn run(shared: &Shared, queues: &Weak<Queues>) {
     crate::name_thread!("orr reclaim");
+    RECLAIMS.set(true);
     let mut next = Instant::now();
     while let Some(until) = shared.reclaim(queues, &mut next) {
         let info = vk::SemaphoreWaitInfo::default()
@@ -135,6 +161,24 @@ fn run(shared: &Shared, queues: &Weak<Queues>) {
 }
 
 impl Shared {
+    /// Has the thread free what it can and end, and waits for it, unless this is it, freeing what held
+    /// the last handle to the device.
+    fn end_reclaiming(&self) {
+        let r = &self.reclaimer;
+        {
+            let mut state = r.state.lock().unwrap();
+            state.ends = true;
+            r.wake(&self.device, &mut state);
+        }
+        let thread = r.thread.lock().unwrap().take();
+        if let Some(thread) = thread
+            && !RECLAIMS.get()
+            && thread.join().is_err()
+        {
+            log::error!("the thread that frees memory panicked");
+        }
+    }
+
     /// Has the thread look at what waits to be freed, where nothing did.
     pub(crate) fn reclaim_later(&self) {
         let r = &self.reclaimer;
@@ -144,8 +188,8 @@ impl Shared {
     }
 
     /// Tells who waits for points that have completed and, from `next` on, frees what is due and
-    /// sets the next time to. `None` once the device's last handle has gone, and everything with it
-    /// that the GPU is done with.
+    /// sets the next time to. `None` once the thread is to end, and everything that the GPU is done
+    /// with has gone.
     fn reclaim(&self, queues: &Weak<Queues>, next: &mut Instant) -> Option<Until> {
         let r = &self.reclaimer;
         let (ends, woken, done) = {
