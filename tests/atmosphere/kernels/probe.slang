@@ -176,9 +176,8 @@ float3 group_sum(uint lane, float3 e)
     return sums[0];
 }
 
-// Irradiance on a horizontal surface at the eye `input[0]` (render space): output 0 is the
-// sky-view LUT over the upper hemisphere (`count` directions), output 1 the light `color`
-// through the atmosphere; both Rec.2020 lux.
+// Irradiance on level ground at `input[0]` in Rec.2020 lux, from the sky-view LUT over
+// `count` directions, the direct light and the sky irradiance table.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void irradiance(uint lane: SV_GroupIndex)
@@ -195,7 +194,7 @@ void irradiance(uint lane: SV_GroupIndex)
         float s = sqrt(max(1.0 - c * c, 0.0));
         float phi = 2.39996322972865332 * float(k);
         float3 dir = s * cos(phi) * x + s * sin(phi) * y + c * up;
-        e += atmosphere_sky_view(a, dir, eye) * c;
+        e += AtmosphereSky.baked_radiance((uint64_t)a, dir, eye) * c;
     }
     e = group_sum(lane, e);
     if (lane != 0)
@@ -205,6 +204,7 @@ void irradiance(uint lane: SV_GroupIndex)
     root.output[0] = float4(e * (TWO_PI / float(root.count)), 0.0);
     root.output[1] =
         float4(root.color.rgb * atmosphere_transmittance_to_space(a, h, mu) * max(mu, 0.0), 0.0);
+    root.output[2] = float4(root.color.rgb * atmosphere_sky_irradiance(a, mu), 0.0);
 }
 
 // End of the sky segment that scene geometry can shade, and the ground normal where it ends.

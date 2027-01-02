@@ -269,8 +269,8 @@ fn reference_sky_matches_reference() {
     assert_clean();
 }
 
-/// Sky irradiance on the ground plus the direct light stays below the light above the
-/// atmosphere.
+/// The skylight table agrees with the sky integrated at the ground. Together with the
+/// direct light it stays below the light above the atmosphere.
 #[test]
 fn ground_irradiance_below_top_of_atmosphere() {
     let color = solar_rec2020().map(|c| c as f32);
@@ -282,7 +282,7 @@ fn ground_irradiance_below_top_of_atmosphere() {
             let out = probe(
                 rig.block(),
                 "irradiance",
-                2,
+                3,
                 Probe {
                     threads: 64,
                     count: 1 << 16,
@@ -294,13 +294,17 @@ fn ground_irradiance_below_top_of_atmosphere() {
             );
             let lux = |c: [f32; 4]| luminance([c[0].into(), c[1].into(), c[2].into()]);
             let (sky, direct) = (lux(out[0]), lux(out[1]));
+            let table = lux(out[2]);
             let top = SOLAR_ILLUMINANCE * sun.y;
             eprintln!(
-                "fog {}, light {elevation} deg: sky {sky:.0} lx + direct {direct:.0} lx of {top:.0} lx",
+                "fog {}, light {elevation} deg: sky {sky:.0} lx (table {table:.0}) + direct {direct:.0} lx of {top:.0} lx",
                 atmosphere.height_fog.is_some()
             );
             assert!(sky > 0.0 && direct >= 0.0);
             assert!(sky + direct <= top, "{sky} + {direct} lx exceeds {top} lx");
+            // The sky view samples the fog's narrow forward peak, which the table
+            // integrates as a beam. They differ most with the sun overhead.
+            assert!((table / sky - 1.0).abs() < 0.07, "{table} vs {sky} lx");
         }
     }
     assert_clean();

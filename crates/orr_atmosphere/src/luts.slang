@@ -650,20 +650,21 @@ void ms_hat_set(uint i, float3 v)
 }
 static groupshared float ms_cos_in[MS_MODES * MS_AZIMUTHS];
 static groupshared float ms_cos_out[MS_MODES * MS_AZIMUTHS];
-static groupshared float3 ms_waves[WORKGROUP_LANES / 8 * GROUP_PASSES];
+static groupshared float3 ms_terms[WORKGROUP_LANES];
 
-// The sum over a workgroup of WORKGROUP_LANES of each lane's `v`, in every lane; `slot` keeps
-// sums of up to GROUP_PASSES values apart.
-float3 workgroup_sum(float3 v, uint lane, uint slot)
+// Every lane reads the sum before the next pass reuses the terms. A workgroup
+// index need not identify which wave a lane belongs to.
+float3 workgroup_sum(float3 v, uint lane)
 {
-    float3 wave = WaveActiveSum(v);
-    uint waves = WORKGROUP_LANES / WaveGetLaneCount();
-    if (WaveIsFirstLane())
-        ms_waves[lane / WaveGetLaneCount() * GROUP_PASSES + slot] = wave;
+    ms_terms[lane] = v;
     GroupMemoryBarrierWithGroupSync();
-    float3 sum = float3(0.0);
-    for (uint w = 0; w < waves; ++w)
-        sum += ms_waves[w * GROUP_PASSES + slot];
+    for (uint stride = WORKGROUP_LANES / 2; stride > 0; stride >>= 1)
+    {
+        if (lane < stride)
+            ms_terms[lane] += ms_terms[lane + stride];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    float3 sum = ms_terms[0];
     GroupMemoryBarrierWithGroupSync();
     return sum;
 }
@@ -807,14 +808,14 @@ void ms_scatter(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
         uint slice = (altitude * MS_LIGHT_ZENITHS + light) * GROUP_PASSES + p;
         if (root.order == root.last - 1)
         {
-            float3 s = workgroup_sum(lane_sum, lane, p);
+            float3 s = workgroup_sum(lane_sum, lane);
             if (lane == 0)
                 root.aux[MS_AUX_SLICES + slice] = float4(s, 0.0);
         }
         float3 ratio = float3(0.0);
         if (root.order == root.last)
         {
-            float3 last = workgroup_sum(lane_sum, lane, p);
+            float3 last = workgroup_sum(lane_sum, lane);
             float3 before = root.aux[MS_AUX_SLICES + slice].xyz;
             ratio = select(before > 0.0, last / before, float3(0.0));
         }
@@ -1008,7 +1009,7 @@ void ground_irradiance(uint3 group: SV_GroupID, uint lane: SV_GroupIndex)
     float3 lobe_more[GROUP_PASSES];
     march<1, true, false>(a, up, 0.0, dir, 0.0, atmosphere_distance_to_top(a, 0.0, dot(dir, up)), false, GROUND_STEPS,
                           light, 1.0, group.y, false, none, l, passed, lobe_depth, lobe_more);
-    float3 e = workgroup_sum(l[0] * dot(dir, up), lane, 0) * (TWO_PI / float(DIRECTIONS));
+    float3 e = workgroup_sum(l[0] * dot(dir, up), lane) * (TWO_PI / float(DIRECTIONS));
     float depth = ms_fog_depth(a, 0.0, mu_light);
     e += atmosphere_lut_transmittance(a, 0.0, mu_light, group.y) * max(mu_light, 0.0)
         * (exp(-depth * ms_fog_keep(a.groups[group.y], fog_phase_parameters(a.fog_diameter))) - exp(-depth));
