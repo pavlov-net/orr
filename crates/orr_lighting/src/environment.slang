@@ -24,8 +24,14 @@ public interface IEnvironment
     /// The radiance along `dir` from the eye at `eye_render`; `jitter` is a uniform number in [0, 1)
     /// for an environment that marches.
     static float3 radiance(uint64_t data, float3 dir, float3 eye_render, float jitter);
+    /// The finite distance the reference path flies through the linked medium on a miss.
+    /// An environment drawn by rays can leave the whole volume to the path tracer.
+    static float reference_distance(uint64_t data, float3 origin, float3 dir, float near_range)
+    {
+        return near_range;
+    }
     /// A draw of the environment's exact radiance along the reference path's ray from
-    /// `origin`, including any medium past the scene's `near_range`. The origin varies per
+    /// `origin`, including any medium past `reference_distance`. The origin varies per
     /// ray, including rays from surfaces and scattering events.
     static float3 reference_radiance(uint64_t data, float3 dir, float3 origin, uint seed);
     /// What lighting's bake holds along `dir` from the scene's first focus `focus`, the light a ray

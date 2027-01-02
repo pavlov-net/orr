@@ -2470,7 +2470,7 @@ uint trace_ray<M : IMedium, let VIEW : bool, let PHOTON : bool>(PathRoot r, uint
         if (!on)
             return next;
     }
-    // To its hit, or where it escapes to the scene's `near_range`, past which the environment
+    // To its hit, or where it escapes (by default at the scene's `near_range`), past which the environment
     // holds the medium; where it scatters, the medium's callable runs the vertex there instead.
     if (flies)
     {

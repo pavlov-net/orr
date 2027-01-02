@@ -151,7 +151,7 @@ void eye_lens(inout Payload p)
 [shader("callable")]
 void medium_vertex(inout Payload p)
 {
-    path_medium_vertex<Medium>(root, launch_index().x, p.words);
+    path_medium_vertex<Medium, Environment>(root, launch_index().x, p.words);
 }
 
 [shader("miss")]

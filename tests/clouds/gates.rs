@@ -56,15 +56,21 @@ fn facing(clouds: Option<Clouds>, height: f32, forward: Vec3, fov_y: f32) -> Bed
         fov_y,
         focus: Some((eye, 1000.0)),
     };
-    under_sky(spec, &earth(), clouds)
+    under_sky(spec, &earth(), clouds, false)
 }
 
-fn under_sky(spec: Spec, atmosphere: &Atmosphere, clouds: Option<Clouds>) -> Bed {
+fn under_sky(
+    spec: Spec,
+    atmosphere: &Atmosphere,
+    clouds: Option<Clouds>,
+    trace_ground: bool,
+) -> Bed {
     let renderer = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
     let mut sky = AtmosphereState::new(&at_first_use(device()), atmosphere, 0).unwrap();
+    sky.set_trace_ground(trace_ground);
     let mut state = clouds.map(|c| CloudState::new(&at_first_use(device()), &c).unwrap());
     let clear = ClearAir::new(device(), &sky).unwrap();
     let mut bed = Bed::with_linked(spec, &renderer, 200_000.0, |w| {
@@ -112,13 +118,53 @@ fn reference_sky_starts_at_the_mirror() {
             fov_y: 0.1,
             focus: Some((eye, 1000.0)),
         };
-        let mut bed = under_sky(spec, &airless(), None);
+        let mut bed = under_sky(spec, &airless(), None, false);
         let paths = Paths::new(&KERNELS, settings);
         image_mean(&render_paths(&mut bed, &paths, 4, 1))[1]
     };
     let near = reflected(10.0);
     let high = reflected(32_000.0);
     assert!((high / near - 1.0).abs() < 0.05, "{high} vs {near}");
+    assert_clean();
+}
+
+/// Most of the air above the eye lies beyond the near range. It sees the white floor
+/// only when a scattered ray can come back to the scene from there.
+#[test]
+fn the_reference_sky_sees_the_ground_mesh() {
+    let mut air = earth();
+    air.ground_albedo = Vec3::ZERO;
+    air.aerosol.optical_depth_550 = 0.0;
+    let eye = 20.0 * Vec3::Y;
+    let zenith = |trace_ground| {
+        let spec = Spec {
+            copies: vec![Item {
+                model: WHITE_FLOOR,
+                linear: Mat3::from_diagonal(Vec3::splat(10_000.0)),
+                at: Vec3::ZERO,
+            }],
+            lights: vec![Light::Directional(solar_disc(to_sun()))],
+            environment: None,
+            eye,
+            target: eye + Vec3::new(0.0, 1.0, -0.1),
+            fov_y: 0.2,
+            focus: Some((eye, 1000.0)),
+        };
+        let mut bed = under_sky(spec, &air, None, trace_ground);
+        bed.set_pre_exposure(1.0 / 256.0);
+        let mut paths = Paths::new(
+            &KERNELS,
+            ViewLighting {
+                reference: Some(ReferenceSettings::default()),
+                ..ViewLighting::default()
+            },
+        );
+        paths.specialize = true;
+        image_mean(&render_paths(&mut bed, &paths, 8, 1))[1]
+    };
+    let dark = zenith(false);
+    let lit = zenith(true);
+    assert!(dark > 0.0 && lit > 1.2 * dark, "{lit} vs {dark}");
     assert_clean();
 }
 

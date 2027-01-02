@@ -235,6 +235,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let mut sky =
         AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
     sky.set_bake_at_ground(true);
+    sky.set_trace_ground(true);
     let number = |name: &str, default: f32| {
         options.value(name).map_or(default, |v| {
             v.parse()

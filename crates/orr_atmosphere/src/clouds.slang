@@ -1428,6 +1428,15 @@ public struct CloudySky : IEnvironment
         return AtmosphereSky.light_share((uint64_t)((CloudsGpu*)data).atmosphere, light);
     }
 
+    /// The air's reference distance unless the cloud integrator continues the ray.
+    override static float reference_distance(uint64_t data, float3 origin, float3 dir, float near_range)
+    {
+        CloudsGpu* c = (CloudsGpu*)data;
+        if (clouds_present(c))
+            return near_range;
+        return AtmosphereSky.reference_distance((uint64_t)c.atmosphere, origin, dir, near_range);
+    }
+
     /// `clouds_reference_sky` from `near_range` on.
     static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
     {

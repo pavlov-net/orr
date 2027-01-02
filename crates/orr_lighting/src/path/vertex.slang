@@ -3226,13 +3226,13 @@ struct MediumScatter<M : IMedium> : IVertexScatter
 }
 
 // The accumulation reference's free flight of `slot`'s path ray through the linked medium `M`,
-// outside every interior, over the first `asfloat(words.x)` m of the ray: a distance drawn by one
+// outside every interior, up to the hit or the environment's start: a distance drawn by one
 // channel's extinction picked uniformly and weighed by the channels' mean density, as
 // `scatter_segment` draws one in an interior. A ray that reaches the end takes the share of the
 // draw its transmittance leaves out and, where it escapes (`words.z`), leaves from the end, past
 // which the environment holds the medium. One that scatters adds the medium's emission there and
 // leaves `words` as its vertex's (`MEDIUM_LINKED`), with `words.z` 1.
-bool linked_flight<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
+bool linked_flight<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, inout uint4 words)
 {
     PathWords at = path_hot(r, slot);
     uint4 w0 = load_coherent(at);
@@ -3241,6 +3241,9 @@ bool linked_flight<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
     float3 origin = asfloat(w0.xyz);
     float3 dir = oct_decode_snorm16(w1.x);
     uint64_t data = r.scene.medium;
+    bool escapes = words.z != 0;
+    if (escapes && environment_by_rays(r))
+        t = E.reference_distance(r.set.scene.environment, origin, dir, t);
     Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
     float u = rng.next();
@@ -3264,8 +3267,12 @@ bool linked_flight<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
     {
         float p = dot(tr, float3(1.0 / 3.0));
         throughput *= p > 0.0 ? tr / p : float3(0.0);
-        if (words.z != 0)
+        if (escapes)
+        {
+            // The shadow job has run. Keep the start for the sky, and the end for light discs.
+            store_coherent(at + 4, w0);
             origin += dir * t;
+        }
     }
     store_coherent(at, uint4(asuint(origin), hot_flags(w0.w, rng.dimension)));
     store_coherent(at + 1, uint4(w1.xy, as_halves(throughput.xy), as_halves(float2(throughput.z, halves(w1.w).y))));
@@ -3301,10 +3308,10 @@ uint take_cell(PathRoot r, uint slot, float3 light, inout float3 added)
 // carry out; the path then lies past that surface, and the vertex takes the lights but the
 // environment as `InteriorExitScatter` gathers them, which its ray meets for nothing (`PDF_LIT`).
 // The walk was the bounce of the vertex where it leaves.
-public void path_medium_vertex<M : IMedium>(PathRoot r, uint slot, inout uint4 words)
+public void path_medium_vertex<M : IMedium, E : IEnvironment>(PathRoot r, uint slot, inout uint4 words)
 {
     // The reference's flight through the linked medium runs the vertex where it scatters.
-    if (may(MAY_REFERENCE) && may(MAY_MEDIUM) && words.y == MEDIUM_FLIGHT && !linked_flight<M>(r, slot, words))
+    if (may(MAY_REFERENCE) && may(MAY_MEDIUM) && words.y == MEDIUM_FLIGHT && !linked_flight<M, E>(r, slot, words))
         return;
     uint word = words.x;
     // A re-run (`MEDIUM_BENT`) weighs the light of the job the vertex left where a manifold walk
@@ -4757,7 +4764,7 @@ public void path_sky<E : IEnvironment>(PathRoot r, inout uint4 words)
     float3 origin = asfloat(from.xyz);
     // A missed flight has already advanced its origin for the sky's shadow rays.
     if (miss && path_flies(r) && !(may(MAY_INTERIORS) && (from.w & HOT_INTERIOR) != 0))
-        origin -= dir * r.scene.near_range;
+        origin = asfloat(load_coherent(at + 4).xyz);
     float3 l = E.reference_radiance(r.set.scene.environment, dir, origin, words.w) + scene_domes(r.set.scene, dir);
     words = uint4(asuint(l), 0);
 }

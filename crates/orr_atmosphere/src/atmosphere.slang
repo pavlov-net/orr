@@ -165,6 +165,9 @@ public struct AtmosphereGpu
     /// How much of the light lighting's bake holds is the sky at the ground under the focus, the
     /// rest the sky at the focus.
     float ground_weight;
+    /// The reference traces the scene's ground through the full atmosphere.
+    uint trace_ground;
+    uint _pad;
 }
 
 /// The scene `a` belongs to.
@@ -1555,11 +1558,31 @@ public struct AtmosphereSky : IEnvironment
         return w < 1.0 ? lerp(sky_view_radiance(a, 0, dir, layer), l, w) : l;
     }
 
-    /// `atmosphere_reference_sky` from the eye's own altitude.
+    /// A miss that still meets the mathematical planet needs the virtual ground.
+    static bool flies_to_space(AtmosphereGpu* a, float h, float mu)
+    {
+        return a.trace_ground != 0 && !atmosphere_ray_hits_ground(a, h, mu);
+    }
+
+    /// Light can scatter back toward scene geometry anywhere before leaving the air.
+    override static float reference_distance(uint64_t data, float3 origin, float3 dir, float near_range)
+    {
+        AtmosphereGpu* a = (AtmosphereGpu*)data;
+        float h = max(atmosphere_altitude(a, origin), 0.0);
+        float mu = dot(dir, atmosphere_zenith(a, origin));
+        return flies_to_space(a, h, mu) ? atmosphere_span(a, h, mu).y : near_range;
+    }
+
+    /// A flight through the whole atmosphere leaves only the background beyond it.
     static float3 reference_radiance(uint64_t data, float3 dir, float3 eye_render, uint seed)
     {
         AtmosphereGpu* a = (AtmosphereGpu*)data;
-        return atmosphere_reference_sky(a, atmosphere_zenith(a, eye_render), max(atmosphere_altitude(a, eye_render), 0.0), dir, seed);
+        float3 up = atmosphere_zenith(a, eye_render);
+        float h = max(atmosphere_altitude(a, eye_render), 0.0);
+        float mu = dot(dir, up);
+        if (flies_to_space(a, h, mu))
+            return atmosphere_night_background(a, h, mu);
+        return atmosphere_reference_sky(a, up, h, dir, seed);
     }
 
     /// To the virtual ground or the top of the atmosphere.

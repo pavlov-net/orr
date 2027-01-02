@@ -447,6 +447,13 @@ impl AtmosphereState {
         self.bake_at_ground = on;
     }
 
+    /// With the atmosphere linked as both sky and medium, let clear reference paths scatter
+    /// back to the scene's ground mesh all the way to space. The default continues beyond
+    /// the near range in the spectral sky with its diffuse virtual ground.
+    pub fn set_trace_ground(&mut self, on: bool) {
+        self.record.trace_ground = u32::from(on);
+    }
+
     /// Whether the sky-view LUTs add multiple scattering (on by default). Off, they hold single
     /// scattering only and the ground below the horizon gets only the direct light: a view
     /// for debugging and for comparison with single-scattering references.
