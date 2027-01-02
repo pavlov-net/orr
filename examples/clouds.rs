@@ -50,6 +50,8 @@ const HEADLESS_FRAMES: u64 = 120;
 const FIRST_FRAME: u64 = 500;
 /// Frames a still camera renders before it starts averaging, while exposure settles.
 const ACCUMULATE_AFTER: u32 = 30;
+/// A path through a dense cloud spends a bounce at each droplet.
+const REFERENCE_DEPTH: u32 = 32;
 /// The exposure of sunlit clouds: a black sky in view would brighten a metered one.
 const EV100: f32 = 14.5;
 
@@ -354,14 +356,17 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let lens = LensSwitches::new(options).lens();
     let mut average =
         Accumulator::new(gpu, desc.frames_in_flight, ACCUMULATE_AFTER).expect("accumulator");
-    let lighting = ViewLighting {
-        reference: reference.then(ReferenceSettings::default),
+    let mut lighting = ViewLighting {
         media: MediaSettings {
             chromatic_transmittance: true,
             ..MediaSettings::default()
         },
         ..ViewLighting::default()
     };
+    if reference {
+        lighting.reference = Some(ReferenceSettings::default());
+        lighting.max_bounces = REFERENCE_DEPTH;
+    }
     let frames = options
         .frames
         .or_else(|| options.headless.then_some(HEADLESS_FRAMES));
