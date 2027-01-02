@@ -1,6 +1,7 @@
 //! Read buffers: sector ranges of one arena of pages taken from the system once.
 
 use std::alloc::{AllocError, Allocator, Global, Layout};
+use std::any::Any;
 use std::io;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -14,9 +15,12 @@ pub(crate) enum ReadAlloc {
     Own,
     /// A range of a [`ReadBuffers`] arena.
     Arena(Arc<Arena>),
-    /// Memory of the buffer's maker at `at`, which it hands out once and never frees. `at` is
-    /// null once handed out.
-    Borrowed { at: AtomicPtr<u8>, len: usize },
+    /// Memory at `at` that `_keeps` holds, handed out once; `at` is null from then on.
+    Borrowed {
+        at: AtomicPtr<u8>,
+        len: usize,
+        _keeps: Box<dyn Any + Send + Sync>,
+    },
 }
 
 fn sector_layout(layout: Layout) -> Result<Layout, AllocError> {
@@ -26,14 +30,13 @@ fn sector_layout(layout: Layout) -> Result<Layout, AllocError> {
 // SAFETY: `Own` forwards every call to `Global` with the request's layout raised the same way,
 // so `Global` sees each block with one layout. An `Arena` block is a range of the arena's
 // pages, which live while the allocator does, handed out again only after its deallocation.
-// The `Borrowed` block is handed out once, and its maker keeps it valid while the allocator
-// lives.
+// The `Borrowed` block is handed out once, and what the allocator keeps holds it.
 unsafe impl Allocator for ReadAlloc {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         match self {
             Self::Own => Global.allocate(sector_layout(layout)?),
             Self::Arena(arena) => arena.take(layout),
-            Self::Borrowed { at, len } => {
+            Self::Borrowed { at, len, .. } => {
                 if layout.size() > *len || layout.align() > SECTOR {
                     return Err(AllocError);
                 }

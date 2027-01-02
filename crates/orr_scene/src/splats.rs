@@ -38,8 +38,8 @@ const STAGING: usize = 64 << 20;
 /// [`SceneWriter::add_partition`](crate::SceneWriter::add_partition) place in scenes.
 pub struct SplatField {
     header: SplatsHeader,
-    splats: Allocation<u8>,
-    harmonics: Allocation<u8>,
+    splats: Arc<Allocation<u8>>,
+    harmonics: Arc<Allocation<u8>>,
     /// None without splats.
     blas: Option<Blas>,
 }
@@ -129,11 +129,11 @@ pub(crate) struct PlacingSplats {
     /// Without its BLAS yet.
     field: SplatField,
     /// The box of each splat, which its build reads.
-    boxes: Allocation<u8>,
+    boxes: Arc<Allocation<u8>>,
 }
 
 /// Where the splats of a [`PlacingSplats`] go.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct SplatBlocks {
     pub(crate) splats: Block,
     pub(crate) harmonics: Block,
@@ -157,14 +157,15 @@ impl PlacingSplats {
         let bytes = |each: usize| (count * each as u64).max(16);
         let harmonics = bytes(4 * header.harmonic_words());
         let boxes = bytes(size_of::<Aabb>());
+        let memory = |kind, bytes, name| device.gpu_malloc(kind, bytes, name).map(Arc::new);
         Ok(Self {
             field: SplatField {
                 header,
-                splats: device.gpu_malloc(kind, bytes(size_of::<SplatGpu>()), "splats")?,
-                harmonics: device.gpu_malloc(kind, harmonics, "splat harmonics")?,
+                splats: memory(kind, bytes(size_of::<SplatGpu>()), "splats")?,
+                harmonics: memory(kind, harmonics, "splat harmonics")?,
                 blas: None,
             },
-            boxes: device.gpu_malloc(MemoryKind::Upload, boxes, "splat boxes")?,
+            boxes: memory(MemoryKind::Upload, boxes, "splat boxes")?,
         })
     }
 
@@ -208,7 +209,7 @@ impl PlacingSplats {
         let full = Full {
             blas,
             size,
-            reads: [boxes, scratch],
+            reads: (boxes, scratch),
         };
         Ok(BuiltSplats {
             field,
@@ -229,7 +230,7 @@ struct Full {
     /// The bytes it compacts to.
     size: Allocation<u64>,
     /// What only its build reads and writes.
-    reads: [Allocation<u8>; 2],
+    reads: (Arc<Allocation<u8>>, Allocation<u8>),
 }
 
 impl BuiltSplats {

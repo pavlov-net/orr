@@ -354,6 +354,8 @@ struct Status {
     mounts: (usize, Option<TimelinePoint>),
     cuts: (usize, Option<TimelinePoint>),
     copies: (usize, Option<TimelinePoint>),
+    /// Batches of streamed loads in flight, likewise.
+    batches: (usize, Option<TimelinePoint>),
 }
 
 /// A mount's bytes in the in-flight limit, of a started read or of staged copies, which end
@@ -493,10 +495,11 @@ impl Loading {
         );
         let _ = writeln!(
             out,
-            "lanes: mount builds {}; cut builds {}; staged copies {}",
+            "lanes: mount builds {}; cut builds {}; staged copies {}; streamed loads {}",
             lane(s.mounts),
             lane(s.cuts),
             lane(s.copies),
+            lane(s.batches),
         );
         {
             let jobs = self.jobs.lock().unwrap();
@@ -759,6 +762,7 @@ impl Loading {
         };
         let at = self.buffers.offset(&buf).expect("an arena range") as u64;
         let block = Block::arena(
+            &self.buffers,
             imported.gpu().0 + at,
             buf.as_mut_ptr() as usize,
             buf.capacity() as u64,
@@ -831,13 +835,26 @@ impl Loading {
         take_landed(&self.edits, |b| b.landed(device))
     }
 
-    /// Takes the stream batches whose GPU work has completed, without waiting, in the order
-    /// their tasks were sent up to the first that has not: a load lands no earlier than one
+    /// Settles the stream batches whose GPU work has completed, which a frame then takes.
+    pub(crate) fn settle_streams(&self, device: &Device) {
+        let mut streams = self.streams.lock().unwrap();
+        for b in streams.iter_mut().filter(|b| b.landed(device)) {
+            b.settle(device);
+        }
+    }
+
+    /// Takes the stream batches whose GPU work has completed, settled, without waiting, in the
+    /// order their tasks were sent up to the first that has not: a load lands no earlier than one
     /// it depends on, and CLAS pool batches replay in the order they ran.
     pub(crate) fn take_streams(&self, device: &Device) -> Vec<StreamBatch> {
         let mut streams = self.streams.lock().unwrap();
         let landed = streams.iter().take_while(|b| b.landed(device)).count();
-        streams.drain(..landed).collect()
+        let mut taken: Vec<_> = streams.drain(..landed).collect();
+        drop(streams);
+        for b in &mut taken {
+            b.settle(device);
+        }
+        taken
     }
 }
 
@@ -1143,7 +1160,7 @@ pub(crate) fn read_into(
         && at.is_multiple_of(SECTOR)
         && len.next_multiple_of(SECTOR) as u64 <= dst.size()
     {
-        read_straight(src, b, chunk, at, len, queue, then);
+        read_straight(src, b, chunk, dst, len, queue, then);
         return;
     }
     let a = Arc::clone(&src.archive);
@@ -1153,7 +1170,7 @@ pub(crate) fn read_into(
         chunk,
         queue,
         Box::new(move |stored| {
-            // SAFETY: the caller gives this load the first `len` bytes at `at`.
+            // SAFETY: the caller gives this load the first `len` bytes of `dst`.
             let out = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, len) };
             let read = stored.as_ref().map_or_default(|s| s.len() as u64);
             let decoded = stored.and_then(|s| {
@@ -1161,6 +1178,7 @@ pub(crate) fn read_into(
                 Ok(&*out)
             });
             then(decoded, read);
+            drop(dst);
         }),
     );
 }
@@ -1363,12 +1381,13 @@ pub(crate) fn read_stored_into(
             queue,
             Box::new(move |stored| {
                 then(stored.map(|s| {
-                    // SAFETY: the caller gives this load the first `range.len` bytes at `at`,
+                    // SAFETY: the caller gives this load the first `range.len` bytes of `dst`,
                     // which hold the stored bytes.
                     let out = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, s.len()) };
                     out.copy_from_slice(s);
                     (0, &*out)
                 }));
+                drop(dst);
             }),
         );
         return;
@@ -1384,7 +1403,7 @@ pub(crate) fn read_stored_into(
     let ptr = NonNull::new(at as *mut u8).expect("a mapping");
     // SAFETY: `at` is at a sector boundary and holds `range.len` bytes, which only this read
     // uses until `then` returns.
-    let buf = unsafe { AlignedBuf::borrowed(ptr, range.len as usize) };
+    let buf = unsafe { AlignedBuf::borrowed(ptr, range.len as usize, dst) };
     let file = Arc::clone(&src.file.as_ref().expect("file archive").reads);
     read_file(
         &loading,
@@ -1406,12 +1425,12 @@ pub(crate) fn read_stored_into(
 }
 
 /// Reads the `len` stored bytes of blob `b` or chunk `chunk`, which need no decode, straight
-/// into the mapped memory at `at`, on the ring or a worker, as [`read_into`] does.
+/// into `dst`, mapped at a sector, on the ring or a worker, as [`read_into`] does.
 fn read_straight(
     src: &BlobSource,
     b: Blob,
     chunk: Option<u32>,
-    at: usize,
+    dst: Block,
     len: usize,
     queue: Queue,
     then: Decoded,
@@ -1421,10 +1440,10 @@ fn read_straight(
     };
     let range = src.archive.stored_range(&b, chunk);
     debug_assert_eq!(range.skip, 0, "such chunks start on a page");
-    let at = NonNull::new(at as *mut u8).expect("a mapping");
+    let at = NonNull::new(dst.cpu().expect("mapped staging") as *mut u8).expect("a mapping");
     // SAFETY: `at` is at a sector boundary and holds `range.len` bytes, the decoded length
     // rounded up to a sector, which only this read uses until `then` returns.
-    let buf = unsafe { AlignedBuf::borrowed(at, range.len as usize) };
+    let buf = unsafe { AlignedBuf::borrowed(at, range.len as usize, dst) };
     let file = Arc::clone(&src.file.as_ref().expect("file archive").reads);
     read_file(
         &loading,
@@ -1544,6 +1563,9 @@ fn run(loading: &Arc<Loading>, device: &Device) {
     // submitted, on one queue, each then freeing its staging.
     let waker = Waker::from(Arc::clone(&loading.wake));
     let (mut mounts, mut cuts, mut copies) = (Lane::default(), Lane::default(), Lane::default());
+    // Stream tasks' batches, whose staging goes back once their GPU work has completed, whether or
+    // not a frame begins.
+    let mut batches = Lane::default();
     // Finer cuts to build once the lane is free.
     let mut unbuilt: VecDeque<CutTask> = VecDeque::new();
     // Mount reads waiting for room in the in-flight limit, in the order they came.
@@ -1582,7 +1604,7 @@ fn run(loading: &Arc<Loading>, device: &Device) {
                 Msg::StreamDone => {
                     while let Some(task) = streams.pop_front_if(|t| t.read()) {
                         let _zone = orr_gpu::zone!("finish stream");
-                        stream::finish(loading, device, &task);
+                        batches.items.extend(stream::finish(loading, device, &task));
                     }
                 }
                 Msg::Cut(task) => unbuilt.push_back(task),
@@ -1603,6 +1625,7 @@ fn run(loading: &Arc<Loading>, device: &Device) {
         copies.advance(&waker);
         mounts.advance(&waker);
         cuts.advance(&waker);
+        batches.advance(&waker);
         while cuts.items.is_empty() && !unbuilt.is_empty() {
             let batch = stream::next_cuts(&mut unbuilt);
             cuts.items
@@ -1625,12 +1648,13 @@ fn run(loading: &Arc<Loading>, device: &Device) {
                 mounts: mounts.status(),
                 cuts: (cuts.items.len() + unbuilt.len(), cuts.status().1),
                 copies: copies.status(),
+                batches: batches.status(),
             };
         }
         orr_gpu::plot!("orr loading streams", streams.len() as f64);
         orr_gpu::plot!("orr loading mount reads", reads.len() as f64);
         if waits {
-            let limit = ([&mounts, &cuts, &copies].into_iter())
+            let limit = ([&mounts, &cuts, &copies, &batches].into_iter())
                 .filter_map(|lane| lane.until.map(|u| u.limit))
                 .min();
             let timeout = limit.map(|l| l.saturating_duration_since(Instant::now()));

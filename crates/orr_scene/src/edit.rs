@@ -1233,7 +1233,7 @@ pub(crate) struct EditTablesDesc<'a> {
 /// placed element clusters, the elements it chose, its rest cut with its BLAS slots, its animated
 /// parts and, when its source is skinned, its skin table.
 pub(crate) struct EditTables {
-    _block: Allocation<u8>,
+    _block: Arc<Allocation<u8>>,
     pub(crate) edit: GpuPtr<EditGpu>,
     pub(crate) groups: GpuPtr<EditGroupGpu>,
     /// The elements it chose, ascending.
@@ -1275,6 +1275,7 @@ impl EditTables {
         let cut_first_at = take(8);
         let cut_error_at = take(4);
         let a = device.gpu_malloc::<u8>(MemoryKind::Upload, bytes, "mesh edit tables")?;
+        let a = Arc::new(a);
         let block = Block::of(&a);
         let at = |o: u64| -> GpuPtr<u8> {
             // SAFETY: each offset above lies in the block.

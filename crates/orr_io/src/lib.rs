@@ -80,18 +80,23 @@ impl AlignedBuf {
         ))
     }
 
-    /// An empty buffer over the `len` bytes at `ptr`, which stay the caller's: reads write
-    /// into them, and dropping the buffer leaves them.
+    /// An empty buffer over the `len` bytes at `ptr`, in memory that `keeps` holds: reads write
+    /// into them, and dropping the buffer drops `keeps`.
     ///
     /// # Safety
     ///
-    /// `ptr` is at a [`SECTOR`] boundary and `len` is a multiple of it. The bytes stay valid,
-    /// and nothing else reads or writes them, until the buffer is dropped.
-    pub unsafe fn borrowed(ptr: NonNull<u8>, len: usize) -> Self {
+    /// `ptr` is at a [`SECTOR`] boundary and `len` is a multiple of it. The bytes stay valid
+    /// while `keeps` lives, and nothing else reads or writes them until the buffer is dropped.
+    pub unsafe fn borrowed(
+        ptr: NonNull<u8>,
+        len: usize,
+        keeps: impl Send + Sync + 'static,
+    ) -> Self {
         debug_assert!(ptr.as_ptr().addr().is_multiple_of(SECTOR) && len.is_multiple_of(SECTOR));
         let alloc = ReadAlloc::Borrowed {
             at: AtomicPtr::new(ptr.as_ptr()),
             len,
+            _keeps: Box::new(keeps),
         };
         Self(Vec::with_capacity_in(len, alloc))
     }

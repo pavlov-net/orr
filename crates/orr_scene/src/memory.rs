@@ -5,13 +5,15 @@ use std::alloc::Layout;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ptr::NonNull;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use bytemuck::Pod;
 use orr_gpu::{
     Allocation, Device, DeviceArenas, GpuAddress, GpuPtr, MemoryKind, MemoryPriority, PageBind,
-    ROOT_ALIGN, TimelinePoint,
+    ROOT_ALIGN, TimelinePoint, Workspace,
 };
+
+use orr_io::ReadBuffers;
 
 use crate::{Error, Result, SceneId};
 
@@ -92,33 +94,67 @@ impl BestFit {
 
 /// Memory loading jobs write into: mapped Upload or Staging memory, a range of the read arena
 /// the device imports, or DeviceLocal memory (no mapped address) that a copy fills from
-/// staging. Valid while the allocation or range it came from lives.
-#[derive(Clone, Copy, Debug)]
+/// staging. It holds that memory.
+#[derive(Clone)]
 pub(crate) struct Block {
     gpu: u64,
     cpu: Option<usize>,
     size: u64,
     /// Its mapping is the process's own pages rather than a driver's.
     own_pages: bool,
+    memory: Memory,
+}
+
+/// What a [`Block`] lies in.
+#[derive(Clone)]
+enum Memory {
+    Allocation { _of: Arc<Allocation<u8>> },
+    Workspace(Arc<Workspace>),
+    Arena { _of: ReadBuffers },
 }
 
 impl Block {
-    pub(crate) fn of(a: &Allocation<u8>) -> Self {
+    pub(crate) fn of(a: &Arc<Allocation<u8>>) -> Self {
         Self {
             gpu: a.gpu().address().0,
             cpu: a.mapped_ptr().map(|p| p.as_ptr() as usize),
             size: a.size(),
             own_pages: false,
+            memory: Memory::Allocation { _of: Arc::clone(a) },
         }
     }
 
-    /// The `size` bytes at `cpu` of the read arena, which the device reads at `gpu`.
-    pub(crate) fn arena(gpu: u64, cpu: usize, size: u64) -> Self {
+    /// `bytes` bytes of `kind` memory in a workspace of their own.
+    pub(crate) fn work(device: &Device, kind: MemoryKind, bytes: u64) -> Result<Self> {
+        let mut memory = device.workspace();
+        let a = memory.block(kind, bytes)?;
+        Ok(Self {
+            gpu: a.gpu().address().0,
+            cpu: a.mapped_ptr().map(|p| p.as_ptr() as usize),
+            size: bytes,
+            own_pages: false,
+            memory: Memory::Workspace(Arc::new(memory)),
+        })
+    }
+
+    /// The `size` bytes at `cpu` of the read arena `of`, which the device reads at `gpu`.
+    pub(crate) fn arena(of: &ReadBuffers, gpu: u64, cpu: usize, size: u64) -> Self {
         Self {
             gpu,
             cpu: Some(cpu),
             size,
             own_pages: true,
+            memory: Memory::Arena { _of: of.clone() },
+        }
+    }
+
+    /// Gives the memory of a [`Self::work`] block back once `after` has completed, if no other
+    /// block lies in it still: to the next workspace, or else soon to the system.
+    pub(crate) fn free_soon(self, after: TimelinePoint) {
+        if let Memory::Workspace(w) = self.memory
+            && let Some(w) = Arc::into_inner(w)
+        {
+            w.free_soon(after);
         }
     }
 
@@ -130,6 +166,7 @@ impl Block {
             cpu: self.cpu.map(|p| p + at as usize),
             size,
             own_pages: self.own_pages,
+            memory: self.memory.clone(),
         }
     }
 
@@ -160,8 +197,8 @@ impl Block {
             "write outside its block"
         );
         let Some(p) = self.cpu else { return false };
-        // SAFETY: the assert above keeps the write inside the block's mapping, which outlives
-        // the jobs writing it; every write covers its own range.
+        // SAFETY: the assert above keeps the write inside the block's mapping, which `self` holds;
+        // every write covers its own range.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 bytes.as_ptr(),
@@ -177,8 +214,8 @@ impl Block {
     pub(crate) fn read_mapped(&self, at: u64, out: &mut [u8]) -> bool {
         assert!(at + out.len() as u64 <= self.size, "read outside its block");
         let Some(p) = self.cpu else { return false };
-        // SAFETY: the assert above keeps the read inside the block's mapping, which outlives
-        // its readers; the GPU work that wrote it has completed.
+        // SAFETY: the assert above keeps the read inside the block's mapping, which `self` holds;
+        // the GPU work that wrote it has completed.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 (p as *const u8).add(at as usize),
@@ -284,10 +321,10 @@ pub(crate) struct Pool {
     name: &'static str,
     priority: MemoryPriority,
     places: Placement,
-    memory: Vec<Option<Allocation<u8>>>,
+    memory: Vec<Option<Arc<Allocation<u8>>>>,
     /// With `keep_spare`, the last block of the standard size that emptied, which the next
     /// block takes, until `release_spare`.
-    spare: Option<Allocation<u8>>,
+    spare: Option<Arc<Allocation<u8>>>,
     keep_spare: bool,
     /// Device memory blocks allocated so far.
     made: u64,
@@ -621,7 +658,7 @@ impl Pool {
             retired: self.places.retired * unit,
             draining: self.draining_bytes(),
             made: self.made,
-            spare: self.spare.as_ref().map_or_default(Allocation::size),
+            spare: self.spare.as_ref().map_or_default(|s| s.size()),
         }
     }
 
@@ -676,7 +713,7 @@ impl Pool {
                         let (kind, priority) = (self.kind, self.priority);
                         let m = device.gpu_malloc_block::<u8>(kind, priority, size, self.name)?;
                         self.made += 1;
-                        m
+                        Arc::new(m)
                     }
                 };
                 let slot = self.places.add(block_units, units, align);

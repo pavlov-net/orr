@@ -1126,13 +1126,14 @@ impl Scenes {
         self.core.mounts.state(m)
     }
 
-    /// Unmounts a pack. A pending mount stops loading; a ready one's memory is freed once
-    /// every frame submitted so far has completed. Copies of its models and their edits in every
-    /// scene are gone from the next frame, placed by hand, on pages or as producer entries, and
-    /// their [`InstanceRange`]s stay the consumer's; the [`ProducerId`] of a subdivision or groom
-    /// copy, or of one of its splat fields, names nothing until it is set again. So are the decals of its materials, the domes of its
-    /// textures, and the lights, decals, domes and splats of partitions placed from its layouts,
-    /// whose ids stay with their holders.
+    /// Unmounts a pack. A pending mount stops loading; a ready one's own memory goes once the work
+    /// submitted so far has completed, with no further frame needed, and the room of what it
+    /// streamed in returns to the streaming pools in a later frame. Copies of its models and their
+    /// edits in every scene are gone from the next frame, placed by hand, on pages or as producer
+    /// entries, and their [`InstanceRange`]s stay the consumer's; the [`ProducerId`] of a
+    /// subdivision or groom copy, or of one of its splat fields, names nothing until it is set
+    /// again. So are the decals of its materials, the domes of its textures, and the lights, decals,
+    /// domes and splats of partitions placed from its layouts, whose ids stay with their holders.
     ///
     /// [`InstanceRange`]: crate::InstanceRange
     pub fn unmount(&mut self, m: MountId) {
