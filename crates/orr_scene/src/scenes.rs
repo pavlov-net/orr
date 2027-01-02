@@ -2062,26 +2062,25 @@ impl Scenes {
             forms: &mut core.forms,
         };
         let landing = orr_gpu::zone!("land loading batches");
-        for batch in self.loading.take_batches(&self.device) {
-            core.loading.extend(batch.points.iter().copied());
+        for batch in self.loading.take_batches(&self.device, &mut core.loading) {
             core.mounts.apply(batch, &mut apply);
         }
-        for batch in self.loading.take_edits(&self.device) {
-            core.loading.extend(batch.points.iter().copied());
+        for batch in self.loading.take_edits(&self.device, &mut core.loading) {
             core.mounts.land_edit(&self.device, batch);
         }
         core.mounts.step_edits(&mut apply);
         drop(landing);
         let streaming = orr_gpu::zone!("streaming step");
-        core.loading.extend(core.mounts.streaming.step(
+        core.mounts.streaming.step(
             frame,
             settled,
             core.memory.scale() > 1.0,
             pixels,
             core.output,
             &self.loading,
+            &mut core.loading,
             &mut apply,
-        )?);
+        )?;
         drop(streaming);
         core.mounts.begin_edits(core.budgets.edit_triangles);
         let landed = core.mounts.streaming.take_page_events();

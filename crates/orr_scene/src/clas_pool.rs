@@ -498,19 +498,19 @@ impl ClasPool {
     /// units and the frees that waited go to the next batch, which waits for the bind, and
     /// their old slots return once it has completed. The pages wait for a later step while the
     /// loading side holds its part or another thread is binding. Returns the pages bound and
-    /// the points this frame's work waits for.
+    /// adds the points this frame's work waits for to `points`.
     pub(crate) fn finish_moves(
         &self,
         device: &Device,
         output: Option<TimelinePoint>,
-    ) -> Result<(u64, Vec<TimelinePoint>)> {
-        let mut points = Vec::new();
+        points: &mut Vec<TimelinePoint>,
+    ) -> Result<u64> {
         let replayed = |s: &PoolState| s.moving.as_ref().is_some_and(|m| m.held.is_some());
         if !replayed(&self.state.lock().unwrap()) {
-            return Ok((0, points));
+            return Ok(0);
         }
         let Ok(mut side) = self.side.try_lock() else {
-            return Ok((0, points));
+            return Ok(0);
         };
         // Only a batch holding the loading side ends a hold before its bind, by abandoning it.
         let moves = match &self.state.lock().unwrap().moving {
@@ -534,7 +534,7 @@ impl ClasPool {
             points.push(render.submit(vec![render.command_list()?], &before)?);
         }
         let Some(point) = device.try_bind_sparse_on(QueueKind::Render, &binds)? else {
-            return Ok((0, points));
+            return Ok(0);
         };
         drop(runs);
         points.push(point);
@@ -548,7 +548,7 @@ impl ClasPool {
         s.release();
         s.retiring.extend(moves.iter().map(|m| (point, m.from)));
         s.unreported_binds.push(point);
-        Ok((moves.len() as u64, points))
+        Ok(moves.len() as u64)
     }
 
     /// The pages as of the last replayed batch, and the pools of the page memory and the

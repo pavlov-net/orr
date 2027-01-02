@@ -808,9 +808,16 @@ impl Loading {
         self.batches.lock().unwrap().push(batch);
     }
 
-    /// Takes every batch whose loading-queue work has completed, without waiting.
-    pub(crate) fn take_batches(&self, device: &Device) -> Vec<Batch> {
-        take_landed(&self.batches, |b| b.landed(device))
+    /// Takes every batch whose loading-queue work has completed, without waiting. Adds what it
+    /// signals to `points`, which the frame that lands it waits for, as the others here do.
+    pub(crate) fn take_batches(
+        &self,
+        device: &Device,
+        points: &mut Vec<TimelinePoint>,
+    ) -> Vec<Batch> {
+        let batches = take_landed(&self.batches, |b| b.landed(device));
+        points.extend(batches.iter().flat_map(|b| &b.points));
+        batches
     }
 
     pub(crate) fn push_stream(&self, batch: StreamBatch) {
@@ -822,8 +829,14 @@ impl Loading {
     }
 
     /// Takes every batch of finer cuts whose build has completed, without waiting.
-    pub(crate) fn take_cuts(&self, device: &Device) -> Vec<CutBatch> {
-        take_landed(&self.cuts, |b| b.landed(device))
+    pub(crate) fn take_cuts(
+        &self,
+        device: &Device,
+        points: &mut Vec<TimelinePoint>,
+    ) -> Vec<CutBatch> {
+        let batches = take_landed(&self.cuts, |b| b.landed(device));
+        points.extend(batches.iter().flat_map(|b| &b.points));
+        batches
     }
 
     pub(crate) fn push_edit(&self, batch: EditBatch) {
@@ -831,8 +844,14 @@ impl Loading {
     }
 
     /// Takes every edit whose copies have completed, without waiting.
-    pub(crate) fn take_edits(&self, device: &Device) -> Vec<EditBatch> {
-        take_landed(&self.edits, |b| b.landed(device))
+    pub(crate) fn take_edits(
+        &self,
+        device: &Device,
+        points: &mut Vec<TimelinePoint>,
+    ) -> Vec<EditBatch> {
+        let batches = take_landed(&self.edits, |b| b.landed(device));
+        points.extend(batches.iter().flat_map(|b| &b.points));
+        batches
     }
 
     /// Settles the stream batches whose GPU work has completed, which a frame then takes.
@@ -846,9 +865,14 @@ impl Loading {
     /// Takes the stream batches whose GPU work has completed, settled, without waiting, in the
     /// order their tasks were sent up to the first that has not: a load lands no earlier than one
     /// it depends on, and CLAS pool batches replay in the order they ran.
-    pub(crate) fn take_streams(&self, device: &Device) -> Vec<StreamBatch> {
+    pub(crate) fn take_streams(
+        &self,
+        device: &Device,
+        points: &mut Vec<TimelinePoint>,
+    ) -> Vec<StreamBatch> {
         let mut streams = self.streams.lock().unwrap();
         let landed = streams.iter().take_while(|b| b.landed(device)).count();
+        points.extend(streams[..landed].iter().flat_map(|b| &b.points));
         let mut taken: Vec<_> = streams.drain(..landed).collect();
         drop(streams);
         for b in &mut taken {
