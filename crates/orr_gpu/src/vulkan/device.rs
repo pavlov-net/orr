@@ -294,6 +294,18 @@ fn plan_queues(
     if request.copy {
         take(QueueKind::Copy, transfer);
     }
+    // On a queue it shared, a bind would wait for the other kind's work.
+    let family = props[compute as usize];
+    if request.async_compute
+        && family.queue_flags.contains(vk::QueueFlags::SPARSE_BINDING)
+        && used[compute as usize] < family.queue_count
+    {
+        plans.push(QueuePlan {
+            kind: QueueKind::Bind,
+            family: compute,
+            index: used[compute as usize],
+        });
+    }
     Ok(plans)
 }
 

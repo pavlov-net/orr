@@ -17,15 +17,19 @@ pub enum QueueKind {
     Copy,
     /// A second graphics queue the present thread owns.
     Present,
+    /// A compute queue that takes sparse binds alone, any thread's, so that none waits for work it
+    /// has nothing to do with. Not created where it would be one of the other kinds' queues.
+    Bind,
 }
 
 impl QueueKind {
-    pub(crate) const ALL: [QueueKind; 5] = [
+    pub(crate) const ALL: [QueueKind; 6] = [
         QueueKind::Render,
         QueueKind::Compute,
         QueueKind::Loading,
         QueueKind::Copy,
         QueueKind::Present,
+        QueueKind::Bind,
     ];
 
     #[cfg_attr(target_vendor = "apple", expect(dead_code))]
@@ -42,6 +46,7 @@ impl QueueKind {
             QueueKind::Loading => "orr Loading queue",
             QueueKind::Copy => "orr Copy queue",
             QueueKind::Present => "orr Present queue",
+            QueueKind::Bind => "orr Bind queue",
         }
     }
 }
@@ -142,7 +147,7 @@ impl OpenLists {
 pub struct QueueRequest {
     /// [`QueueKind::Compute`].
     pub render_compute: bool,
-    /// [`QueueKind::Loading`].
+    /// [`QueueKind::Loading`] and [`QueueKind::Bind`].
     pub async_compute: bool,
     /// [`QueueKind::Copy`].
     pub copy: bool,

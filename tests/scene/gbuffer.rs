@@ -11528,7 +11528,7 @@ fn clas_pool_pages_that_wait_for_other_threads_binds_trace_exact() {
 }
 
 /// Runs `work` while two other threads take turns at binding a page that nothing uses. The binds
-/// go on the loading queue where there is one, so the frames' work doesn't queue behind them.
+/// go on a queue of their own where there is one, so the frames' work doesn't queue behind them.
 #[cfg(not(target_vendor = "apple"))]
 fn while_binding(work: impl FnOnce()) {
     let (dev, render) = (device(), tests::gpu::render());

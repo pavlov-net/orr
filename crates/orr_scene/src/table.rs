@@ -16,7 +16,7 @@ use std::sync::Mutex;
 
 use bytemuck::Pod;
 use orr_gpu::{
-    Allocation, Device, GpuPtr, MemoryKind, MemoryPriority, PageBind, QueueKind, SparseAllocation,
+    Allocation, Device, GpuPtr, MemoryKind, MemoryPriority, PageBind, SparseAllocation,
     SparseBinds, TimelinePoint,
 };
 
@@ -36,20 +36,6 @@ pub(crate) struct Landing<'a> {
     pub(crate) records: &'a mut Vec<Record>,
     /// The binds of the pages the tables took, which the frame waits for.
     pub(crate) binds: Vec<TimelinePoint>,
-}
-
-/// Queues `binds` on the render queue where it takes binds, ahead of the frame's work: the loading
-/// queue may be behind a long build the frame does not wait for. It may wait for the binds of the
-/// loading queue all the same, where the driver runs those of every queue in one order.
-fn bind_for_frame(
-    device: &Device,
-    binds: &SparseBinds<'_>,
-) -> Result<TimelinePoint, orr_gpu::Error> {
-    if device.binds_sparse_on(QueueKind::Render) {
-        device.bind_sparse_on(QueueKind::Render, binds)
-    } else {
-        device.bind_sparse(binds)
-    }
 }
 
 /// The entries a table of `capacity` grows to for `count` more: twice what it holds at least,
@@ -247,7 +233,7 @@ impl<T: Pod> Paged<T> {
             return Ok(None);
         }
         let mut binds = SparseBinds::new();
-        let point = bind_for_frame(device, binds.pages(&self.range, &runs)?)?;
+        let point = device.bind_sparse(binds.pages(&self.range, &runs)?)?;
         self.bound = self.pages.len();
         Ok(Some(point))
     }

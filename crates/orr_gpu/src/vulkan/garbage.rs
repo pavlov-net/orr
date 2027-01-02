@@ -6,12 +6,12 @@ use std::sync::Weak;
 use lye::vk;
 
 use super::device::Shared;
-use crate::MemoryKind;
 use crate::memory::Charge;
 use crate::workspace::Progress;
+use crate::{MemoryKind, QueueKind};
 
 /// Timelines a device can have: one per queue kind.
-pub(super) const MAX_TIMELINES: usize = 5;
+pub(super) const MAX_TIMELINES: usize = QueueKind::ALL.len();
 
 /// Per timeline, the value that must complete before an item is destroyed (0: none).
 pub(super) type After = [u64; MAX_TIMELINES];
