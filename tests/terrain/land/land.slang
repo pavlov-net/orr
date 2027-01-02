@@ -1,6 +1,7 @@
 // The land of the terrain area's tests: level ground where x < 0, and past it hills 3 m high whose
-// crests lie 38 m apart, a second layer lying past z = 0; or a rippled slope all of the second layer.
-// Or its layers are mixed, under water that stands to a height of 5 cm.
+// crests lie 38 m apart, a second layer lying past z = 0; or a rippled slope all of the second layer;
+// or level ground that drops within 0.25 m where x > 0. Or its layers are mixed, under water that
+// stands to a height of 5 cm.
 module land;
 
 import orr_shaders.abi;
@@ -11,8 +12,18 @@ import orr_terrain;
 public struct Place
 {
     float2 at;   // m: the ground's origin from where the land's x and z are 0
-    float slope; // how much it rises per m along x; 0 for the hills
+    float slope; // how much it rises per m along x; 0 for the hills, and under 0 how far the land drops
     float mixed; // under 1, how much of the ground the second of two layers has; 1 for two bedrocks that meet where x is -10, 2 for four layers
+}
+
+// m: how wide the drop is.
+static const float DROP = 0.25;
+
+// How far the land of the drop has fallen, summed up to `x`.
+float fall(float x)
+{
+    float within = clamp(x, 0.0, DROP);
+    return 0.5 * within * within / DROP + max(x - DROP, 0.0);
 }
 
 public struct HillyLand : ILand
@@ -28,6 +39,16 @@ public struct HillyLand : ILand
             float high = 0.004 * (1.0 - smoothstep(0.02, 0.05, step));
             h.height = place.slope * p.x + high * (sin(waves.x * p.x) + sin(waves.y * p.y));
             h.slope = float2(place.slope, 0.0) + high * waves * cos(waves * p);
+            return h;
+        }
+        if (place.slope < 0.0)
+        {
+            // Read over twice the step to each side, as far as a height map's splines reach.
+            float2 ends = p.x + max(2.0 * step, 1e-3) * float2(-1.0, 1.0);
+            float2 fallen = float2(fall(ends.x), fall(ends.y));
+            float2 steep = saturate(ends / DROP);
+            h.height = -place.slope * (fallen.x - fallen.y) / (ends.y - ends.x);
+            h.slope.x = -place.slope * (steep.x - steep.y) / (ends.y - ends.x);
             return h;
         }
         if (p.x < 0.0)

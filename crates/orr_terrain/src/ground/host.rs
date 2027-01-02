@@ -17,7 +17,7 @@ use super::{Relief, rings};
 use crate::gpu::{self, Field, GroundGpu, GroundLayer, GroundRing};
 use crate::shaders::ground::detail::{DETAIL_ENTRIES, DETAIL_HALF, DETAIL_SIDE};
 use crate::shaders::ground::layers::{GROUND_RINGS, MAX_LAYERS};
-use crate::shaders::ground::measure;
+use crate::shaders::ground::measure::{self, MEASURED_SIDE, RAW_ENTRIES};
 use crate::shaders::ground::patches::{self, RING_SIDE, SQUARE_CORNERS, SQUARE_TRIANGLES};
 use crate::space::{Space, origin};
 use crate::{Error, Result};
@@ -395,7 +395,7 @@ impl Ground {
         let upload = MemoryKind::Upload;
         let device = MemoryKind::DeviceLocal;
         let rings = rings::count(desc.settings.range, desc.settings.patch);
-        let blocks = u64::from(DETAIL_SIDE * DETAIL_SIDE * rings);
+        let raw = u64::from(RAW_ENTRIES * rings);
         let entries = u64::from(DETAIL_ENTRIES * rings);
         let triangles = u64::from(SQUARE_TRIANGLES * RING_SIDE * RING_SIDE * rings);
         Ok(Self {
@@ -407,7 +407,7 @@ impl Ground {
             tables: gpu.gpu_malloc(upload, frames * layers.len() as u64, "ground layers")?,
             detail: gpu.gpu_malloc(device, entries, "ground detail")?,
             triangles: gpu.gpu_malloc(device, triangles, "ground patch triangles")?,
-            raw: gpu.gpu_malloc(device, blocks, "ground detail scratch")?,
+            raw: gpu.gpu_malloc(device, raw, "ground detail scratch")?,
             measured: vec![None; rings as usize],
             turn: 0,
             placed: None,
@@ -657,7 +657,7 @@ impl Ground {
         })?;
         cx.cmd.begin_pass("ground detail", false);
         for (pipeline, groups) in [
-            (p.strays, RING_SIDE * RING_SIDE),
+            (p.strays, MEASURED_SIDE * MEASURED_SIDE),
             (p.grade, DETAIL_SIDE),
             (p.halve, DETAIL_HALF * DETAIL_HALF / 64),
         ] {

@@ -4,13 +4,14 @@ use std::collections::HashMap;
 
 use orr::scene::{BoundTexture, MaterialGpu, ProducerId, SceneDesc, ViewHistoryId};
 use orr::{FrameDesc, Renderer};
-use orr_gpu::{Allocation, Hazards, MemoryKind, QueueKind, Stages};
+use orr_gpu::{Allocation, GpuPtr, Hazards, MemoryKind, QueueKind, Stages};
 use orr_math::{DVec2, DVec3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::material::{Material, slot};
 use orr_scene::{
     Lens, ProducerClusterGpu, Projection, RasterView, RendererDesc, SceneId, TextureFilter,
     ViewDesc, tessellation,
 };
+use orr_terrain::gpu::GroundGpu;
 use orr_terrain::ground::{
     Beds, FrameInput, Ground, GroundDesc, GroundSettings, LandData, Layer, Pipelines,
 };
@@ -75,13 +76,16 @@ struct Site {
     history: ViewHistoryId,
     ground: Ground,
     zero: DVec3,
-    /// How much the land rises per m along x; 0 for the hills.
+    /// How much the land rises per m along x; 0 for the hills, and under 0 how far it
+    /// drops.
     slope: f32,
     /// How much of the ground the second layer has all over; 0 for a side of its own.
     mixed: f32,
     /// The land's data, a block per frame in flight and one more.
     place: Allocation<[f32; 4]>,
     frame: u32,
+    /// The last frame's ground.
+    last: GpuPtr<GroundGpu>,
 }
 
 impl Site {
@@ -151,6 +155,7 @@ impl Site {
             mixed: 0.0,
             place,
             frame: 0,
+            last: GpuPtr::NULL,
         }
     }
 
@@ -224,6 +229,8 @@ impl Site {
                     .unwrap();
                 scene.producer_entry(GROUND).expect("the ground is set")
             };
+            // SAFETY: a ground of the frame lies there.
+            self.last = unsafe { GpuPtr::from_address(self.ground.address(f.id())) };
             f.update_scenes(&mut |cx| self.ground.record(cx).unwrap())
                 .unwrap();
             let view = f
@@ -306,7 +313,7 @@ fn rays(view: &RasterView) -> Vec<Seen> {
 fn triangles(view: &RasterView, entry: u32, eye: Vec3) -> Vec<[Vec3; 3]> {
     let scene = read_buffer(view.scene, 1)[0];
     let batch = read_buffer(scene.batches.offset(u64::from(entry)), 1)[0];
-    let count = |at: orr_gpu::GpuPtr<u32>, most: u32| u64::from(read_buffer(at, 1)[0].min(most));
+    let count = |at: GpuPtr<u32>, most: u32| u64::from(read_buffer(at, 1)[0].min(most));
     let clusters = read_buffer(
         batch.clusters,
         count(batch.cluster_count, batch.max_clusters),
@@ -509,6 +516,81 @@ fn blocks_of_rock_neither_fold_nor_tear_the_ground() {
     // The ripples may tip over a triangle so thin that it has next to no area.
     assert!(folded < 1e-4 * whole, "{folded} of {whole} m2 are folded");
     assert!(farthest - nearest > 0.3, "{nearest} to {farthest}");
+    site.close();
+}
+
+/// Level ground stays level up to a steep drop, wherever the drop lies from the border of a ring of
+/// patches: inside it, just past it or a patch or two off. So it does up to a gentle one.
+#[test]
+fn level_ground_stays_level_beside_a_drop() {
+    const FOV_Y: f32 = 0.9;
+    /// How far off its vertices may be, over how long the segments there are at least.
+    const OFF: f32 = 0.25;
+    /// How far before a steep drop the finest segments show it, in their lengths: the land reads twice
+    /// its step to each side, which is half as much again as they are long.
+    const REACH: f32 = 3.0;
+    let mut site = Site::new(|l| l);
+    let eye = DVec3::new(-8.0, 1.7, 0.0);
+    let target = DVec3::new(-1.0, 0.0, 0.0);
+    let view = rotation(eye, target).inverse();
+    let high = (0.5 * FOV_Y).tan();
+    let segment = DICE_PIXELS * 2.0 * high / EXTENT[1] as f32;
+    // How far past a multiple of 4 m, where the borders of rings lie, the land drops, how far down, and
+    // how far before that it may show.
+    for (past, drop, reach) in [
+        (0.05, 1.0, REACH),
+        (0.4, 1.0, REACH),
+        (1.0, 1.0, REACH),
+        (3.0, 1.0, REACH),
+        (3.0, 0.075, 0.0),
+    ] {
+        site.zero.x = past;
+        site.slope = -drop;
+        let (_, triangles) = site.look(eye, target, FOV_Y, 12);
+        let mut level = 0;
+        for &p in triangles.iter().flatten() {
+            let to = view * p;
+            let segment = segment * p.length();
+            let at = p + eye.as_vec3();
+            let seen = to.y.abs() < high * -to.z
+                && to.x.abs() < high * -to.z * EXTENT[0] as f32 / EXTENT[1] as f32;
+            if !seen || at.x > -reach * segment {
+                continue;
+            }
+            level += 1;
+            assert!(
+                at.y.abs() < OFF * segment,
+                "{past}: {at} is off by {} segments",
+                at.y.abs() / segment
+            );
+        }
+        assert!(level > 1000, "{past}: {level} vertices");
+    }
+    site.close();
+}
+
+/// How finely the ground is diced at a place doesn't go by how near the border of its ring is, though a
+/// drop lies just past it.
+#[test]
+fn a_ring_is_diced_alike_at_its_border_and_inside() {
+    /// Blocks along a side of a ring, and in a m of the first (`detail.slang`).
+    const SIDE: usize = 64;
+    const PER_M: usize = 4;
+    let mut site = Site::new(|l| l);
+    site.slope = -1.0;
+    site.zero.x = 0.05;
+    // The first ring reaches from x = -16 m to 0 about one eye, and from -12 m to 4 m about the other.
+    let [border, inside] = [-8.0, -4.0].map(|x| {
+        let eye = DVec3::new(x, 1.7, 0.0);
+        site.look(eye, DVec3::ZERO, 0.9, 1);
+        let ground = read_buffer(site.last, 1)[0];
+        read_buffer(ground.detail.cast::<[u32; 2]>(), (SIDE * SIDE) as u64)
+    });
+    let moved = 4 * PER_M;
+    for (row, (a, b)) in border.chunks(SIDE).zip(inside.chunks(SIDE)).enumerate() {
+        assert_eq!(a[moved..], b[..SIDE - moved], "row {row}");
+        assert_ne!(a[moved], a[SIDE - 1], "row {row} leaves the drop out");
+    }
     site.close();
 }
 
