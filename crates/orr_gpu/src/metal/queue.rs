@@ -148,7 +148,6 @@ impl Shared {
 
     fn is_complete(&self, point: TimelinePoint) -> bool {
         self.event(point.timeline).signaledValue() >= point.value
-            && self.file_loads_reported(point, Duration::ZERO)
     }
 }
 
@@ -364,7 +363,6 @@ impl Queue {
             self.raw
                 .waitForEvent_value(ProtocolObject::from_ref(&*event), p.value);
         }
-        self.commit_loads(wait, &mut finished, point);
         if let Some(d) = drawable {
             self.raw.waitForDrawable(d);
         }
@@ -578,7 +576,7 @@ impl Queue {
 
     /// The last value of this queue's timeline that has completed.
     pub fn completed(&self) -> u64 {
-        self.shared.completed(self.timeline())
+        self.shared.timelines[self.timeline() as usize].completed()
     }
 
     /// Waits until `point` has completed. Fails with [`Device::failure`] when it has but its
@@ -590,16 +588,11 @@ impl Queue {
         {
             t.issued.wait(point.value);
         }
-        let start = Instant::now();
         let ms = timeout.as_millis().try_into().unwrap_or(u64::MAX);
-        let signaled = self
+        if self
             .shared
             .event(point.timeline)
-            .waitUntilSignaledValue_timeoutMS(point.value, ms);
-        if signaled
-            && self
-                .shared
-                .file_loads_reported(point, timeout.saturating_sub(start.elapsed()))
+            .waitUntilSignaledValue_timeoutMS(point.value, ms)
         {
             self.shared.failure(point).map_or(Ok(()), Err)
         } else {
@@ -682,7 +675,7 @@ impl Device {
     }
 
     /// Why the submit that signals `point`, which has completed, did not run whole: a CPU step
-    /// or a file load of it failed. Kept for a queue's last 256 such submits.
+    /// of it failed. Kept for a queue's last 256 such submits.
     pub fn failure(&self, point: TimelinePoint) -> Option<Error> {
         self.shared.failure(point)
     }

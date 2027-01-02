@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub use orr_io::{MetalIoDone as MetalIoLoad, MetalIoMethod};
+pub use orr_io::{MetalIoDone, MetalIoLoad, MetalIoMethod};
 
 /// Decoded bytes of each chunk of a Metal IO file, which decompresses alone; blobs start on one.
 pub const METAL_IO_CHUNK: u32 = 64 << 10;

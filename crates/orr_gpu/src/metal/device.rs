@@ -90,8 +90,6 @@ pub(crate) struct Shared {
     pub(super) ray: OnceLock<super::ray::RayShared>,
     /// Command buffers that completed with an error.
     pub(super) gpu_errors: AtomicU32,
-    /// The IO command queue of file loads, made by the first `Device::open_io_file`.
-    pub(super) io: OnceLock<super::io::IoQueue>,
     /// Metal libraries by the hash that names them (a module's own by the module's hash, a
     /// reload's by its contents') and their kind.
     pub(super) libraries: Mutex<HashMap<(u64, super::pipeline::LibraryKind), Obj<Library>>>,
@@ -133,15 +131,9 @@ impl Shared {
         }
     }
 
-    /// The last value of `timeline`, a queue's, that has completed.
-    pub(super) fn completed(&self, timeline: u32) -> u64 {
-        let unreported = self.file_loads_unreported(timeline);
-        (self.timelines[timeline as usize].completed()).min(unreported - 1)
-    }
-
     /// What the GPU has completed so far.
     pub(crate) fn completed_progress(&self) -> Progress {
-        let queues = std::array::from_fn(|i| self.completed(i as u32));
+        let queues = std::array::from_fn(|i| self.timelines[i].completed());
         Progress {
             queues,
             lists: lock(&self.lists).first_unresolved(&queues),
@@ -350,7 +342,6 @@ impl Device {
             accel_kernels: OnceLock::new(),
             ray: OnceLock::new(),
             gpu_errors: AtomicU32::new(0),
-            io: OnceLock::new(),
             libraries: Mutex::default(),
             bindings,
             caps,
@@ -412,15 +403,9 @@ impl Device {
     /// memory that nothing uses any more, what workspaces have given back included.
     pub fn wait_submitted(&self, timeout: Duration) -> Result<(), Error> {
         let submitted = self.shared.submitted();
-        for (i, (t, value)) in self.shared.timelines.iter().zip(submitted).enumerate() {
+        for (t, value) in self.shared.timelines.iter().zip(submitted) {
             let ms = timeout.as_millis().try_into().unwrap_or(u64::MAX);
-            let point = TimelinePoint {
-                timeline: i as u32,
-                value,
-            };
-            if !t.event.waitUntilSignaledValue_timeoutMS(value, ms)
-                || !self.shared.file_loads_reported(point, timeout)
-            {
+            if !t.event.waitUntilSignaledValue_timeoutMS(value, ms) {
                 return Err(Error::Timeout);
             }
         }
@@ -494,7 +479,6 @@ fn caps(
         staging_device_local: !desc.force_staging,
         host_image_copy: false,
         memory_decompression: false,
-        file_loads: true,
         host_memory_import: false,
         occupancy_priority: false,
         generated_commands: false,

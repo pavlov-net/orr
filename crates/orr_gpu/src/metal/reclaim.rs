@@ -127,14 +127,11 @@ impl Device {
     /// of Metal's, so it should only wake another.
     pub fn when_complete(&self, point: TimelinePoint, then: impl FnOnce() + Send + 'static) {
         let then = Mutex::new(Some(then));
-        let shared = Arc::downgrade(&self.shared);
         let block = RcBlock::new(
             move |_: NonNull<ProtocolObject<dyn MTLSharedEvent>>, _: u64| {
                 let then = lock(&then).take();
-                match (then, shared.upgrade()) {
-                    (Some(then), Some(s)) => s.after_file_loads(point, Box::new(then)),
-                    (Some(then), None) => then(),
-                    (None, _) => {}
+                if let Some(then) = then {
+                    then();
                 }
             },
         );

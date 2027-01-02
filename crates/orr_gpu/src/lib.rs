@@ -217,7 +217,7 @@ pub use workspace::Workspace;
 
 pub use backend::{
     Allocation, ClassicAs, CommandList, ComputePipeline, Device, DeviceHooks, Diagnostics,
-    ExecutionSet, HostTimeline, ImportedMemory, IoFile, LowLatency, MeshPipeline, Micromap, Queue,
+    ExecutionSet, HostTimeline, ImportedMemory, LowLatency, MeshPipeline, Micromap, Queue,
     RayPipeline, ShaderStage, SparseAllocation, SparseBinds, Swapchain, SwapchainFrame, Texture,
     VertexPipeline, WindowExtent,
 };

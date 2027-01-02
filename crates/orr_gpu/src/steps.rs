@@ -41,14 +41,14 @@ impl Issued {
     /// before; ahead of that signal, so that whoever sees the point complete finds it.
     pub(crate) fn fail(&self, value: u64, e: Error) {
         let mut failures = self.failures();
-        let Err(at) = failures.binary_search_by_key(&value, |&(v, _)| v) else {
+        if failures.back().is_some_and(|&(v, _)| v == value) {
             return;
-        };
+        }
         log::error!("submit {value} did not run whole: {e}");
-        failures.insert(at, (value, e));
-        if failures.len() > FAILURES_KEPT {
+        if failures.len() == FAILURES_KEPT {
             failures.pop_front();
         }
+        failures.push_back((value, e));
     }
 
     /// Why the submit that signals `value` did not run whole, if it didn't.

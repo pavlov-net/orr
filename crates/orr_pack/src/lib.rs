@@ -78,7 +78,7 @@ use orr_math::Affine3;
 pub use archive::{Archive, StoredRange};
 pub use bc_split::BcLayout;
 pub use format::{Blob, Chunk, Entry, Header, StrRef};
-pub use metal_io::{METAL_IO_CHUNK, MetalIoLoad, MetalIoMethod, metal_io_path};
+pub use metal_io::{METAL_IO_CHUNK, MetalIoDone, MetalIoLoad, MetalIoMethod, metal_io_path};
 pub use writer::{ArchiveWriter, BlobIn, DEFAULT_CHUNK, EncodedBlob, EntryBlobs, Target};
 
 /// Stable asset identity: the first 16 bytes of blake3 of the logical name.

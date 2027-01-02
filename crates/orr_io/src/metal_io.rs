@@ -3,6 +3,7 @@
 //! platforms have them; elsewhere every call fails with [`io::ErrorKind::Unsupported`].
 
 use std::io;
+use std::ptr::NonNull;
 
 /// How a Metal IO file is compressed: Apple's `MTLIOCompressionMethod`, whose values the
 /// discriminants are.
@@ -57,9 +58,21 @@ impl MetalIoMethod {
     }
 }
 
-/// What a [`MetalIoFile::load`] calls once its bytes have landed, or with why they didn't, on a
+/// What a [`MetalIoLoad`] calls once its bytes have landed, or with why they didn't, on a
 /// thread of Metal's.
 pub type MetalIoDone = Box<dyn FnOnce(io::Result<()>) + Send>;
+
+/// A load of the `len` decoded bytes from `offset` of a [`MetalIoFile`] to `dst`.
+pub struct MetalIoLoad {
+    /// The first decoded byte.
+    pub offset: u64,
+    /// The decoded bytes to load.
+    pub len: usize,
+    /// Where they go.
+    pub dst: NonNull<u8>,
+    /// Called once they have landed.
+    pub done: MetalIoDone,
+}
 
 #[cfg(target_vendor = "apple")]
 pub use apple::{MetalIoFile, MetalIoWriter};
@@ -88,7 +101,7 @@ mod apple {
         MTLIOFlushAndDestroyCompressionContext, MTLIOStatus,
     };
 
-    use super::{MetalIoDone, MetalIoMethod};
+    use super::{MetalIoLoad, MetalIoMethod};
 
     fn error(what: impl std::fmt::Display) -> io::Error {
         io::Error::other(format!("Metal IO: {what}"))
@@ -136,32 +149,35 @@ mod apple {
             status(&cb)
         }
 
-        /// Loads the `len` decoded bytes from `offset` to `dst` and calls `done` once they have
-        /// landed, or with why they didn't.
+        /// Hands `loads` to Metal in one command buffer, as one for each costs more than the
+        /// load of a small blob. They land together, and fail together where one does.
         ///
         /// # Safety
         ///
-        /// `dst` holds `len` bytes, which stay valid, and which nothing else reads or writes,
-        /// until `done` is called.
-        pub unsafe fn load(&self, offset: u64, dst: NonNull<u8>, len: usize, done: MetalIoDone) {
-            if len == 0 {
-                done(Ok(()));
-                return;
-            }
+        /// Each `dst` holds `len` bytes, which stay valid, and which nothing else reads or
+        /// writes, until its `done` is called.
+        pub unsafe fn load(&self, loads: Vec<MetalIoLoad>) {
             let cb = self.queue.commandBuffer();
-            // SAFETY: the caller's contract.
-            unsafe { self.encode(&cb, offset, dst, len) };
-            let done = Mutex::new(Some(done));
+            let mut done = Vec::with_capacity(loads.len());
+            for l in loads {
+                if l.len > 0 {
+                    // SAFETY: the caller's contract.
+                    unsafe { self.encode(&cb, l.offset, l.dst, l.len) };
+                }
+                done.push(l.done);
+            }
+            let done = Mutex::new(done);
             let handler =
                 RcBlock::new(move |cb: NonNull<ProtocolObject<dyn MTLIOCommandBuffer>>| {
                     // SAFETY: Metal passes the command buffer that completed.
-                    let result = status(unsafe { cb.as_ref() });
-                    let done = done
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
-                    if let Some(done) = done {
-                        done(result);
+                    let result = status(unsafe { cb.as_ref() }).map_err(|e| e.to_string());
+                    let done = std::mem::take(
+                        &mut *done
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    );
+                    for done in done {
+                        done(result.clone().map_err(io::Error::other));
                     }
                 });
             // SAFETY: the handler is a block of the type Metal calls, which Metal copies.
@@ -329,9 +345,8 @@ mod apple {
 mod unsupported {
     use std::io;
     use std::path::Path;
-    use std::ptr::NonNull;
 
-    use super::{MetalIoDone, MetalIoMethod};
+    use super::{MetalIoLoad, MetalIoMethod};
 
     fn unsupported() -> io::Error {
         io::Error::new(
@@ -359,8 +374,10 @@ mod unsupported {
         /// # Safety
         ///
         /// None.
-        pub unsafe fn load(&self, _: u64, _: NonNull<u8>, _: usize, done: MetalIoDone) {
-            done(Err(unsupported()));
+        pub unsafe fn load(&self, loads: Vec<MetalIoLoad>) {
+            for l in loads {
+                (l.done)(Err(unsupported()));
+            }
         }
     }
 

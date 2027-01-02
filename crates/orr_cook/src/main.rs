@@ -20,7 +20,7 @@ const USAGE: &str = "usage:
                  [--working-set BYTES] [--quality Q] [--zstd-level L] [--gdeflate-level L]
                  [--metalio-method M] [--report r.json] [--simd LEVEL]
       Q: ultrafast, veryfast, fast (the default), basic, slow or veryslow
-      M: how codec = \"metalio\" archives compress: lzfse (the default), zlib, lz4, lzma
+      M: how codec = \"metalio\" archives compress: lz4 (the default), lzfse, zlib, lzma
          or lzbitmap
       LEVEL: the vector instructions of the cook's loops, in place of the best the CPU has:
              sse2, sse4.2, avx2, avx512, neon or (built with simd-fallback) fallback

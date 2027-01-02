@@ -155,8 +155,8 @@
 //! stay zstd, and a blob that does not compress is stored raw. Any archive loads on either
 //! platform; orr_pack decodes GDeflate on the CPU where the GPU can't. A Metal archive can instead
 //! put the payload blobs the GPU reads in a Metal IO file beside it ([`PayloadCodec::MetalIo`]),
-//! which Metal loads straight into textures and buffers; Apple's writer makes that file, so such a
-//! cook runs only on Apple platforms, and the archive loads only on Metal. The encoder is NVIDIA's
+//! which Metal decompresses as it loads; Apple's writer makes that file, so such a cook runs only on
+//! Apple platforms, and the archive loads only there. The encoder is NVIDIA's
 //! [libdeflate fork](https://github.com/NVIDIA/libdeflate/tree/gdeflate) (module `gdeflate`).
 //!
 //! [`CookOptions::quality`] sets how much work the cook spends, on ctt's preset scale. The
@@ -370,7 +370,7 @@ pub enum PayloadCodec {
     /// GDeflate pages of 64 KiB, decompressed on the GPU where it can.
     GDeflate,
     /// A Metal IO file beside the archive ([`orr_pack::metal_io_path`]), compressed with
-    /// [`CookOptions::metalio_method`], which Metal loads straight into textures and buffers.
+    /// [`CookOptions::metalio_method`], which Metal decompresses as it loads.
     /// Only for [`Platform::Metal`], and only cooked on Apple platforms.
     MetalIo,
 }
@@ -568,7 +568,7 @@ pub struct CookOptions {
     /// GDeflate level of every GDeflate blob, 1 to 12; `None` takes the quality's level.
     pub gdeflate_level: Option<i32>,
     /// How [`PayloadCodec::MetalIo`] archives compress their Metal IO files; `None` takes
-    /// LZFSE.
+    /// LZ4, which loads fastest.
     pub metalio_method: Option<MetalIoMethod>,
 }
 

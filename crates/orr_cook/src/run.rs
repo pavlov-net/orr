@@ -794,7 +794,7 @@ impl<'m, 's> Run<'m, 's> {
                     )
                     .into());
                 }
-                PayloadCodec::MetalIo => Some(opts.metalio_method.unwrap_or(MetalIoMethod::Lzfse)),
+                PayloadCodec::MetalIo => Some(opts.metalio_method.unwrap_or(MetalIoMethod::Lz4)),
                 _ => None,
             });
             run.scratch.push(match (&spec.output, &shared.cache) {

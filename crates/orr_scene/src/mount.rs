@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use orr_gpu::{
-    Allocation, ComputePipeline, Device, GpuPtr, Hazards, ImageSlot, IoFile, MemoryKind,
-    MemoryPriority, QueueKind, SamplerIndex, SparseBinds, Stages, Texture, TextureDesc,
-    TextureIndex, TextureKind, TextureMemory, TextureRegion, TextureUsage, TimelinePoint,
+    Allocation, ComputePipeline, Device, GpuPtr, Hazards, ImageSlot, MemoryKind, MemoryPriority,
+    QueueKind, SamplerIndex, SparseBinds, Stages, Texture, TextureDesc, TextureIndex, TextureKind,
+    TextureMemory, TextureRegion, TextureUsage, TimelinePoint,
 };
 use orr_io::{AlignedBuf, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
@@ -35,7 +35,7 @@ use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_pack::texture::{TextureHeader, TextureInfo};
 use orr_pack::tiles::TextureTiles;
 use orr_pack::volume::VolumeInfo;
-use orr_pack::{Aabb, Archive, AssetId, Blob, Class, Codec, Filter, MetalIoMethod};
+use orr_pack::{Aabb, Archive, AssetId, Blob, Class, Codec, Filter};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{
@@ -345,31 +345,13 @@ pub(crate) enum StagedCopy {
         region: TextureRegion,
         row_texels: u32,
     },
-    /// Bytes at `offset` of the archive's Metal IO file, loaded to `dst`.
-    File {
-        file: Arc<IoFile>,
-        offset: u64,
-        dst: u64,
-        bytes: u64,
-    },
-    /// Texels at `offset` of the archive's Metal IO file, as [`StagedCopy::Decompressed`].
-    FileTexture {
-        file: Arc<IoFile>,
-        offset: u64,
-        texture: Arc<Texture>,
-        region: TextureRegion,
-        row_texels: u32,
-    },
 }
 
 impl StagedCopy {
     /// Gives its memory back once `after`, its batch, has completed.
     fn free_soon(self, after: TimelinePoint) {
         match self {
-            Self::Discard { .. }
-            | Self::Decompressed { .. }
-            | Self::File { .. }
-            | Self::FileTexture { .. } => {}
+            Self::Discard { .. } | Self::Decompressed { .. } => {}
             Self::Buffer { src, .. } | Self::Texture { src, .. } => src.free_soon(after),
             Self::Decompress {
                 stored, scratch, ..
@@ -384,10 +366,7 @@ impl StagedCopy {
     /// Its staging bytes, and the scratch a decompression holds.
     fn bytes(&self) -> u64 {
         match self {
-            Self::Discard { .. }
-            | Self::Decompressed { .. }
-            | Self::File { .. }
-            | Self::FileTexture { .. } => 0,
+            Self::Discard { .. } | Self::Decompressed { .. } => 0,
             Self::Buffer { src, .. } | Self::Texture { src, .. } => src.size(),
             Self::Decompress {
                 stored, scratch, ..
@@ -409,8 +388,6 @@ struct Staging {
     points: Vec<TimelinePoint>,
     /// The latest bind of mip tails, which every later batch waits on.
     bound: Option<TimelinePoint>,
-    /// The batches that load from the archive's Metal IO file.
-    file_loads: Vec<TimelinePoint>,
 }
 
 /// A subdivision cage's tables, resident in a block of the mount.
@@ -496,8 +473,6 @@ pub(crate) struct MountTask {
     archive: OnceLock<Arc<Archive>>,
     file: OnceLock<Arc<ArchiveFile>>,
     ring: OnceLock<bool>,
-    /// The device's handle of the archive's Metal IO file, when it has one.
-    io: OnceLock<Arc<IoFile>>,
     placed: Mutex<Placed>,
     reads: Mutex<Reads>,
     staging: Mutex<Staging>,
@@ -536,7 +511,6 @@ impl MountTask {
             archive: OnceLock::new(),
             file: OnceLock::new(),
             ring: OnceLock::new(),
-            io: OnceLock::new(),
             placed: Mutex::new(Placed::default()),
             reads: Mutex::default(),
             staging: Mutex::new(Staging {
@@ -546,7 +520,6 @@ impl MountTask {
                 last: None,
                 points: Vec::new(),
                 bound: None,
-                file_loads: Vec::new(),
             }),
             batch: loading.in_flight().limit() / 4,
             accel: Arc::clone(&mounts.accel),
@@ -604,7 +577,6 @@ impl MountTask {
             archive: Arc::clone(self.archive()),
             file: self.file.get().cloned(),
             ring: *self.ring.get().expect("read path chosen"),
-            io: self.io.get().cloned(),
         }
     }
 
@@ -614,19 +586,6 @@ impl MountTask {
         let a = self.archive();
         let b = *a.blobs(&a.entries()[entry]).get(blob)?;
         decodes_on_gpu(&self.device, &b).then_some(b)
-    }
-
-    /// Blob `blob` of entry `entry` where it loads from the archive's Metal IO file, with its
-    /// offset there and the file.
-    fn file_blob(&self, entry: usize, blob: usize) -> Option<(Blob, u64, Arc<IoFile>)> {
-        let a = self.archive();
-        let b = *a.blobs(&a.entries()[entry]).get(blob)?;
-        let offset = a.metal_io_offset(&b, None)?;
-        let file = self
-            .io
-            .get()
-            .expect("a Metal IO archive mounts with its file");
-        Some((b, offset, Arc::clone(file)))
     }
 
     /// The memory its blobs go to.
@@ -1188,36 +1147,6 @@ fn fetch_texture_blob(
     });
 }
 
-/// Loads texture blob `blob` into `texture` from the archive's Metal IO file.
-fn load_texture_blob(
-    t: &MountTask,
-    blob: usize,
-    (b, offset, file): (Blob, u64, Arc<IoFile>),
-    info: &TextureInfo,
-    texture: &Arc<Texture>,
-) -> Result<()> {
-    if info.blob_lens().get(blob - 1) != Some(&(b.raw_len as usize)) {
-        return Err(orr_pack::Error::Malformed("texture mip blob length").into());
-    }
-    let copies = texture_copies(info, texture, blob, offset)?;
-    t.stage_all(copies.into_iter().map(|c| match c {
-        StagedCopy::Decompressed {
-            src,
-            texture,
-            region,
-            row_texels,
-        } => StagedCopy::FileTexture {
-            file: Arc::clone(&file),
-            offset: src,
-            texture,
-            region,
-            row_texels,
-        },
-        c => c,
-    }));
-    Ok(())
-}
-
 /// Fills `len` bytes at `at` of `block` from blob `blob` of entry `entry`: decompressed by the
 /// loading queue where it can (see [`fetch_gpu`]), else added to `fetches` and decoded on the CPU.
 /// Runs `then` once it is placed.
@@ -1231,21 +1160,6 @@ fn fetch_into(
     then: impl FnOnce(&Arc<MountTask>) -> Result<()> + Send + 'static,
 ) {
     let dst = block.gpu() + at;
-    if let Some((b, offset, file)) = task.file_blob(entry, blob) {
-        if b.raw_len as usize != len {
-            task.fail(orr_pack::Error::Malformed(what).into());
-            return;
-        }
-        task.stage(StagedCopy::File {
-            file,
-            offset,
-            dst,
-            bytes: len as u64,
-        });
-        task.begin();
-        task.step(|| then(task));
-        return;
-    }
     if let Some(b) = task.gpu_blob(entry, blob).filter(|_| dst.is_multiple_of(4)) {
         if b.raw_len as usize != len {
             task.fail(orr_pack::Error::Malformed(what).into());
@@ -1306,47 +1220,11 @@ pub(crate) fn start(loading: &Arc<Loading>, ring: bool, task: Arc<MountTask>, so
                     let bytes = toc.as_slice().into();
                     // Its room in the arena is for the mount's reads.
                     drop(toc);
-                    let archive = Archive::from_file(handle, &path, bytes)?;
-                    if let Some(method) = archive.header().metal_io() {
-                        open_metal_io(t, &archive, &path, method)?;
-                    }
-                    plan(t, archive)
+                    plan(t, Archive::from_file(handle, &path, bytes)?)
                 });
             });
         }
     }
-}
-
-/// Opens the device's handle of the Metal IO file of `archive`, the one at `path`.
-fn open_metal_io(
-    t: &MountTask,
-    archive: &Archive,
-    path: &std::path::Path,
-    method: MetalIoMethod,
-) -> Result<()> {
-    if !t.device.caps().file_loads {
-        return Err(orr_pack::Error::MetalIo(
-            "the archive's Metal IO file loads only on a device with file loads".into(),
-        )
-        .into());
-    }
-    let io = t
-        .device
-        .open_io_file(&orr_pack::metal_io_path(path), Some(method))?;
-    // The archive checked the file it opened; loads go through the device's own handle,
-    // which may have opened a file renamed over the path since.
-    let h = archive.header();
-    let mut hash = [0; 32];
-    t.device
-        .read_io_file(&io, h.metal_io_len - hash.len() as u64, &mut hash)?;
-    if hash != h.metal_io_hash.0 {
-        return Err(orr_pack::Error::MetalIo(
-            "the Metal IO file was not written with this archive".into(),
-        )
-        .into());
-    }
-    let _ = t.io.set(Arc::new(io));
-    Ok(())
 }
 
 /// A neural texture set the mount decodes.
@@ -2104,11 +1982,7 @@ fn place_texture(
     let gpu: Vec<_> = (1..h.blob_count())
         .map(|b| t.gpu_blob(entry, b).filter(|_| tail != Some(b)))
         .collect();
-    let file: Vec<_> = (1..h.blob_count())
-        .map(|b| t.file_blob(entry, b).filter(|_| tail != Some(b)))
-        .collect();
-    let host_copy =
-        t.host_copy && gpu.iter().all(Option::is_none) && file.iter().all(Option::is_none);
+    let host_copy = t.host_copy && gpu.iter().all(Option::is_none);
     if host_copy {
         desc.usage |= TextureUsage::HOST_COPY;
     }
@@ -2134,13 +2008,9 @@ fn place_texture(
         });
     }
     let mut fetches = Vec::new();
-    for ((blob, gpu), file) in (1..).zip(gpu).zip(file) {
+    for (blob, gpu) in (1..).zip(gpu) {
         if let Some(b) = gpu {
             fetch_texture_blob(t, (blob, b), &info, &texture);
-            continue;
-        }
-        if let Some(file) = file {
-            load_texture_blob(t, blob, file, &info, &texture)?;
             continue;
         }
         let (info, texture) = (Arc::clone(&info), Arc::clone(&texture));
@@ -3204,23 +3074,6 @@ pub(crate) fn submit_copies(
                 texture,
                 region,
             } => list.copy_to_texture(texture, region, src.ptr(0)),
-            StagedCopy::File {
-                file,
-                offset,
-                dst,
-                bytes,
-            } => {
-                // SAFETY: `dst` lies inside one of the mount's blocks.
-                let dst = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(*dst)) };
-                list.load_from_file(file, *offset, dst, *bytes);
-            }
-            StagedCopy::FileTexture {
-                file,
-                offset,
-                texture,
-                region,
-                row_texels,
-            } => list.load_rows_to_texture_from_file(file, *offset, texture, region, *row_texels),
         }
     }
     Ok(Some(queue.submit(vec![list], wait)?))
@@ -3258,19 +3111,12 @@ pub(crate) fn submit_staged<'a>(
     });
     let point = match submitted {
         Ok((point, bound)) => {
-            let point = point.expect("staged copies");
             let mut s = task.staging.lock().unwrap();
             s.bound = bound;
-            s.last = Some(point);
-            let file = |c: &StagedCopy| {
-                matches!(c, StagedCopy::File { .. } | StagedCopy::FileTexture { .. })
-            };
-            if copies.iter().any(file) {
-                s.file_loads.push(point);
-            }
+            s.last = point;
             s.points.extend(decompressed.as_ref().map(|d| d.1));
-            s.points.push(point);
-            point
+            s.points.extend(point);
+            point.expect("staged copies")
         }
         Err(e) => {
             task.fail(e);
@@ -3367,17 +3213,10 @@ pub(crate) fn finish<'a>(
 
 async fn finish_mount(loading: &Loading, device: &Device, task: &MountTask) {
     let placed = std::mem::take(&mut *task.placed.lock().unwrap());
-    let (copied, mut points, file_loads) = {
+    let (copied, mut points) = {
         let s = &mut *task.staging.lock().unwrap();
-        let points = std::mem::take(&mut s.points);
-        (s.last, points, std::mem::take(&mut s.file_loads))
+        (s.last, std::mem::take(&mut s.points))
     };
-    // The builds read what these load, and Metal stops a queue's wait for loads that take long.
-    for p in file_loads {
-        if let Err(e) = completion(device, p).await {
-            task.fail(e);
-        }
-    }
     let error = task.error.lock().unwrap().take();
     let state = match error {
         _ if task.cancel.load(Ordering::Relaxed) => Err(Error::Unmounted(task.id)),

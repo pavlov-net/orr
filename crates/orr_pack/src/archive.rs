@@ -11,8 +11,8 @@ use crate::format::{
     HEADER_LEN, Layout, METAL_IO_HASH_LEN, PAGE, hash_blob, read_header, validate,
 };
 use crate::{
-    AssetId, Blob, Chunk, Class, Codec, Entry, Error, Hash32, Header, MetalIoLoad, Result,
-    metal_io_path,
+    AssetId, Blob, Chunk, Class, Codec, Entry, Error, Hash32, Header, MetalIoDone, MetalIoLoad,
+    Result, metal_io_path,
 };
 
 /// A 4096-byte-aligned file range covering stored bytes, for unbuffered reads. The stored bytes
@@ -243,13 +243,6 @@ impl Archive {
         }
     }
 
-    /// Offset in the archive's Metal IO file ([`metal_io_path`]) of the decoded bytes of a
-    /// [`Codec::MetalIo`] blob or one chunk, for loads through a handle of the caller's own;
-    /// `None` for other codecs. Panics if `chunk` is not below `b.chunk_count`.
-    pub fn metal_io_offset(&self, b: &Blob, chunk: Option<u32>) -> Option<u64> {
-        (b.codec() == Codec::MetalIo).then(|| self.span(b, chunk).0)
-    }
-
     /// The 4096-byte-aligned range covering the stored bytes of a blob or one chunk. Panics if
     /// `chunk` is not below `b.chunk_count`. A [`Codec::MetalIo`] blob has none in the archive:
     /// [`Self::load_metal_io`] loads it.
@@ -343,33 +336,42 @@ impl Archive {
         self.decode(b, chunk, &stored, dst)
     }
 
-    /// Loads the decoded bytes of [`Codec::MetalIo`] blob `b`, or of its chunk `chunk`, to
-    /// `dst` through the archive's Metal IO file, and calls `done` once they have landed, or
-    /// with why they didn't, on a thread of Metal's.
-    ///
-    /// # Safety
-    ///
-    /// `dst` holds the decoded length (`b.raw_len`, or `b.chunk_len(chunk)`), which stays
-    /// valid, and which nothing else reads or writes, until `done` is called.
-    pub unsafe fn load_metal_io(
+    /// The load of the decoded bytes of [`Codec::MetalIo`] blob `b`, or of its chunk `chunk`, to
+    /// `dst`, for [`Self::load_metal_io`]. It calls `done` once they have landed, or with why
+    /// they didn't, on a thread of Metal's.
+    pub fn metal_io_load(
         &self,
         b: &Blob,
         chunk: Option<u32>,
         dst: NonNull<u8>,
-        done: MetalIoLoad,
-    ) {
-        if b.codec() != Codec::MetalIo || check_chunk(b, chunk).is_err() {
-            done(Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a Metal IO blob or chunk",
-            )));
-            return;
-        }
+        done: MetalIoDone,
+    ) -> MetalIoLoad {
+        assert_eq!(b.codec(), Codec::MetalIo);
         let (offset, len) = self.span(b, chunk);
+        MetalIoLoad {
+            offset,
+            len: len as usize,
+            dst,
+            done,
+        }
+    }
+
+    /// Starts `loads`, each of [`Self::metal_io_load`], from the archive's Metal IO file. They
+    /// land together.
+    ///
+    /// # Safety
+    ///
+    /// Each `dst` holds the decoded length (`b.raw_len`, or `b.chunk_len(chunk)`), which stays
+    /// valid, and which nothing else reads or writes, until its `done` is called.
+    pub unsafe fn load_metal_io(&self, loads: Vec<MetalIoLoad>) {
         match self.metal_io_file() {
-            // SAFETY: the caller's contract, for the decoded length `len`.
-            Ok(f) => unsafe { f.load(offset, dst, len as usize, done) },
-            Err(e) => done(Err(io::Error::other(e.to_string()))),
+            // SAFETY: the caller's contract.
+            Ok(f) => unsafe { f.load(loads) },
+            Err(e) => {
+                for l in loads {
+                    (l.done)(Err(io::Error::other(e.to_string())));
+                }
+            }
         }
     }
 

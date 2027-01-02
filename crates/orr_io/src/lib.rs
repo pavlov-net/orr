@@ -54,7 +54,7 @@ use crate::windows as sys;
 
 use crate::buffers::ReadAlloc;
 pub use crate::buffers::ReadBuffers;
-pub use crate::metal_io::{MetalIoDone, MetalIoFile, MetalIoMethod, MetalIoWriter};
+pub use crate::metal_io::{MetalIoDone, MetalIoFile, MetalIoLoad, MetalIoMethod, MetalIoWriter};
 pub use crate::range::RangeAllocator;
 
 /// Alignment and size granule of unbuffered reads. A [`ReadFile`] on a volume whose sectors do
