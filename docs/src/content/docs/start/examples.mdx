@@ -57,8 +57,41 @@ from a cache on disk.
 
 ### Compare the debug views
 
-Render the same camera with the original materials, with matte gray clay under the same lights,
-and with each traced view. The scene is built in. Set `--extent` to choose the resolution.
+The headless viewer holds the camera still so you can compare the same pixel across views.
+Start with the original materials and lighting.
+
+<Renders
+  shots={[
+    { name: "viewer-scene", alt: "A mirror sphere reflects the sky and ground in front of a red sphere, a gold knot, a block and a glowing panel." },
+  ]}
+  caption="The built-in viewer scene at 960 × 540, rendered without a denoiser."
+/>
+
+<Renders
+  shots={[
+    { name: "viewer-clay", label: "Clay · --clay", alt: "The spheres and knot are matte gray. The panel still glows and the objects cast long shadows." },
+    { name: "viewer-lit", label: "White sky · --show lit", alt: "Soft shadows gather under the spheres and in the folds of the knot. The panel is gray." },
+  ]}
+  caption="Clay keeps the scene's lights and long shadows. Under a white sky, look for soft shadows where the spheres meet the ground."
+/>
+
+<Renders
+  shots={[
+    { name: "viewer-edges", label: "Triangle edges · --show edges", alt: "Fine white triangles cover the spheres and knot. The floor has much larger triangles." },
+    { name: "viewer-clusters", label: "Clusters · --show clusters", alt: "Patches of color divide the spheres and knot into groups of triangles." },
+  ]}
+  caption="Edges show the triangles that camera rays hit. Each patch of color shows which triangles belong to the same cluster."
+/>
+
+<Renders
+  shots={[
+    { name: "viewer-normals", label: "View-space normals · --show normals", alt: "Matching color gradients cover the two spheres. Each face of the block has a single color." },
+    { name: "viewer-albedo", label: "Base color · --show albedo", alt: "The mirror sphere is almost white, the glossy sphere is red and the knot is pale gold." },
+  ]}
+  caption="The spheres have similar shading normals in camera space. Base color reveals their different materials without reflections or shadows."
+/>
+
+To save all seven views as PNGs, run this in a shell. Change `--extent` to choose the resolution.
 
 ```sh
 render_showcase() {
@@ -71,15 +104,12 @@ for mode in edges lit clusters normals albedo; do
 done
 ```
 
-Compare the gold knot and mirror sphere in `albedo` and `clay` to see how much of their appearance
-comes from the material. Overlay `edges` on `lit` to see the triangles that rays hit. `clusters`
-shows how the triangles are grouped, and `normals` shows the shading normals in camera space.
+For a wireframe, overlay `edges` on `lit`. Use `--show edges --out "$PWD/edges.exr"` to save
+linear edge coverage. By default, `edges`, `clusters`, `normals` and `albedo` save linear Rec.709
+EXRs. The lit view and clay default to PNG.
 
-Use `--show edges --out "$PWD/edges.exr"` for linear edge coverage. By default, `edges`, `clusters`,
-`normals` and `albedo` save linear Rec.709 EXRs. The lit view and clay default to PNG. The [render passes](/start/cli/#light-camera-and-passes)
-work on your own scenes too.
-
-To see your own glTF or USD file instead, open it with [the `orr` command](/start/cli/).
+To inspect your own glTF or USD scene, use the [render passes](/start/cli/#light-camera-and-passes)
+in `orr render`.
 
 ## Common flags
 

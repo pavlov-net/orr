@@ -1,0 +1,5 @@
+{
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/d4609dee81a5a2427ac724c56b0647de87d3acee8b4114b0b5dcda3ff803bef9/docs/viewer-edges.2aebeb4973c0f704.webp",
+  "sha256": "2aebeb4973c0f704a002452b27d9c68e096b79431a49683f152a821da572381a",
+  "note": "viewer --headless --extent 960x540 --show edges --out edges.png, orr da1d1c63, Apple M4 Max (Metal), no denoiser, lossless WebP"
+}

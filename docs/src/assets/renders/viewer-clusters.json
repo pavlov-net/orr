@@ -1,0 +1,5 @@
+{
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/d4609dee81a5a2427ac724c56b0647de87d3acee8b4114b0b5dcda3ff803bef9/docs/viewer-clusters.105244f91e455471.webp",
+  "sha256": "105244f91e4554712f09e28d42948a9f20e9abffee0d6c879bb94fe80acbebe2",
+  "note": "viewer --headless --extent 960x540 --show clusters --out clusters.png, orr da1d1c63, Apple M4 Max (Metal), no denoiser, lossless WebP"
+}

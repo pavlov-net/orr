@@ -1,0 +1,5 @@
+{
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/d4609dee81a5a2427ac724c56b0647de87d3acee8b4114b0b5dcda3ff803bef9/docs/viewer-scene.e070e768357c6498.webp",
+  "sha256": "e070e768357c6498d54eb450cf5dd15be9452017cb2284e8c8a2c6887d99f3a3",
+  "note": "viewer --headless --extent 960x540 --out scene.png, orr da1d1c63, Apple M4 Max (Metal), no denoiser, lossless WebP"
+}

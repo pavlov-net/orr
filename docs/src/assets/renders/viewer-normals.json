@@ -1,0 +1,5 @@
+{
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/d4609dee81a5a2427ac724c56b0647de87d3acee8b4114b0b5dcda3ff803bef9/docs/viewer-normals.a52bfc4ae1533afc.webp",
+  "sha256": "a52bfc4ae1533afc865ef148c3b8c5d7bf538d83663862110cca102436b1b618",
+  "note": "viewer --headless --extent 960x540 --show normals --out normals.png, orr da1d1c63, Apple M4 Max (Metal), no denoiser, lossless WebP"
+}
