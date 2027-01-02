@@ -159,6 +159,20 @@ void bounds(uint3 id: SV_DispatchThreadID)
     root.output[id.x] = float4(cloud_extinction(c, p, root.eye.w), cloud_bounds(c, from, root.eye.x).holds(share, share) ? 1.0 : 0.0, 0.0, 0.0);
 }
 
+// With the sun overhead, the sunlight at the shared corner of four texels and at their centers.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void sunlight(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x >= root.count)
+        return;
+    CloudsGpu* c = root.clouds;
+    ShadowFrame* f = c.frame;
+    float2 xy = root.input[id.x].xy * f.levels[0].w;
+    float3 p = root.eye.xyz + xy.x * f.across.xyz + xy.y * f.along.xyz;
+    root.output[id.x] = float4(cloud_light(c, p, f.to_sun.xyz), cloud_shadow(c, p, planet_point(c.atmosphere, p)).w, 0.0, 0.0);
+}
+
 // At each render-space point, the clouds' optical depth toward unit `eye` and that of the column
 // over and under it: each from the maps, then marched.
 [shader("compute")]
@@ -170,7 +184,7 @@ void shadow(uint3 id: SV_DispatchThreadID)
     float3 p = root.input[id.x].xyz;
     CloudsGpu* c = root.clouds;
     PlanetPoint at = planet_point(c.atmosphere, p);
-    float3 mapped = cloud_shadow(c, p, at);
+    float3 mapped = cloud_shadow(c, p, at).xyz;
     float3 base = p - at.up * at.altitude;
     root.output[id.x] = float4(mapped.x, cloud_depth(c, p, root.eye.xyz, positive_infinity(), 400),
                                mapped.z, cloud_depth(c, base, at.up, positive_infinity(), 400));

@@ -605,6 +605,37 @@ fn shadow_maps_hold_the_depth_toward_the_sun() {
     assert_clean();
 }
 
+/// Where a shadow ends, half a lit footprint lets half the sun through even if the rest is opaque.
+#[test]
+fn shadow_maps_filter_the_transmitted_light() {
+    let rig = Rig::new(&airless(), &Clouds::default(), DVec3::Y, DVec3::ZERO);
+    let input: Vec<_> = (0..4096)
+        .flat_map(|i| {
+            let x = ((i % 64) - 32) as f32 * 7.0;
+            let y = ((i / 64) - 32) as f32 * 7.0;
+            [
+                (0.0, 0.0),
+                (-0.5, -0.5),
+                (0.5, -0.5),
+                (-0.5, 0.5),
+                (0.5, 0.5),
+            ]
+            .map(|(dx, dy)| [x + dx, y + dy, 0.0, 0.0])
+        })
+        .collect();
+    let out = rig.probe("sunlight", &input, rig.render(DVec3::ZERO), 0.0, 0);
+    let mut edge = false;
+    for group in out.chunks_exact(5) {
+        let mean = group[1..].iter().map(|s| s[0]).sum::<f32>() * 0.25;
+        edge |= (group[1][0] - group[4][0]).abs() > 0.5;
+        for &light in &group[0][..2] {
+            assert!((light - mean).abs() < 0.001, "{light} vs {mean}");
+        }
+    }
+    assert!(edge);
+    assert_clean();
+}
+
 /// Near a cloud top seen from orbit, the nearest shadow texel can span the whole cloud.
 #[test]
 fn sunlight_on_distant_clouds_matches_a_fine_march() {

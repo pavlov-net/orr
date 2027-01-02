@@ -611,40 +611,55 @@ float2 shadow_share(CloudsGpu* c, PlanetPoint p)
     return limb * float2(1.0 - smoothstep(f.levels[2].z, f.levels[3].z, width), 1.0);
 }
 
-float3 mapped_depths(CloudsGpu* c, PlanetPoint p, bool direct)
+// Interpolate between knots on one line. Neighboring lines can start in different
+// clouds, or miss the shell's clouds altogether.
+float depth_at_height(Texture2DArray<float4> map, int2 q, int layer, float4 last, float height)
+{
+    float4 a = map.Load(int4(q, layer, 0));
+    if (height >= a.x)
+        return 0.0;
+    float4 b = map.Load(int4(q, layer + 1, 0));
+    float altitudes[SHADOW_DEPTHS] = { a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, last.x, last.y };
+    for (uint k = 1; k < SHADOW_DEPTHS; ++k)
+    {
+        if (height >= altitudes[k])
+        {
+            float share = (altitudes[k - 1] - height) / (altitudes[k - 1] - altitudes[k]);
+            return min(lerp(cloud_shadow_depth(k - 1), cloud_shadow_depth(k), share), last.z);
+        }
+    }
+    return last.z;
+}
+
+float4 mapped_depths(CloudsGpu* c, PlanetPoint p, bool direct)
 {
     ShadowFrame* f = c.frame;
     float2 across = across_maps(f, p.up);
     float2 at = across * (c.atmosphere.planet_radius + p.altitude);
     uint level = shadow_level(f, at);
-    float2 uv = map_uv(f, level, at);
+    float2 texel = map_uv(f, level, at) * float(SHADOW_SIZE) - 0.5;
+    int2 corner = int2(floor(texel));
+    float2 t = texel - floor(texel);
     Texture2DArray<float4> map = c.shadow.get<Texture2DArray<float4>>();
-    SamplerState s = c.clamped.get();
-    float base = float(level * SHADOW_LAYERS);
-    float4 last = map.SampleLevel(s, float3(uv, base + 2.0), 0.0);
+    int layer = int(level * SHADOW_LAYERS);
+    // A slab uses the mean depths, but direct sunlight averages the light let through.
+    float3 lines[4];
+    [ForceUnroll]
+    for (uint i = 0; i < 4; ++i)
+    {
+        int2 q = clamp(corner + int2(int(i & 1), int(i >> 1)), int2(0), int2(int(SHADOW_SIZE) - 1));
+        float4 last = map.Load(int4(q, layer + 2, 0));
+        float depth = last.z;
+        if (direct && p.altitude > c.bottom)
+            depth = depth_at_height(map, q, layer, last, p.altitude);
+        lines[i] = float3(depth, last.z, exp(-c.broad_share * depth));
+    }
+    float3 line = lerp(lerp(lines[0], lines[1], t.x), lerp(lines[2], lines[3], t.x), t.y);
     // A column lies in the map where its top does, which can be past the edge of the point's own.
     float2 top = across * (c.atmosphere.planet_radius + c.top);
     uint over = shadow_level(f, top);
     float3 column = float3(map_uv(f, over, top), float(over * SHADOW_LAYERS) + 2.0);
-    float3 depths = float3(last.z, last.z, map.SampleLevel(s, column, 0.0).w);
-    if (direct && p.altitude > c.bottom)
-    {
-        float4 a = map.SampleLevel(s, float3(uv, base), 0.0);
-        float4 b = map.SampleLevel(s, float3(uv, base + 1.0), 0.0);
-        float altitudes[SHADOW_DEPTHS] = { a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, last.x, last.y };
-        // Under every altitude, the whole line's.
-        depths.x = p.altitude >= altitudes[0] ? 0.0 : last.z;
-        for (uint k = 1; k < SHADOW_DEPTHS; ++k)
-        {
-            if (p.altitude < altitudes[k - 1] && p.altitude >= altitudes[k])
-            {
-                float share = (altitudes[k - 1] - p.altitude) / (altitudes[k - 1] - altitudes[k]);
-                depths.x = min(lerp(cloud_shadow_depth(k - 1), cloud_shadow_depth(k), share), last.z);
-                break;
-            }
-        }
-    }
-    return depths;
+    return float4(line.xy, map.SampleLevel(c.clamped.get(), column, 0.0).w, line.z);
 }
 
 // The step between halves from 4 to 8 km, m.
@@ -709,11 +724,12 @@ public float cloud_depth(CloudsGpu* c, float3 p_render, float3 dir, float t, uin
 }
 
 /// The optical depth toward the sun in x, across the shell on that line in y and along
-/// the local vertical in z. Beyond the maps a ray can cross both sides of the shell.
-public float3 cloud_shadow(CloudsGpu* c, float3 p_render, PlanetPoint p)
+/// the local vertical in z, with the transmitted share of direct light in w.
+/// Beyond the maps a ray can cross both sides of the shell.
+public float4 cloud_shadow(CloudsGpu* c, float3 p_render, PlanetPoint p)
 {
     float2 share = shadow_share(c, p);
-    float3 depths = float3(0.0);
+    float4 depths = float4(0.0);
     if (share.y > 0.0)
         depths = mapped_depths(c, p, share.x > 0.0);
     if (share.x < 1.0)
@@ -729,7 +745,7 @@ public float3 cloud_shadow(CloudsGpu* c, float3 p_render, PlanetPoint p)
             marched[i] = march_depth(c, i == 2 ? base : p_render, dir, positive_infinity(), LIGHT_STEPS, i == 0);
         }
         marched.y += marched.x;
-        depths = lerp(marched, depths, share.xyy);
+        depths = lerp(float4(marched, exp(-c.broad_share * marched.x)), depths, share.xyyx);
     }
     return depths;
 }
@@ -754,21 +770,21 @@ public float cloud_light(CloudsGpu* c, float3 p_render, float3 dir, bool diffuse
     if (p.altitude >= c.top && dot(dir, p.up) >= 0.0)
         return 1.0;
     float share = 0.0;
-    float depth = 0.0;
+    float passed = 0.0;
     if (mapped(c.frame, dir))
     {
         float2 weights = shadow_share(c, p);
         share = diffuse_air ? weights.y : weights.x;
         if (share > 0.0)
-            depth = mapped_depths(c, p, true).x;
+            passed = mapped_depths(c, p, true).w;
     }
     if (share < 1.0)
     {
         // One call site: a path kernel holds a copy of this march for each.
         float marched = march_depth(c, p_render, dir, positive_infinity(), LIGHT_STEPS, !diffuse_air);
-        depth = lerp(marched, depth, share);
+        passed = lerp(exp(-c.broad_share * marched), passed, share);
     }
-    return exp(-c.broad_share * depth);
+    return passed;
 }
 
 // The share of a directional light toward unit `to_light` that reaches the air at `p_render`: what
@@ -961,15 +977,19 @@ public float3 cloud_source(CloudsGpu* c, float3 p_render, PlanetPoint p, float e
         float3 e = atmosphere_folded_illuminance(a, l);
         float low = max(mu, LOWEST_SUN);
         float3 depths;
+        float passed;
         float open = 1.0;
         if (mapped(c.frame, to_light))
         {
-            depths = cloud_shadow(c, p_render, p);
+            float4 shadow = cloud_shadow(c, p_render, p);
+            depths = shadow.xyz;
+            passed = shadow.w;
             open = ground_light(c, p);
         }
         else
         {
             depths.x = cloud_depth(c, p_render, to_light, positive_infinity(), LIGHT_STEPS);
+            passed = exp(-c.broad_share * depths.x);
             depths.y = 2.0 * depths.x;
             depths.z = low * depths.y;
         }
@@ -983,7 +1003,7 @@ public float3 cloud_source(CloudsGpu* c, float3 p_render, PlanetPoint p, float e
         float lean = sqrt((1.0 - facing * facing) / max(1.0 - mu * mu, 1e-6));
         float leaning = clamp(cosine * facing + (mu_view - mu * cosine) * min(lean, 1.0), -1.0, 1.0);
         SlabPoint lit = { depths.y * facing, depths.x * facing };
-        light += open * e * clear * (c.broad_albedo * cloud_phase(c, cosine) * exp(-depths.x)
+        light += open * e * clear * (c.broad_albedo * cloud_phase(c, cosine) * passed
                                      + slab_sunlight(c, lit, facing, leaning, cosine));
         SlabPoint s = { depths.z, depths.z * depths.x / depths.y };
         // The sky's light, taken as even over the hemisphere, and the ground's.
