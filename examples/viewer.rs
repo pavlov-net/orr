@@ -4,8 +4,8 @@
 //! overlay shows the exposure. The camera orbits the scene; a still camera averages its
 //! frames in a scene-referred hook. Windowed runs denoise with ray reconstruction.
 //!
-//! `viewer [--still] [--reference] [--frames N] [--headless] [--out file.png]`. `--reference`
-//! renders the accumulation reference at 64 bounces and 64 dielectric vertices, without a denoiser.
+//! `viewer [--still] [--reference] [--frames N] [--headless] [--extent WxH] [--out FILE]`.
+//! `--reference` renders at 64 bounces and 64 dielectric vertices, without a denoiser.
 //! Headless runs keep the camera still, render 480 x 270 for 120 frames unless told otherwise
 //! and write the last frame as a PNG; windowed runs with `--out` write their last frame as the
 //! window shows it, overlay included. `--record FILE` writes a film along the orbit
@@ -80,8 +80,12 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let gpu = device();
     let starting =
         (!options.headless && !reference && traced.is_none()).then(StartingReconstruction::new);
-    let mut window = (!options.headless)
-        .then(|| Window::for_run(options, "orr viewer", options.extent([1920, 1080])));
+    let extent = options.extent(if options.headless {
+        HEADLESS_EXTENT
+    } else {
+        [1920, 1080]
+    });
+    let mut window = (!options.headless).then(|| Window::for_run(options, "orr viewer", extent));
     let desc = RendererDesc {
         kernels: orr_examples::sky_kernels(options.has("--clay")),
         ..RendererDesc::default()
@@ -102,7 +106,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let listed = [scene];
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = extent;
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -184,7 +188,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (extent, ViewTarget::Texture(t)),
             (None, Some((resolved, extent))) => {
                 let text = readout(extent, time, &resolved, telemetry.as_ref());
                 overlay.layout(extent, time, &text);

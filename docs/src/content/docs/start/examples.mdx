@@ -55,14 +55,29 @@ shows progress), and remains responsive. Every launch after that takes the compi
 from a cache on disk.
 :::
 
-Try `--show edges`, `lit`, `clusters`, `normals` or `albedo` to inspect the geometry and materials
-that rays meet. The viewer saves these as linear Rec.709 EXRs by default, except for `lit`,
-which uses PNG. Use `--clay` to keep the scene's lights and replace opaque materials with matte
-gray. The [render passes](/start/cli/#light-camera-and-passes) work on your own scenes too.
+### Compare the debug views
+
+Render the same camera with the original materials, with matte gray clay under the same lights,
+and with each traced view. The scene is built in. Set `--extent` to choose the resolution.
 
 ```sh
-bazelisk run //examples:viewer -- --headless --show normals --out "$PWD/normals.exr"
+render_showcase() {
+  bazelisk run --config=release //examples:viewer -- --headless --extent 960x540 "$@"
+}
+render_showcase --out "$PWD/scene.png"
+render_showcase --clay --out "$PWD/clay.png"
+for mode in edges lit clusters normals albedo; do
+  render_showcase --show "$mode" --out "$PWD/$mode.png"
+done
 ```
+
+Compare the gold knot and mirror sphere in `albedo` and `clay` to see how much of their appearance
+comes from the material. Overlay `edges` on `lit` to see the triangles that rays hit. `clusters`
+shows how the triangles are grouped, and `normals` shows the shading normals in camera space.
+
+Use `--show edges --out "$PWD/edges.exr"` for linear edge coverage. By default, `edges`, `clusters`,
+`normals` and `albedo` save linear Rec.709 EXRs. The lit view and clay default to PNG. The [render passes](/start/cli/#light-camera-and-passes)
+work on your own scenes too.
 
 To see your own glTF or USD file instead, open it with [the `orr` command](/start/cli/).
 

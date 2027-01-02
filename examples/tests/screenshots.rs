@@ -164,6 +164,24 @@ fn traced_views_show_materials_and_normals_in_view_space() {
     assert_clean();
 }
 
+/// The edge mask is linear coverage, including at pixels in partial workgroups.
+#[test]
+fn traced_edges_cover_part_of_a_pixel() {
+    let _serial = serial();
+    let options = Options::headless(2, &["--show", "edges", "--extent", "321x181"]);
+    let edges = viewer::run(&options).expect("headless capture");
+    assert_eq!(edges.size, [321, 181]);
+    assert!(edges.scene_referred);
+    let pixels = edges.rgba.as_chunks::<4>().0;
+    assert!(pixels.iter().all(|&[r, g, b, _]| {
+        (0.0..=1.0).contains(&g) && (r - g).abs() < 1e-5 && (b - g).abs() < 1e-5
+    }));
+    assert_eq!(pixels[0][1], 0.0);
+    let bottom = pixels.last_chunk::<321>().unwrap();
+    assert!(bottom.iter().any(|p| p[1] > 0.0 && p[1] < 1.0));
+    assert_clean();
+}
+
 #[test]
 fn gpu_basics_runs() {
     let _serial = serial();
