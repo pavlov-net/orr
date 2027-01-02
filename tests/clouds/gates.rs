@@ -3,18 +3,19 @@
 use std::any::Any;
 
 use orr_atmosphere::presets::solar_disc;
-use orr_atmosphere::{AtmosphereState, ClearAir, CloudState, Clouds};
+use orr_atmosphere::{Atmosphere, AtmosphereState, ClearAir, CloudState, Clouds};
 use orr_lighting::path_may::{MAY_MEDIUM, MAY_VIEW};
 use orr_lighting::{GuideKind, LightingDebugView, ReferenceSettings, ViewLighting};
 use orr_math::{Mat3, Vec3};
 use orr_scene::path_may3::MAY3_MEDIUM_LAYER;
 use orr_scene::{Light, RendererDesc};
 use tests::clouds::linked::KERNELS;
-use tests::clouds::{dir, earth};
+use tests::clouds::{airless, dir, earth};
 use tests::gpu::assert_clean;
 use tests::gpu::at_first_use;
 use tests::lighting::bed::{
-    Bed, Gate, Item, Paths, Spec, WHITE_FLOOR, assert_gate, image_mean, line_up, render_paths,
+    Bed, Gate, Item, MIRROR, Paths, Spec, WHITE_FLOOR, assert_gate, image_mean, line_up,
+    render_paths,
 };
 use tests::lighting::device;
 
@@ -55,12 +56,15 @@ fn facing(clouds: Option<Clouds>, height: f32, forward: Vec3, fov_y: f32) -> Bed
         fov_y,
         focus: Some((eye, 1000.0)),
     };
+    under_sky(spec, &earth(), clouds)
+}
+
+fn under_sky(spec: Spec, atmosphere: &Atmosphere, clouds: Option<Clouds>) -> Bed {
     let renderer = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
     };
-    let atmosphere = earth();
-    let mut sky = AtmosphereState::new(&at_first_use(device()), &atmosphere, 0).unwrap();
+    let mut sky = AtmosphereState::new(&at_first_use(device()), atmosphere, 0).unwrap();
     let mut state = clouds.map(|c| CloudState::new(&at_first_use(device()), &c).unwrap());
     let clear = ClearAir::new(device(), &sky).unwrap();
     let mut bed = Bed::with_linked(spec, &renderer, 200_000.0, |w| {
@@ -83,6 +87,39 @@ fn facing(clouds: Option<Clouds>, height: f32, forward: Vec3, fov_y: f32) -> Bed
         }
     }));
     bed
+}
+
+/// In optically thin air the reflected sky barely changes with the camera's height.
+/// Restarting the reflected ray at the camera loses the column below it.
+#[test]
+fn reference_sky_starts_at_the_mirror() {
+    let settings = ViewLighting {
+        reference: Some(ReferenceSettings::default()),
+        ..ViewLighting::default()
+    };
+    let reflected = |height: f32| {
+        let eye = Vec3::Y * height;
+        let spec = Spec {
+            copies: vec![Item {
+                model: MIRROR,
+                linear: Mat3::from_rotation_x(-std::f32::consts::FRAC_PI_2) * height,
+                at: Vec3::ZERO,
+            }],
+            lights: vec![Light::Directional(solar_disc(to_sun()))],
+            environment: None,
+            eye,
+            target: eye + Vec3::new(0.0, -1.0, -0.1),
+            fov_y: 0.1,
+            focus: Some((eye, 1000.0)),
+        };
+        let mut bed = under_sky(spec, &airless(), None);
+        let paths = Paths::new(&KERNELS, settings);
+        image_mean(&render_paths(&mut bed, &paths, 4, 1))[1]
+    };
+    let near = reflected(10.0);
+    let high = reflected(32_000.0);
+    assert!((high / near - 1.0).abs() < 0.05, "{high} vs {near}");
+    assert_clean();
 }
 
 /// Keeps a sunlit scene under the radiance target's ceiling.

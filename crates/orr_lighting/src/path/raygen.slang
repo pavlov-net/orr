@@ -485,7 +485,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
         float3 baked = environment_map(r.set.environment, dir);
         Sampler rng = path_sampler(r, slot_pixel(r, slot));
         rng.dimension = flags >> HOT_DIMENSION_SHIFT;
-        passed *= select(baked > 0.0, sky_call(dir, rng.next_bits() ^ SKY_JOB_STREAM) / baked, float3(0.0));
+        passed *= select(baked > 0.0, sky_call(slot, true, rng.next_bits() ^ SKY_JOB_STREAM) / baked, float3(0.0));
     }
     // A checked job's light is the path's where no estimate owns its chain: the walk from where
     // the ray's track starts toward the point drawn on the light says.

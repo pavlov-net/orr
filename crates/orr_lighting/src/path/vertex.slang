@@ -4736,23 +4736,29 @@ bool environment_by_rays(PathRoot r)
     return path_reference(r) && (r.light_flags & LIGHT_ENVIRONMENT_BY_RAYS) != 0;
 }
 
-// The linked environment's exact radiance along unit `dir`, a draw of its reference radiance from
-// `seed`, in the sky callable (`path_sky`).
-public float3 sky_call(float3 dir, uint seed)
+// The reference radiance of the ray in `slot`: the environment shadow job or the path's miss.
+public float3 sky_call(uint slot, bool shadow, uint seed)
 {
     Payload p;
-    p.words = uint4(asuint(dir), seed);
+    p.words = uint4(slot, shadow ? 4 : 0, 0, seed);
     call(CALL_SKY, p);
     return asfloat(p.words.xyz);
 }
 
-// The sky callable: the linked environment `E`'s reference radiance along the direction in
-// `words.xyz` from the view's eye, drawn from the seed in `words.w`, with the scene's domes; the
-// radiance in `words.xyz`.
+// A secondary ray sees the sky from the vertex that scattered it. Its origin and
+// direction together exceed the payload, so read them where the ray waits.
 public void path_sky<E : IEnvironment>(PathRoot r, inout uint4 words)
 {
-    float3 dir = asfloat(words.xyz);
-    float3 l = E.reference_radiance(r.set.scene.environment, dir, r.view.eye_render.xyz, words.w) + scene_domes(r.set.scene, dir);
+    PathWords at = path_hot(r, words.x);
+    uint4 from = load_coherent(at + words.y);
+    uint4 to = load_coherent(at + (words.y + 1));
+    bool miss = words.y == 0;
+    float3 dir = miss ? oct_decode_snorm16(to.x) : asfloat(to.xyz);
+    float3 origin = asfloat(from.xyz);
+    // A missed flight has already advanced its origin for the sky's shadow rays.
+    if (miss && path_flies(r) && !(may(MAY_INTERIORS) && (from.w & HOT_INTERIOR) != 0))
+        origin -= dir * r.scene.near_range;
+    float3 l = E.reference_radiance(r.set.scene.environment, dir, origin, words.w) + scene_domes(r.set.scene, dir);
     words = uint4(asuint(l), 0);
 }
 
@@ -4915,7 +4921,7 @@ public void path_sky_after_miss(PathRoot r, uint slot, PathWords at, uint4 words
     uint4 w0 = load_coherent(at);
     Sampler rng = path_sampler(r, slot_pixel(r, slot));
     rng.dimension = w0.w >> HOT_DIMENSION_SHIFT;
-    float3 sky = sky_call(oct_decode_snorm16(load_coherent(at + 1).x), rng.next_bits());
+    float3 sky = sky_call(slot, false, rng.next_bits());
     float4 w3 = asfloat(load_coherent(at + 3));
     store_coherent(at + 3, asuint(float4(w3.xyz + asfloat(words.xyz) * sky, w3.w)));
 }
