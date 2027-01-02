@@ -170,9 +170,10 @@ fn narrowings(variants: &[Variant]) -> Vec<Variant> {
             let n = v.narrowed(Variant {
                 micromaps: mask & 1 == 0,
                 cooperative_vectors: mask & 2 == 0,
-                cluster_structures: mask & 4 == 0,
-                asserts: mask & 8 == 0,
-                float_atomic_add: mask & 16 == 0,
+                asserts: mask & 4 == 0,
+                float_atomic_add: mask & 8 == 0,
+                // Last, as only this one takes other sessions.
+                cluster_structures: mask & 16 == 0,
                 debug: v.debug,
             });
             if !out.contains(&n) {
@@ -282,8 +283,8 @@ fn precompile(
             }
         }
     }
-    // A thread keeps the sessions of one recipe and variant, which modules taken in this order
-    // share.
+    // A thread keeps its last sessions, which modules of one recipe taken in this order share, in
+    // one variant or in some that differ little.
     work.sort_unstable();
     let total = work.len();
     let work = Mutex::new(work);
