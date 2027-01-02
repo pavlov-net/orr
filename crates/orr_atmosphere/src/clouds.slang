@@ -416,7 +416,7 @@ NoiseSum noise_sum(CloudsGpu* c, float3 q, float width, uint kind)
     {
         float frequency = c.scales[k].x;
         float deviation = c.scales[k].y;
-        float lod = max(log2(width * frequency * float(NOISE_SIZE)), 0.0);
+        float lod = log2(max(width * frequency * float(NOISE_SIZE), 1.0));
         float left = 0.0;
         q = turned_by(c.noise_turn, q);
         if (lod < float(NOISE_MIPS - 1))
@@ -1113,9 +1113,11 @@ public MediumLayer clouds_seen(CloudsGpu* c, float3 eye, float3 dir, float t, fl
         if (!bounds.holds(share, share))
             continue;
         float ice;
-        // The jittered view rays integrate across the pixel. Filtering extinction over
-        // the full pixel first makes thin opaque clouds fill the gaps between them.
-        float extinction = cloud_extinction(c, p, 0.5 * max(s * spread, dt), ice);
+        // A long step can be many pixels deep. Match the filter's area to a
+        // slice one pixel wide along the ray so fine silhouettes survive.
+        float width = s * spread;
+        float footprint = sqrt(width * max(width, dt));
+        float extinction = cloud_extinction(c, p, 0.5 * footprint, ice);
         if (!(extinction > 0.0))
             continue;
         float passed = exp(-c.broad_share * extinction * dt);

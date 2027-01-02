@@ -119,6 +119,45 @@ fn approaching_a_cloud_keeps_its_brightness() {
     assert_clean();
 }
 
+/// From below the bases and just above the tops, gaps in broken clouds stay clear.
+#[test]
+fn gaps_between_nearby_clouds_match_a_fine_march() {
+    let clouds = Clouds {
+        ice: -1.0,
+        ..Clouds::default()
+    };
+    let rig = Rig::at_clock(&airless(), &clouds, 0.0);
+    let n = 2048;
+    for (altitude, sign, tolerance) in [(2.0, 1.0, 0.007), (4_500.0, -1.0, 0.021)] {
+        let eye = rig.render(DVec3::Y * altitude);
+        let rays: Vec<_> = (0..n)
+            .map(|i| {
+                let up = sign * (0.08 + 0.4 * f64::from(i) / f64::from(n));
+                spiral(i, up).as_vec3().extend(0.0).to_array()
+            })
+            .collect();
+        let fine = rig.probe("through", &rays, eye, 0.0, 0);
+        let mut seen = vec![0.0; rays.len()];
+        for batch in 0..16 {
+            let out = rig.probe("seen", &rays, eye, 1e-3, batch);
+            for (sum, pixel) in seen.iter_mut().zip(out) {
+                *sum += f64::from(pixel[3]) / 16.0;
+            }
+        }
+        let error = seen
+            .iter()
+            .zip(fine)
+            .map(|(a, b)| (a - f64::from(b[0])).abs())
+            .sum::<f64>()
+            / f64::from(n);
+        assert!(
+            error < tolerance,
+            "from {altitude} m, mean absolute error in transmittance {error:.4}"
+        );
+    }
+    assert_clean();
+}
+
 #[test]
 fn the_march_agrees_with_the_path_traced_reference() {
     let eye = DVec3::new(0.0, 400_000.0, 0.0);

@@ -7,7 +7,7 @@
 //! `--drift X` moves the camera east X degrees per second, independently of the wind.
 //! In a window, moving or looking takes over from the drift. WASD flies, Q and E sink and rise,
 //! Shift flies faster and dragging with the right mouse button looks around. On macOS a left
-//! click also locks the pointer until Escape. Keys 1 to 6 restart the views in [`VIEWS`] order.
+//! click also locks the pointer until Escape. Keys 1 to 8 restart the views in [`VIEWS`] order.
 //! `--still` stops the drift and wind and averages frames while the camera rests.
 //! `--reconstruction` selects the denoiser and render resolution, `--reference` path traces the clouds,
 //! and `--extent WxH` sizes the window, a headless run's image or a film. `--record FILE` writes a film
@@ -68,7 +68,7 @@ const fn at(latitude: f64, longitude: f64, height: f64) -> Geodetic {
     Geodetic::new(latitude, longitude, height)
 }
 
-const VIEWS: [View; 6] = [
+const VIEWS: [View; 8] = [
     View {
         name: "orbit",
         key: KeyCode::Digit1,
@@ -131,6 +131,28 @@ const VIEWS: [View; 6] = [
         },
         sun: [30.0, 53.0],
         drift: 0.002,
+    },
+    View {
+        name: "ground",
+        key: KeyCode::Digit7,
+        camera: PlanetCamera {
+            eye: at(-42.40, 173.69, 2.0),
+            target: at(-42.30, 173.69, 3_800.0),
+            fov_y: 1.1,
+        },
+        sun: [40.0, 115.0],
+        drift: 0.0,
+    },
+    View {
+        name: "flight",
+        key: KeyCode::Digit8,
+        camera: PlanetCamera {
+            eye: at(-42.40, 173.69, 2_400.0),
+            target: at(-42.30, 173.69, 1_200.0),
+            fov_y: 0.94,
+        },
+        sun: [29.0, 68.0],
+        drift: 0.001,
     },
 ];
 

@@ -765,6 +765,9 @@ public void guide_body<S : ISurfaces>(GuideRoot r, uint2 pixel)
         g.specular = lerp(g.specular, none.specular, medium.w);
         if (medium.z > 0.0)
         {
+            // A cloud hiding a surface has the same guides as one over the sky.
+            g.normal = none.normal;
+            g.roughness = none.roughness;
             motion = medium.xy;
             depth = medium.z;
             specular_motion = motion;

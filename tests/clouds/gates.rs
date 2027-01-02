@@ -27,20 +27,25 @@ fn bed(cloudy: bool) -> Bed {
         cover: 1.5,
         ..Clouds::default()
     };
-    facing(cloudy.then_some(clouds), Vec3::new(0.0, 0.2, -1.0), 1.0)
+    facing(
+        cloudy.then_some(clouds),
+        2.0,
+        Vec3::new(0.0, 0.2, -1.0),
+        1.0,
+    )
 }
 
 fn to_sun() -> Vec3 {
     dir(40.0, 30.0).as_vec3()
 }
 
-/// The same under `clouds`, in a view toward `forward` of `fov_y` radians.
-fn facing(clouds: Option<Clouds>, forward: Vec3, fov_y: f32) -> Bed {
-    let eye = Vec3::new(0.0, 2.0, 0.0);
+/// The same with the floor at a fixed angular size from `height` m above it.
+fn facing(clouds: Option<Clouds>, height: f32, forward: Vec3, fov_y: f32) -> Bed {
+    let eye = Vec3::Y * height;
     let spec = Spec {
         copies: vec![Item {
             model: WHITE_FLOOR,
-            linear: Mat3::IDENTITY,
+            linear: Mat3::from_diagonal(Vec3::splat(height / 2.0)),
             at: Vec3::ZERO,
         }],
         lights: vec![Light::Directional(solar_disc(to_sun()))],
@@ -149,6 +154,30 @@ fn guide_view_holds_the_clouds_over_the_sky() {
     assert_clean();
 }
 
+/// Reconstruction must not see a surface normal or roughness through opaque cloud.
+#[test]
+fn clouds_hide_the_floor_from_reconstruction() {
+    let guides = |clouds| {
+        let mut bed = facing(clouds, 14_000.0, Vec3::new(0.0, -1.0, -0.2), 0.4);
+        let mut paths = Paths::new(&KERNELS, ViewLighting::default());
+        let _kept = exposed(&mut bed, &mut paths);
+        render_paths(&mut bed, &paths, 1, 1);
+        bed.guides()
+    };
+    let floor = guides(None);
+    let overcast = guides(Some(Clouds {
+        cover: 30.0,
+        ice: -1.0,
+        ..Clouds::default()
+    }));
+    for i in 0..floor.depth.len() {
+        assert!(floor.normal_roughness[i][1] > 0.99);
+        assert!(overcast.depth[i][0] > floor.depth[i][0]);
+        assert_eq!(overcast.normal_roughness[i], [0.0; 4]);
+    }
+    assert_clean();
+}
+
 /// The sun's disc behind thin cloud is as bright in real time as in the reference: the cloud dims it
 /// once, in both.
 #[test]
@@ -160,7 +189,7 @@ fn the_sun_shines_through_thin_cloud_as_in_the_reference() {
     };
     let disc = |clouds, reference: bool| {
         // Inside the disc.
-        let mut bed = facing(clouds, to_sun(), 0.004);
+        let mut bed = facing(clouds, 2.0, to_sun(), 0.004);
         bed.set_pre_exposure(1e-6);
         let settings = ViewLighting {
             reference: reference.then(ReferenceSettings::default),

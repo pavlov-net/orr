@@ -41,7 +41,19 @@ void seen(uint3 id: SV_DispatchThreadID)
         root.output[id.x] = march(id.x, LIT_SHARE);
 }
 
-// The same with every step lit.
+// The share seen through the clouds along the same rays by a fine march.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void through(uint3 id: SV_DispatchThreadID)
+{
+    if (id.x < root.count)
+    {
+        float depth = cloud_depth(root.clouds, root.eye.xyz, root.input[id.x].xyz, positive_infinity(), 4096);
+        root.output[id.x] = float4(exp(-root.clouds.broad_share * depth));
+    }
+}
+
+// The real-time march with every step lit.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void seen_all_lit(uint3 id: SV_DispatchThreadID)
