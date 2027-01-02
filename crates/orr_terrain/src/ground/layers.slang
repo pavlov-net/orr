@@ -201,9 +201,15 @@ public GroundPoint ground_point(GroundGpu* g, float2 xz, float step)
 
 public GroundPoint ground_point(GroundGpu* g, float2 xz, float step, out Roughness rough)
 {
+    return ground_point(g, xz, step, step, rough);
+}
+
+// The same with the land itself read as finely as `land` m, no more than `step`.
+public GroundPoint ground_point(GroundGpu* g, float2 xz, float step, float land, out Roughness rough)
+{
     rough = { 0.0, 1e30, 0.0, 0 };
     LandPoint broad;
-    GroundPoint p = land_under(g, xz, step, broad);
+    GroundPoint p = land_under(g, xz, step, land, broad);
     if (g.stands > 0.0)
     {
         Standing s = standing(g, Land.cover(g.land, broad));
@@ -219,7 +225,7 @@ public GroundPoint ground_point(GroundGpu* g, float2 xz, float step, out Roughne
 public GroundPoint ground_place(GroundGpu* g, float2 xz, float step, out float water)
 {
     LandPoint broad;
-    GroundPoint p = land_under(g, xz, step, broad);
+    GroundPoint p = land_under(g, xz, step, step, broad);
     LandCover c = Land.cover(g.land, broad);
     p.stands = stand(g, standing(g, c), p.at, step).height;
     p.at += p.stands * p.out;
@@ -313,19 +319,22 @@ void stand_off(GroundGpu* g, Standing s, float step, inout GroundPoint p, inout 
     }
 }
 
-// The land over `xz`, with nothing on it yet, and as `broad` the land as what stands off it goes by.
-GroundPoint land_under(GroundGpu* g, float2 xz, float step, out LandPoint broad)
+// The land over `xz`, read no finer than `land` m, with nothing on it yet, and as `broad` the land as
+// what stands off it goes by. What is finer than `step` m doesn't show of what lies there.
+GroundPoint land_under(GroundGpu* g, float2 xz, float step, float land, out LandPoint broad)
 {
     GroundPoint p = GroundPoint();
     broad = LandPoint();
     // A loop keeps this to one copy of the app's code.
     [loop]
-    for (uint k = 0; k < (step < g.broad ? 2 : 1); k++)
+    for (uint k = 0; k < (land < g.broad ? 2 : 1); k++)
     {
-        p.land = land_point<Land>(g.land, xz, k == 0 ? max(step, g.broad) : step);
+        p.land = land_point<Land>(g.land, xz, k == 0 ? max(land, g.broad) : land);
         if (k == 0)
             broad = p.land;
     }
+    p.land.step = step;
+    broad.step = max(step, g.broad);
     p.room = 1.0;
     p.out = broad.normal;
     p.at = float3(xz.x, p.land.height, xz.y);
@@ -379,7 +388,7 @@ void cover_point(GroundGpu* g, inout GroundPoint p)
 public Cover ground_grass(GroundGpu* g, int2 origin, float2 xz, float step)
 {
     LandPoint broad;
-    GroundPoint p = land_under(g, xz + float2(origin - int2(g.origin_x, g.origin_z)), step, broad);
+    GroundPoint p = land_under(g, xz + float2(origin - int2(g.origin_x, g.origin_z)), step, step, broad);
     Cover c = Land.cover(g.land, p.land).grass;
     if (g.stands <= 0.0 || c.density <= 0.0)
         return c;
