@@ -82,10 +82,10 @@ public interface IMedium
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta);
     /// The part of the medium too sharp for froxels, such as clouds, over the `t` meters, possibly
     /// +inf, a view ray runs from `origin` along unit `dir`: `spread` is the ray's width in radians
-    /// and `jitter` a uniform number in [0, 1). `light_scattering` and the functions below hold it
+    /// and `jitter` four uniform numbers in [0, 1). `light_scattering` and the functions below hold it
     /// too, and the others leave it out. A medium with a layer overrides those below, whose defaults
     /// are for one without. Read only in scenes whose data is `orr_scene::MediumData::LAYERED`.
-    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter);
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float4 jitter);
     /// The share of a directional light toward unit `to_light` that the medium's `layer` lets through
     /// to `origin`.
     static float3 light_through(uint64_t data, float3 origin, float3 to_light)
@@ -182,7 +182,7 @@ public struct NoMedium : IMedium
     }
 
     /// None.
-    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float4 jitter)
     {
         return no_layer();
     }

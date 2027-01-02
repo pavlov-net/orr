@@ -52,7 +52,8 @@ void seen_all_lit(uint3 id: SV_DispatchThreadID)
 
 float4 march(uint i, float least)
 {
-    float jitter = unit_float(pcg3d(uint3(i, root.batch, 7)).x);
+    Sampler rng = Sampler(uint2(i, 0), root.batch, 7);
+    float4 jitter = rng.next4();
     MediumLayer l = clouds_seen(root.clouds, root.eye.xyz, root.input[i].xyz, positive_infinity(), root.eye.w, root.clouds.steps, jitter, least);
     return float4(l.radiance, l.transmittance.x);
 }
@@ -65,7 +66,7 @@ void moved(uint3 id: SV_DispatchThreadID)
 {
     if (id.x >= root.count)
         return;
-    MediumLayer l = clouds_seen(root.clouds, root.eye.xyz, root.input[id.x].xyz, positive_infinity(), root.eye.w, root.clouds.steps, 0.5, LIT_SHARE);
+    MediumLayer l = clouds_seen(root.clouds, root.eye.xyz, root.input[id.x].xyz, positive_infinity(), root.eye.w, root.clouds.steps, float4(0.5), LIT_SHARE);
     root.output[id.x] = float4(l.moved, l.distance);
 }
 

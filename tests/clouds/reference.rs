@@ -91,6 +91,34 @@ fn luminance(c: &[f32; 4]) -> f64 {
     f64::from(c[0]) * 0.2627 + f64::from(c[1]) * 0.6780 + f64::from(c[2]) * 0.0593
 }
 
+/// Moving through empty space along a ray leaves the same cloud in view. Fixed step
+/// boundaries make its brightness oscillate as the eye approaches.
+#[test]
+fn approaching_a_cloud_keeps_its_brightness() {
+    let clouds = Clouds {
+        cover: 30.0,
+        ice: -1.0,
+        ..Clouds::default()
+    };
+    let rig = Rig::new(&airless(), &clouds, dir(60.0, 0.0), DVec3::ZERO);
+    let ray = dir(-15.0, 0.0);
+    let rays = vec![ray.as_vec3().extend(0.0).to_array(); 2048];
+    let means: Vec<_> = (0..16)
+        .map(|i| {
+            let height = 10_000.0 - 50.0 * f64::from(i);
+            let eye = ray * (height / ray.y);
+            let seen = rig.probe("seen", &rays, rig.render(eye), 0.0, 0);
+            seen.iter().map(luminance).sum::<f64>() / seen.len() as f64
+        })
+        .collect();
+    let mean = means.iter().sum::<f64>() / means.len() as f64;
+    assert!(
+        means.iter().all(|v| (v / mean - 1.0).abs() < 0.03),
+        "luminance along the ray in nits: {means:.0?}"
+    );
+    assert_clean();
+}
+
 #[test]
 fn the_march_agrees_with_the_path_traced_reference() {
     let eye = DVec3::new(0.0, 400_000.0, 0.0);

@@ -34,7 +34,7 @@ public interface IMedium
     static float distance(uint64_t data, float3 origin, float3 dir, float t_max, uint channel, float depth);
     static float3 sample_phase(uint64_t data, MediumPoint m, float3 dir, float3 u, out float pdf);
     static float phase_pdf(uint64_t data, MediumPoint m, float cos_theta);
-    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter);
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float4 jitter);
     static float3 light_through(uint64_t data, float3 origin, float3 to_light)
     {
         return float3(1.0);
@@ -107,7 +107,7 @@ public struct NoMedium : IMedium
         return 0.0;
     }
 
-    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float4 jitter)
     {
         return no_layer();
     }

@@ -61,7 +61,7 @@ public struct Slab : IMedium
         return 0.0;
     }
 
-    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float4 jitter)
     {
         return no_layer();
     }
@@ -130,7 +130,7 @@ public struct StockFog : IMedium
         return fog_phase_pdf(10.0, cos_theta);
     }
 
-    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float4 jitter)
     {
         return no_layer();
     }

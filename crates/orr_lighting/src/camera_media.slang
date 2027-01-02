@@ -735,7 +735,7 @@ RayLayer medium_layer<M : IMedium>(FroxelRoot* f, uint2 pixel, float3 dir, float
     float2 beside = (float2(pixel) + float2(1.5, 0.5)) / float2(v.extent);
     float spread = length(render_direction(v, view_direction(v, beside)) - dir);
     Sampler rng = Sampler(pixel, f.frame, f.seed ^ MEDIUM_LAYER_STREAM);
-    MediumLayer l = M.layer(f.scene.medium, v.eye_render.xyz, dir, t, spread, rng.next());
+    MediumLayer l = M.layer(f.scene.medium, v.eye_render.xyz, dir, t, spread, rng.next4());
     moved = l.moved;
     return { l.distance, l.transmittance, l.radiance * v.exposure[v.exposure_slot].pre_exposure };
 }

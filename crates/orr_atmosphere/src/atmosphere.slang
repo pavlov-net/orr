@@ -1762,7 +1762,7 @@ public struct AtmosphereMedium : IMedium
     }
 
     /// None.
-    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float jitter)
+    static MediumLayer layer(uint64_t data, float3 origin, float3 dir, float t, float spread, float4 jitter)
     {
         return no_layer();
     }
