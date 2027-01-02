@@ -292,7 +292,7 @@ fn priorities_allocate_and_the_report_carries_the_pressure() {
             );
         }
     }
-    d.collect_garbage();
+    d.wait_submitted(tests::gpu::patience()).unwrap();
     let p = d.memory_report().pressure();
     assert!(p > 0.0 && p.is_finite(), "pressure {p}");
     assert_clean();

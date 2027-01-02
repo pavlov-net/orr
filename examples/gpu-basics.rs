@@ -156,7 +156,6 @@ pub(crate) fn run(options: &Options) -> Srgb8Image {
         if let Some(p) = in_flight[slot] {
             queue.wait(p, Duration::from_secs(10)).unwrap();
         }
-        d.collect_garbage();
         let angle = frame as f32 * 0.03;
         let model = Mat4::from_rotation_y(angle) * Mat4::from_rotation_x(angle * 0.6);
         roots.as_mut_slice().unwrap()[slot] = basics::Root {

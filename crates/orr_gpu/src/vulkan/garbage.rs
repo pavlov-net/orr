@@ -1,5 +1,5 @@
 //! Deferred destruction: objects freed while the GPU may still use them wait for timeline
-//! points, then `Device::collect_garbage` destroys them.
+//! points, then the reclaimer's thread destroys them.
 
 use std::sync::Weak;
 
@@ -61,11 +61,11 @@ impl RawBuffer {
     }
 }
 
-/// Due allocations with device memory of their own that one collection frees, when as many
-/// are due: a `vkFreeMemory` costs the driver real time, and an eviction can empty hundreds of
-/// pool blocks at once.
+/// Due allocations with device memory of their own that one paced collection frees, when as many
+/// are due: a `vkFreeMemory` costs the driver real time, in which other threads' calls wait, and an
+/// eviction can empty hundreds of pool blocks at once.
 const OWN_FREES: usize = 2;
-/// One collection frees one in this many of the due allocations with device memory of their
+/// One paced collection frees one in this many of the due allocations with device memory of their
 /// own when that is more than [`OWN_FREES`], so what waits shrinks by that share each
 /// collection however much was freed at once, and stays within this many collections' worth of
 /// what is freed steadily.
@@ -120,10 +120,16 @@ impl<T> Waiting<T> {
 
     /// Removes and returns the items whose points have all completed and whose lists have all
     /// resolved, `first_unresolved` being the smallest sequence number of a list that has not,
-    /// oldest first. Of those with device memory of their own it takes the oldest
+    /// oldest first. `paced`, it takes of those with device memory of their own the oldest
     /// [`OWN_FREES`], or one in [`OWN_SHARE`] of them when that is more; the rest wait for the
-    /// next collections.
-    fn take_due(&mut self, completed: &After, first_unresolved: u64) -> Vec<T> {
+    /// next collections. Each comes with that memory, which counts as waiting until
+    /// [`Self::freed`].
+    fn take_due(
+        &mut self,
+        completed: &After,
+        first_unresolved: u64,
+        paced: bool,
+    ) -> Vec<(Option<Own>, T)> {
         let ready = |after: &After, lists: u64| {
             lists <= first_unresolved && after.iter().zip(completed).all(|(a, c)| a <= c)
         };
@@ -132,28 +138,39 @@ impl<T> Waiting<T> {
             .iter()
             .filter(|(after, lists, own, _)| own.is_some() && ready(after, *lists))
             .count();
-        let mut quota = due_own.div_ceil(OWN_SHARE).max(OWN_FREES);
-        let own_bytes = &mut self.own_bytes;
+        let mut quota = if paced {
+            due_own.div_ceil(OWN_SHARE).max(OWN_FREES)
+        } else {
+            due_own
+        };
         self.entries
             .extract_if(.., |(after, lists, own, _)| {
                 if !ready(after, *lists) {
                     return false;
                 }
-                let Some(o) = own else { return true };
-                if quota == 0 {
-                    return false;
+                if own.is_none() {
+                    return true;
                 }
-                quota -= 1;
-                own_bytes[o.heap] -= o.bytes;
-                true
+                let taken = quota > 0;
+                quota = quota.saturating_sub(1);
+                taken
             })
-            .map(|(_, _, _, item)| item)
+            .map(|(_, _, own, item)| (own, item))
             .collect()
     }
 
-    /// Bytes of device memory of their own on heap `heap` that the waiting items give back.
+    /// `own` has gone back to the system.
+    fn freed(&mut self, own: Own) {
+        self.own_bytes[own.heap] -= own.bytes;
+    }
+
+    /// Bytes of device memory of their own on heap `heap` that items have yet to give back.
     pub(super) fn own_bytes(&self, heap: usize) -> u64 {
         self.own_bytes[heap]
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     pub(super) fn take_all(&mut self) -> Vec<T> {
@@ -178,6 +195,7 @@ impl Shared {
         });
         let Progress { queues, lists } = after;
         self.garbage.lock().unwrap().push(queues, lists, own, item);
+        self.reclaim_later();
     }
 
     /// Everything submitted so far, and the lists open now.
@@ -198,13 +216,32 @@ impl Shared {
         }
     }
 
-    pub(crate) fn collect(&self) {
-        self.pools.next_frame();
-        let Progress { queues, lists } = self.completed_progress();
-        let due = self.garbage.lock().unwrap().take_due(&queues, lists);
-        for item in due {
-            self.destroy(item);
+    /// Destroys what is due, but only a few of the allocations with device memory of their own.
+    pub(super) fn collect(&self) {
+        self.destroy_due(true);
+    }
+
+    /// Destroys all that is due, and what that frees in turn; returns whether anything was.
+    pub(crate) fn collect_all(&self) -> bool {
+        let mut any = false;
+        while self.destroy_due(false) {
+            any = true;
         }
+        any
+    }
+
+    fn destroy_due(&self, paced: bool) -> bool {
+        let _collecting = self.collecting.lock().unwrap();
+        let Progress { queues, lists } = self.completed_progress();
+        let due = (self.garbage.lock().unwrap()).take_due(&queues, lists, paced);
+        let any = !due.is_empty();
+        for (own, item) in due {
+            self.destroy(item);
+            if let Some(own) = own {
+                self.garbage.lock().unwrap().freed(own);
+            }
+        }
+        any
     }
 
     /// Drops what stands in for cluster acceleration structures in `[start, end)`, memory being
@@ -313,15 +350,19 @@ mod tests {
                 next += 1;
             }
             w.push([0; MAX_TIMELINES], 0, None, u32::MAX - 1);
-            let due = w.take_due(&DONE, 0);
-            assert_eq!(due.last(), Some(&(u32::MAX - 1)), "an entry without memory");
-            let own_due = &due[..due.len() - 1];
-            for &i in own_due {
+            let due = w.take_due(&DONE, 0, true);
+            assert_eq!(
+                due.last(),
+                Some(&(None, u32::MAX - 1)),
+                "an entry without memory"
+            );
+            for &(o, i) in &due[..due.len() - 1] {
                 // Entry `i` was deferred at the collection its number gives.
                 let deferred = i.saturating_sub(BURST) / STEADY;
                 longest = longest.max(collection - deferred);
+                w.freed(o.unwrap());
+                freed.push(i);
             }
-            freed.extend_from_slice(own_due);
             assert_eq!(
                 w.own_bytes(1),
                 1 + 10 * (u64::from(next) - freed.len() as u64)
@@ -334,6 +375,7 @@ mod tests {
             "{waiting} still wait"
         );
         assert!(longest <= 64, "an entry waited {longest} collections");
-        assert_eq!(w.take_due(&[2; MAX_TIMELINES], 0)[0], u32::MAX);
+        let rest = w.take_due(&[2; MAX_TIMELINES], 0, false);
+        assert_eq!((rest[0].1, rest.len()), (u32::MAX, 1 + waiting));
     }
 }

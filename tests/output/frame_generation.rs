@@ -358,6 +358,6 @@ fn frame_generation_presents_generated_images_before_each_frame() {
     drop(roots);
     drop(targets);
     drop(renderer);
-    gpu.collect_garbage();
+    gpu.wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean_on(&gpu);
 }

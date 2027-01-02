@@ -24,6 +24,7 @@ use super::memory::{MemoryTypes, Pools, Range, buffer_info, buffer_usage};
 use super::perf::{self, Perf};
 use super::portable;
 use super::queue::{Calibration, Queue, Timeline};
+use super::reclaim::{Reclaimer, Reclaiming};
 use super::rtas::{NativeClusters, cluster_caps};
 use super::surface;
 use super::texture::{image_info, vk_format};
@@ -119,6 +120,10 @@ pub(crate) struct Shared {
     /// Usage of every `gpu_malloc` buffer.
     pub(super) buffer_usage: vk::BufferUsageFlags2,
     pub(super) garbage: Mutex<Garbage>,
+    /// Held while due objects are destroyed, so that an allocation that needs their memory comes
+    /// after them.
+    pub(super) collecting: Mutex<()>,
+    pub(super) reclaimer: Reclaimer,
     /// Command lists that frees made while they are open wait for.
     pub(super) lists: Mutex<crate::queue::OpenLists>,
     /// Held while a queue takes sparse binds.
@@ -209,6 +214,7 @@ impl Drop for Shared {
             for &s in self.host_timelines.get_mut().unwrap().iter() {
                 self.device.destroy_semaphore(s, None);
             }
+            self.device.destroy_semaphore(self.reclaimer.wake, None);
             ManuallyDrop::drop(&mut self.pools);
             self.device.destroy_device(None);
             self.messenger
@@ -230,6 +236,8 @@ pub struct Device {
     empty_tlas: Option<Arc<EmptyTlas>>,
     /// Added to the flags of pipelines created through this handle.
     pub(super) creation_flags: vk::PipelineCreateFlags2,
+    /// Last, so that it ends after the queues, which wait for their work.
+    _reclaiming: Arc<Reclaiming>,
 }
 
 impl PartialEq for Device {
@@ -701,6 +709,7 @@ impl Device {
         } else {
             None
         };
+        let reclaimer = Reclaimer::new(&device)?;
         let timelines = DropGuard::dismiss(timelines);
         #[cfg(feature = "nsight-perf")]
         let perf = DropGuard::dismiss(perf);
@@ -788,6 +797,8 @@ impl Device {
             ledger: crate::memory::Ledger::default(),
             buffer_usage: usage,
             garbage: Mutex::default(),
+            collecting: Mutex::default(),
+            reclaimer,
             lists: Mutex::default(),
             sparse_binding: Mutex::default(),
             results: Mutex::default(),
@@ -811,6 +822,7 @@ impl Device {
             physical,
             device,
         });
+        let reclaiming = Arc::new(Reclaiming::start(&shared)?);
         for (i, t) in shared.timelines.iter().enumerate() {
             if let Some(t) = t {
                 name_object(
@@ -861,6 +873,7 @@ impl Device {
             clusters,
             empty_tlas: None,
             creation_flags: vk::PipelineCreateFlags2::empty(),
+            _reclaiming: reclaiming,
         };
         device.empty_tlas = Some(Arc::new(build_empty_tlas(&device)?));
         for hooks in desc.hooks {
@@ -924,9 +937,12 @@ impl Device {
         (self.creation_flags).contains(vk::PipelineCreateFlags2::FAIL_ON_PIPELINE_COMPILE_REQUIRED)
     }
 
-    /// Blocks until everything submitted so far, on every queue, has completed.
+    /// Blocks until everything submitted so far, on every queue, has completed, then frees all
+    /// memory that nothing uses any more, what workspaces have given back included.
     pub fn wait_submitted(&self, timeout: Duration) -> Result<(), Error> {
-        self.shared.wait_submitted(timeout)
+        self.shared.wait_submitted(timeout)?;
+        self.shared.free_unused();
+        Ok(())
     }
 
     /// Whether a call has reported the device lost.

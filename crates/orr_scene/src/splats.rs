@@ -244,7 +244,6 @@ impl BuiltSplats {
             Some(full) => {
                 // A large field's boxes and scratch go before its second structure comes.
                 drop(full.reads);
-                device.collect_garbage();
                 let size = full.size.as_slice().expect("readback memory is mapped")[0];
                 let small = blas_of(device, size)?;
                 list.label("compact splat BLAS");

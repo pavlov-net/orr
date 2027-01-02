@@ -772,7 +772,7 @@ fn a_scene_changed_at_random_shows_what_a_fresh_one_does_and_gives_back_all_it_t
         settle(&mut w);
         // The device keeps what builds worked in for a while, in as many blocks as work had at once,
         // which differs from run to run.
-        device().reclaim_workspaces();
+        device().wait_submitted(tests::gpu::patience()).unwrap();
         // Without the upload windows' blocks, which stay for the next frames.
         let kinds = [
             MemoryKind::DeviceLocal,

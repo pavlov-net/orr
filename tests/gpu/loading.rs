@@ -275,7 +275,7 @@ fn tiles_round_trip(desc: &TextureDesc, seed: u64) {
     }
     drop(t);
     drop(blocks);
-    d.collect_garbage();
+    d.wait_submitted(tests::gpu::patience()).unwrap();
 }
 
 #[test]

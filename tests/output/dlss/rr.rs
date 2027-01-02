@@ -311,9 +311,9 @@ fn an_sdk_keeps_working_through_the_release_of_an_older_feature() {
     drop(create(&old));
     drop(old);
     let sdk = DlssSdk::new(&device, PROJECT_ID).expect("NGX on the same device");
-    device.collect_garbage();
+    device.wait_submitted(tests::gpu::patience()).unwrap();
     drop(create(&sdk));
     drop(sdk);
-    device.collect_garbage();
+    device.wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean_on(&device);
 }

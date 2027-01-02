@@ -317,7 +317,6 @@ fn run(options: &Options) {
     drop(display);
     drop(renderer);
     drop(window);
-    gpu.collect_garbage();
 }
 
 /// The near plane's distance in super resolution's view.
@@ -630,6 +629,5 @@ pub(crate) fn run_sr(options: &Options) -> Option<SrRun> {
     drop(display);
     drop(renderer);
     drop(window);
-    gpu.collect_garbage();
     Some(SrRun { capture, preset })
 }

@@ -42,7 +42,7 @@ fn reads_match(mut ring: Ring, file: &Arc<ReadFile>, data: &[u8]) {
         if !ring.busy() {
             break;
         }
-        wake.wait(Some(&ring));
+        wake.wait(Some(&ring), None);
     }
     for (i, (&(offset, len), got)) in reads.iter().zip(got.lock().unwrap().iter()).enumerate() {
         let start = offset.min(data.len());

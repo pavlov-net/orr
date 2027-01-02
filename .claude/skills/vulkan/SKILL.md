@@ -35,8 +35,10 @@ required. Check `Caps` before using an optional one.
 - **Queues.** Each `Queue` has one owner thread that submits. Any thread records its own command
   lists and sends them to the owner. Work is ordered by timeline points.
 - **Lifetimes.** An object freed while the GPU may still use it waits in the garbage list for its
-  timeline point (`vulkan/garbage.rs`, `Device::collect_garbage`). Device, host-import, NGX and
-  pipeline temporaries are held in drop guards, so errors and panics free them too.
+  timeline point (`vulkan/garbage.rs`), and the `orr reclaim` thread (`vulkan/reclaim.rs`) destroys
+  it there, whether or not another frame begins. Images' heap slots come from `ImageSlots`, which
+  gives them back the same way. Device, host-import, NGX and pipeline temporaries are held in drop
+  guards, so errors and panics free them too.
 - **Ray tracing.** `VK_NV_cluster_acceleration_structure` (CLAS) and
   `VK_NV_partitioned_acceleration_structure` (PTLAS), and ray tracing pipelines created through
   deferred operations that threads join. A device needs both and

@@ -93,7 +93,6 @@ fn main() {
         let point = queue.submit(vec![list], &[]).unwrap();
         queue.mark_frame_end(frame).unwrap();
         queue.wait(point, Duration::from_secs(10)).unwrap();
-        d.collect_garbage();
         last = Some(point);
     }
     let last = last.unwrap();

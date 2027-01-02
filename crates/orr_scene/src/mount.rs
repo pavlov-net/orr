@@ -347,7 +347,7 @@ impl Staged {
     }
 
     /// Gives its memory back once `after` has completed, if no other piece shares it still: to
-    /// another piece until the next garbage collection.
+    /// the next batch, or else soon to the system.
     fn free_soon(self, after: TimelinePoint) {
         if let Some(memory) = Arc::into_inner(self.memory) {
             memory.free_soon(after);
@@ -3162,7 +3162,7 @@ pub(crate) fn submit_staged<'a>(
             task.fail(e);
         }
         // The next batch can have the memory at once, so that loading doesn't allocate anew for
-        // each batch while a frame, which collects what is freed, takes long.
+        // each.
         if let Some((tables, _)) = decompressed {
             tables.free_soon(point);
         }

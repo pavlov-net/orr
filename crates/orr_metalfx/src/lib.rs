@@ -162,7 +162,7 @@ pub(crate) fn encode_after_list(
 }
 
 /// An effect or texture handed to the encode and then the release queue: dropped on whichever
-/// thread collects garbage, once the GPU is done with it.
+/// thread frees memory, once the GPU is done with it.
 pub(crate) struct Keep<T: ?Sized>(pub(crate) Retained<T>);
 
 // SAFETY: effects and textures go through this to the thread that encodes a list, which alone

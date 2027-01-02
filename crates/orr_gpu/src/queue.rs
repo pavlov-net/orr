@@ -92,7 +92,7 @@ pub(crate) struct OpenLists {
 
 impl OpenLists {
     /// Opens a list for the queue of `timeline`, first forgetting that queue's submits up to
-    /// `completed`, so a device that never collects garbage keeps few.
+    /// `completed`, so a device that frees nothing keeps few.
     pub(crate) fn open(&mut self, timeline: u32, completed: u64) -> u64 {
         self.unresolved
             .retain(|(_, p)| !p.is_some_and(|p| p.timeline == timeline && p.value <= completed));

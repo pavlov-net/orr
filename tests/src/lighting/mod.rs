@@ -177,7 +177,6 @@ fn wait_for_frees() {
             .sum::<u64>()
     };
     while freeing() > FREEING_BYTES {
-        device().collect_garbage();
         assert!(
             start.elapsed() < Duration::from_secs(3600),
             "{} freed bytes still wait for command lists",

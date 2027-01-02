@@ -97,10 +97,9 @@ fn main() {
         sc.present(frame, None).unwrap();
         presents += 1;
         n += 1;
-        d.collect_garbage();
     }
     drop(sc);
-    d.collect_garbage();
+    d.wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean();
     log::info!("{n} presents, validation clean");
 }

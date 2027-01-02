@@ -280,9 +280,9 @@ impl Device {
         crate::Workspace::new(&self.shared, &self.clusters.blocks, None)
     }
 
-    /// Frees the memory that workspaces gave back and that the GPU is done with, which the device
-    /// keeps for the next ones; returns whether there was any. An allocation that finds no memory
-    /// does so itself.
+    /// Has the memory that workspaces gave back and that the GPU is done with go back to the system,
+    /// which the device keeps for the next ones; returns whether there was any. From then on
+    /// [`HeapReport::freeing`] counts it. An allocation that finds no memory does so itself.
     pub fn reclaim_workspaces(&self) -> bool {
         self.clusters.blocks.reclaim(&self.shared)
     }
@@ -448,10 +448,18 @@ impl Shared {
         found
     }
 
-    /// Whether, `e` being for want of memory, freeing what workspaces have given back made some.
+    /// Whether, `e` being for want of memory, freeing what the GPU is done with made some.
     fn reclaims(&self, e: &Error) -> bool {
-        matches!(e, Error::OutOfMemory { .. })
-            && (self.clusters.get().and_then(Weak::upgrade)).is_some_and(|c| c.blocks.reclaim(self))
+        matches!(e, Error::OutOfMemory { .. }) && self.free_unused()
+    }
+
+    /// Frees at once all memory that the GPU is done with, what workspaces have given back included;
+    /// returns whether there was any.
+    pub(super) fn free_unused(&self) -> bool {
+        if let Some(c) = self.clusters.get().and_then(Weak::upgrade) {
+            c.blocks.reclaim(self);
+        }
+        self.collect()
     }
 
     /// [`Device::gpu_malloc`].

@@ -223,7 +223,6 @@ fn main() {
         let point = render.submit(vec![list], wait_for.as_slice()).unwrap();
         display.present(&[point], false).unwrap();
         last = Some(point);
-        gpu.collect_garbage();
     }
     drop(display);
     if let Some(p) = last {
@@ -231,7 +230,7 @@ fn main() {
     }
     drop(linear);
     drop(painter);
-    gpu.collect_garbage();
+    gpu.wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean();
     log::info!("{frame} frames, validation clean");
 }

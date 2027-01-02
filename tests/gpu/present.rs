@@ -55,7 +55,7 @@ fn present_one(
 
 fn finish(sc: Swapchain) {
     drop(sc);
-    device().collect_garbage();
+    device().wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean();
 }
 
@@ -106,7 +106,6 @@ fn thousand_resizes() {
         let (list, _root) = fill_frame(device(), q, &fill, &frame, i);
         q.submit_present(vec![list], &[], &frame).unwrap();
         sc.present(frame, None).unwrap();
-        device().collect_garbage();
     }
     finish(sc);
 }

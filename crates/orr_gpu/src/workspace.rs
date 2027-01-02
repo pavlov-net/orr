@@ -16,6 +16,12 @@ const LEAST_BYTES: u64 = 256 << 10;
 /// How long what GPU work used stays unused at most: longer than a frame, whose work the next one
 /// repeats.
 pub(crate) const KEPT_FOR: Duration = Duration::from_millis(250);
+/// How long it stays unused where a budget counts it as free already: long enough for the next of
+/// several pieces of work in a row to take it.
+const KEPT_SHORTLY: Duration = Duration::from_millis(16);
+/// How often what waits to be freed is looked at: less often than every frame of the fastest
+/// displays, since looking takes the locks that recording and allocating take.
+pub(crate) const FREE_EVERY: Duration = Duration::from_millis(8);
 
 /// How far each queue has come, by [`QueueKind`], and the first command list that is unresolved
 /// ([`OpenLists`](crate::queue::OpenLists)).
@@ -47,7 +53,7 @@ struct Unused {
     /// The CPU steps of this queue can have it before, since each starts once the GPU is done with
     /// the ones before it.
     steps: Option<QueueKind>,
-    /// The first collection from here on frees it.
+    /// From here on it goes.
     until: Instant,
 }
 
@@ -60,31 +66,30 @@ impl Blocks {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Frees the unused blocks that `goes` picks, and returns how many.
-    fn free(&self, goes: impl Fn(&Unused) -> bool) -> usize {
+    /// Frees the unused blocks that `goes` picks; returns whether there were any.
+    fn free(&self, goes: impl Fn(&Unused) -> bool) -> bool {
         let gone: Vec<_> = self.unused().extract_if(.., |u| goes(u)).collect();
-        let count = gone.len();
+        let any = !gone.is_empty();
         for u in gone {
             u.memory.free_at(u.after);
         }
-        count
+        any
     }
 
-    /// Frees the blocks that no work has taken in time. For each garbage collection.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.unused().is_empty()
+    }
+
+    /// Frees the blocks that no work has taken in time.
     pub(crate) fn age(&self) {
         let now = Instant::now();
         self.free(|u| now >= u.until);
     }
 
-    /// Frees the blocks that the GPU is done with at once; returns whether there were any.
+    /// Frees the blocks that the GPU is done with; returns whether there were any.
     pub(crate) fn reclaim(&self, shared: &Shared) -> bool {
         let now = shared.completed_progress();
-        let count = self.free(|u| now.reaches(&u.after));
-        // A collection frees only a few large blocks.
-        for _ in 0..count {
-            shared.collect();
-        }
-        count > 0
+        self.free(|u| now.reaches(&u.after))
     }
 
     /// A block of `kind` with room for `bytes`, for a CPU step of queue `steps` or for any work.
@@ -214,10 +219,10 @@ impl Workspace {
         self.give_back(Progress::at(after), KEPT_FOR);
     }
 
-    /// As [`Self::free_after`], but the next garbage collection frees what no work has taken by then:
-    /// for memory that a budget counts as free from here on.
+    /// As [`Self::free_after`], but what no work takes soon goes back to the system: for memory that a
+    /// budget counts as free from here on.
     pub fn free_soon(mut self, after: TimelinePoint) {
-        self.give_back(Progress::at(after), Duration::ZERO);
+        self.give_back(Progress::at(after), KEPT_SHORTLY);
     }
 
     /// Gives the memory back, which no work uses any more.
@@ -240,6 +245,7 @@ impl Workspace {
             }
         });
         self.kept.unused().extend(blocks);
+        self.shared.reclaim_later();
     }
 
     /// The block with `bytes` bytes at `address`, and where in it they start.

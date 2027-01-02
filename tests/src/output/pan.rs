@@ -338,7 +338,6 @@ fn run(
         })
         .collect();
     drop(fg);
-    gpu.collect_garbage();
     errors
 }
 

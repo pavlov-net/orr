@@ -6,9 +6,8 @@ use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 use lye::vk;
@@ -307,7 +306,8 @@ pub(super) struct Pools {
     targets: Pool,
     /// Memory-offset alignment and size granularity of large DeviceLocal and Upload blocks.
     placement_align: u64,
-    frame: AtomicU32,
+    /// When the budgets were last asked for, and the allocator's frame then.
+    asked: Mutex<Option<(Instant, u32)>>,
 }
 
 impl Pools {
@@ -361,7 +361,7 @@ impl Pools {
             images,
             targets,
             placement_align,
-            frame: AtomicU32::new(0),
+            asked: Mutex::default(),
         })
     }
 
@@ -385,9 +385,17 @@ impl Pools {
         }
     }
 
-    pub(super) fn next_frame(&self) {
-        let frame = self.frame.fetch_add(1, Ordering::Relaxed) + 1;
-        self.allocator.set_frame(frame);
+    /// The budgets, asked of the system again where the last answer is older than [`BUDGET_AGE`].
+    pub(super) fn budgets(&self) -> Vec<orr_memory::HeapBudget> {
+        {
+            let mut asked = self.asked.lock().unwrap();
+            if asked.is_none_or(|(at, _)| at.elapsed() >= BUDGET_AGE) {
+                let frame = asked.map_or(0, |(_, frame)| frame + 1);
+                self.allocator.set_frame(frame);
+                *asked = Some((Instant::now(), frame));
+            }
+        }
+        self.allocator.heap_budgets()
     }
 }
 
@@ -396,6 +404,10 @@ pub(super) fn memory_error(e: orr_memory::Error) -> Error {
         orr_memory::Error::Vulkan { call, result } => Error::vk(call)(result),
     }
 }
+
+/// How old the system's answer on budgets may be: no older than a frame of the fastest displays,
+/// since asking takes the driver real time and a frame reads budgets more than once.
+const BUDGET_AGE: Duration = Duration::from_millis(4);
 
 /// Where a buffer's memory comes from.
 #[derive(Clone, Copy)]
@@ -419,10 +431,18 @@ impl Shared {
         self.malloc(Place::Pool(MemoryPriority::Normal), kind, count, name)
     }
 
-    /// Whether, `e` being for want of memory, freeing what workspaces have given back made some.
+    /// Whether, `e` being for want of memory, freeing what the GPU is done with made some.
     fn reclaims(&self, e: &Error) -> bool {
-        matches!(e, Error::OutOfMemory { .. })
-            && (self.clusters.get().and_then(Weak::upgrade)).is_some_and(|c| c.blocks.reclaim(self))
+        matches!(e, Error::OutOfMemory { .. }) && self.free_unused()
+    }
+
+    /// Frees at once all memory that the GPU is done with, what workspaces have given back included;
+    /// returns whether there was any.
+    pub(super) fn free_unused(&self) -> bool {
+        if let Some(c) = self.clusters.get().and_then(Weak::upgrade) {
+            c.blocks.reclaim(self);
+        }
+        self.collect_all()
     }
 
     fn malloc<T>(
@@ -630,7 +650,7 @@ impl Shared {
         let allocator = &self.pools.allocator;
         MemoryReport {
             kinds: self.ledger.kinds(),
-            heaps: self.heap_reports(&allocator.heap_budgets()),
+            heaps: self.heap_reports(&self.pools.budgets()),
             kind_heaps: MemoryKind::ALL.map(|k| self.memory.heap(k)),
             device_allocations: allocator.device_memory_allocations(),
         }
@@ -662,7 +682,7 @@ impl Shared {
 
     fn breakdown(&self) -> MemoryBreakdown {
         let allocator = &self.pools.allocator;
-        let budgets = allocator.heap_budgets();
+        let budgets = self.pools.budgets();
         let p = &self.memory.properties;
         let pools = allocator
             .pool_stats()
@@ -735,9 +755,9 @@ impl Device {
         crate::Workspace::new(&self.shared, &self.clusters.blocks, None)
     }
 
-    /// Frees the memory that workspaces gave back and that the GPU is done with, which the device
-    /// keeps for the next ones; returns whether there was any. An allocation that finds no memory
-    /// does so itself.
+    /// Has the memory that workspaces gave back and that the GPU is done with go back to the system,
+    /// which the device keeps for the next ones; returns whether there was any. From then on
+    /// [`HeapReport::freeing`] counts it. An allocation that finds no memory does so itself.
     pub fn reclaim_workspaces(&self) -> bool {
         self.clusters.blocks.reclaim(&self.shared)
     }

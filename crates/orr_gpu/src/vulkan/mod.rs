@@ -25,6 +25,7 @@ mod pipeline;
 mod portable;
 mod queue;
 mod ray;
+mod reclaim;
 mod rtas;
 mod sparse;
 mod spirv;

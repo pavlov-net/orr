@@ -2018,7 +2018,6 @@ impl Scenes {
         core.mounts.retire(completed, &core.materials);
         core.mounts.streaming.retire(completed);
         drop(retire);
-        self.device.collect_garbage();
         if !core.window_open {
             core.window = (core.window + 1) % core.windows.len();
             core.windows[core.window].reset();

@@ -698,6 +698,5 @@ fn run(options: &Options) -> Option<Screenshot> {
     drop(lands);
     drop(renderer);
     drop(window);
-    gpu.collect_garbage();
     captured
 }

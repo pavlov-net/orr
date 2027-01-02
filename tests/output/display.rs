@@ -181,7 +181,7 @@ fn a_display_that_cannot_watch_the_os_presents_sdr() {
 
     drop(display);
     drop(window);
-    gpu.collect_garbage();
+    gpu.wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean();
 }
 
@@ -279,7 +279,7 @@ fn display_follows_feed_request_and_window() {
 
     drop(display);
     drop(window);
-    gpu.collect_garbage();
+    gpu.wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean();
 }
 

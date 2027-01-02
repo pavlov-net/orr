@@ -111,6 +111,6 @@ fn ui_only_frames_present_egui_over_black() {
     display.wait_idle();
     wait(last.unwrap());
     drop(display);
-    gpu.collect_garbage();
+    gpu.wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean();
 }

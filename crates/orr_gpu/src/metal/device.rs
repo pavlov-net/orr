@@ -19,6 +19,7 @@ use super::accel;
 use super::cache::{Compiler, PipelineCache, new_compiler};
 use super::heap::Bindings;
 use super::queue::{Queue, TimestampRing};
+use super::reclaim::{Reclaimer, Reclaiming};
 use super::{Buffers, Garbage, MAX_TIMELINES, Obj, Release, Timeline, lock};
 use crate::accel::{EmptyTlas, build_empty_tlas};
 use crate::clusters::{self, Clusters};
@@ -58,6 +59,7 @@ pub(crate) struct Shared {
     /// [`HostTimeline`]: super::HostTimeline
     pub(super) host_timelines: Mutex<Vec<Obj<ProtocolObject<dyn MTLSharedEvent>>>>,
     pub(super) garbage: Mutex<Garbage>,
+    pub(super) reclaimer: Reclaimer,
     /// Command lists that releases deferred while they are open wait for.
     pub(super) lists: Mutex<crate::queue::OpenLists>,
     /// Held while releases run, so that a thread finding nothing left to take still returns
@@ -143,6 +145,7 @@ impl Shared {
     /// Runs `release` once the GPU has come to `after`.
     pub(super) fn defer_at(&self, after: Progress, release: Release) {
         lock(&self.garbage).push(after.queues, after.lists, release);
+        self.reclaim_later();
     }
 
     pub(super) fn submitted(&self) -> [u64; MAX_TIMELINES] {
@@ -151,25 +154,29 @@ impl Shared {
 
     /// Runs the releases whose points have completed, and those they queue in turn, such as
     /// a finished list's allocations, which free once what was submitted when they dropped has.
-    pub(crate) fn collect(&self) {
+    /// Returns whether there were any.
+    pub(crate) fn collect(&self) -> bool {
         let _collecting = lock(&self.collecting);
         let Progress { queues, lists } = self.completed_progress();
-        self.run_releases(&queues, lists);
+        self.run_releases(&queues, lists)
     }
 
-    /// Runs the releases [`Garbage::take_done`] takes, and those they queue in turn.
-    fn run_releases(&self, completed: &[u64; MAX_TIMELINES], first_unresolved: u64) {
+    /// Runs the releases [`Garbage::take_done`] takes, and those they queue in turn; returns
+    /// whether there were any.
+    fn run_releases(&self, completed: &[u64; MAX_TIMELINES], first_unresolved: u64) -> bool {
         autoreleasepool(|_| {
+            let mut any = false;
             loop {
                 let done = lock(&self.garbage).take_done(completed, first_unresolved);
                 if done.is_empty() {
-                    break;
+                    break any;
                 }
+                any = true;
                 for release in done {
                     release(self);
                 }
             }
-        });
+        })
     }
 
     /// Drops what stands in for cluster acceleration structures in `[start, end)`, memory being
@@ -220,6 +227,8 @@ pub struct Device {
     empty_tlas: Arc<OnceLock<EmptyTlas>>,
     /// Pipelines come only from this session or the store: [`Device::cached_pipelines_only`].
     pub(super) cached_only: bool,
+    /// Last, so that it ends after the queues, which wait for their work.
+    _reclaiming: Arc<Reclaiming>,
 }
 
 impl PartialEq for Device {
@@ -305,6 +314,7 @@ impl Device {
             timelines,
             host_timelines: Mutex::default(),
             garbage: Mutex::default(),
+            reclaimer: Reclaimer::new(),
             lists: Mutex::default(),
             collecting: Mutex::default(),
             buffers: Mutex::default(),
@@ -342,12 +352,15 @@ impl Device {
                 *slot = Some(Queue::new(&shared, &clusters, kind)?);
             }
         }
+        let queues = Arc::new(queues);
+        let reclaiming = Arc::new(Reclaiming::start(&shared, &queues));
         let device = Device {
             shared,
             clusters,
-            queues: Arc::new(queues),
+            queues,
             empty_tlas: Arc::default(),
             cached_only: false,
+            _reclaiming: reclaiming,
         };
         let empty = build_empty_tlas(&device)?;
         let _ = device.empty_tlas.set(empty);
@@ -373,7 +386,8 @@ impl Device {
         }
     }
 
-    /// Waits for everything submitted so far on every queue.
+    /// Blocks until everything submitted so far, on every queue, has completed, then frees all
+    /// memory that nothing uses any more, what workspaces have given back included.
     pub fn wait_submitted(&self, timeout: Duration) -> Result<(), Error> {
         let submitted = self.shared.submitted();
         for (t, value) in self.shared.timelines.iter().zip(submitted) {
@@ -382,6 +396,7 @@ impl Device {
                 return Err(Error::Timeout);
             }
         }
+        self.shared.free_unused();
         Ok(())
     }
 

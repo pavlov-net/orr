@@ -28,6 +28,7 @@ mod micromap;
 mod pipeline;
 mod queue;
 mod ray;
+mod reclaim;
 mod sparse;
 mod store;
 mod swapchain;
@@ -182,6 +183,10 @@ pub(super) struct Garbage {
 }
 
 impl Garbage {
+    fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     fn push(&mut self, after: [u64; MAX_TIMELINES], lists: u64, release: Release) {
         self.pending.push((after, lists, release));
     }

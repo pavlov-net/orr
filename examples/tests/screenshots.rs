@@ -821,7 +821,7 @@ fn render_view_runs_ray_reconstruction() {
     );
 
     drop(still);
-    device().collect_garbage();
+    device().wait_submitted(Duration::from_secs(10)).unwrap();
     assert_clean();
 }
 
@@ -1241,7 +1241,7 @@ fn render_view_blurs_a_see_through_lamp_by_its_coverage() {
         "energy changes: {blurred:?}, sharp {sharp:?}"
     );
     drop(lamp);
-    device().collect_garbage();
+    device().wait_submitted(Duration::from_secs(10)).unwrap();
     assert_clean();
 }
 
@@ -1390,6 +1390,6 @@ fn render_view_blurs_what_moves_while_the_shutter_is_open() {
     );
 
     drop(lamp);
-    device().collect_garbage();
+    device().wait_submitted(Duration::from_secs(10)).unwrap();
     assert_clean();
 }

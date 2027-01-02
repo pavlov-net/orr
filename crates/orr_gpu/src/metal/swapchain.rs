@@ -487,9 +487,6 @@ impl Swapchain {
     /// covered or the layer has no drawable to give; the caller skips this frame's work and
     /// present. Applies a new size, encoding or present mode to the layer first.
     pub fn acquire(&mut self) -> Result<Option<SwapchainFrame>, Error> {
-        // Each present frees a slot and a texture, and a loop with only a display collects
-        // nothing else.
-        self.device.shared.collect();
         autoreleasepool(|_| self.next_frame())
     }
 

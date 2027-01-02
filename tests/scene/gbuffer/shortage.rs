@@ -46,6 +46,8 @@ pub(super) fn with_takes<R>(
         let end: Symbol<'_, extern "C" fn() -> bool> = layer.get("shortage_end").unwrap();
         (begin, end)
     };
+    // An allocation that fails would find memory in what earlier work has left.
+    device().wait_submitted(tests::gpu::patience()).unwrap();
     begin(takes, everywhere, commands);
     let out = work();
     (out, end())
@@ -118,7 +120,6 @@ fn taken() -> Taken {
         (d.create_texture(&desc, TextureMemory::Dedicated, "slot probe")).unwrap()
     });
     d.wait_submitted(tests::gpu::patience()).unwrap();
-    d.collect_garbage();
     let mut slots = ImageSlots::new(d);
     let free = [(); 256].map(|()| {
         slots
@@ -127,7 +128,7 @@ fn taken() -> Taken {
             .0
     });
     drop(slots);
-    d.collect_garbage();
+    d.wait_submitted(tests::gpu::patience()).unwrap();
     let report = d.memory_report();
     Taken {
         memory: [
@@ -436,8 +437,6 @@ fn an_edit_that_runs_out_of_memory_as_it_lands_leaves_nothing() {
             assert!(start.elapsed() < patience, "takes {takes}: pending");
             // Most likely long enough for it to have loaded, so that the next frame lands it.
             std::thread::sleep(Duration::from_millis(20));
-            // An allocation that fails would find memory in what its load's work left.
-            device().reclaim_workspaces();
             // Once one has failed, the frames after it have memory.
             let takes = if short { u32::MAX } else { takes };
             let (frame, ran_out) = with_takes(layer, takes, false, false, || {

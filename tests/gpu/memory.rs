@@ -133,7 +133,6 @@ fn steady_frames_reuse_memory_without_allocating() {
         d.gpu_free(scratch, point);
         arenas.reset(point).unwrap();
         frames.push((flag.address(), point));
-        d.collect_garbage();
     }
     assert_ne!(frames[0].0, frames[1].0, "frames in flight share an arena");
     queue
@@ -164,22 +163,7 @@ fn labels_add_up_to_the_pools_allocations() {
         ..DeviceDesc::from_env().expect("device settings")
     })
     .unwrap();
-    let queue = d.queue(QueueKind::Render).unwrap();
-    let settle = || {
-        let done = queue
-            .submit(vec![queue.command_list().unwrap()], &[])
-            .unwrap();
-        queue.wait(done, Duration::from_secs(10)).unwrap();
-        // A collection frees a few allocations of their own memory; the rest wait for the next.
-        let live = || d.memory_report().kinds.map(|k| k.allocations);
-        loop {
-            let before = live();
-            d.collect_garbage();
-            if live() == before {
-                break;
-            }
-        }
-    };
+    let settle = || d.wait_submitted(Duration::from_secs(10)).unwrap();
     let check = |when: &str| {
         let b = d.memory_breakdown();
         let labels: u64 = b.labels.iter().map(|l| l.bytes).sum();
@@ -246,7 +230,7 @@ fn labels_add_up_to_the_pools_allocations() {
     settle();
     check("with nothing held");
 
-    // A block of its own goes back to the system at the collection after its free.
+    // A block of its own goes back to the system once the lists open at its free have gone.
     let low = MemoryPriority::Low;
     let block = d
         .gpu_malloc_block::<u8>(MemoryKind::DeviceLocal, low, 16 << 20, "ledger block")
@@ -263,10 +247,12 @@ fn labels_add_up_to_the_pools_allocations() {
         .unwrap();
     assert_eq!((own.dedicated, own.dedicated_bytes), (1, own.bytes));
     let before = b.heaps[heap].block_bytes;
+    let open = d.queue(QueueKind::Render).unwrap().command_list().unwrap();
     drop(block);
     let freed = d.memory_breakdown().heaps[heap];
     assert_eq!(freed.block_bytes, before, "freed early");
     assert_eq!(freed.freeing, own.bytes, "the block is on its way back");
+    drop(open);
     settle();
     let after = check("after the block").heaps[heap];
     assert_eq!(

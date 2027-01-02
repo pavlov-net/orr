@@ -148,7 +148,7 @@ struct LeftByList {
     resources: ListResources,
     /// The value of the queue's timeline where the GPU is done with them.
     after: u64,
-    /// The first collection from here on frees them.
+    /// From here on they go.
     until: Instant,
 }
 
@@ -213,6 +213,12 @@ impl Queue {
             until,
         });
         lock(&self.list_resources).extend(left);
+        self.shared.reclaim_later();
+    }
+
+    /// Whether it keeps anything for later lists.
+    pub(super) fn keeps_lists(&self) -> bool {
+        !lock(&self.list_resources).is_empty()
     }
 
     /// The resources last left that the GPU is done with, so the ones more than the queue needs
@@ -223,9 +229,8 @@ impl Queue {
         Some(left.remove(i).resources)
     }
 
-    /// Frees resources that no list has taken in time. For each garbage collection, which frees
-    /// one list's: loading leaves several, and Metal is slow enough at freeing them that all at
-    /// once would hold up a frame.
+    /// Frees one list's resources that no other has taken in time. Loading leaves several, and Metal
+    /// is slow enough at freeing them that all at once could hold up other threads' calls.
     pub(super) fn free_unused_list(&self) {
         let now = Instant::now();
         let completed = self.completed();
@@ -667,15 +672,5 @@ impl Device {
         let store = lock(&self.shared.results);
         let found = store.iter().find(|(p, _)| *p == point);
         Some(found.map_or_default(|(_, r)| r.clone()))
-    }
-
-    /// Releases what dropped objects held once the GPU is done with them. Call once a frame.
-    pub fn collect_garbage(&self) {
-        let _zone = crate::zone!("collect garbage");
-        self.clusters.blocks.age();
-        for queue in QueueKind::ALL.iter().filter_map(|&k| self.queue(k)) {
-            queue.free_unused_list();
-        }
-        self.shared.collect();
     }
 }

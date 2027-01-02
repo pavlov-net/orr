@@ -55,7 +55,7 @@ fn run_ring(mut ring: Ring, file: &Arc<ReadFile>, reads: &[(u64, usize)]) -> Vec
         if !ring.busy() {
             break;
         }
-        wake.wait(Some(&ring));
+        wake.wait(Some(&ring), None);
     }
     let results = std::mem::take(&mut *results.lock().unwrap());
     results
@@ -177,7 +177,7 @@ fn a_ring_reads_on_while_buffers_held_on_another_thread_fill_its_arena() {
                 if !ring.busy() {
                     break;
                 }
-                wake.wait(Some(&ring));
+                wake.wait(Some(&ring), None);
                 assert!(start.elapsed() < limit, "the ring stopped reading");
             }
         }
@@ -229,7 +229,7 @@ fn ring_finishes_when_every_read_completes_before_the_wait() {
             }
             // Everything in flight finishes here, so the wait takes the event for all of it.
             std::thread::sleep(Duration::from_millis(20));
-            wake.wait(Some(&ring));
+            wake.wait(Some(&ring), None);
             assert!(start.elapsed() < limit, "the ring stopped reading");
         }
         finished.store(true, Ordering::Relaxed);

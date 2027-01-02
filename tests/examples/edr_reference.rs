@@ -186,7 +186,6 @@ mod measure {
         {
             white.present(d, queue);
             pq.present(d, queue);
-            d.collect_garbage();
             if start.elapsed() >= logged {
                 log::info!(
                     "{:.0} s: headroom now {}",
@@ -197,7 +196,7 @@ mod measure {
             }
         }
         drop((white, pq));
-        d.collect_garbage();
+        d.wait_submitted(tests::gpu::patience()).unwrap();
         assert_clean();
     }
 }

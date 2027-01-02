@@ -969,7 +969,7 @@ impl Shared {
         }
     }
 
-    fn completed_value(&self, index: u32) -> u64 {
+    pub(super) fn completed_value(&self, index: u32) -> u64 {
         // SAFETY: the semaphore is live.
         unsafe {
             self.device
@@ -1179,6 +1179,10 @@ impl Device {
         if !self.is_complete(point) {
             return None;
         }
+        // So that a queue that records nothing new still delivers its passes to the profiler.
+        for queue in QueueKind::ALL.iter().filter_map(|&k| self.queue(k)) {
+            drop(queue.retire(queue.completed()));
+        }
         // A submit keeps its passes before it is issued.
         self.shared.wait_issued(point);
         // `Queue::retire` moves results from pending to the store under the pools lock, so
@@ -1190,17 +1194,5 @@ impl Device {
         let store = self.shared.results.lock().unwrap();
         let found = store.iter().find(|(p, _)| *p == point);
         Some(found.map_or_default(|(_, r)| r.clone()))
-    }
-
-    /// Destroys objects whose deferred-free points have completed and frees every queue's lists
-    /// of completed submits, so a queue that records nothing new still delivers its passes'
-    /// results. Call once a frame.
-    pub fn collect_garbage(&self) {
-        let _zone = crate::zone!("collect garbage");
-        self.clusters.blocks.age();
-        self.shared.collect();
-        for queue in QueueKind::ALL.iter().filter_map(|&k| self.queue(k)) {
-            drop(queue.retire(queue.completed()));
-        }
     }
 }

@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicPtr;
 #[cfg(not(any(windows, target_os = "linux")))]
 use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 mod buffers;
 #[cfg(target_os = "linux")]
@@ -484,24 +485,34 @@ impl Wake {
         }
     }
 
-    /// Blocks until [`Wake::set`] is called or `ring` has a completion to pump. May return
-    /// early.
-    pub fn wait(&self, ring: Option<&Ring>) {
+    /// Blocks until [`Wake::set`] is called, `ring` has a completion to pump or `timeout` passes.
+    /// May return early.
+    pub fn wait(&self, ring: Option<&Ring>, timeout: Option<Duration>) {
         let ring = ring.filter(|r| r.busy());
         cfg_select! {
             any(windows, target_os = "linux") => match ring.map(|r| &r.backend) {
-                Some(Backend::Native(r)) => sys::wait_any(&[&self.event, &**r.ring.event()]),
-                None => sys::wait_any(&[&self.event]),
+                Some(Backend::Native(r)) => {
+                    sys::wait_any(&[&self.event, &**r.ring.event()], timeout);
+                }
+                None => sys::wait_any(&[&self.event], timeout),
             },
             _ => {
                 // No ring exists here.
                 let _ = ring;
-                let mut set = self.set.lock().unwrap();
-                while !*set {
-                    set = self.cv.wait(set).unwrap();
-                }
+                let set = self.set.lock().unwrap();
+                let mut set = match timeout {
+                    Some(t) => self.cv.wait_timeout_while(set, t, |set| !*set).unwrap().0,
+                    None => self.cv.wait_while(set, |set| !*set).unwrap(),
+                };
                 *set = false;
             }
         }
+    }
+}
+
+/// As the waker of futures that the waiting thread polls.
+impl std::task::Wake for Wake {
+    fn wake(self: Arc<Self>) {
+        self.set();
     }
 }
