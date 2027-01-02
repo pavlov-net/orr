@@ -306,37 +306,11 @@ pub(crate) struct PagePrototype {
     pub(crate) flags: u32,
 }
 
-/// Bytes of a block that small [`Staged`] pieces share, at most.
+/// Bytes of a block that small pieces of staging share, at most.
 const STAGING_BLOCK: u64 = 4 << 20;
 
-/// Every [`Staged`] piece starts at a multiple of this many bytes.
+/// Every piece of staging starts at a multiple of this many bytes.
 const PIECE_ALIGN: u64 = 256;
-
-/// Bytes that a batch of copies reads or works in, in memory that others can share.
-pub(crate) struct Staged(Block);
-
-impl Staged {
-    /// `bytes` bytes of `kind` memory that no other piece shares a block with.
-    pub(crate) fn new(device: &Device, kind: MemoryKind, bytes: u64) -> Result<Self> {
-        Block::work(device, kind, bytes).map(Self)
-    }
-
-    /// Writes `bytes` from its byte `at` on, in upload memory.
-    pub(crate) fn write(&self, at: u64, bytes: &[u8]) {
-        assert!(self.0.write_mapped(at, bytes), "upload is mapped");
-    }
-
-    /// Gives its memory back once `after` has completed, if no other piece shares it still: to
-    /// the next batch, or else soon to the system.
-    fn free_soon(self, after: TimelinePoint) {
-        self.0.free_soon(after);
-    }
-
-    fn gpu(&self) -> GpuPtr<u8> {
-        // SAFETY: the start of the block's memory.
-        unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(self.0.gpu())) }
-    }
-}
 
 pub(crate) enum StagedCopy {
     /// A texture's first use, ahead of its copies: the mip tails of its stream bound, then its
@@ -346,11 +320,11 @@ pub(crate) enum StagedCopy {
         stream: Option<Arc<TexStream>>,
     },
     Buffer {
-        src: Staged,
+        src: Block,
         dst: u64,
     },
     Texture {
-        src: Staged,
+        src: Block,
         texture: Arc<Texture>,
         region: TextureRegion,
     },
@@ -358,8 +332,8 @@ pub(crate) enum StagedCopy {
     /// upload memory, what decompresses them, and the scratch the decompression, the undo of
     /// its filter or [`StagedCopy::Decompressed`] copies read.
     Decompress {
-        stored: Staged,
-        scratch: Vec<Staged>,
+        stored: Block,
+        scratch: Vec<Block>,
         work: Decompressions,
     },
     /// Texels that a [`StagedCopy::Decompress`] of the same batch writes at `src`, whose rows
@@ -392,10 +366,10 @@ impl StagedCopy {
     fn bytes(&self) -> u64 {
         match self {
             Self::Discard { .. } | Self::Decompressed { .. } => 0,
-            Self::Buffer { src, .. } | Self::Texture { src, .. } => src.0.size(),
+            Self::Buffer { src, .. } | Self::Texture { src, .. } => src.size(),
             Self::Decompress {
                 stored, scratch, ..
-            } => stored.0.size() + scratch.iter().map(|s| s.0.size()).sum::<u64>(),
+            } => stored.size() + scratch.iter().map(Block::size).sum::<u64>(),
         }
     }
 }
@@ -405,7 +379,7 @@ impl StagedCopy {
 struct Staging {
     copies: Vec<StagedCopy>,
     /// The upload and the scratch block that the next small pieces go to, and what is used of each.
-    blocks: [Option<(Staged, u64)>; 2],
+    blocks: [Option<(Block, u64)>; 2],
     ticket: Ticket,
     /// The latest batch, whose completion follows the earlier ones on its queue.
     last: Option<TimelinePoint>,
@@ -647,28 +621,28 @@ impl MountTask {
 
     /// Room for `bytes` bytes at a multiple of `align`, for a batch of copies to read from upload
     /// memory or to work in.
-    fn piece(&self, kind: MemoryKind, bytes: u64, align: u64) -> Result<Staged> {
+    fn piece(&self, kind: MemoryKind, bytes: u64, align: u64) -> Result<Block> {
         // A block holds no more than a batch, so that the in-flight limit bounds the blocks too.
         let shared = STAGING_BLOCK.min(self.batch);
         if bytes > shared / 4 {
-            return Staged::new(&self.device, kind, bytes);
+            return Block::work(&self.device, kind, bytes);
         }
         let mut s = self.staging.lock().unwrap();
         let open = &mut s.blocks[usize::from(kind == MemoryKind::DeviceLocal)];
         let at = |used: &u64| used.next_multiple_of(align);
-        if !(open.as_ref()).is_some_and(|(b, used)| at(used) + bytes <= b.0.size()) {
-            *open = Some((Staged::new(&self.device, kind, shared)?, 0));
+        if !(open.as_ref()).is_some_and(|(b, used)| at(used) + bytes <= b.size()) {
+            *open = Some((Block::work(&self.device, kind, shared)?, 0));
         }
         let (from, used) = open.as_mut().expect("an open block");
         let at = at(used);
         *used = at + bytes;
-        Ok(Staged(from.0.sub(at, bytes)))
+        Ok(from.sub(at, bytes))
     }
 
     /// A copy of `bytes` to stage.
-    fn staged(&self, bytes: &[u8]) -> Result<Staged> {
+    fn staged(&self, bytes: &[u8]) -> Result<Block> {
         let to = self.piece(MemoryKind::Upload, bytes.len() as u64, PIECE_ALIGN)?;
-        to.write(0, bytes);
+        assert!(to.write_mapped(0, bytes), "upload is mapped");
         Ok(to)
     }
 
@@ -1035,22 +1009,22 @@ fn fetch_gpu(
                 return;
             }
         };
-        let first = scratch.first().map(|s| s.gpu().address().0);
+        let first = scratch.first().map(Block::gpu);
         let to = dst.or(first).expect("scratch without a destination");
-        let decompressed = scratch.last().map_or(to, |s| s.gpu().address().0);
+        let decompressed = scratch.last().map_or(to, Block::gpu);
         let t2 = Arc::clone(&t);
         read_stored_into(
             &source,
             b,
             None,
-            stored.0.clone(),
+            stored.clone(),
             Queue::Mount,
             Box::new(move |read| {
                 let t = t2;
                 t.step(|| {
                     let (at, _) = read?;
                     let mut work = Decompressions::default();
-                    work.add(t.archive(), &b, None, stored.0.gpu() + at, decompressed, to);
+                    work.add(t.archive(), &b, None, stored.gpu() + at, decompressed, to);
                     let copies = then(&t, to)?;
                     let decompress = StagedCopy::Decompress {
                         stored,
@@ -1395,8 +1369,7 @@ fn place_neural(t: &Arc<MountTask>, s: &DecodedSet, blob: &[u8]) -> Result<()> {
     t.placed.lock().unwrap().neural.push(PlacedNeural {
         id: s.id,
         latents: s.info.header.latents,
-        // SAFETY: the record's bytes in the set's block.
-        record: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu() + record_at)) },
+        record: block.ptr(record_at),
         gpu: w.record,
     });
     Ok(())
@@ -1411,8 +1384,7 @@ fn place_volume(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
     let block = t.block(layout.size, "volume")?;
     t.write(&block, 0, &info.resident_head(&layout, block.gpu()))?;
     let r = VolumeRef {
-        // SAFETY: the record is resident at the start of the mount's block.
-        volume: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) },
+        volume: block.ptr(0),
         bounds: info.header.bounds(),
         grids: info.names.clone().into(),
     };
@@ -1490,8 +1462,7 @@ fn place_subd(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
                 let tables = CageTables::new(&p.info, &pages)?;
                 drop(p);
                 let block = t.block(tables.len(), "subd cage")?;
-                // SAFETY: the start of the mount's block.
-                let base = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) };
+                let base = block.ptr(0);
                 t.write(&block, 0, &tables.bytes(base))?;
                 t.placed.lock().unwrap().cages.push(PlacedCage {
                     id,
@@ -1515,8 +1486,7 @@ fn place_groom(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> R
         Strands::check(&info, b)?;
         let block = t.block(b.len() as u64, "groom")?;
         t.write(&block, 0, b)?;
-        // SAFETY: the strands are resident in the mount's block.
-        let strands = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) };
+        let strands = block.ptr(0);
         let groom = Groom::new(info, strands);
         let placed = PlacedGroom { id, groom };
         t.placed.lock().unwrap().grooms.push(placed);
@@ -1583,8 +1553,7 @@ fn place_skeleton(t: &Arc<MountTask>, id: AssetId, blob: &[u8]) -> Result<()> {
     let block = t.block(blob.len() as u64, "skeleton")?;
     t.write(&block, 0, blob)?;
     let resident = SkeletonRef {
-        // SAFETY: the blob is resident in the mount's block.
-        blob: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) },
+        blob: block.ptr(0),
         joint_count: info.joint_count() as u32,
         origin: info.origin,
     };
@@ -1604,8 +1573,7 @@ fn place_clip(t: &Arc<MountTask>, entry: usize, id: AssetId, head: &[u8]) -> Res
     let at = (header.len() as u64).next_multiple_of(256);
     let block = t.block(at + samples.max(16), "clip")?;
     t.write(&block, 0, header)?;
-    // SAFETY: the blobs are resident in the mount's block.
-    let ptr = |o: u64| unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu() + o)) };
+    let ptr = |o: u64| block.ptr(o);
     let r = ClipRef {
         header: ptr(0),
         samples: ptr(at),
@@ -2038,8 +2006,7 @@ fn place_texture(
 /// A tile set's table, filled once its tiles have heap indices.
 fn place_tiles(t: &Arc<MountTask>, id: AssetId, set: TextureTiles) -> Result<()> {
     let block = t.block(4 * set.words() as u64, "texture tiles")?;
-    // SAFETY: the block holds the table.
-    let table = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) };
+    let table = block.ptr(0);
     let tiles = PlacedTiles { id, set, table };
     t.placed.lock().unwrap().tiles.push(tiles);
     Ok(())
@@ -2053,13 +2020,7 @@ fn neural_link(t: &Arc<MountTask>, (set, tex): (AssetId, NeuralTexture)) -> Resu
         record_bytes + size_of::<TextureStreamGpu>() as u64,
         "neural texture record",
     )?;
-    // SAFETY: both records are the block's bytes.
-    let (record, own) = unsafe {
-        (
-            GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())),
-            GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu() + record_bytes)),
-        )
-    };
+    let (record, own) = (block.ptr(0), block.ptr(record_bytes));
     Ok(NeuralLink {
         set,
         record,
@@ -2140,8 +2101,7 @@ fn place_streamed(
     let block = t.block(record_bytes + 4 * u64::from(cells), "texture stream")?;
     let map = vec![tail; cells as usize];
     t.write(&block, record_bytes, bytemuck::cast_slice(&map))?;
-    // SAFETY: the block starts with the record.
-    let record = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) };
+    let record = block.ptr(0);
     let tails = match tail_bytes {
         0 => None,
         bytes => Some((
@@ -3068,13 +3028,13 @@ pub(crate) fn submit_copies(
             StagedCopy::Buffer { src, dst } => {
                 // SAFETY: `dst` lies inside one of the mount's blocks.
                 let dst = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(*dst)) };
-                list.copy(dst, src.gpu(), src.0.size());
+                list.copy(dst, src.ptr(0), src.size());
             }
             StagedCopy::Texture {
                 src,
                 texture,
                 region,
-            } => list.copy_to_texture(texture, region, src.gpu()),
+            } => list.copy_to_texture(texture, region, src.ptr(0)),
         }
     }
     Ok(Some(queue.submit(vec![list], wait)?))
@@ -5724,21 +5684,9 @@ impl Mounts {
             placed_textures: r.textures,
         };
         let resolved = (r.materials, r.meshes, r.models, r.pages, r.cages, r.grooms);
-        for n in &r.neural {
-            if let Err(e) = w.put(n.record, &[n.gpu]) {
-                let ids = self.end(res);
-                self.release(&ids, w.materials);
-                return Err(e);
-            }
-        }
-        for (table, words) in &r.tiles {
-            if let Err(e) = w.put(*table, words) {
-                let ids = self.end(res);
-                self.release(&ids, w.materials);
-                return Err(e);
-            }
-        }
-        let result = self.fill(mount, &r.source, &mut res, resolved, w);
+        let result = (r.neural.iter().try_for_each(|n| w.put(n.record, &[n.gpu])))
+            .and_then(|()| (r.tiles.iter()).try_for_each(|(table, words)| w.put(*table, words)))
+            .and_then(|()| self.fill(mount, &r.source, &mut res, resolved, w));
         match result {
             Ok(()) => Ok(res),
             Err(e) => {

@@ -26,8 +26,6 @@ pub(crate) struct Block {
     gpu: u64,
     cpu: Option<usize>,
     size: u64,
-    /// Its mapping is the process's own pages rather than a driver's.
-    own_pages: bool,
     memory: Memory,
 }
 
@@ -45,7 +43,6 @@ impl Block {
             gpu: a.gpu().address().0,
             cpu: a.mapped_ptr().map(|p| p.as_ptr() as usize),
             size: a.size(),
-            own_pages: false,
             memory: Memory::Allocation { _of: Arc::clone(a) },
         }
     }
@@ -58,7 +55,6 @@ impl Block {
             gpu: a.gpu().address().0,
             cpu: a.mapped_ptr().map(|p| p.as_ptr() as usize),
             size: bytes,
-            own_pages: false,
             memory: Memory::Workspace(Arc::new(memory)),
         })
     }
@@ -69,7 +65,6 @@ impl Block {
             gpu,
             cpu: Some(cpu),
             size,
-            own_pages: true,
             memory: Memory::Arena { _of: of.clone() },
         }
     }
@@ -91,7 +86,6 @@ impl Block {
             gpu: self.gpu + at,
             cpu: self.cpu.map(|p| p + at as usize),
             size,
-            own_pages: self.own_pages,
             memory: self.memory.clone(),
         }
     }
@@ -99,7 +93,7 @@ impl Block {
     /// Whether its mapping is the process's own pages, as the read arena's are, which every
     /// read can go straight into, rather than a GPU driver's mapping.
     pub(crate) fn own_pages(&self) -> bool {
-        self.own_pages
+        matches!(self.memory, Memory::Arena { .. })
     }
 
     pub(crate) fn size(&self) -> u64 {
@@ -109,6 +103,13 @@ impl Block {
     /// Device address of the first byte.
     pub(crate) fn gpu(&self) -> u64 {
         self.gpu
+    }
+
+    /// Its memory from byte `at` on, of any type.
+    pub(crate) fn ptr<T>(&self, at: u64) -> GpuPtr<T> {
+        assert!(at <= self.size, "pointer outside its block");
+        // SAFETY: the address lies in the block's memory.
+        unsafe { GpuPtr::from_address(GpuAddress(self.gpu + at)) }
     }
 
     /// Mapped address of the first byte, for host-visible blocks.
