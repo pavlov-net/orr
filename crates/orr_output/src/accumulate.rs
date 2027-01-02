@@ -1,9 +1,12 @@
 //! The per-pixel mean of a still view's radiance over frames, summed in a scene-referred hook or
 //! after the view.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use orr_gpu::{
-    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, ShaderStage,
-    SpecData, Stages, StorageImageIndex, TextureIndex,
+    Allocation, CommandList, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, Recorded,
+    ShaderStage, SpecData, Stages, StorageImageIndex, TextureIndex,
 };
 use orr_scene::ViewConstants;
 
@@ -23,11 +26,17 @@ pub struct Accumulator {
     roots: Allocation<accumulate::Root>,
     slots: u64,
     sum: Option<(Allocation<[f32; 4]>, [u32; 2])>,
-    frames: u32,
-    skip: u32,
+    count: Recorded<Count>,
     captures: Vec<Capture>,
     /// Readback memory [`Accumulator::reserve`] allocated, for the sum's extent.
     spare: Vec<Allocation<[f32; 4]>>,
+}
+
+/// The frames in the sum, and how many more stay out of it first.
+#[derive(Clone, Copy)]
+struct Count {
+    frames: u32,
+    skip: u32,
 }
 
 struct Capture {
@@ -35,6 +44,8 @@ struct Capture {
     frames: u32,
     size: [u32; 2],
     readback: Allocation<[f32; 4]>,
+    /// Its frame was lost, which copied nothing.
+    lost: Arc<AtomicBool>,
 }
 
 /// The mean of one capture.
@@ -64,8 +75,7 @@ impl Accumulator {
             roots,
             slots,
             sum: None,
-            frames: 0,
-            skip,
+            count: Recorded::new(Count { frames: 0, skip }),
             captures: Vec::new(),
             spare: Vec::new(),
         })
@@ -95,21 +105,20 @@ impl Accumulator {
                 .gpu
                 .gpu_malloc(MemoryKind::DeviceLocal, texels, "radiance sum")?;
             self.sum = Some((buffer, extent));
-            self.frames = 0;
+            self.count.set(|c| c.frames = 0);
             self.spare.clear();
         }
         Ok(())
     }
 
-    /// Frames in the sum.
+    /// Frames in the sum. One that was lost is not.
     pub fn frames(&self) -> u32 {
-        self.frames
+        self.count.get().frames
     }
 
     /// Starts the sum over after `skip` more frames, for a view that has changed.
     pub fn restart(&mut self, skip: u32) {
-        self.frames = 0;
-        self.skip = skip;
+        self.count.set(|c| *c = Count { frames: 0, skip });
     }
 
     /// The scene-referred hook of frame `frame`, whose output extent is `extent`: it leaves the mean
@@ -155,7 +164,7 @@ impl Accumulator {
     /// Holds a sum for `extent`, and memory for a frame's `capture` of it.
     fn ready(&mut self, extent: [u32; 2], capture: bool) -> Result<()> {
         self.fit(extent)?;
-        if capture && self.skip == 0 && self.spare.is_empty() {
+        if capture && self.count.get().skip == 0 && self.spare.is_empty() {
             self.reserve(extent, 1)?;
         }
         Ok(())
@@ -172,8 +181,9 @@ impl Accumulator {
         view: GpuPtr<ViewConstants>,
         capture: bool,
     ) {
-        if self.skip > 0 {
-            self.skip -= 1;
+        let count = self.count.record(list);
+        if count.skip > 0 {
+            count.skip -= 1;
             return;
         }
         let readback = capture.then(|| self.spare.pop().expect("capture memory"));
@@ -187,7 +197,7 @@ impl Accumulator {
             radiance,
             width: *width,
             height: *height,
-            frames: self.frames,
+            frames: count.frames,
             _pad0: 0,
         };
         list.begin_pass("accumulate", false);
@@ -197,14 +207,17 @@ impl Accumulator {
             [width.div_ceil(8), height.div_ceil(8), 1],
         );
         list.end_pass();
-        self.frames += 1;
+        count.frames += 1;
         if let Some(readback) = readback {
             list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+            let lost = Arc::default();
+            list.when_lost(&lost);
             self.captures.push(Capture {
                 frame,
-                frames: self.frames,
+                frames: count.frames,
                 size: [*width, *height],
                 readback,
+                lost,
             });
         }
     }
@@ -216,6 +229,7 @@ impl Accumulator {
             .into_iter()
             .partition(|c| c.frame <= completed);
         self.captures = pending;
+        done.retain(|c| !c.lost.load(Ordering::Relaxed));
         done.sort_by_key(|c| c.frame);
         done.into_iter()
             .map(|c| {

@@ -37,18 +37,21 @@ use orr_gpu::{
     RtasMode, RtasOp, RtasOpDesc, SpecData, SpecEntry, Stages,
 };
 
+use crate::awake::Woken;
 use crate::capacity::{Capacity, SHRINK_FRAMES};
 use crate::detail::{Detail, Sample};
 use crate::memory::{SlotFrames, UploadWindow};
 use crate::order::{self, Sort, SortKernels};
 use crate::pipelines::{PipelineId, Pipelines};
 use crate::raster::{dispatch_grid, thread_grid, work_list};
+use crate::shaders::cut;
 use crate::shaders::feedback::{self, FeedbackRoot};
 use crate::shaders::order::SORT_GRIDS;
 use crate::shaders::ptlas::PendingGpu;
 use crate::shaders::tables::SLOT_BLOCK;
 use crate::shaders::traverse::{self, TraverseRoot};
 use crate::shares::scene_malloc;
+use crate::table::{Column, Landing};
 use crate::work::Floors;
 use crate::{
     BlasJob, ClusterWork, CutGpu, CutKey, FeedbackGpu, NodeItem, PartListGpu, ResidentCut, Result,
@@ -56,7 +59,7 @@ use crate::{
 };
 
 /// `CutGpu.counters` entries (`cut.slang`), the BLAS build count after them.
-const COUNTERS: usize = 36;
+const COUNTERS: usize = cut::CUT_COUNTERS as usize + 1;
 const CUT_CANDIDATES: usize = 2;
 const CUT_CANDIDATE_CLUSTERS: usize = 3;
 const CUT_SHEDDABLE: usize = 4;
@@ -83,7 +86,8 @@ const CUT_HIDDEN_LEAVES: usize = 30;
 const CUT_RASTER_QUEUE_PEAK: usize = 31;
 const CUT_BLOCKS: usize = 33;
 const CUT_BLOCKS_ASKED: usize = 34;
-const CUT_BUILDS: u64 = 35;
+const CUT_BLOCKS_END: usize = 35;
+const CUT_BUILDS: u64 = cut::CUT_COUNTERS as u64;
 /// `traverse.slang` args layout.
 const ARGS_PASSES: u32 = 64;
 const ARGS_GATHER: u64 = 3 * ARGS_PASSES as u64;
@@ -602,31 +606,48 @@ impl RtTables {
 
 /// What every frame writes of the instance slots of the scene's awake blocks before it reads it.
 struct SlotTables {
-    /// The blocks they have room for.
-    blocks: u32,
     /// `CutGpu.slots`.
-    cuts: Allocation<SlotCutGpu>,
+    cuts: Column<SlotCutGpu>,
     /// `CutGpu.listed`.
-    listed: Allocation<u32>,
+    listed: Column<u32>,
     /// `PtlasRoot.pending`, where the device traces.
-    pending: Option<Allocation<PendingGpu>>,
-    /// Whether a frame has read them.
-    used: bool,
+    pending: Option<Column<PendingGpu>>,
 }
 
 impl SlotTables {
     fn new(device: &Device, blocks: u32, traced: bool) -> Result<Self> {
         let normal = MemoryPriority::Normal;
-        let n = (u64::from(blocks) * u64::from(SLOT_BLOCK)).max(1);
-        Ok(Self {
-            blocks,
-            cuts: scene_malloc(device, normal, n, "slot cuts")?,
-            listed: scene_malloc(device, normal, n, "listed slots")?,
+        let mut tables = Self {
+            cuts: Column::new(device, normal, "slot cuts", false)?,
+            listed: Column::new(device, normal, "listed slots", false)?,
             pending: traced
-                .then(|| scene_malloc(device, normal, n, "PTLAS pending"))
+                .then(|| Column::new(device, normal, "PTLAS pending", false))
                 .transpose()?,
-            used: false,
-        })
+        };
+        tables.grow(device, blocks)?;
+        Ok(tables)
+    }
+
+    /// Gives them room for `blocks` blocks, no fewer than they hold. Fails without device memory,
+    /// changing nothing.
+    fn grow(&mut self, device: &Device, blocks: u32) -> Result<()> {
+        let slots = blocks * SLOT_BLOCK;
+        let cuts = self.cuts.room(device, slots)?;
+        let listed = self.listed.room(device, slots)?;
+        let pending = (self.pending.as_ref())
+            .map(|p| p.room(device, slots))
+            .transpose()?;
+        self.cuts.grow_with(device, cuts, slots, &mut []);
+        self.listed.grow_with(device, listed, slots, &mut []);
+        if let (Some(p), Some(room)) = (&self.pending, pending) {
+            p.grow_with(device, room, slots, &mut []);
+        }
+        Ok(())
+    }
+
+    /// The blocks they have room for.
+    fn blocks(&self) -> u32 {
+        self.cuts.capacity() / SLOT_BLOCK
     }
 }
 
@@ -948,8 +969,7 @@ impl Cuts {
     }
 
     /// The record of the cut tables, for the frame that reads them next.
-    pub(crate) fn gpu(&mut self) -> GpuPtr<CutGpu> {
-        self.slot_tables.used = true;
+    pub(crate) fn gpu(&self) -> GpuPtr<CutGpu> {
         self.record.gpu()
     }
 
@@ -1040,42 +1060,46 @@ impl Cuts {
 
     /// The awake blocks the tables of their slots have room for.
     pub(crate) fn blocks(&self) -> u32 {
-        self.slot_tables.blocks
+        self.slot_tables.blocks()
     }
 
     /// `PtlasRoot.pending`.
     pub(crate) fn pending(&self) -> GpuPtr<PendingGpu> {
-        (self.slot_tables.pending.as_ref()).map_or(GpuPtr::NULL, Allocation::gpu)
+        (self.slot_tables.pending.as_ref()).map_or(GpuPtr::NULL, Column::gpu)
     }
 
     /// Gives the tables of the awake blocks' slots room for `blocks` blocks, before the frame
     /// records anything that reads them. Fails without device memory, changing nothing.
     pub(crate) fn fit_blocks(&mut self, device: &Device, blocks: u32) -> Result<()> {
-        let slot_tables = SlotTables::new(device, blocks, self.traced)?;
-        let gpu = CutGpu {
-            slots: slot_tables.cuts.gpu(),
-            listed: slot_tables.listed.gpu(),
-            ..self.gpu
-        };
-        self.record = cut_record(device, gpu)?;
-        self.gpu = gpu;
-        let old = std::mem::replace(&mut self.slot_tables, slot_tables);
-        // Slots taken bit by bit in one frame outgrow tables that no frame reads.
-        if !old.used {
-            device.gpu_free_unused(old.cuts);
-            device.gpu_free_unused(old.listed);
-            if let Some(pending) = old.pending {
-                device.gpu_free_unused(pending);
-            }
+        let mut record = cut_record(device, self.gpu)?;
+        if blocks < self.slot_tables.blocks() {
+            self.slot_tables = SlotTables::new(device, blocks, self.traced)?;
+        } else {
+            self.slot_tables.grow(device, blocks)?;
         }
+        self.gpu.slots = self.slot_tables.cuts.gpu();
+        self.gpu.listed = self.slot_tables.listed.gpu();
+        record.as_mut_slice().expect("upload is mapped")[0] = self.gpu;
+        self.record = record;
         Ok(())
     }
 
-    /// The awake blocks of `frame`, which has completed, and how many would have been with room
-    /// for all; None when it traversed nothing here.
-    pub(crate) fn awake(&self, frame: u64) -> Option<(u32, u32)> {
+    /// Brings up the tables of the awake blocks' slots: see [`Column::land`].
+    pub(crate) fn land(&self, to: &mut Landing<'_>) -> Result<()> {
+        let t = &self.slot_tables;
+        t.cuts.land(to)?;
+        t.listed.land(to)?;
+        t.pending.as_ref().map_or(Ok(()), |p| p.land(to))
+    }
+
+    /// The awake blocks of `frame`, which has completed; None when it traversed nothing here.
+    pub(crate) fn awake(&self, frame: u64) -> Option<Woken> {
         let data = self.readback(self.written.get(frame)?);
-        Some((data[CUT_BLOCKS], data[CUT_BLOCKS_ASKED]))
+        Some(Woken {
+            awake: data[CUT_BLOCKS],
+            asked: data[CUT_BLOCKS_ASKED],
+            end: data[CUT_BLOCKS_END],
+        })
     }
 
     /// Gives the feedback a bit and an error for each of `entries` entries of the mesh page
@@ -1485,10 +1509,14 @@ impl Cuts {
         Ok(())
     }
 
-    /// Takes what [`Self::record`] recorded as run: its list was submitted.
+    /// Takes what [`Self::record`] and [`Self::land`] recorded as run: its list was submitted.
     pub(crate) fn submitted(&mut self) {
         self.arena ^= 1;
         self.errors_unset = true;
+        let t = &self.slot_tables;
+        t.cuts.submitted();
+        t.listed.submitted();
+        t.pending.iter().for_each(Column::submitted);
     }
 
     /// Takes what [`Self::record_feedback`] recorded as run: its list was submitted.

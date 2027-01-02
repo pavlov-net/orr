@@ -1,5 +1,8 @@
 //! Reads of the water at points, for what floats on it or must stay above it.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use orr::gpu::{Allocation, Device, Hazards, MemoryKind, Stages};
 use orr::scene::SceneCompute;
 use orr_math::DVec2;
@@ -27,6 +30,8 @@ struct Pending {
     time: f64,
     points: Vec<DVec2>,
     samples: Allocation<OceanSample>,
+    /// Its frame was lost, which wrote no samples.
+    lost: Arc<AtomicBool>,
 }
 
 /// Queries of an ocean's surface: recorded into frames, read once each frame completes, a
@@ -88,6 +93,8 @@ impl OceanQueries {
             count: points.len() as u32,
             _pad0: 0,
         })?;
+        let lost = Arc::default();
+        cx.cmd.when_lost(&lost);
         cx.cmd.begin_pass("ocean query", false);
         cx.cmd.dispatch(
             cx.pipeline(self.pipelines.query),
@@ -102,28 +109,29 @@ impl OceanQueries {
             time: ocean.time(),
             points: points.to_vec(),
             samples,
+            lost,
         });
         Ok(())
     }
 
     /// Takes the queries of frames at or before `completed`, a frame whose work has completed,
-    /// oldest first.
+    /// oldest first. A frame that was lost gives none.
     pub fn take(&mut self, completed: u64) -> Vec<OceanQuery> {
         let (done, pending): (Vec<_>, _) = std::mem::take(&mut self.pending)
             .into_iter()
             .partition(|p| p.frame <= completed);
         self.pending = pending;
         done.into_iter()
-            .map(|p| {
-                let samples =
-                    p.samples.as_slice().expect("readback memory")[..p.points.len()].to_vec();
-                self.free.push(p.samples);
-                OceanQuery {
+            .filter_map(|p| {
+                let all = p.samples.as_slice().expect("readback memory");
+                let query = (!p.lost.load(Ordering::Relaxed)).then(|| OceanQuery {
                     frame: p.frame,
                     time: p.time,
+                    samples: all[..p.points.len()].to_vec(),
                     points: p.points,
-                    samples,
-                }
+                });
+                self.free.push(p.samples);
+                query
             })
             .collect()
     }

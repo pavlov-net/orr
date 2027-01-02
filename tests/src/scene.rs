@@ -147,9 +147,10 @@ pub fn mount_pack(r: &mut orr::Renderer, pack: &Arc<[u8]>, frame: &mut u32) -> o
     mount
 }
 
-/// What pinned page `p` takes of a mesh page budget.
+/// What pinned page `p` takes of a mesh page budget: its bytes, and its clusters' entries in the
+/// resident cluster table.
 pub fn pinned_page_bytes(p: &PageInfo) -> u64 {
-    u64::from(p.resident_len).next_multiple_of(256)
+    u64::from(p.resident_len).next_multiple_of(256) + 24 * u64::from(p.cluster_count)
 }
 
 /// What streamed page `p` takes of a mesh page budget on `dev` until its CLAS are built.

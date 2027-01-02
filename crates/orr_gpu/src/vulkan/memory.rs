@@ -522,7 +522,7 @@ impl Shared {
                 .unwrap_or(u64::MAX);
         }
         let limits = [
-            ("maxBufferSize", self.max_buffer),
+            ("maxBufferSize", self.caps.limits.max_buffer_bytes),
             ("maxMemoryAllocationSize", self.max_allocation),
             ("memory heap size", self.memory.heap_size(kind)),
         ];

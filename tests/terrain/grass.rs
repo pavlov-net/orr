@@ -637,9 +637,9 @@ fn a_tile_draws_what_the_ground_takes_as_drawn() {
     assert_clean();
 }
 
-/// A field keeps what the site has under the blades it draws while the eye moves, and asks again for
-/// what comes into view, and about all of it where the field's origin steps, the site changes or the last
-/// frame never ran.
+/// A field keeps what the site has under the blades it draws while the eye moves, past a frame that
+/// never ran too, and asks again for what comes into view, and about all of it where the field's origin
+/// steps or the site changes.
 #[test]
 fn a_field_keeps_what_the_site_has_under_its_blades() {
     let settings = GrassSettings {
@@ -712,10 +712,13 @@ fn a_field_keeps_what_the_site_has_under_its_blades() {
         assert_eq!(pages.len(), kept.len(), "items share pages at {x}");
         taken.push(f64::from(kept[0].taken) / f64::from(items));
     }
-    for (k, all) in [(0, 1.0), (1, 0.0), (4, 1.0), (5, 1.0), (6, 1.0)] {
+    for (k, all) in [(0, 1.0), (1, 0.0), (5, 1.0), (6, 1.0)] {
         assert_eq!(taken[k], all, "{k} of {taken:?}");
     }
-    assert!(taken[2] < 0.5 && taken[3] < 0.9, "{taken:?}");
+    assert!(
+        taken[2] < 0.5 && taken[3] < 0.9 && taken[4] < 0.9,
+        "{taken:?}"
+    );
     bed.r.destroy_view_history(history);
     bed.remove(field);
     drop(bed);

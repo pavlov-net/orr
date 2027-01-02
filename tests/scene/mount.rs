@@ -46,7 +46,8 @@ use tests::gpu::{
     wait_on,
 };
 use tests::renderer::{
-    Workers, empty_frame, load_meshes, mounted_with, ready, renderer_desc, settle, time,
+    Workers, empty_frame, load_meshes, mounted, mounted_with, ready, renderer_desc, settle,
+    settle_edits, time,
 };
 use tests::scene::{
     empty_root, focus, linked, pinned_page_bytes, place_copies_as, streamed_page_bytes,
@@ -1482,6 +1483,51 @@ fn the_resident_cluster_table_binds_what_mounts_hold_and_unbinds_it_after_they_g
         empty_frame(&mut scenes);
     }
     assert_eq!(table(&scenes).used, 0);
+    assert_clean();
+}
+
+/// Edits load under a mesh page budget that holds the pages of their source alone, though they have
+/// more clusters than as many bytes of pages can hold.
+#[test]
+fn edits_take_cluster_ids_past_those_of_the_mesh_page_budget() {
+    let _serial = serial();
+    let bytes = pack();
+    let a = Archive::from_memory(Arc::clone(bytes)).unwrap();
+    let dome = entry(&a, AssetId::from_name("kit/dome/mesh"));
+    let info = MeshInfo::parse(&blob(&a, dome, 0)).unwrap();
+    let clusters: u64 = info.pages.iter().map(|p| u64::from(p.cluster_count)).sum();
+    let with_budget = |mesh_page_pool| {
+        let desc = RendererDesc {
+            budgets: Budgets {
+                mesh_page_pool,
+                ..renderer_desc().budgets
+            },
+            ..renderer_desc()
+        };
+        let mut scenes = Scenes::new(device(), &desc).unwrap();
+        let workers = Workers::start(&scenes, 2);
+        let m = mounted(&mut scenes, bytes);
+        (scenes, m, workers)
+    };
+    let (ample, ..) = with_budget(renderer_desc().budgets.mesh_page_pool);
+    let budget = (ample.residency().class(ResidencyClass::MeshPages)).resident_bytes;
+    drop(ample);
+    let (mut scenes, m, _workers) = with_budget(PoolSize::Bytes(budget));
+    let model = scenes.model(m, AssetId::from_name("kit/dome")).unwrap();
+    let most = budget / size_of::<orr_pack::mesh::Cluster>() as u64;
+    let edits: Vec<_> = (0..=most / clusters)
+        .map(|_| {
+            let desc = orr_scene::EditDesc {
+                model,
+                touched: None,
+                bounds: None,
+                shapes: &[],
+                expanded: &[],
+            };
+            scenes.create_edit(&desc).unwrap()
+        })
+        .collect();
+    settle_edits(&mut scenes, &edits);
     assert_clean();
 }
 
@@ -5361,14 +5407,7 @@ fn an_edit_of_a_streaming_mesh_follows_its_landings_and_evictions() {
             expanded: &[],
         })
         .unwrap();
-    let start = Instant::now();
-    while !matches!(scenes.edit_state(edit), LoadState::Ready) {
-        assert!(
-            start.elapsed() < tests::gpu::load_patience(),
-            "edit pending"
-        );
-        empty_frame(&mut scenes);
-    }
+    settle_edits(&mut scenes, &[edit]);
     let model = scenes.edit(edit).unwrap().model;
     let scene = scenes.create_scene(&SceneDesc::default()).unwrap();
     streamed_frame(&mut scenes, scene, |s| {

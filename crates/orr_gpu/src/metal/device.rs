@@ -557,6 +557,7 @@ fn caps(
             max_ray_recursion: if rays { 31 } else { 0 },
             upload_bytes: working_set,
             sparse_bytes: u64::MAX,
+            max_buffer_bytes: u64::MAX,
             max_memory_allocations: u32::MAX,
             max_decompress_regions: 0,
             max_generated_pipelines: 0,

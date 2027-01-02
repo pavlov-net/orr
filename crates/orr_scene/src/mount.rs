@@ -42,7 +42,7 @@ use crate::accel::{
     self, AccelShared, CardSetInput, ClusterInfo, CutRow, MaskBlas, MeshInput, MeshRt, MountAccel,
     PageMicromap, Step,
 };
-use crate::clusters::{ClusterEntries, ClusterIds};
+use crate::clusters::{ClusterEntries, ClusterIds, ClusterTable};
 use crate::edit::{
     self, ClasInputs, EDIT_SPHERES, EditBatch, EditClas, EditDesc, EditDone, EditId, EditLoaded,
     EditRecorder, EditRef, EditRest, EditSkin, EditSource, EditTables, EditTablesDesc, EditTask,
@@ -51,9 +51,9 @@ use crate::edit::{
 use crate::groom::{Groom, ModelGroom};
 use crate::lights::GATHERED_CLUSTERS;
 use crate::loading::{
-    ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Ticket, completion,
-    decoded, decodes_on_gpu, failure, landed, part_read, read_decoded, read_range,
-    read_stored_into, stored_room,
+    ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Scratch, Ticket,
+    completion, decoded, decodes_on_gpu, failure, landed, part_read, read_decoded, read_range,
+    read_stored_into, stored_room, with_scratch,
 };
 use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
@@ -729,7 +729,8 @@ impl MountTask {
 }
 
 thread_local! {
-    pub(crate) static PAGE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// A mesh page, decoded from a blob that is in the worker's other scratch.
+    static PAGE: Scratch = const { Scratch::new(Vec::new()) };
 }
 
 /// A mount's read from its file, waiting on the loading thread for room in the in-flight
@@ -1931,8 +1932,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
             page.blob as usize,
             t.staged,
             move |t, stored| {
-                PAGE.with_borrow_mut(|resident| {
-                    resident.resize(len, 0);
+                with_scratch(&PAGE, len, |resident| {
                     orr_pack::mesh::decode_page(stored, resident)?;
                     t.write(&block, at, resident)?;
                     let view = PageView::new(resident, &header)?;
@@ -2451,9 +2451,10 @@ impl ResolvedMesh {
         }
     }
 
-    /// The bytes page `p` takes of the budget.
+    /// The bytes page `p` takes of the budget, with its clusters' in the resident cluster table.
     fn page_bytes(&self, p: usize) -> u64 {
         self.page_units[p].0.next_multiple_of(256)
+            + u64::from(self.all_pages[p].clusters) * ClusterTable::ID_BYTES
     }
 
     /// How a node page with parent page `parent` starts.
@@ -5744,7 +5745,7 @@ impl Mounts {
     }
 
     /// The resident cluster table.
-    pub(crate) fn clusters(&self) -> &crate::clusters::ClusterTable {
+    pub(crate) fn clusters(&self) -> &ClusterTable {
         &self.accel.clusters
     }
 

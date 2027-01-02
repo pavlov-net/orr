@@ -1,9 +1,6 @@
 //! What a field keeps of its site's answers from frame to frame.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use orr::gpu::{Allocation, CommandList, Device, MemoryKind};
+use orr::gpu::{Allocation, CommandList, Device, MemoryKind, Recorded};
 use orr_math::{DVec3, IVec2};
 
 use super::settings::Capacity;
@@ -30,13 +27,18 @@ pub(super) struct Roots {
     turns: Allocation<u32>,
     free: Allocation<u32>,
     page_count: u32,
-    /// Counts the frames recorded.
-    turn: u32,
     /// The first tile and the answers of the frame written, until it is recorded.
     written: Option<(IVec2, Answers)>,
-    recorded: Option<(IVec2, Answers)>,
-    /// Set where the GPU never ran the frame recorded.
-    lost: Arc<AtomicBool>,
+    last: Recorded<Last>,
+}
+
+/// The last frame recorded.
+#[derive(Clone, Copy, Default)]
+struct Last {
+    /// Counts the frames.
+    turn: u32,
+    /// What [`Roots::written`] was.
+    written: Option<(IVec2, Answers)>,
 }
 
 impl Roots {
@@ -61,10 +63,8 @@ impl Roots {
             turns: words(pages, "grass page turns")?,
             free: words(pages, "grass free pages")?,
             page_count,
-            turn: 0,
             written: None,
-            recorded: None,
-            lost: Arc::default(),
+            last: Recorded::default(),
         })
     }
 
@@ -74,14 +74,12 @@ impl Roots {
 
     /// What the kernels of a frame read of them whose first tile is `first`.
     pub(super) fn write(&mut self, first: IVec2, answers: Answers) -> gpu::Roots {
-        if self.lost.swap(false, Ordering::Relaxed) {
-            self.recorded = None;
-        }
         self.written = Some((first, answers));
-        let turn = self.turn.wrapping_add(1);
+        let last = self.last.get();
+        let turn = last.turn.wrapping_add(1);
         let half = u64::from(turn & 1);
         let (tiles, items) = (self.tile_items.len() / 2, self.pages.len() / 2);
-        let (before, was) = self.recorded.unzip();
+        let (before, was) = last.written.unzip();
         let [before_x, before_z] = before.unwrap_or_default().to_array();
         gpu::Roots {
             tile_items: self.tile_items.gpu().offset(half * tiles),
@@ -103,9 +101,9 @@ impl Roots {
 
     /// The kernels of the frame last written are in `list`.
     pub(super) fn record(&mut self, list: &mut CommandList<'_>) {
-        self.turn = self.turn.wrapping_add(1);
-        self.recorded = self.written.take();
-        list.when_lost(&self.lost);
+        let last = self.last.record(list);
+        last.turn = last.turn.wrapping_add(1);
+        last.written = self.written.take();
     }
 
     pub(super) fn bytes(&self) -> u64 {

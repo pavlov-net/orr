@@ -719,6 +719,7 @@ void list_args(uint3 id: SV_DispatchThreadID)
     write_grid(cut.args + ARGS_LISTED, (cut.counters[CUT_LISTED] + 63) / 64);
     cut.counters[CUT_BLOCKS] = root.scene.blocks[BLOCK_TAKEN];
     cut.counters[CUT_BLOCKS_ASKED] = root.scene.blocks[BLOCK_ASKED];
+    cut.counters[CUT_BLOCKS_END] = root.scene.blocks[BLOCK_END];
 }
 
 // Starts the raster candidates of each step a copy shows, both while it fades.

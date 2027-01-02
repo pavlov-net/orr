@@ -69,7 +69,8 @@ public static const uint CUT_RASTER_QUEUE_PEAK = 31;  ///< the most items a pass
 public static const uint CUT_LISTED = 32;            ///< slots in `CutGpu.listed`
 public static const uint CUT_BLOCKS = 33;            ///< blocks of the scene's slots with room, BLOCK_TAKEN
 public static const uint CUT_BLOCKS_ASKED = 34;      ///< blocks that would be with room for all
-public static const uint CUT_COUNTERS = 35;          ///< counters
+public static const uint CUT_BLOCKS_END = 35;        ///< one past the highest block the frame walked, BLOCK_END
+[Host] public static const uint CUT_COUNTERS = 36;   ///< counters
 
 /// The cuts' admission takes their keys a digit of ADMIT_BITS bits at a time, each digit's
 /// values its buckets. The first digit is the top bits of a distance's f32 bits, which order

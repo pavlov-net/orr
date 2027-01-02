@@ -5,7 +5,8 @@ use std::ops::Range;
 use orr::Result;
 use orr::gpu::{
     Allocation, CommandList, ComputePipeline, Device, Format, GpuPtr, Hazards, MemoryKind,
-    PipelineJobs, SpecData, Stages, TextureDesc, TextureKind, TextureRegion, TextureUsage,
+    PipelineJobs, Recorded, SpecData, Stages, TextureDesc, TextureKind, TextureRegion,
+    TextureUsage,
 };
 use orr::math::{DVec3, Vec3};
 use orr_shaders::bytemuck::{Zeroable, bytes_of, cast_slice};
@@ -81,13 +82,19 @@ pub(crate) struct Flow {
     grid: Option<(f32, f64)>,
     /// The hash of everything the steps depend on.
     inputs: Option<blake3::Hash>,
+    at: Recorded<At>,
+    axes: [Vec3; 3],
+    width: f64,
+    land_drag: f32,
+}
+
+/// What the flow's memory holds.
+#[derive(Clone, Copy, Default)]
+struct At {
     started: bool,
     /// The steps' count from clock 0 that the last one led to, and which of `airs` holds it.
     step: Option<i64>,
     now: usize,
-    axes: [Vec3; 3],
-    width: f64,
-    land_drag: f32,
 }
 
 /// What a step needs to know of the planet.
@@ -237,9 +244,7 @@ impl Flow {
             heights: blake3::hash(cast_slice(&heights)),
             grid: None,
             inputs: None,
-            started: false,
-            step: None,
-            now: 0,
+            at: Recorded::default(),
             axes: ground.axes(),
             width: f64::from(ground.width),
             land_drag: drag(ground.roughness),
@@ -252,12 +257,12 @@ impl Flow {
 
     /// Whether the clock is more steps away than one [`record`](Self::record) takes.
     pub(crate) fn behind(&self, clock: f64) -> bool {
-        steps(self.step, clock).1.count() > AT_ONCE
+        steps(self.step(), clock).1.count() > AT_ONCE
     }
 
     /// The steps the next [`record`](Self::record) takes.
     fn next(&self, clock: f64) -> (bool, Range<i64>) {
-        let (rest, Range { start, end }) = steps(self.step, clock);
+        let (rest, Range { start, end }) = steps(self.step(), clock);
         (rest, start..end.min(start + AT_ONCE as i64))
     }
 
@@ -279,6 +284,7 @@ impl Flow {
         let reach = f64::from(SOUND) * STEP;
         let spread = 4.0 / (4.0 + (cell / reach).powi(2));
         let (_, steps) = self.next(clock);
+        let now = self.at.get().now;
         let count = steps.clone().count();
         let [[a, b], [c, d]] = wind.at(up).map(over);
         let root = |step: i64, now: usize| Root {
@@ -311,33 +317,29 @@ impl Flow {
         let within = Root {
             wind: self.winds[1].sampled,
             wind_store: self.winds[0].storage,
-            ..root(steps.start, self.now)
+            ..root(steps.start, now)
         };
         let rest = Root {
-            air_store: self.airs[self.now].storage,
+            air_store: self.airs[now].storage,
             ..within
         };
         [rest, within]
             .into_iter()
-            .chain(
-                steps
-                    .zip(0..)
-                    .map(|(step, i)| root(step, self.now ^ (i & 1))),
-            )
-            .chain([root(0, self.now ^ (count & 1))])
+            .chain(steps.zip(0..).map(|(step, i)| root(step, now ^ (i & 1))))
+            .chain([root(0, now ^ (count & 1))])
             .collect()
     }
 
     /// Where the air for `clock` would start from rest, and the steps that a frame could take it on
     /// from; `None` for air that already moves.
     pub(crate) fn start(&self, clock: f64) -> Option<(i64, Range<i64>)> {
-        let (rest, Range { start, end }) = steps(self.step, clock);
+        let (rest, Range { start, end }) = steps(self.step(), clock);
         rest.then_some((start, start..end))
     }
 
     /// The step the air has come to.
     pub(crate) fn step(&self) -> Option<i64> {
-        self.step
+        self.at.get().step
     }
 
     /// Takes what the next steps read. Air whose cells stay where they are flows on into new weather;
@@ -346,7 +348,7 @@ impl Flow {
         let Planet { wind, pole, radius } = *planet;
         let grid = (clouds.flow_top, radius);
         if self.grid.replace(grid) != Some(grid) {
-            self.step = None;
+            self.at.set(|at| at.step = None);
         }
         let mut h = blake3::Hasher::new();
         h.update(&VERSION.to_le_bytes())
@@ -396,7 +398,7 @@ impl Flow {
     /// [`STATE_BYTES`].
     pub(crate) fn save(&self, cmd: &mut CommandList<'_>, to: GpuPtr<u8>) {
         let cells = u64::from(FLOW_CELLS * FLOW_CELLS * FLOW_LEVELS);
-        let [air, wind] = [&self.airs[self.now], &self.winds[0]].map(|i| &i.texture);
+        let [air, wind] = [&self.airs[self.at.get().now], &self.winds[0]].map(|i| &i.texture);
         cmd.copy_from_texture(to, air, &TextureRegion::whole_mip(air.desc(), 0));
         let to = to.offset(cells * AIR);
         cmd.copy_from_texture(to, wind, &TextureRegion::whole_mip(wind.desc(), 0));
@@ -417,19 +419,20 @@ impl Flow {
         self.rest(cmd, rest);
         cmd.barrier(Stages::COMPUTE, Stages::TRANSFER, Hazards::empty());
         let cells = u64::from(FLOW_CELLS * FLOW_CELLS * FLOW_LEVELS);
-        let [air, wind] = [&self.airs[self.now], &self.winds[0]].map(|i| &i.texture);
+        let [air, wind] = [&self.airs[self.at.get().now], &self.winds[0]].map(|i| &i.texture);
         cmd.copy_to_texture(air, &TextureRegion::whole_mip(air.desc(), 0), from);
         let from = from.offset(cells * AIR);
         cmd.copy_to_texture(wind, &TextureRegion::whole_mip(wind.desc(), 0), from);
         let bytes = cells * size_of::<f32>() as u64;
         cmd.copy(self.pressure.gpu().cast(), from.offset(cells * WIND), bytes);
         cmd.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
-        self.step = Some(step);
+        let at = self.at.record(cmd);
+        (at.started, at.step) = (true, Some(step));
     }
 
     /// Records the first contents of the flow's memory, once.
-    fn begin(&mut self, cmd: &mut CommandList<'_>) {
-        if self.started {
+    fn begin(&self, cmd: &mut CommandList<'_>) {
+        if self.at.get().started {
             return;
         }
         for i in self.winds.iter().chain(&self.airs).chain([&self.shown]) {
@@ -438,7 +441,6 @@ impl Flow {
         let bytes = u64::from(FLOW_CELLS * FLOW_CELLS) * size_of::<f32>() as u64;
         cmd.copy(self.ground.gpu().cast(), self.staged.gpu().cast(), bytes);
         cmd.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
-        self.started = true;
     }
 
     /// Records air at rest around the ground.
@@ -489,8 +491,9 @@ impl Flow {
             cmd.dispatch(&k.carry, *root, cells);
             wait(cmd);
         }
-        self.now ^= each.len() & 1;
-        self.step = Some(steps.end);
+        let at = self.at.record(cmd);
+        at.now ^= each.len() & 1;
+        (at.started, at.step) = (true, Some(steps.end));
         cmd.dispatch(&k.show, *after, cells);
         wait(cmd);
         let blocks = (n / FLOW_BLOCK).div_ceil(8);

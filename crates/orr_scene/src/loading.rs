@@ -808,9 +808,16 @@ impl Loading {
         self.batches.lock().unwrap().push(batch);
     }
 
-    /// Takes every batch whose loading-queue work has completed, without waiting.
-    pub(crate) fn take_batches(&self, device: &Device) -> Vec<Batch> {
-        take_landed(&self.batches, |b| b.landed(device))
+    /// Takes every batch whose loading-queue work has completed, without waiting. Adds what it
+    /// signals to `points`, which the frame that lands it waits for, as the others here do.
+    pub(crate) fn take_batches(
+        &self,
+        device: &Device,
+        points: &mut Vec<TimelinePoint>,
+    ) -> Vec<Batch> {
+        let batches = take_landed(&self.batches, |b| b.landed(device));
+        points.extend(batches.iter().flat_map(|b| &b.points));
+        batches
     }
 
     pub(crate) fn push_stream(&self, batch: StreamBatch) {
@@ -822,8 +829,14 @@ impl Loading {
     }
 
     /// Takes every batch of finer cuts whose build has completed, without waiting.
-    pub(crate) fn take_cuts(&self, device: &Device) -> Vec<CutBatch> {
-        take_landed(&self.cuts, |b| b.landed(device))
+    pub(crate) fn take_cuts(
+        &self,
+        device: &Device,
+        points: &mut Vec<TimelinePoint>,
+    ) -> Vec<CutBatch> {
+        let batches = take_landed(&self.cuts, |b| b.landed(device));
+        points.extend(batches.iter().flat_map(|b| &b.points));
+        batches
     }
 
     pub(crate) fn push_edit(&self, batch: EditBatch) {
@@ -831,8 +844,14 @@ impl Loading {
     }
 
     /// Takes every edit whose copies have completed, without waiting.
-    pub(crate) fn take_edits(&self, device: &Device) -> Vec<EditBatch> {
-        take_landed(&self.edits, |b| b.landed(device))
+    pub(crate) fn take_edits(
+        &self,
+        device: &Device,
+        points: &mut Vec<TimelinePoint>,
+    ) -> Vec<EditBatch> {
+        let batches = take_landed(&self.edits, |b| b.landed(device));
+        points.extend(batches.iter().flat_map(|b| &b.points));
+        batches
     }
 
     /// Settles the stream batches whose GPU work has completed, which a frame then takes.
@@ -846,9 +865,14 @@ impl Loading {
     /// Takes the stream batches whose GPU work has completed, settled, without waiting, in the
     /// order their tasks were sent up to the first that has not: a load lands no earlier than one
     /// it depends on, and CLAS pool batches replay in the order they ran.
-    pub(crate) fn take_streams(&self, device: &Device) -> Vec<StreamBatch> {
+    pub(crate) fn take_streams(
+        &self,
+        device: &Device,
+        points: &mut Vec<TimelinePoint>,
+    ) -> Vec<StreamBatch> {
         let mut streams = self.streams.lock().unwrap();
         let landed = streams.iter().take_while(|b| b.landed(device)).count();
+        points.extend(streams[..landed].iter().flat_map(|b| &b.points));
         let mut taken: Vec<_> = streams.drain(..landed).collect();
         drop(streams);
         for b in &mut taken {
@@ -1544,8 +1568,30 @@ unsafe fn load_metal_io(
     unsafe { src.archive.load_metal_io(b, chunk, dst, done) };
 }
 
+/// Bytes a worker decodes into, kept between uses.
+pub(crate) type Scratch = std::cell::RefCell<Vec<u8>>;
+
 thread_local! {
-    static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    static BLOB: Scratch = const { Scratch::new(Vec::new()) };
+}
+
+/// Hands `f` `len` bytes to decode into, whatever they hold: the calling worker's `scratch` up to
+/// the default chunk length, which no mesh page is over, and bytes of their own for a longer
+/// decode, such as a whole mount blob, which the worker would keep past the load.
+pub(crate) fn with_scratch<T>(
+    scratch: &'static std::thread::LocalKey<Scratch>,
+    len: usize,
+    f: impl FnOnce(&mut [u8]) -> T,
+) -> T {
+    if len > orr_pack::DEFAULT_CHUNK as usize {
+        return f(&mut vec![0; len]);
+    }
+    scratch.with_borrow_mut(|s| {
+        if s.is_empty() {
+            *s = vec![0; orr_pack::DEFAULT_CHUNK as usize];
+        }
+        f(&mut s[..len])
+    })
 }
 
 /// Decodes blob `b`, or its chunk `chunk`, from its stored bytes into the calling worker's
@@ -1557,9 +1603,8 @@ pub(crate) fn decoded<R>(
     stored: &[u8],
     then: impl FnOnce(Result<&[u8]>) -> R,
 ) -> R {
-    SCRATCH.with_borrow_mut(|s| {
-        let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i));
-        s.resize(len as usize, 0);
+    let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i));
+    with_scratch(&BLOB, len as usize, |s| {
         let r = archive.decode(b, chunk, stored, s);
         then(r.map(|()| &s[..]).map_err(Error::from))
     })
@@ -1748,6 +1793,15 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_worker_keeps_no_more_than_a_chunk_of_what_it_decoded_into() {
+        let chunk = orr_pack::DEFAULT_CHUNK as usize;
+        for len in [1, chunk, 9 * chunk] {
+            assert_eq!(with_scratch(&BLOB, len, |s| s.len()), len);
+            assert_eq!(BLOB.with_borrow(Vec::capacity), chunk);
+        }
+    }
 
     #[test]
     fn a_result_job_finishes_with_no_workers_and_after_a_stop() {

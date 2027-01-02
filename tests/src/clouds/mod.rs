@@ -71,6 +71,8 @@ pub struct Setup<'a> {
     pub ground: Option<(&'a Ground<'a>, Option<&'a Path>)>,
     /// Each frame's clock, s, and clouds.
     pub frames: &'a [(f64, Clouds)],
+    /// The frames that are lost: dropped once recorded.
+    pub lost: &'a [usize],
 }
 
 impl Rig {
@@ -81,6 +83,7 @@ impl Rig {
             focus,
             ground: None,
             frames: &[(0.0, *clouds)],
+            lost: &[],
         })
     }
 
@@ -97,6 +100,7 @@ impl Rig {
             focus: DVec3::ZERO,
             ground: None,
             frames: &still(clouds, clocks),
+            lost: &[],
         })
     }
 
@@ -108,10 +112,10 @@ impl Rig {
         ground: &Ground<'_>,
         clocks: &[f64],
     ) -> Self {
-        Self::kept(atmosphere, clouds, to_sun, ground, None, clocks)
+        Self::kept(atmosphere, clouds, to_sun, ground, None, clocks, &[])
     }
 
-    /// [`over`](Self::over), with the store of settled air in `store`.
+    /// [`over`](Self::over), with the store of settled air in `store` and the frames `lost` lost.
     pub fn kept(
         atmosphere: &Atmosphere,
         clouds: &Clouds,
@@ -119,6 +123,7 @@ impl Rig {
         ground: &Ground<'_>,
         store: Option<&Path>,
         clocks: &[f64],
+        lost: &[usize],
     ) -> Self {
         Self::with(&Setup {
             atmosphere,
@@ -126,6 +131,7 @@ impl Rig {
             focus: DVec3::ZERO,
             ground: Some((ground, store)),
             frames: &still(clouds, clocks),
+            lost,
         })
     }
 
@@ -182,7 +188,9 @@ impl Rig {
                 sky.record_with_clouds(cx, &[], &mut state).unwrap();
             })
             .unwrap();
-            wait(f.end().unwrap());
+            if !setup.lost.contains(&i) {
+                wait(f.end().unwrap());
+            }
         }
         let [x, y, z, shift] = read_buffer(root.unwrap(), 1)[0].origin_cell;
         Self {
