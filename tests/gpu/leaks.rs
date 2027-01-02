@@ -15,12 +15,14 @@ struct Reports(Mutex<Vec<String>>);
 
 impl Log for Reports {
     fn enabled(&self, m: &Metadata<'_>) -> bool {
-        m.target() == LEAK_LOG_TARGET
+        m.level() <= LevelFilter::Error
     }
 
     fn log(&self, r: &Record<'_>) {
-        if self.enabled(r.metadata()) {
+        if r.target() == LEAK_LOG_TARGET {
             self.0.lock().unwrap().push(r.args().to_string());
+        } else {
+            eprintln!("{}", r.args());
         }
     }
 
@@ -52,18 +54,27 @@ fn an_allocator_that_ends_names_itself_and_what_is_still_allocated() {
     let mut needs = vk::MemoryRequirements2::default();
     // SAFETY: valid create info.
     unsafe { (raw.device).get_device_buffer_memory_requirements(&asked, &mut needs) };
+    // SAFETY: a live physical device.
+    let memory =
+        unsafe { (raw.instance).get_physical_device_memory_properties(raw.physical_device) };
+    let host = (0..memory.memory_type_count).find(|&i| {
+        needs.memory_requirements.memory_type_bits & 1 << i != 0
+            && memory.memory_types[i as usize]
+                .property_flags
+                .contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
+    });
     let pool = allocator
         .create_pool(&PoolDesc {
             name: "test pool",
-            memory_type: needs.memory_requirements.memory_type_bits.trailing_zeros(),
+            memory_type: host.expect("host-visible memory takes buffers"),
             priority: 0.5,
         })
         .unwrap();
     let leaked = ["in a block", "on its own"].map(|name| {
         let flags = if name == "on its own" {
-            AllocationFlags::DEDICATED
+            AllocationFlags::MAPPED | AllocationFlags::DEDICATED
         } else {
-            AllocationFlags::empty()
+            AllocationFlags::MAPPED
         };
         // SAFETY: valid create info.
         unsafe { allocator.create_buffer(pool, &info, 1, flags, name) }.unwrap()

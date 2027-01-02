@@ -2,6 +2,7 @@
 //! made, and come without a further call. In its own process so the allocation counts and heap slots it reads are its own; its
 //! tests take turns for the same reason.
 
+use std::cell::RefCell;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -70,7 +71,14 @@ fn deferred_free_waits_for_its_point() {
     tells.recv_timeout(WAIT).unwrap();
     assert!(d.is_complete(point), "told before the point");
     eventually(|| device_local_allocations() == live - 1, "not freed");
-    eventually(|| view().1 == slot, "slot not returned after its point");
+    // Each view keeps its slot, so the next one takes another.
+    let taken = RefCell::new(Vec::new());
+    let returned = || {
+        let (slots, index) = view();
+        taken.borrow_mut().push(slots);
+        index == slot
+    };
+    eventually(returned, "slot not returned after its point");
     assert_clean();
 }
 
