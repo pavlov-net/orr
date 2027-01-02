@@ -19,10 +19,12 @@
 // A presence layer passes a ray on with probability 1 - opacity; a dielectric picks reflection or
 // refraction by Fresnel per path. Nested dielectrics keep an interior list of material ids,
 // innermost last: the IOR outside an interface is the innermost other entry's, so glass in water
-// refracts against water. Further layer hits are path vertices up to `dielectric_depth`, or behind
-// a matte surface BLURRED_DIELECTRIC_DEPTH, past which the path goes straight on through
-// dielectrics. Segments inside an interior take its Beer transmittance; a scattering interior takes
-// one distance sample per segment. Where the segment scatters less than once on average, a scatter
+// refracts against water. Where solids overlap, the material of the highest priority is there and
+// rays go straight through the surfaces of the others (`passes_hidden`). Further layer hits are
+// path vertices up to `dielectric_depth`, or behind a matte surface BLURRED_DIELECTRIC_DEPTH, past
+// which the path goes straight on through dielectrics. Segments inside an interior take its Beer
+// transmittance; a scattering interior takes one distance sample per segment. Where the segment
+// scatters less than once on average, a scatter
 // there shades by next-event estimation within the interior, the Henyey-Greenstein phase function
 // and the world cache for the rest. Elsewhere it starts a walk, as subsurface
 // materials do, that reflects back or refracts out of the surface by Fresnel on the triangle's
@@ -1599,7 +1601,7 @@ public Interior lens_interior<S : ISurfaces>(PathRoot r, float3 origin)
     ViewConstants* v = r.view;
     Interior interior = Interior();
     if (r.camera_medium != MATERIAL_NONE)
-        interior.cross(r.camera_medium, true);
+        interior.cross(r.scene, r.camera_medium, true);
     float3 eye = v.eye_render.xyz;
     float t = length(origin - eye);
     surface_crossings<S>(r.scene, v, eye, (origin - eye) / t, t, interior);

@@ -414,6 +414,7 @@ public struct GuideHit
     Bsdf bsdf;
     LobeAlbedo albedo;
     Guides guides;
+    bool hidden; // a layer inside a solid of a higher priority (`Interior.hides`)
 }
 
 // Shades hit `h` of `ray` inside the interiors of `list`, a layer with its rough lobes collapsed
@@ -439,6 +440,13 @@ public bool shade_guide_hit<S : ISurfaces>(SceneRoot* s, ViewConstants* v, Hit h
         m.vertex = opaque_vertex(hit_vertex(v, sh, dir));
     m.bsdf = prepare_vertex(s, m.vertex, list, !layer || collapse, true, false, 0.0);
     m.albedo = m.bsdf.albedo();
+    // A hidden layer shows what lies past it alone.
+    m.hidden = may3(MAY3_PRIORITIES) && layer && list.hides(s, m.vertex.section);
+    if (m.hidden)
+    {
+        m.albedo = LobeAlbedo();
+        m.albedo.transmission = float3(1.0);
+    }
     m.guides = vertex_guides(s, m.vertex.x, m.bsdf, m.albedo, exposure);
     return true;
 }
@@ -497,17 +505,20 @@ public struct LayerWalk
     private bool pass(SceneRoot* s, GuideHit m, inout float3 dir, inout Interior list, inout RayCone cone)
     {
         float3 bent = dir;
-        bool open = any(through > 0.0) && layer_refraction(s, m.vertex, list, dir, bent);
+        bool open = any(through > 0.0) && (m.hidden || layer_refraction(s, m.vertex, list, dir, bent));
         dir = bent;
         if (!open)
         {
             through = float3(0.0);
             return false;
         }
-        blur += rough_widening(m.vertex, length_so_far);
-        cone.spread += m.bsdf.mirror_spread();
+        if (!m.hidden)
+        {
+            blur += rough_widening(m.vertex, length_so_far);
+            cone.spread += m.bsdf.mirror_spread();
+        }
         if (crosses_interior(s, m.vertex.section))
-            list.cross(m.vertex.section, m.vertex.front, m.vertex.x.surface.medium_point);
+            list.cross(s, m.vertex.section, m.vertex.front, m.vertex.x.surface.medium_point);
         return true;
     }
 

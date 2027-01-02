@@ -1,0 +1,3 @@
+load("//tests:area.bzl", "area_package")
+
+area_package(gpu_srcs = glob(["**/*.rs"]))

@@ -787,9 +787,9 @@ void interiors(uint3 id: SV_DispatchThreadID)
             if (m == MATERIAL_NONE)
                 continue;
             if (front || walked.holds(m))
-                walked.cross(m, front);
+                walked.cross(s, m, front);
             else
-                inside.nest(m, walked, NO_MEDIUM_POINT);
+                inside.nest(s, m, walked, NO_MEDIUM_POINT);
         }
     }
     root.interiors[id.x] = EyeInterior(inside);

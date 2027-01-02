@@ -72,6 +72,8 @@ See [Scenes, transforms, and lights](/guides/scenes/),
 - Clothes that follow a character's skeleton and move with it when it falls as a ragdoll
 - Hair simulated on the GPU by Jolt's compute shaders, which lies on the head and flies when it
   moves
+- Water by [`orr_liquid`](/rust/orr_liquid/), simulated on the GPU: it pours into a glass, splashes,
+  sloshes as the glass moves, and fizzes
 - Collision shapes, joints, and contacts drawn over the render for debugging
 
 See [Physics, cloth, and hair](/guides/physics/).
@@ -123,8 +125,8 @@ See [Sound](/guides/sound/).
   world radiance cache
 - Optional ReSTIR DI light reuse at the first path vertex: light samples resampled across
   neighboring pixels and frames, for less noise in scenes with many lights
-- Refractive glass and water with nested interiors, absorption, and hero-wavelength dispersion
-  evaluated on every path ray
+- Refractive glass and water with nested or overlapping interiors, absorption, and hero-wavelength
+  dispersion evaluated on every path ray
 - Manifold next-event estimation (MNEE) for direct lighting from the sun and local lights through
   curved, normal-mapped, or rough refractive surfaces
 - Caustics through glass and off mirrors and slightly rough metal, from photons traced into a

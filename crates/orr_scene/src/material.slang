@@ -282,10 +282,12 @@ public struct MaterialGpu
     float transmission_dispersion_scale;         ///< OpenPBR `transmission_dispersion_scale`
     float transmission_dispersion_abbe_number;   ///< OpenPBR `transmission_dispersion_abbe_number`
     uint coat_tangent_set;           ///< what the coat's normal map and tangent follow, as `tangent_set`
+    int priority;                    ///< where solids overlap, the one with the higher priority is there
     uint lobes;                      ///< MATERIAL_LOBE_*: what its surface may show beyond the plain part; orr sets it
     float picked_light;              ///< with MATERIAL_PICKS, the luminance in nits of the brightest emission its hits may show; orr sets it
     uint2 surface_slots;             ///< texture or vertex inputs in surface evaluation order; orr sets it
     uint2 shared_slots;              ///< those of `surface_slots` that read the texel of the one before them; orr sets it
+    uint _pad;                       ///< zero
     uint64_t data;                   ///< consumer data for the linked surface; 0 = the scene's
     TextureStreamEntry* texture_streams; ///< by heap index; orr sets it
     uint* tiles[TEXTURE_SLOTS];                  ///< per slot of TEXTURE_TILED, its table: `texture_tile`

@@ -41,7 +41,7 @@ pub(crate) fn dispatch_grid(groups: u32) -> [u32; 3] {
     [groups.min(GRID_X), groups.div_ceil(GRID_X), 1]
 }
 
-/// Largest [`CausticSettings::capacity_log2`]: 960 MiB of cells.
+/// Largest [`CausticSettings::capacity_log2`]: 1216 MiB of cells.
 pub const MAX_CAUSTIC_CAPACITY_LOG2: u32 = 24;
 
 /// Most photons a frame starts: rows of 4096 in one dispatch.
@@ -50,7 +50,7 @@ pub const MAX_PHOTONS: u32 = 4096 * 65535;
 /// Caustics a scene's views share: photons each frame from its lights toward its caster surfaces
 /// (smooth or slightly rough dielectrics and metals the cook ranks as casters, and producer
 /// clusters of casting materials), deposited in a hash grid of
-/// 2^[`capacity_log2`](Self::capacity_log2) cells of 68 B on voxels whose edge doubles with each
+/// 2^[`capacity_log2`](Self::capacity_log2) cells of 76 B on voxels whose edge doubles with each
 /// level, from 2^[`base_cell_log2`](Self::base_cell_log2) m within [`lod_scale`](Self::lod_scale) m
 /// of the nearest focus of the scene's set; while the grid runs full the levels start coarser
 /// ([`CausticStats::finest`]). Each cell keeps a running mean of the frames' irradiance.
@@ -110,7 +110,8 @@ pub struct CausticSettings {
     /// the light the cell gives. A cell that photons rarely reach stays longer while it keeps a long
     /// history.
     pub cell_lifetime: u32,
-    /// Frames of history a cell keeps. Cells whose light is changing keep 8. While the lights and
+    /// Frames of history a cell keeps. Cells whose light is changing keep fewer, the more of what they
+    /// measure from frame to frame is the change and not their photons' noise. While the lights and
     /// copies rest, cells that a photon reaches only now and then keep up to 128, and where nothing
     /// that photons meet moves either, the others up to 240.
     pub max_temporal_samples: f32,
@@ -288,6 +289,7 @@ struct Grid {
     cell_photons: Allocation<f32>,
     history: Allocation<f32>,
     recent: Allocation<[u32; 2]>,
+    noise: Allocation<[u32; 2]>,
     reads: Allocation<u32>,
     first_reads: Allocation<u32>,
     aim_checks: Allocation<u32>,
@@ -380,6 +382,7 @@ impl Grid {
             cell_photons: device_local(device, capacity, "caustic grid photons")?,
             history: device_local(device, capacity, "caustic grid history")?,
             recent: device_local(device, capacity, "caustic grid recent means")?,
+            noise: device_local(device, capacity, "caustic grid noise")?,
             reads: device_local(device, capacity, "caustic grid reads")?,
             first_reads: device_local(device, capacity, "caustic grid first reads")?,
             aim_checks: device_local(device, u64::from(AIM_CELLS), "caustic aim checks")?,
@@ -582,6 +585,7 @@ impl Caustics {
                 photons: grid.cell_photons.gpu(),
                 history: grid.history.gpu(),
                 recent: grid.recent.gpu(),
+                noise: grid.noise.gpu(),
                 reads: grid.reads.gpu(),
                 first_reads: grid.first_reads.gpu(),
                 counters: self.counters.gpu(),
@@ -761,6 +765,7 @@ impl Caustics {
                 photons: GpuPtr::NULL,
                 history: GpuPtr::NULL,
                 recent: GpuPtr::NULL,
+                noise: GpuPtr::NULL,
                 reads: GpuPtr::NULL,
                 first_reads: GpuPtr::NULL,
                 counters: map.counters.gpu(),

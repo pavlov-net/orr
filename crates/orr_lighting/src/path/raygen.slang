@@ -1813,7 +1813,8 @@ struct Meeting
 // path's words hold exactly, so a re-run that weighs the light of a job a manifold walk bent traces
 // it again to the same hit. A walk stopped at its cap keeps its throughput, and `way` holds the
 // direction its last step went along: outside the reference the vertex where it leaves takes the
-// share the walk would yet carry out (`capped_exit`). Where a step meets the interior's own
+// share the walk would yet carry out (`capped_exit`). Where a step meets a surface that the
+// interior hides, the walk goes on past it. Where one meets the interior's own
 // surface from inside, the reference's walk ends there, which shades as the hit of a ray from
 // inside, and a real-time walk stops there (`meeting`), whose surface's stage then draws what the
 // walk does from the surface's BSDF there. Its first query starts `clear` from its origin
@@ -1867,6 +1868,29 @@ void walk_traced(PathRoot r, uint slot, PathWords at, inout Walk e, float3 clear
             continue;
         }
         Boundary b = boundary_of(last);
+        if (may3(MAY3_PRIORITIES) && interior && b.triangle)
+        {
+            uint4* cold = path_cold(r, slot);
+            Interior list = load_interior(cold);
+            if (list.hides(r.scene, b.material))
+            {
+                // How far an exponential flight still goes doesn't depend on how far it came, so
+                // the next step draws that anew, along the same direction.
+                float3 n = boundary_normal(r.scene, last, b, q.dir);
+                SurfaceOrigin o = { 0.0, 0.0, max_component(abs(q.origin)) };
+                WalkMeet on = WalkMeet(WALK_REFLECT);
+                on.origin = ray_origin(q.origin + q.dir * b.t, n, q.dir, o);
+                on.dir = q.dir;
+                if (!walk_met(e, d, q, b.t, on))
+                    return;
+                list.cross(r.scene, b.material, dot(n, q.dir) < 0.0);
+                store_list(cold, list);
+                scattered = false;
+                // A walk stops at its cap at a scatter.
+                cap++;
+                continue;
+            }
+        }
         WalkMeet met = WalkMeet(WALK_BOUNDARY);
         if (!interior)
             met = WalkMeet(on_instance(r.scene, b.instance, owner) ? WALK_BOUNDARY : WALK_NONE);

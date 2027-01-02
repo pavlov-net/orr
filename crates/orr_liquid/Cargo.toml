@@ -1,0 +1,24 @@
+[package]
+name = "orr_liquid"
+description = "Liquids for orr: water simulated on the GPU as it pours, sloshes and fizzes in a glass."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://orr.graphics/rust/orr_liquid/"
+keywords = ["liquid", "fluid", "water", "simulation"]
+categories = ["simulation", "graphics", "rendering"]
+links = "orr_liquid"
+
+[dependencies]
+bytemuck.workspace = true
+orr.workspace = true
+orr_shaders.workspace = true
+
+[build-dependencies]
+orr_shaders = { workspace = true, features = ["build"] }
+
+[lints]
+workspace = true

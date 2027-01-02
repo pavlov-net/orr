@@ -110,6 +110,7 @@ pub const BITS: &[GateBit] = bits![
     path_may2::MAY2_ZONES => "no quick scene has copies with runs or ones a kernel places",
     path_may2::MAY2_SPARSE_PATHS => "the harness renders every pixel's full path",
     path_may3::MAY3_MEDIUM_LAYER => "only a linked medium with a layer sets it",
+    path_may3::MAY3_PRIORITIES => "no quick scene has solids that overlap",
     path_may3::MAY3_SECOND_UVS,
     path_may3::MAY3_LEARNED_LIGHT => "the harness renders every pixel's full path",
     stage_may::MAY_EMISSION_FACTORS,

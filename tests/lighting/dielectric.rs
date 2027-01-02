@@ -10,8 +10,9 @@
 use orr_gpu::{Hazards, KernelSet, Stages};
 use orr_lighting::{LightingDebugView, LightingScratch, ReferenceSettings, ThinLens, ViewLighting};
 use orr_math::{DVec3, Mat3, Vec2, Vec3};
+use orr_pack::material::{Material, slot};
 use orr_scene::Opacity;
-use orr_scene::{DirectionalLight, DiscProfile, Light};
+use orr_scene::{BoundTexture, DirectionalLight, DiscProfile, Light, MaterialGpu, SceneRoot};
 use tests::lighting::bed::{
     Accumulated, Analytic, BLACK_SPHERE, Bed, CHECKER_FLOOR, CLOUD_SPHERE, Capture,
     DEPTH_SPLIT_SLAB, DISPERSIVE_SPHERE, EMITTER_LUMINANCE, EXTENT, FLOOR, FURNACE_RADIANCE,
@@ -20,8 +21,8 @@ use tests::lighting::bed::{
     MIXED_SLAB, NEAR, OverlayFrontLayer, PRESENCE_VEIL, PRESENCE_VEIL_OPACITY, PRISM, PRISM_ABBE,
     PRISM_HALF_HEIGHT, PRISM_IOR, Particle, ParticleLook, Paths, ROUGH_GLASS_SPHERE, ROUGH_SLAB,
     SLAB_THICKNESS, SMOOTH_FLOOR, SUN, SpareView, Spec, StrandRow, TINTED_SLAB, TWO_SIDED_SLAB,
-    WATER_BOX, WHITE_SPHERE, assert_close, assert_within_noise, fresnel, image_mean, pixel_of,
-    prism_corners, reference, surface_mean, water_transmission,
+    WATER_BOX, WHITE_SPHERE, WIDE_GLASS, YIELDING_WATER, assert_close, assert_within_noise,
+    fresnel, image_mean, pixel_of, prism_corners, reference, surface_mean, water_transmission,
 };
 use tests::lighting::shaders::interior_probe;
 use tests::lighting::welch::assert_mean;
@@ -191,9 +192,64 @@ fn column_mean(v: impl Fn(usize) -> f32, x: u32, half: u32) -> f32 {
     rows.map(|y| v((y * w + x) as usize)).sum::<f32>() / count
 }
 
+/// Per crossing of `script`, a material and whether it is entered: the interior list after it,
+/// innermost last, the innermost entry other than the material, and whether the list hides the
+/// surface crossed. Each material's priority is `priorities`' entry.
+fn interior_lists(priorities: &[i32], script: &[(u32, u32)]) -> Vec<([u32; 4], u32, bool)> {
+    let materials: Vec<_> = priorities
+        .iter()
+        .map(|&priority| {
+            let solid = Material {
+                transmission_weight: 1.0,
+                priority,
+                ..Default::default()
+            };
+            MaterialGpu::new(&solid, &[BoundTexture::NONE; slot::COUNT])
+        })
+        .collect();
+    let materials = upload(&materials, "interior materials");
+    let scene = SceneRoot {
+        materials: materials.gpu(),
+        ..bytemuck::Zeroable::zeroed()
+    };
+    let scene = upload(&[scene], "interior scene");
+    let steps: Vec<_> = script
+        .iter()
+        .map(|&(material, front)| interior_probe::Crossing { material, front })
+        .collect();
+    let steps = upload(&steps, "interior steps");
+    let lists = readback::<[u32; 4]>(script.len() as u64, "interior lists");
+    let outside = readback::<u32>(script.len() as u64, "interior outside");
+    let hidden = readback::<u32>(script.len() as u64, "interior hidden");
+    let root = upload(
+        &[interior_probe::Root {
+            steps: steps.gpu(),
+            lists: lists.gpu(),
+            outside: outside.gpu(),
+            hidden: hidden.gpu(),
+            scene: scene.gpu(),
+            count: script.len() as u32,
+            _pad0: 0,
+        }],
+        "interior root",
+    );
+    let probe = pipeline(&interior_probe::MODULE, "main");
+    let mut list = render().command_list().unwrap();
+    list.dispatch(&probe, root.gpu(), [1, 1, 1]);
+    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
+    run(list);
+    let (lists, outside) = (lists.as_slice().unwrap(), outside.as_slice().unwrap());
+    let hidden = hidden.as_slice().unwrap();
+    let out = (0..script.len())
+        .map(|i| (lists[i], outside[i], hidden[i] != 0))
+        .collect();
+    assert_clean();
+    out
+}
+
 #[test]
 fn the_interior_list_keeps_nested_media_innermost_last() {
-    let script: [(u32, u32); 10] = [
+    let script = [
         (1, 1),
         (2, 1),
         (2, 0),
@@ -205,52 +261,67 @@ fn the_interior_list_keeps_nested_media_innermost_last() {
         (9, 0),
         (5, 1),
     ];
-    let steps: Vec<_> = script
-        .iter()
-        .map(|&(material, front)| interior_probe::Crossing { material, front })
-        .collect();
-    let steps = upload(&steps, "interior steps");
-    let lists = readback::<[u32; 4]>(script.len() as u64, "interior lists");
-    let outside = readback::<u32>(script.len() as u64, "interior outside");
-    let root = upload(
-        &[interior_probe::Root {
-            steps: steps.gpu(),
-            lists: lists.gpu(),
-            outside: outside.gpu(),
-            count: script.len() as u32,
-            _pad0: 0,
-        }],
-        "interior root",
-    );
-    let probe = pipeline(&interior_probe::MODULE, "main");
-    let mut list = render().command_list().unwrap();
-    list.dispatch(&probe, root.gpu(), [1, 1, 1]);
-    list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    run(list);
     let n = NONE;
-    let wanted: [([u32; 4], u32); 10] = [
-        ([1, n, n, n], n),
-        ([1, 2, n, n], 1),
-        ([1, n, n, n], 1),
-        ([1, 3, n, n], 1),
-        ([1, 3, 4, n], 3),
-        ([1, 3, 4, 5], 4),
+    let wanted = [
+        ([1, n, n, n], n, false),
+        ([1, 2, n, n], 1, false),
+        ([1, n, n, n], 1, false),
+        ([1, 3, n, n], 1, false),
+        ([1, 3, 4, n], 3, false),
+        ([1, 3, 4, 5], 4, false),
         // A full list drops its outermost entry.
-        ([3, 4, 5, 6], 5),
-        ([3, 5, 6, n], 6),
+        ([3, 4, 5, 6], 5, false),
+        ([3, 5, 6, n], 6, false),
         // Leaving a medium the list does not hold, or entering one it holds, changes nothing.
-        ([3, 5, 6, n], 6),
-        ([3, 5, 6, n], 6),
+        ([3, 5, 6, n], 6, false),
+        ([3, 5, 6, n], 6, false),
     ];
-    let got: Vec<_> = lists
-        .as_slice()
-        .unwrap()
-        .iter()
-        .copied()
-        .zip(outside.as_slice().unwrap().iter().copied())
-        .collect();
-    assert_eq!(got, wanted);
-    assert_clean();
+    assert_eq!(interior_lists(&[0; 10], &script), wanted);
+}
+
+/// Of two solids that overlap, the one of the higher priority is there, whichever was entered
+/// first, and hides the other's surface (Schmidt and Budge 2002, "Simple nested dielectrics in
+/// ray traced images", section 3).
+#[test]
+fn a_higher_priority_holds_where_solids_overlap() {
+    // Water, glass and ice, a second glass, and smoke.
+    let priorities = [-1, 0, 1, 0, -2];
+    let (water, glass, ice, other, smoke) = (0, 1, 2, 3, 4);
+    let script = [
+        // Water whose surface lies inside the glass that holds it.
+        (glass, 1),
+        (water, 1),
+        (glass, 0),
+        // Ice that sticks out of the water, left through the water's top first.
+        (ice, 1),
+        (water, 0),
+        (water, 1),
+        (ice, 0),
+        // Equal priorities nest in the order they were entered.
+        (glass, 1),
+        (other, 1),
+        (ice, 1),
+        // A full list doesn't take one that would be its outermost entry.
+        (smoke, 1),
+        // Ice hides the surfaces of every solid that it overlaps.
+        (glass, 0),
+    ];
+    let n = NONE;
+    let wanted = [
+        ([glass, n, n, n], n, false),
+        ([water, glass, n, n], glass, true),
+        ([water, n, n, n], water, false),
+        ([water, ice, n, n], water, false),
+        ([ice, n, n, n], ice, true),
+        ([water, ice, n, n], ice, true),
+        ([water, n, n, n], water, false),
+        ([water, glass, n, n], water, false),
+        ([water, glass, other, n], glass, false),
+        ([water, glass, other, ice], other, false),
+        ([water, glass, other, ice], ice, true),
+        ([water, other, ice, n], ice, true),
+    ];
+    assert_eq!(interior_lists(&priorities, &script), wanted);
 }
 
 /// A tinted slab over an emitter, seen straight down: Fresnel at both faces and Beer's law
@@ -272,6 +343,46 @@ fn a_slab_transmits_its_beer_law_share_between_two_fresnel_faces() {
         );
         let image = render_paths(&mut Bed::with(spec), &paths(reference(2)), 32);
         assert_close(slab, center(&image, 8), [l; 3], 0.015);
+    }
+    assert_clean();
+}
+
+/// Water whose mesh reaches a third of the way into the glass it lies on or under, over an emitter
+/// seen straight down: the glass is there where the two overlap, so the light crosses two thirds of
+/// the water and three faces, air to water, water to glass and glass to air, from either side.
+#[test]
+fn water_that_overlaps_glass_ends_at_the_glass() {
+    let (r1, r2, r3) = (
+        fresnel(1.33, 1.0),
+        fresnel(1.5 / 1.33, 1.0),
+        fresnel(1.5, 1.0),
+    );
+    let t = 0.5f64.powf(2.0 / 3.0);
+    // The glass with the faces on its two sides, then the water over it.
+    let glass = (1.0 - r2) * (1.0 - r3) / (1.0 - r2 * r3);
+    let back = r2 + (1.0 - r2).powi(2) * r3 / (1.0 - r2 * r3);
+    let through = (1.0 - r1) * t * glass / (1.0 - r1 * back * t * t);
+    let l = f64::from(EMITTER_LUMINANCE) * through;
+    let (low, high) = (0.5, 0.5 + SLAB_THICKNESS * 2.0 / 3.0);
+    for (water, glass) in [(high, low), (low, high)] {
+        let spec = from_above(
+            vec![
+                at(LIGHT_FLOOR, Vec3::ZERO),
+                at(YIELDING_WATER, Vec3::new(0.0, water, 0.0)),
+                at(WIDE_GLASS, Vec3::new(0.0, glass, 0.0)),
+            ],
+            Vec::new(),
+            3.0,
+        );
+        for settings in [reference(2), ViewLighting::default()] {
+            let mut bed = Bed::with_features(spec.clone(), &[]);
+            let image = render_paths(&mut bed, &paths(settings), 32);
+            let what = format!(
+                "water at {water}, reference {}",
+                settings.reference.is_some()
+            );
+            assert_close(&what, center(&image, 8), [l; 3], 0.015);
+        }
     }
     assert_clean();
 }

@@ -27,7 +27,7 @@ use orr_pack::instance::{
 use orr_pack::material::{Material, slot, wrap};
 use orr_pack::mesh::{MeshInfo, PageView};
 use orr_pack::model::ModelInfo;
-use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelName};
+use orr_pack::names::{Derived, MaterialBase, MaterialName, ModelName, Variant};
 use orr_pack::physics::{
     Body, BodyKind, Collider, Drive, Follow, Geometry, Joint, JointKind, Limit, PhysicsInfo, Pose,
     Shape, Surface,
@@ -2414,6 +2414,36 @@ fn vertex_colors(a: &Archive) -> Vec<[f32; 4]> {
         }
     }
     out
+}
+
+/// Karma's `karma:object:dielectricpriority` ranks the lowest number highest and 0 is its default,
+/// and `primvar.h`: "constant primvars are inherited". Meshes of one material that differ in it
+/// take a copy each.
+#[test]
+fn a_dielectric_priority_ranks_a_meshs_material() {
+    let mesh = |name: &str, rank: &str| {
+        format!("def Mesh \"{name}\"\n{{\n{TRIANGLE}\nrel material:binding = </M>\n{rank}\n}}\n")
+    };
+    let rank = |k: u32| format!("int primvars:karma:object:dielectricpriority = {k}");
+    let own = mesh("Own", &rank(1));
+    let body = previewed("", "", "")
+        + &format!(
+            "\ndef Xform \"Ranked\"\n{{\n{}\n{}{own}}}",
+            rank(300),
+            mesh("Inherits", "")
+        );
+    let a = cook("dielectric-priority", &body);
+    let base = MaterialName::new(MaterialBase::Path("/M".into()));
+    let copies = [
+        base.clone(),
+        base.with(Variant::Primvars(1)),
+        base.with(Variant::Primvars(2)),
+    ];
+    let mut priorities = copies
+        .map(|name| Material::from_bytes(&blob(&a, &name.entry("u"), 0)).unwrap())
+        .map(|m| m.priority);
+    priorities.sort_unstable();
+    assert_eq!(priorities, [-300, -1, 0]);
 }
 
 /// PS primvar reader: "(potentially) surface-varying data". A varying primvar takes channels of

@@ -51,6 +51,7 @@ orr_gpu = { path = "crates/orr_gpu", version = "0.0.5" }
 orr_io = { path = "crates/orr_io", version = "0.0.5" }
 orr_jolt = { path = "crates/orr_jolt", version = "0.0.5" }
 orr_lighting = { path = "crates/orr_lighting", version = "0.0.5" }
+orr_liquid = { path = "crates/orr_liquid", version = "0.0.5" }
 orr_math = { path = "crates/orr_math", version = "0.0.5" }
 orr_oidn = { path = "crates/orr_oidn", version = "0.0.5" }
 orr_output = { path = "crates/orr_output", version = "0.0.5", default-features = false }

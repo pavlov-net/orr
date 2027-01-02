@@ -25,6 +25,9 @@ mod ocean;
 #[path = "../physics.rs"]
 mod physics;
 #[allow(dead_code)]
+#[path = "../pour.rs"]
+mod pour;
+#[allow(dead_code)]
 #[path = "../producer-field.rs"]
 mod producer_field;
 #[allow(dead_code)]
@@ -205,6 +208,14 @@ fn rigid_parts_runs() {
         "rigid-parts",
         rigid_parts::run(&headless(&[])).expect("headless capture"),
     );
+    assert_clean();
+}
+
+#[test]
+fn pour_runs() {
+    let _serial = serial();
+    let c = pour::run(&headless(&["--cell", "3"])).expect("headless capture");
+    smoke("pour", c.srgb8());
     assert_clean();
 }
 

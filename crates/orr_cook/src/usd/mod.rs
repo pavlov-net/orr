@@ -150,7 +150,9 @@
 //! named by their prim path ([`MaterialBase::Path`]), [`MaterialBase::Default`] for unbound
 //! faces; faces of a `doubleSided` mesh take a double-sided copy ([`Variant::DoubleSided`]).
 //! Meshes that differ in what they hold for a material's primvar readers take a copy each
-//! ([`Variant::Primvars`]). A mesh light with a face bound to no `Material` fails the import, as
+//! ([`Variant::Primvars`]), as do those that differ in `primvars:karma:object:dielectricpriority`,
+//! by which Karma, whose lowest number wins, settles which of two overlapping dielectrics is there
+//! ([`Material::priority`]). A mesh light with a face bound to no `Material` fails the import, as
 //! does a mesh bound to a material of hair, which only curves have.
 //! What sound takes a material to be made of comes from its `orr:sound`, its SimReady label or its
 //! name ([`sound`]).
@@ -1073,6 +1075,19 @@ pub(crate) fn import(
         .map_err(fail)
 }
 
+/// What tells a scene material from the others.
+#[derive(PartialEq, Eq, Hash)]
+struct MaterialKey {
+    /// The material prim's path.
+    prim: Option<String>,
+    double_sided: bool,
+    /// What the mesh's prim holds for the material's primvar readers.
+    reads: String,
+    /// The mesh's shape, where the uv sets depend on it.
+    shape: Option<Shape>,
+    priority: i32,
+}
+
 struct Importer<'s> {
     settings: &'s UsdSettings,
     cache: Option<&'s Cache>,
@@ -1094,9 +1109,8 @@ struct Importer<'s> {
     object_frames: HashMap<(usize, [[u32; 3]; 3]), usize>,
     /// Per scene material, the primvars of its tangent frame.
     frames: Vec<Frame>,
-    /// Scene material by material prim path, double-sided, what the prim holds for the material's
-    /// primvar readers, and its shape where the uv sets depend on it.
-    material_of: HashMap<(Option<String>, bool, String, Option<Shape>), usize>,
+    /// Scene material by what tells it from the others.
+    material_of: HashMap<MaterialKey, usize>,
     /// Shading networks by material prim path.
     networks: HashMap<String, Rc<Shading>>,
     /// Scene materials so far by material prim path and double-sided.
@@ -5173,14 +5187,20 @@ impl<'s> Importer<'s> {
             reads.push((name.clone(), self.primvar(mesh, name, &mut warnings)?));
         }
         let shape = self.drawn_facts(mesh)?.shape;
+        // The default material is opaque, so nothing reads its priority.
+        let priority = match &prim {
+            Some(_) => mesh::priority(&self.reader(&self.nodes[mesh].prim))?,
+            None => 0,
+        };
         let other_uvs = shaded.as_ref().is_some_and(|s| s.other_uvs);
         self.warnings.extend(warnings);
-        let key = (
-            prim.as_ref().map(|p| p.as_str().to_string()),
+        let key = MaterialKey {
+            prim: prim.as_ref().map(|p| p.as_str().to_string()),
             double_sided,
-            format!("{reads:?}"),
-            other_uvs.then_some(shape),
-        );
+            reads: format!("{reads:?}"),
+            shape: other_uvs.then_some(shape),
+            priority,
+        };
         if let Some(&m) = self.material_of.get(&key) {
             return Ok(m);
         }
@@ -5254,6 +5274,7 @@ impl<'s> Importer<'s> {
             None => Said::default().patched(patch::matching(overrides, "")),
         };
         for side in std::iter::once(&mut mapped).chain(&mut back) {
+            side.material.priority = priority;
             patch::apply_matching(
                 overrides,
                 &prim_name,

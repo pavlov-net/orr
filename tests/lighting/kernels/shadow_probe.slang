@@ -35,7 +35,7 @@ void main(uint3 id: SV_DispatchThreadID)
     float t_max = root.dir.w > 0.0 ? root.dir.w : positive_infinity();
     Interior start = Interior();
     if (root.inside != MATERIAL_NONE)
-        start.cross(root.inside, true);
+        start.cross(root.scene, root.inside, true);
     float3 o = root.origins[id.x].xyz;
     float3 t = root.mode == SHADOW_PATH
         ? visibility<StandardSurface, NoMedium, SHADOW_PATH>(root.scene, root.view, o, root.dir.xyz, t_max, RAY_FLAG_NONE, context, false, start, root.overflows)

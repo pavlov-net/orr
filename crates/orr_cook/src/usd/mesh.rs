@@ -35,6 +35,9 @@ use crate::subd::{
     UvLinear,
 };
 
+/// The primvar that says which of two overlapping dielectrics is there, as Karma reads it.
+const DIELECTRIC_PRIORITY: &str = "karma:object:dielectricpriority";
+
 /// The authored topology and attributes of one mesh prim.
 pub(super) struct MeshPrim {
     pub(super) counts: Vec<usize>,
@@ -123,6 +126,26 @@ fn polygonal(scheme: SubdivisionScheme) -> bool {
 
 fn double_sided(r: &PrimReader<'_>) -> Result<bool, String> {
     r.or_fallback("doubleSided", view(r).double_sided())
+}
+
+/// The [`Material::priority`](orr_pack::material::Material::priority) prim `r` gives its material:
+/// its [`DIELECTRIC_PRIORITY`] or an ancestor's, which ranks the lowest number highest.
+pub(super) fn priority(r: &PrimReader<'_>) -> Result<i32, String> {
+    let api = geom::PrimvarsAPI::from_prim_unchecked(r.prim.clone());
+    let held = api
+        .primvar_with_inheritance(DIELECTRIC_PRIORITY)
+        .map_err(|e| format!("{} primvar {DIELECTRIC_PRIORITY}: {e}", r.path()))?;
+    let Some(held) = held else {
+        return Ok(0);
+    };
+    let owner = PrimReader {
+        prim: &held.attribute().prim(),
+        time: r.time,
+    };
+    let rank = owner.numbers(held.attribute().name())?;
+    Ok(rank
+        .and_then(|v| v.first().copied())
+        .map_or(0, |v| -v as i32))
 }
 
 impl MeshPrim {

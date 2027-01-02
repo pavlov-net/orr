@@ -2091,6 +2091,12 @@ pub const TILED_FLOOR: &str = "tiled floor";
 /// ones. A model of the feature pack.
 pub const WEIGHTED_FLOOR: &str = "weighted floor";
 
+/// [`WIDE_SLAB`] of water (IOR 1.33), which yields to [`WIDE_GLASS`] where the two overlap. A model
+/// of the feature pack.
+pub const YIELDING_WATER: &str = "yielding water";
+/// A clear slab of [`GLASS_SLAB`]'s glass, as large as [`WIDE_SLAB`]. A model of the feature pack.
+pub const WIDE_GLASS: &str = "wide glass";
+
 /// [`FLOOR`]'s square with a normal map of mesh space directions, up on one half and leaning on the
 /// other. A model of the feature pack.
 pub const OBJECT_NORMAL_FLOOR: &str = "object normal floor";
@@ -2169,10 +2175,34 @@ fn feature_pack() -> &'static Arc<[u8]> {
         for uv in tiled.uvs.iter_mut().flatten() {
             *uv = Vec2::new(0.05 + 1.9 * uv.x, 0.05 + 0.9 * uv.y);
         }
+        let wide = |name: &str, material| AssetSpec {
+            name: name.into(),
+            source: Source::Mesh {
+                mesh: mesh(|b| b.cuboid(0, Vec3::new(10.0, SLAB_THICKNESS * 0.5, 10.0))),
+                materials: vec![material],
+                settings: MeshSettings::default(),
+            },
+        };
+        let glass = Material {
+            base_color: [1.0; 3],
+            specular_roughness: 0.0,
+            specular_ior: 1.5,
+            transmission_weight: 1.0,
+            ..Material::default()
+        };
+        let water = Material {
+            specular_ior: 1.33,
+            transmission_color: [0.5; 3],
+            transmission_depth: SLAB_THICKNESS,
+            priority: -1,
+            ..glass
+        };
         let manifest = Manifest {
             archives: vec![ArchiveSpec::new(
                 Target::Memory,
                 vec![
+                    wide(WIDE_GLASS, glass),
+                    wide(YIELDING_WATER, water),
                     AssetSpec {
                         name: TINTED_FLOOR.into(),
                         source: Source::Mesh {
