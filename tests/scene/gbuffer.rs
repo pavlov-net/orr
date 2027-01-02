@@ -7092,8 +7092,9 @@ def Xform "Door"
     path
 }
 
-/// The door moved `x` m along x by the pose of its part, and the group that holds the pose.
-fn place_door(w: &mut World, x: f32) -> (Placed, TransformGroupId) {
+/// The door moved `x` m along x by the pose of its part, and the group that holds the pose. Its two
+/// groups have `entries` entries.
+fn place_door(w: &mut World, x: f32, entries: u32) -> (Placed, TransformGroupId) {
     let model = w.model("door");
     let scene = w.scenes.create_scene(&SceneDesc::default()).unwrap();
     let history = w.scenes.create_view_history().unwrap();
@@ -7110,7 +7111,7 @@ fn place_door(w: &mut World, x: f32) -> (Placed, TransformGroupId) {
     f.add_focus(scene, focus(DVec3::ZERO)).unwrap();
     let group = s
         .create_transform_group(&TransformGroupDesc {
-            count: 1,
+            count: entries,
             writer: GroupWriter::Cpu,
             kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
@@ -7118,7 +7119,7 @@ fn place_door(w: &mut World, x: f32) -> (Placed, TransformGroupId) {
         .unwrap();
     let pose = s
         .create_transform_group(&TransformGroupDesc {
-            count: 2,
+            count: entries,
             writer: GroupWriter::Cpu,
             kind: GroupKind::Poses,
             anchor: DVec3::ZERO,
@@ -7747,9 +7748,9 @@ fn a_rigid_model_with_an_empty_part_0_draws_and_traces_where_its_pose_says() {
         assert!(n > 100, "{n} pixels of the door");
         sum / f64::from(n)
     };
-    let (still, _) = place_door(&mut w, 0.0);
+    let (still, _) = place_door(&mut w, 0.0, 2);
     let at_rest = shoot(&mut w, &still, &Shot::at(eye, target, 1));
-    let (moved, _) = place_door(&mut w, 0.4);
+    let (moved, _) = place_door(&mut w, 0.4, 2);
     // The part's BLAS follows its cut, a frame or two after the copy first takes a pose.
     for frame in 2..6 {
         shoot(&mut w, &moved, &Shot::at(eye, target, frame));

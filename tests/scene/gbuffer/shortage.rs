@@ -514,7 +514,8 @@ fn a_copy_moved_without_memory_for_its_motion_moves_what_traces() {
     };
     for dropped in [false, true] {
         let mut w = finest_world();
-        let (placed, pose) = place_door(&mut w, 0.0);
+        // So many entries that the buffers the groups lie in have no room for them a second time.
+        let (placed, pose) = place_door(&mut w, 0.0, 3000);
         // The part's BLAS follows its cut, a frame or two after the copy first takes a pose.
         for frame in 1..6 {
             shoot(&mut w, &placed, &shot(frame));

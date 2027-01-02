@@ -63,8 +63,12 @@ impl RangeAllocator {
     }
 
     /// The start, a multiple of `align`, of `count` free indices, or `None` when no free run
-    /// holds them there.
+    /// holds them there. Past an `align` of 1 they lie in the lowest run that does, however the
+    /// allocator fits.
     pub fn alloc_aligned(&mut self, count: u32, align: u32) -> Option<u32> {
+        if align == 1 {
+            return self.alloc(count);
+        }
         let at = self.free.iter().find_map(|(&s, &e)| {
             let at = s.checked_next_multiple_of(align)?;
             (at <= e && e - at >= count).then_some(at)
