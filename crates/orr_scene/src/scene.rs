@@ -1400,7 +1400,7 @@ impl SceneCpu {
         if self.domes.iter().any(Option::is_some) {
             out |= crate::SceneFeatures::DOMES | crate::SceneFeatures::ENVIRONMENT;
         }
-        if self.hung || self.skinned_high_water > 0 {
+        if self.skinning {
             out |= crate::SceneFeatures::SKINNING;
         }
         if self.glass_rows > 0 {
@@ -1509,12 +1509,14 @@ pub(crate) struct SceneCpu {
     pub(crate) awake: Awake,
     /// Skinned-copy entries.
     pub(crate) skinned: RangeAllocator,
-    /// One past the highest skinned-copy entry handed out.
-    pub(crate) skinned_high_water: u32,
+    /// One past the highest skinned-copy entry in use.
+    pub(crate) skinned_end: u32,
     /// The most sections of a skinned copy's mesh.
     pub(crate) skinned_sections: u32,
-    /// A group has hung from a palette's joint.
-    pub(crate) hung: bool,
+    /// A skinned copy was placed, or a group hung from a palette's joint. It stays once they are
+    /// gone: each time they came back, views would run slower general pipelines until their own
+    /// had compiled again.
+    pub(crate) skinning: bool,
     skins: Vec<SkinRange>,
     /// Entry ranges and vertex arrays of removed skinned copies, freed once that frame has
     /// completed.
@@ -1626,7 +1628,7 @@ impl SceneCpu {
 
     /// Whether no view saw some skinned copy or posed groom, in the last update the GPU answered.
     pub(crate) fn unseen(&self) -> bool {
-        self.skin_frame.as_ref().is_some_and(|s| s.unseen > 0)
+        (self.skinned_end > 0 && self.skin_frame.as_ref().is_some_and(|s| s.unseen > 0))
             || self.producers.iter().flatten().any(|p| p.rest.unseen > 0)
     }
 
@@ -2219,7 +2221,7 @@ impl Scene {
     /// Puts `group` at the id of `room`.
     fn put_group(&self, cpu: &mut SceneCpu, room: GroupRoom, group: Group) {
         self.tables.groups.grow(room.table, room.capacity);
-        cpu.hung |= group.frame.is_some();
+        cpu.skinning |= group.frame.is_some();
         cpu.count_users(group.frame.map(|f| f.palette.0), 1);
         cpu.groups.put(room.id, group);
     }
@@ -2479,6 +2481,7 @@ impl Scene {
     /// Gives back `count` skinned-copy entries from `first`, which the PTLAS counts no more.
     pub(crate) fn free_skinned(&self, cpu: &mut SceneCpu, first: u32, count: u32) {
         cpu.skinned.free(first, count);
+        cpu.skinned_end = cpu.skinned.end(self.tables.skinned.capacity());
         cpu.ptlas.release_skinned(count);
     }
 
@@ -3317,9 +3320,9 @@ impl Scene {
                 cuts: None,
                 awake: Awake::new(),
                 skinned: RangeAllocator::new(0),
-                skinned_high_water: 0,
+                skinned_end: 0,
                 skinned_sections: 0,
-                hung: false,
+                skinning: false,
                 skins: Vec::new(),
                 skins_removed: Vec::new(),
                 skin_frame: None,
@@ -4559,7 +4562,8 @@ impl<'f> SceneWriter<'f> {
                     return Err(e);
                 }
             };
-            cpu.skinned_high_water = cpu.skinned_high_water.max(entry + desc.copies);
+            cpu.skinned_end = cpu.skinned.end(self.scene.tables.skinned.capacity());
+            cpu.skinning |= desc.copies > 0;
             cpu.skinned_sections = cpu.skinned_sections.max(model.sections);
             cpu.slot_holds[first as usize..(first + desc.copies) as usize].fill(SlotHold {
                 placed,

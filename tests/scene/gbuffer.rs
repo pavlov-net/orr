@@ -13120,6 +13120,58 @@ fn skinned_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
     assert_clean();
 }
 
+/// A scene whose skinned copies are all removed records no skinning once the frame that removed them
+/// has completed, and skins and traces a copy placed after that in its first frame.
+#[test]
+fn skinning_stops_with_the_last_skinned_copy_and_starts_with_the_next() {
+    let _serial = serial();
+    let mut w = finest_world();
+    let copies = [-0.4, 0.4].map(|x| (Mat3::IDENTITY, Vec3::new(x, 0.0, 0.0)));
+    let worms = place_worms(&mut w, "worm", &copies, false);
+    let model = w.model("worm");
+    let skins = |w: &World| w.scenes.stats().gpu.iter().any(|p| p.name == "skin");
+    // Its rays are traced before another frame changes what they meet.
+    let covered = |g: &Frame, what: &str| {
+        assert_traced_as_drawn(g, what);
+        g.ids.iter().filter(|&&id| id != 0).count()
+    };
+    // A frame reports the one before it, which has completed.
+    shoot_worms(&mut w, &worms, &worm_shot(1), 0.7, 0.0);
+    let before = shoot_worms(&mut w, &worms, &worm_shot(2), 0.7, 0.0);
+    assert!(skins(&w), "no skinning to stop");
+    let (.., clusters) = skinned_entry(&before.view, 0);
+    let shown = covered(&before, "placed");
+    assert!(!clusters.is_empty() && shown > 0);
+
+    shoot_with(&mut w, &worms.placed, &worm_shot(3), |s| {
+        s.remove(worms.placed.ranges[0]);
+    });
+    shoot_worms(&mut w, &worms, &worm_shot(4), 0.7, 0.0);
+    let empty = shoot_worms(&mut w, &worms, &worm_shot(5), 0.7, 0.0);
+    assert!(!skins(&w), "a scene without skinned copies skins");
+    assert_eq!(covered(&empty, "removed"), 0);
+
+    let back = shoot_with(&mut w, &worms.placed, &worm_shot(6), |s| {
+        write_palette(s, &worms, 0.7, 0.0);
+        s.add_skinned(&SkinnedDesc {
+            model,
+            copies: copies.len() as u32,
+            transforms: worms.placed.group,
+            first: 0,
+            palette: worms.palette,
+            palette_first: 0,
+            material_set: None,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: 100.0,
+            user_tag: 0,
+        })
+        .unwrap();
+    });
+    assert_eq!(skinned_entry(&back.view, 0).2, clusters);
+    assert_eq!(covered(&back, "placed again"), shown);
+    assert_clean();
+}
+
 /// Worms in a row going away from the eye, in a scene whose skinning starts with room for three
 /// and a half of them: the three nearest the focus take it, whatever order the GPU asks in, and
 /// the rest are refused until the frames read back what they all asked for and the room holds
