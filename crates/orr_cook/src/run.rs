@@ -1230,7 +1230,6 @@ impl<'m, 's> Run<'m, 's> {
                     .transpose()?
                     .flatten();
                 let origin = (class == Class::Skeleton as u16).then(|| skeleton_origin(arc, e));
-                // Its head is a mount blob, in the index already read.
                 let texture = (class == Class::Texture as u16)
                     .then(|| texture_head(arc, e.id).map(|(_, info)| info.header))
                     .transpose();

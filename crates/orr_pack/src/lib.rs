@@ -18,7 +18,8 @@
 //!
 //! An archive starts with its [`Header`] in a 4 KiB page, then 4 KiB-aligned payload blobs, and
 //! ends with one 4 KiB-aligned index range (a copy of the header, the table of contents and
-//! the mount section), so a writer streams the payload and appends the index. Each asset is an
+//! the mount section), so a writer streams the payload and appends the index. An open file archive
+//! holds the table of contents in memory and reads every blob from the file. Each asset is an
 //! [`Entry`] with one or more [`Blob`]s; blobs are compressed per [`Chunk`] (via
 //! [Zstandard](https://facebook.github.io/zstd/) or
 //! [GDeflate](https://github.com/NVIDIA/libdeflate/tree/gdeflate), see [`Codec`]) so a chunk

@@ -681,10 +681,8 @@ fn mounts_wait_for_workers() {
 fn truncated_archives_fail() {
     let _serial = serial();
     let bytes = pack();
-    let index_len = Archive::index_range(&bytes[..Archive::HEAD_LEN])
-        .unwrap()
-        .len as usize;
-    let short: Arc<[u8]> = bytes[..bytes.len() - index_len / 4].into();
+    let toc_len = Archive::toc_range(&bytes[..Archive::HEAD_LEN]).unwrap().len as usize;
+    let short: Arc<[u8]> = bytes[..bytes.len() - toc_len / 4].into();
     let path = write_pack("short.orr", &short);
     for positioned_reads in [false, true] {
         let desc = RendererDesc {
@@ -2572,7 +2570,6 @@ fn tiled(gdeflate: bool) -> Arc<[u8]> {
         .unwrap();
     }
     let (texels, data) = consumer_blobs();
-    let head = [0u8; 16];
     w.add(
         CONSUMER,
         CONSUMER_CLASS,
@@ -2581,7 +2578,7 @@ fn tiled(gdeflate: bool) -> Arc<[u8]> {
         &[
             BlobIn {
                 mount: true,
-                ..BlobIn::new(&head)
+                ..BlobIn::new(&CONSUMER_HEAD)
             },
             BlobIn::new(&texels),
             // Stored as it decodes, so file mounts read it straight into staging.
@@ -2600,6 +2597,8 @@ fn tiled(gdeflate: bool) -> Arc<[u8]> {
 const CONSUMER: &str = "cells/0";
 const CONSUMER_CLASS: u16 = 0x4000;
 const CONSUMER_TEXELS: [u32; 2] = [64, 32];
+/// Blob 0, in the mount section, too short to compress.
+const CONSUMER_HEAD: [u8; 16] = *b"a consumer's own";
 
 fn consumer_blobs() -> (Vec<u8>, Vec<u8>) {
     let [w, h] = CONSUMER_TEXELS;
@@ -4279,6 +4278,16 @@ fn requested_blobs_land_in_consumer_buffers_and_images_under_their_budget() {
             LoadState::Failed(e) if matches!(*e, Error::UnknownBlob(_))
         );
         scenes.release_blob(into_image);
+
+        // A mount blob shares its sectors of the file with others.
+        let target = BlobTarget::Buffer {
+            at: buffer.gpu(),
+            len: CONSUMER_HEAD.len() as u64,
+        };
+        let head = scenes.request_blob(m, id, 0, target).unwrap();
+        assert_matches!(settle_blob(&mut scenes, head), LoadState::Ready);
+        assert!(gpu.bytes(buffer.gpu().address().0, CONSUMER_HEAD.len()) == CONSUMER_HEAD);
+        scenes.release_blob(head);
         empty_frame(&mut scenes);
         let blobs = *scenes.residency().class(ResidencyClass::UserBlobs);
         assert_eq!((blobs.resident_bytes, blobs.loading_bytes), (0, 0));

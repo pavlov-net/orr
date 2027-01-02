@@ -527,8 +527,8 @@ pub(crate) struct MountAccel {
 
 /// What mounts on the loading side share with the render thread: the kernels, the batch
 /// limits and the resident cluster table. A mount takes its pinned pages' ids on the loading
-/// side and the render thread frees them with the mount; the render thread takes a streamed
-/// page's when its load starts and frees them once it is evicted, and an edit's own pages'.
+/// side and the render thread frees them with the mount, as it does an edit's; the render thread
+/// takes a streamed page's when its load starts and frees them once it is evicted.
 pub(crate) struct AccelShared {
     pub(crate) kernels: AccelKernels,
     pub(crate) limits: AccelLimits,

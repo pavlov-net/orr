@@ -2082,10 +2082,6 @@ impl Scenes {
             &mut apply,
         )?);
         drop(streaming);
-        let binding = orr_gpu::zone!("bind clusters");
-        core.loading
-            .extend(core.mounts.clusters().bind(&self.device)?);
-        drop(binding);
         core.mounts.begin_edits(core.budgets.edit_triangles);
         let landed = core.mounts.streaming.take_page_events();
         core.land_pages(landed);
