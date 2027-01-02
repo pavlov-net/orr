@@ -129,7 +129,11 @@ fn run(shared: &Shared) {
         // SAFETY: the semaphores live as long as the device.
         match unsafe { shared.device.wait_semaphores(&info, timeout) } {
             Ok(()) | Err(vk::Result::TIMEOUT) => {}
-            Err(e) => return shared.lose(e),
+            Err(e @ vk::Result::ERROR_DEVICE_LOST) => return shared.lose(e),
+            Err(e) => {
+                log::error!("vkWaitSemaphores on the thread that frees memory: {e}");
+                std::thread::sleep(FREE_EVERY);
+            }
         }
     }
 }
@@ -159,7 +163,9 @@ impl Shared {
             then();
         }
         if ends {
-            drop(std::mem::take(&mut r.state.lock().unwrap().waiting));
+            let waiting = std::mem::take(&mut r.state.lock().unwrap().waiting);
+            // Past the lock, which what it holds can take as it drops.
+            drop(waiting);
             self.free_unused();
             return None;
         }
@@ -192,7 +198,7 @@ impl Shared {
         Some(until)
     }
 
-    /// No point completes any more, as a wait has failed with `e`.
+    /// No point completes any more, as a wait has failed with `e`, the device's loss.
     fn lose(&self, e: vk::Result) {
         let e = self.vk_error("vkWaitSemaphores", e);
         log::error!("the thread that frees memory ends: {e}");

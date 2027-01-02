@@ -2,6 +2,7 @@
 //! points, then the reclaimer's thread destroys them.
 
 use std::sync::Weak;
+use std::sync::atomic::Ordering;
 
 use lye::vk;
 
@@ -164,9 +165,9 @@ impl<T> Waiting<T> {
         self.own_bytes[own.heap] -= own.bytes;
     }
 
-    /// Bytes of device memory of their own on heap `heap` that items have yet to give back.
-    pub(super) fn own_bytes(&self, heap: usize) -> u64 {
-        self.own_bytes[heap]
+    /// Per heap, the bytes of device memory of their own that items have yet to give back.
+    pub(super) fn own_bytes(&self) -> [u64; vk::MAX_MEMORY_HEAPS as usize] {
+        self.own_bytes
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -221,15 +222,12 @@ impl Shared {
         self.destroy_due(true);
     }
 
-    /// Destroys all that is due, and what that frees in turn; returns whether anything was.
-    pub(crate) fn collect_all(&self) -> bool {
-        let mut any = false;
-        while self.destroy_due(false) {
-            any = true;
-        }
-        any
+    /// Destroys all that is due, and what that frees in turn.
+    pub(super) fn collect_all(&self) {
+        while self.destroy_due(false) {}
     }
 
+    /// Returns whether anything was due.
     fn destroy_due(&self, paced: bool) -> bool {
         let _collecting = self.collecting.lock().unwrap();
         let Progress { queues, lists } = self.completed_progress();
@@ -240,6 +238,9 @@ impl Shared {
             if let Some(own) = own {
                 self.garbage.lock().unwrap().freed(own);
             }
+        }
+        if any {
+            self.collected.fetch_add(1, Ordering::Release);
         }
         any
     }
@@ -364,7 +365,7 @@ mod tests {
                 freed.push(i);
             }
             assert_eq!(
-                w.own_bytes(1),
+                w.own_bytes()[1],
                 1 + 10 * (u64::from(next) - freed.len() as u64)
             );
         }

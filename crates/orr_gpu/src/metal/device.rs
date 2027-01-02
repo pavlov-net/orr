@@ -65,6 +65,8 @@ pub(crate) struct Shared {
     /// Held while releases run, so that a thread finding nothing left to take still returns
     /// after what another thread took: [`Device::pass_results`] reads what they write.
     pub(super) collecting: Mutex<()>,
+    /// How many times some releases ran.
+    pub(super) collected: AtomicU64,
     pub(super) buffers: Mutex<Buffers>,
     /// The heaps `gpu_malloc` places buffers in, by [`MemoryKind`](crate::MemoryKind).
     pub(super) heaps: [Mutex<HeapPool>; crate::MemoryKind::ALL.len()],
@@ -154,29 +156,26 @@ impl Shared {
 
     /// Runs the releases whose points have completed, and those they queue in turn, such as
     /// a finished list's allocations, which free once what was submitted when they dropped has.
-    /// Returns whether there were any.
-    pub(crate) fn collect(&self) -> bool {
+    pub(crate) fn collect(&self) {
         let _collecting = lock(&self.collecting);
         let Progress { queues, lists } = self.completed_progress();
-        self.run_releases(&queues, lists)
+        self.run_releases(&queues, lists);
     }
 
-    /// Runs the releases [`Garbage::take_done`] takes, and those they queue in turn; returns
-    /// whether there were any.
-    fn run_releases(&self, completed: &[u64; MAX_TIMELINES], first_unresolved: u64) -> bool {
+    /// Runs the releases [`Garbage::take_done`] takes, and those they queue in turn.
+    fn run_releases(&self, completed: &[u64; MAX_TIMELINES], first_unresolved: u64) {
         autoreleasepool(|_| {
-            let mut any = false;
             loop {
                 let done = lock(&self.garbage).take_done(completed, first_unresolved);
                 if done.is_empty() {
-                    break any;
+                    break;
                 }
-                any = true;
                 for release in done {
                     release(self);
                 }
+                self.collected.fetch_add(1, Ordering::Release);
             }
-        })
+        });
     }
 
     /// Drops what stands in for cluster acceleration structures in `[start, end)`, memory being
@@ -317,6 +316,7 @@ impl Device {
             reclaimer: Reclaimer::new(),
             lists: Mutex::default(),
             collecting: Mutex::default(),
+            collected: AtomicU64::new(0),
             buffers: Mutex::default(),
             heaps,
             ledger: crate::memory::Ledger::default(),

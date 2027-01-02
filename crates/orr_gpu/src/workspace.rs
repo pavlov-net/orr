@@ -66,14 +66,12 @@ impl Blocks {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Frees the unused blocks that `goes` picks; returns whether there were any.
-    fn free(&self, goes: impl Fn(&Unused) -> bool) -> bool {
+    /// Frees the unused blocks that `goes` picks.
+    fn free(&self, goes: impl Fn(&Unused) -> bool) {
         let gone: Vec<_> = self.unused().extract_if(.., |u| goes(u)).collect();
-        let any = !gone.is_empty();
         for u in gone {
             u.memory.free_at(u.after);
         }
-        any
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -86,10 +84,10 @@ impl Blocks {
         self.free(|u| now >= u.until);
     }
 
-    /// Frees the blocks that the GPU is done with; returns whether there were any.
-    pub(crate) fn reclaim(&self, shared: &Shared) -> bool {
+    /// Frees the blocks that the GPU is done with, at the next collection.
+    pub(crate) fn reclaim(&self, shared: &Shared) {
         let now = shared.completed_progress();
-        self.free(|u| now.reaches(&u.after))
+        self.free(|u| now.reaches(&u.after));
     }
 
     /// A block of `kind` with room for `bytes`, for a CPU step of queue `steps` or for any work.

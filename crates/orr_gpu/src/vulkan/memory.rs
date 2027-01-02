@@ -5,6 +5,7 @@ use std::alloc::{AllocError, Layout};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -430,18 +431,28 @@ impl Shared {
         self.malloc(Place::Pool(MemoryPriority::Normal), kind, count, name)
     }
 
-    /// Whether, `e` being for want of memory, freeing what the GPU is done with made some.
-    fn reclaims(&self, e: &Error) -> bool {
-        matches!(e, Error::OutOfMemory { .. }) && self.free_unused()
+    /// What `create` makes, which tries again where it found no memory and some has been freed since
+    /// it began: here, or meanwhile on another thread.
+    fn with_reclaim<T>(&self, create: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
+        let before = self.collected.load(Ordering::Acquire);
+        create().or_else(|e| {
+            if !matches!(e, Error::OutOfMemory { .. }) {
+                return Err(e);
+            }
+            self.free_unused();
+            if self.collected.load(Ordering::Acquire) == before {
+                return Err(e);
+            }
+            create()
+        })
     }
 
-    /// Frees at once all memory that the GPU is done with, what workspaces have given back included;
-    /// returns whether there was any.
-    pub(super) fn free_unused(&self) -> bool {
+    /// Frees at once all memory that the GPU is done with, what workspaces have given back included.
+    pub(super) fn free_unused(&self) {
         if let Some(c) = self.clusters.get().and_then(Weak::upgrade) {
             c.blocks.reclaim(self);
         }
-        self.collect_all()
+        self.collect_all();
     }
 
     fn malloc<T>(
@@ -462,9 +473,8 @@ impl Shared {
             })?;
         let align = (align_of::<T>() as u64).max(MALLOC_ALIGN);
         let usage = self.buffer_usage;
-        let create = || self.create_buffer_in(place, kind, size, usage, align, name, name);
-        let created = create().or_else(|e| if self.reclaims(&e) { create() } else { Err(e) });
-        let (raw, mapped) = created?;
+        let (raw, mapped) = self
+            .with_reclaim(|| self.create_buffer_in(place, kind, size, usage, align, name, name))?;
         let cpu = mapped.map(NonNull::cast::<T>);
         if let Some(p) = cpu {
             assert!(
@@ -648,18 +658,17 @@ impl Shared {
         let allocator = &self.pools.allocator;
         MemoryReport {
             kinds: self.ledger.kinds(),
-            heaps: self.heap_reports(&self.pools.budgets()),
+            heaps: self.heap_reports(),
             kind_heaps: MemoryKind::ALL.map(|k| self.memory.heap(k)),
             device_allocations: allocator.device_memory_allocations(),
         }
     }
 
-    fn heap_reports(&self, budgets: &[orr_memory::HeapBudget]) -> Vec<HeapReport> {
+    fn heap_reports(&self) -> Vec<HeapReport> {
         let p = &self.memory.properties;
-        let garbage = self.garbage.lock().unwrap();
-        budgets
-            .iter()
-            .enumerate()
+        // Before the usage, so that what goes meanwhile never counts as used and not as freeing.
+        let freeing = self.garbage.lock().unwrap().own_bytes();
+        (self.pools.budgets().iter().enumerate())
             .map(|(i, b)| HeapReport {
                 size: p.memory_heaps[i].size,
                 device_local: p.memory_heaps[i]
@@ -673,14 +682,19 @@ impl Shared {
                 } else {
                     b.usage
                 },
-                freeing: garbage.own_bytes(i),
+                freeing: freeing[i],
             })
             .collect()
     }
 
     fn breakdown(&self) -> MemoryBreakdown {
         let allocator = &self.pools.allocator;
-        let budgets = self.pools.budgets();
+        let blocks = self
+            .pools
+            .budgets()
+            .iter()
+            .map(|b| u64::from(b.blocks))
+            .sum();
         let p = &self.memory.properties;
         let pools = allocator
             .pool_stats()
@@ -697,8 +711,8 @@ impl Shared {
         MemoryBreakdown {
             labels: self.ledger.labels(),
             pools,
-            heaps: self.heap_reports(&budgets),
-            device_allocations: budgets.iter().map(|b| u64::from(b.blocks)).sum(),
+            heaps: self.heap_reports(),
+            device_allocations: blocks,
             max_device_allocations: u64::from(self.caps.limits.max_memory_allocations),
         }
     }
@@ -753,11 +767,12 @@ impl Device {
         crate::Workspace::new(&self.shared, &self.clusters.blocks, None)
     }
 
-    /// Has the memory that workspaces gave back and that the GPU is done with go back to the system,
-    /// which the device keeps for the next ones; returns whether there was any. From then on
-    /// [`HeapReport::freeing`] counts it. An allocation that finds no memory does so itself.
-    pub fn reclaim_workspaces(&self) -> bool {
-        self.clusters.blocks.reclaim(&self.shared)
+    /// Frees the memory that workspaces gave back and that the GPU is done with, which the device
+    /// keeps for the next ones. Large blocks can take longer, and [`HeapReport::freeing`] counts them
+    /// until they have gone. An allocation that finds no memory does so itself.
+    pub fn reclaim_workspaces(&self) {
+        self.clusters.blocks.reclaim(&self.shared);
+        self.shared.collect();
     }
 
     /// Frees `a` once `after` has completed.

@@ -123,6 +123,8 @@ pub(crate) struct Shared {
     /// Held while due objects are destroyed, so that an allocation that needs their memory comes
     /// after them.
     pub(super) collecting: Mutex<()>,
+    /// How many times some were destroyed.
+    pub(super) collected: AtomicU64,
     pub(super) reclaimer: Reclaimer,
     /// Command lists that frees made while they are open wait for.
     pub(super) lists: Mutex<crate::queue::OpenLists>,
@@ -799,6 +801,7 @@ impl Device {
             buffer_usage: usage,
             garbage: Mutex::default(),
             collecting: Mutex::default(),
+            collected: AtomicU64::new(0),
             reclaimer,
             lists: Mutex::default(),
             sparse_binding: Mutex::default(),

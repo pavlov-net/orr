@@ -207,18 +207,15 @@ impl<T> Drop for Allocation<T> {
 
 /// The release of a freed buffer, whose heap of its own counts as freeing until it runs.
 fn release(shared: &Shared, start: u64, raw: RawBuffer) -> Release {
-    if raw.memory.own_heap() {
-        shared
-            .freeing
-            .fetch_add(raw.memory.size(), Ordering::Relaxed);
-    }
+    let own = if raw.memory.own_heap() {
+        raw.memory.size()
+    } else {
+        0
+    };
+    shared.freeing.fetch_add(own, Ordering::Relaxed);
     Box::new(move |shared| {
-        if raw.memory.own_heap() {
-            shared
-                .freeing
-                .fetch_sub(raw.memory.size(), Ordering::Relaxed);
-        }
         release_buffer(shared, start, raw);
+        shared.freeing.fetch_sub(own, Ordering::Release);
     })
 }
 
@@ -279,11 +276,11 @@ impl Device {
         crate::Workspace::new(&self.shared, &self.clusters.blocks, None)
     }
 
-    /// Has the memory that workspaces gave back and that the GPU is done with go back to the system,
-    /// which the device keeps for the next ones; returns whether there was any. From then on
-    /// [`HeapReport::freeing`] counts it. An allocation that finds no memory does so itself.
-    pub fn reclaim_workspaces(&self) -> bool {
-        self.clusters.blocks.reclaim(&self.shared)
+    /// Frees the memory that workspaces gave back and that the GPU is done with, which the device
+    /// keeps for the next ones. An allocation that finds no memory does so itself.
+    pub fn reclaim_workspaces(&self) {
+        self.clusters.blocks.reclaim(&self.shared);
+        self.shared.collect();
     }
 
     /// Frees `a` once `after` has completed.
@@ -303,6 +300,8 @@ impl Device {
     pub fn memory_report(&self) -> MemoryReport {
         let s = &self.shared;
         let kinds = s.ledger.kinds();
+        // Before the usage, so that what goes meanwhile never counts as used and not as freeing.
+        let freeing = s.freeing.load(Ordering::Acquire);
         // The working set Metal recommends, against what the device has allocated.
         let budget = s.device.recommendedMaxWorkingSetSize();
         MemoryReport {
@@ -314,7 +313,7 @@ impl Device {
                     + lock(&s.own_textures).bytes,
                 budget,
                 usage: s.device.currentAllocatedSize() as u64,
-                freeing: s.freeing.load(Ordering::Relaxed),
+                freeing,
             }],
             kind_heaps: [0; MemoryKind::ALL.len()],
             device_allocations: s.device_allocations.load(Ordering::Relaxed),
@@ -409,15 +408,7 @@ pub(super) fn malloc<T>(
                 size_of::<T>()
             ))
         })?;
-    let create = || shared.create_buffer(kind, size, name, name, own);
-    let created = create().or_else(|e| {
-        if shared.reclaims(&e) {
-            create()
-        } else {
-            Err(e)
-        }
-    });
-    let raw = created?;
+    let raw = shared.with_reclaim(|| shared.create_buffer(kind, size, name, name, own))?;
     let cpu = (kind != MemoryKind::DeviceLocal).then(|| raw.buffer.contents().cast::<T>());
     if let Some(p) = cpu {
         assert!(
@@ -451,18 +442,28 @@ impl Shared {
         found
     }
 
-    /// Whether, `e` being for want of memory, freeing what the GPU is done with made some.
-    fn reclaims(&self, e: &Error) -> bool {
-        matches!(e, Error::OutOfMemory { .. }) && self.free_unused()
+    /// What `create` makes, which tries again where it found no memory and some has been freed since
+    /// it began: here, or meanwhile on another thread.
+    fn with_reclaim<T>(&self, create: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
+        let before = self.collected.load(Ordering::Acquire);
+        create().or_else(|e| {
+            if !matches!(e, Error::OutOfMemory { .. }) {
+                return Err(e);
+            }
+            self.free_unused();
+            if self.collected.load(Ordering::Acquire) == before {
+                return Err(e);
+            }
+            create()
+        })
     }
 
-    /// Frees at once all memory that the GPU is done with, what workspaces have given back included;
-    /// returns whether there was any.
-    pub(super) fn free_unused(&self) -> bool {
+    /// Frees at once all memory that the GPU is done with, what workspaces have given back included.
+    pub(super) fn free_unused(&self) {
         if let Some(c) = self.clusters.get().and_then(Weak::upgrade) {
             c.blocks.reclaim(self);
         }
-        self.collect()
+        self.collect();
     }
 
     /// [`Device::gpu_malloc`].
