@@ -51,8 +51,9 @@ use crate::edit::{
 use crate::groom::{Groom, ModelGroom};
 use crate::lights::GATHERED_CLUSTERS;
 use crate::loading::{
-    ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Ticket, completion,
-    decoded, decodes_on_gpu, failure, landed, part_read, read_range, read_stored_into, stored_room,
+    ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Scratch, Ticket,
+    completion, decoded, decodes_on_gpu, failure, landed, part_read, read_range, read_stored_into,
+    stored_room, with_scratch,
 };
 use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
@@ -687,7 +688,8 @@ impl MountTask {
 }
 
 thread_local! {
-    pub(crate) static PAGE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// A mesh page, decoded from a blob that is in the worker's other scratch.
+    static PAGE: Scratch = const { Scratch::new(Vec::new()) };
 }
 
 /// A mount's read from its file, waiting on the loading thread for room in the in-flight
@@ -1771,8 +1773,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
             page.blob as usize,
             t.staged,
             move |t, stored| {
-                PAGE.with_borrow_mut(|resident| {
-                    resident.resize(len, 0);
+                with_scratch(&PAGE, len, |resident| {
                     orr_pack::mesh::decode_page(stored, resident)?;
                     t.write(&block, at, resident)?;
                     let view = PageView::new(resident, &header)?;

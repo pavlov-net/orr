@@ -1468,8 +1468,30 @@ fn read_straight(
     );
 }
 
+/// Bytes a worker decodes into, kept between uses.
+pub(crate) type Scratch = std::cell::RefCell<Vec<u8>>;
+
 thread_local! {
-    static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    static BLOB: Scratch = const { Scratch::new(Vec::new()) };
+}
+
+/// Hands `f` `len` bytes to decode into, whatever they hold: the calling worker's `scratch` up to
+/// the default chunk length, which no mesh page is over, and bytes of their own for a longer
+/// decode, such as a whole mount blob, which the worker would keep past the load.
+pub(crate) fn with_scratch<T>(
+    scratch: &'static std::thread::LocalKey<Scratch>,
+    len: usize,
+    f: impl FnOnce(&mut [u8]) -> T,
+) -> T {
+    if len > orr_pack::DEFAULT_CHUNK as usize {
+        return f(&mut vec![0; len]);
+    }
+    scratch.with_borrow_mut(|s| {
+        if s.is_empty() {
+            *s = vec![0; orr_pack::DEFAULT_CHUNK as usize];
+        }
+        f(&mut s[..len])
+    })
 }
 
 /// Decodes blob `b`, or its chunk `chunk`, from its stored bytes into the calling worker's
@@ -1481,9 +1503,8 @@ pub(crate) fn decoded(
     stored: &[u8],
     then: impl FnOnce(&[u8]) -> Result<()>,
 ) -> Result<()> {
-    SCRATCH.with_borrow_mut(|s| {
-        let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i));
-        s.resize(len as usize, 0);
+    let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i));
+    with_scratch(&BLOB, len as usize, |s| {
         archive.decode(b, chunk, stored, s)?;
         then(s)
     })
@@ -1672,6 +1693,15 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_worker_keeps_no_more_than_a_chunk_of_what_it_decoded_into() {
+        let chunk = orr_pack::DEFAULT_CHUNK as usize;
+        for len in [1, chunk, 9 * chunk] {
+            assert_eq!(with_scratch(&BLOB, len, |s| s.len()), len);
+            assert_eq!(BLOB.with_borrow(Vec::capacity), chunk);
+        }
+    }
 
     #[test]
     fn a_result_job_finishes_with_no_workers_and_after_a_stop() {
