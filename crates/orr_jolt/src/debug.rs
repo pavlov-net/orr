@@ -5,8 +5,8 @@ use jolt::{DebugDrawSettings, DebugFrame, Real};
 use orr::gpu::{
     Allocation, ClearColor, ColorAttachment, ColorLoad, ColorTarget, CompareOp, ComputePipeline,
     DepthAttachment, DepthLoad, DepthTarget, Device, Format, Hazards, ImageSlot, MemoryKind,
-    Rendering, ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureUsage, VertexPipeline, VertexPipelineDesc, ViewDesc,
+    Rendering, ShaderStage, SpecData, Stages, StoreOp, Texture, TextureDesc, TextureMemory,
+    TextureUsage, VertexPipeline, VertexPipelineDesc,
 };
 use orr::math::{DVec3, Mat4, Quat, UVec2, Vec3};
 use orr::output::HookPass;
