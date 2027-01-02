@@ -2,6 +2,7 @@
 //! process's logger, so the test has a program of its own.
 #![cfg(not(target_vendor = "apple"))]
 
+use std::io::Write as _;
 use std::sync::Mutex;
 
 use log::{LevelFilter, Log, Metadata, Record};
@@ -22,7 +23,7 @@ impl Log for Reports {
         if r.target() == LEAK_LOG_TARGET {
             self.0.lock().unwrap().push(r.args().to_string());
         } else {
-            eprintln!("{}", r.args());
+            let _ = writeln!(std::io::stderr(), "{}", r.args());
         }
     }
 
