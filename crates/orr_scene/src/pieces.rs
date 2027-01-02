@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use orr_gpu::{Allocation, Device, GpuPtr, MemoryPriority, interop};
 
 use crate::Result;
-use crate::memory::{Block, Placement, PoolSlot};
+use crate::memory::{Placement, PoolSlot};
 use crate::shares::scene_malloc;
 
 /// Every piece starts at a multiple of this many bytes, so none shares a cache line with another.
@@ -26,13 +26,14 @@ struct Shared {
 
 struct Buffers {
     places: Placement,
-    memory: Vec<Option<Arc<Allocation<u8>>>>,
+    memory: Vec<Option<Allocation<u8>>>,
 }
 
 /// Memory for one owner. Its range can go to another once the GPU is done with the work submitted
 /// before it drops and with the command lists open then, and its buffer goes with the last piece.
 pub(crate) struct Piece {
-    memory: Block,
+    at: GpuPtr<u8>,
+    bytes: u64,
     slot: PoolSlot,
     shared: Arc<Shared>,
 }
@@ -83,15 +84,16 @@ impl Pieces {
         if at >= buffers.memory.len() {
             buffers.memory.resize_with(at + 1, || None);
         }
-        buffers.memory[at] = Some(Arc::new(memory));
+        buffers.memory[at] = Some(memory);
         Ok(self.piece(&buffers, slot, bytes))
     }
 
     fn piece(&self, buffers: &Buffers, slot: PoolSlot, bytes: u64) -> Piece {
         let memory = buffers.memory[slot.block as usize].as_ref();
-        let memory = Block::of(memory.expect("a live buffer"));
+        let memory = memory.expect("a live buffer");
         Piece {
-            memory: memory.sub(u64::from(slot.first) * UNIT, bytes),
+            at: memory.gpu().offset(u64::from(slot.first) * UNIT),
+            bytes,
             slot,
             shared: Arc::clone(&self.0),
         }
@@ -100,12 +102,12 @@ impl Pieces {
 
 impl Piece {
     pub(crate) fn gpu(&self) -> GpuPtr<u8> {
-        self.memory.ptr(0)
+        self.at
     }
 
     /// Bytes of it.
     pub(crate) fn size(&self) -> u64 {
-        self.memory.size()
+        self.bytes
     }
 }
 
@@ -119,7 +121,9 @@ impl Drop for Piece {
             };
             let mut buffers = shared.buffers.lock().unwrap();
             if buffers.places.free(slot, false) {
-                buffers.memory[slot.block as usize] = None;
+                let empty = buffers.memory[slot.block as usize].take();
+                // Every piece of it has waited for the GPU, so it need not.
+                shared.device.gpu_free_unused(empty.expect("a live buffer"));
             }
         });
     }
