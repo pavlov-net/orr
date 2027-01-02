@@ -57,6 +57,9 @@
 //!    light for the whole block, which ray reconstruction spreads over it. Now and then another
 //!    pixel's bounce ray meets such a light through the glass by itself. Whether that light is the
 //!    ray's or the estimation's only that pipeline can say, so those few paths run again in it.
+//!    With [`ViewLighting::learned_light`] one pixel of each block of 4x4 runs its whole path, with
+//!    that estimation where it is due, the others end at their first surface, and a small network
+//!    adds the light past it, learned from the whole paths as the view renders.
 //! 3. [`LightingKernels::record_media_apply`] composes the media with the radiance and leaves
 //!    [`LightingView::particle_lighting`], with which transparency hooks light and fog blended
 //!    particles (the `particle_lighting` Slang module, or [`ParticleDraw`] for producer particle
@@ -91,9 +94,11 @@ mod bsdf;
 mod caustics;
 mod environment;
 mod launch;
+mod learned_light;
 mod local_lights;
 mod mask_sets;
 mod media;
+mod nn;
 pub mod openpbr;
 mod particles;
 mod probe;
@@ -122,6 +127,7 @@ pub use scene::{
     LIGHT_TILE_SIZE, LIGHT_TILES, LightingStats, SceneKernels, SceneLighting,
     SceneLightingSettings, ScenePass, WorldCacheSettings,
 };
+pub use scratch::LightingScratch;
 pub use shaders::probe::OriginProbeGpu;
 pub use shaders::types::*;
 pub use subsurface::{SubsurfaceDepth, SubsurfaceTable, subsurface_albedo};

@@ -1,8 +1,8 @@
 //! The UI layer UI renderers draw into and compose blends over the image.
 
 use orr_gpu::{
-    ClearColor, ClearTarget, CommandList, Device, Format, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureUsage, ViewDesc,
+    ClearColor, ClearTarget, CommandList, Device, Format, ImageSlot, Texture, TextureDesc,
+    TextureIndex, TextureMemory, TextureUsage,
 };
 
 use crate::Result;
@@ -27,9 +27,8 @@ pub struct UiPass<'a, 'q> {
 /// (egui's reference blending). A display keeps one per frame in flight.
 pub struct UiLayer {
     texture: Texture,
-    index: TextureIndex,
+    slot: ImageSlot,
     fresh: bool,
-    device: Device,
 }
 
 impl UiLayer {
@@ -42,12 +41,10 @@ impl UiLayer {
             TextureUsage::SAMPLED | TextureUsage::COLOR,
         );
         let texture = gpu.create_texture(&desc, TextureMemory::Dedicated, "ui layer")?;
-        let index = gpu.write_sampled(gpu.alloc_image_slot()?, &texture, &ViewDesc::default());
         Ok(Self {
+            slot: ImageSlot::new(gpu, &texture)?,
             texture,
-            index,
             fresh: true,
-            device: gpu.clone(),
         })
     }
 
@@ -58,7 +55,7 @@ impl UiLayer {
 
     /// The sampled view compose reads.
     pub fn index(&self) -> TextureIndex {
-        self.index
+        self.slot.index()
     }
 
     /// The layer's width and height in pixels.
@@ -79,11 +76,5 @@ impl UiLayer {
     /// A [`ClearTarget`] over this layer keeping what an earlier pass in the same frame drew.
     pub(crate) fn keep_target(&self) -> ClearTarget<'_> {
         ClearTarget::existing(&self.texture)
-    }
-}
-
-impl Drop for UiLayer {
-    fn drop(&mut self) {
-        self.device.free_image_slot_after_submitted(self.index.0);
     }
 }

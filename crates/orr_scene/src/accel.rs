@@ -1491,6 +1491,8 @@ pub(crate) struct FineSource {
     pub(crate) members: Vec<CutMember>,
     /// The mesh's animated parts.
     pub(crate) parts: u32,
+    /// What holds the CLAS of the mesh's pinned pages, which an unmount lets go.
+    pub(crate) pinned: Arc<MountAccel>,
 }
 
 /// Builds the BLAS of `cuts`, some of whose clusters are CLAS of `clas`, on the loading queue.
@@ -1508,7 +1510,9 @@ pub(crate) async fn build_fine_cuts(
         Vec::with_capacity(cuts.len()),
         Vec::with_capacity(cuts.len()),
     );
+    let mut pinned = Vec::with_capacity(cuts.len());
     for c in cuts {
+        pinned.push(c.pinned);
         let first = jobs.uses.len();
         let clusters = RtClusters::of(&c.members);
         plans.push((jobs.plan_cut(c.cut, &c.members, c.parts, None), clusters));
@@ -1549,7 +1553,9 @@ pub(crate) async fn build_fine_cuts(
         };
         built.push((p.record(&blas, parts, GpuPtr::NULL), Box::new(cut)));
     }
-    Ok((built, step.submit()?))
+    let point = step.submit()?;
+    drop(pinned);
+    Ok((built, point))
 }
 
 /// One traced cut's BLAS jobs.

@@ -32,10 +32,10 @@ use std::sync::Arc;
 
 use gpui::{PlatformAtlas, Scene};
 use orr_gpu::{
-    Blend, ClearTarget, ColorTarget, CommandList, Device, Error, Format, Hazards, MemoryKind,
-    PrimitiveTopology, QueueKind, ROOT_ALIGN, SamplerDesc, SamplerIndex, ShaderStage, SpecData,
-    Stages, Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage,
-    VertexPipeline, VertexPipelineDesc, ViewDesc, interop::defer_after_submitted,
+    Blend, ClearTarget, ColorTarget, CommandList, Device, Error, Format, Hazards, ImageSlot,
+    MemoryKind, PrimitiveTopology, QueueKind, ROOT_ALIGN, SamplerDesc, SamplerIndex, ShaderStage,
+    SpecData, Stages, Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion,
+    TextureUsage, VertexPipeline, VertexPipelineDesc, interop::defer_after_submitted,
 };
 
 use atlas::{Atlas, Page, Tile};
@@ -59,7 +59,7 @@ pub struct Painter {
 
 struct PageTexture {
     texture: Texture,
-    index: TextureIndex,
+    slot: ImageSlot,
     initialized: bool,
 }
 
@@ -75,11 +75,9 @@ impl PageTexture {
             TextureMemory::Dedicated,
             "GPUI sprite atlas",
         )?;
-        let index =
-            device.write_sampled(device.alloc_image_slot()?, &texture, &ViewDesc::default());
         Ok(Self {
+            slot: ImageSlot::new(device, &texture)?,
             texture,
-            index,
             initialized: false,
         })
     }
@@ -176,7 +174,7 @@ impl Painter {
         for (i, batch) in scene.batches.iter().enumerate() {
             let texture = batch
                 .page
-                .map_or(TextureIndex::NONE, |page| self.textures[&page].index);
+                .map_or(TextureIndex::NONE, |page| self.textures[&page].slot.index());
             let root = Root {
                 instances: gpu.cast(),
                 curves: gpu.offset(curves_offset).cast(),
@@ -209,14 +207,10 @@ impl Painter {
     }
 
     fn collect_atlas(&mut self, pages: &mut [Page]) {
-        self.textures.retain(|&id, texture| {
+        self.textures.retain(|&id, _| {
             let page = &mut pages[id as usize];
             page.reclaim();
-            if page.is_empty() {
-                self.device.free_image_slot_after_submitted(texture.index.0);
-                return false;
-            }
-            true
+            !page.is_empty()
         });
     }
 
@@ -249,8 +243,7 @@ impl Painter {
                     if *entry.get().texture.desc() != page_desc =>
                 {
                     let texture = PageTexture::new(&self.device, &pages[page as usize])?;
-                    let old = entry.insert(texture);
-                    self.device.free_image_slot_after_submitted(old.index.0);
+                    entry.insert(texture);
                 }
                 std::collections::btree_map::Entry::Occupied(_) => {}
             }
@@ -296,13 +289,5 @@ impl Painter {
             *tile.bytes.lock().unwrap() = None;
         }
         Ok(())
-    }
-}
-
-impl Drop for Painter {
-    fn drop(&mut self) {
-        for page in self.textures.values() {
-            self.device.free_image_slot_after_submitted(page.index.0);
-        }
     }
 }

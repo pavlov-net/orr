@@ -482,15 +482,15 @@ fn generated_dispatches_match_recorded_dispatches() {
         )
     });
     let layout = set.preprocess_layout(BINS).unwrap();
-    let mut arenas = d
-        .create_device_arenas(1, 2 * layout.size() as u64 + 4096, "bin preprocess")
-        .unwrap();
+    let mut work = d.workspace();
     let runs: Vec<_> = Vec::from_fn(2, |i| Generated {
         set: &set,
         sequences: sequences[i].gpu(),
         count: counts[i].gpu(),
         max: BINS,
-        preprocess: arenas.allocate(layout).unwrap(),
+        preprocess: work
+            .allocate_layout(MemoryKind::DeviceLocal, layout)
+            .unwrap(),
     });
 
     let mut list = render().command_list().unwrap();
@@ -514,7 +514,7 @@ fn generated_dispatches_match_recorded_dispatches() {
     }
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     let done = run(list);
-    arenas.reset(done).unwrap();
+    work.free_after(done);
 
     for c in &counts {
         assert_eq!(c.as_slice().unwrap()[0], BINS / 2, "sequences written");

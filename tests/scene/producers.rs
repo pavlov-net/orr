@@ -253,6 +253,23 @@ impl Field {
         }
     }
 
+    /// Materials `make` makes of their indices.
+    fn materials<const N: usize>(&mut self, make: impl Fn(u32) -> MaterialGpu) -> [MaterialId; N] {
+        let f = self
+            .scenes
+            .begin_frame(&FrameDesc {
+                time: time(self.frame),
+                scenes: &[],
+                low_latency: None,
+            })
+            .unwrap();
+        let mut m = f.materials();
+        let made = std::array::from_fn(|i| m.create(&make(i as u32)).unwrap());
+        self.frame += 1;
+        wait(f.end(&[]).unwrap());
+        made
+    }
+
     /// The entry of the scene's producer table that producer `id` holds.
     fn entry(&self, id: ProducerId) -> u32 {
         entry(&self.scenes, self.scene, id)
@@ -615,6 +632,59 @@ fn grass_changes_cluster_count_every_frame_and_draws_and_traces_only_this_frames
         assert_eq!(stats.entries, 1);
         assert_eq!(stats.cluster_capacity, MAX_BLADES);
     }
+    assert_clean();
+}
+
+/// Clusters built from an entry's own templates, and directly, give their hits the material they
+/// were emitted with, whichever of the entry's it is.
+#[test]
+fn every_material_of_an_entry_gives_its_clusters_hits_its_color() {
+    if !traced(true) {
+        return;
+    }
+    // Odd, so that templates and direct clusters, which alternate, both take every one.
+    const MATERIALS: u32 = 5;
+    let color = |m: u32| [(m + 1) as f32 / 8.0; 3];
+    let mut field = Field::new(0.0);
+    let materials: [_; MATERIALS as usize] = field.materials(|m| MaterialGpu {
+        base_color: color(m),
+        base_weight: 1.0,
+        flags: material_flags::DOUBLE_SIDED,
+        ..MaterialGpu::zeroed()
+    });
+    let topology = [ClusterTopology {
+        vertex_count: 5,
+        triangles: &BLADE,
+    }];
+    field.set(FIELD, &blade_desc(field.group, &topology, &materials));
+    let (count, t, z) = (200, 2.1, -1.0);
+    let emit = Emit {
+        id: FIELD,
+        count,
+        time: t,
+        z,
+        base: FIELD_WORD,
+    };
+    let view = field.frame(&[emit], None);
+    let entry = field.entry(FIELD) + 1;
+    let seen = rays(&view, 0, MASK_OPAQUE);
+    let mut shown = BTreeSet::new();
+    let want: Vec<Option<[f32; 4]>> = seen
+        .iter()
+        .map(|s| {
+            let ray = (Vec3::from(s.origin), Vec3::from(s.direction));
+            cast(ray.0, ray.1, &[(count, t, z)]).map(|(i, ..)| {
+                shown.insert((i % 2, i % MATERIALS));
+                Vec3::from(color(i % MATERIALS)).extend(0.0).into()
+            })
+        })
+        .collect();
+    let traced = seen
+        .iter()
+        .map(|s| (s.traced_entry == entry && s.traced_valid == 1).then(|| traced_words(s)));
+    let (bad, covered) = disagree(&want, traced);
+    assert!(bad * 50 <= covered, "{bad} of {covered} disagree");
+    assert_eq!(shown.len() as u32, 2 * MATERIALS, "kinds and materials");
     assert_clean();
 }
 
@@ -1013,8 +1083,8 @@ fn draw_particles(camera_rays: bool) {
             "radiance",
         )
         .unwrap();
-    let slot = d.alloc_image_slot().unwrap();
-    let store = d.write_storage(slot, &radiance, &orr_gpu::ViewDesc::default());
+    let mut slots = orr_gpu::ImageSlots::new(d);
+    let store = (slots.storage(&radiance, &orr_gpu::ViewDesc::default())).unwrap();
     let draw = d
         .create_mesh_pipeline(
             &MeshPipelineDesc {
@@ -1119,7 +1189,6 @@ fn draw_particles(camera_rays: bool) {
         }),
     );
     assert!(bad * 20 <= covered, "particle mask: {bad} of {covered}");
-    d.free_image_slot_after_submitted(slot);
     assert_clean();
 }
 
@@ -1874,6 +1943,60 @@ fn ripple_normal(x: f32, z: f32, right: bool) -> Vec3 {
     Vec3::new(-dx, 1.0, -dz).normalize()
 }
 
+/// Traced hits on a tessellated entry read the material of the patch they lie on, in an entry of a
+/// few materials and then in one of as many as an entry can have.
+#[test]
+fn every_patch_of_a_tessellated_entry_gives_its_hits_its_material_however_many_it_has() {
+    if !traced(true) {
+        return;
+    }
+    let mut plane = Plane::new(2.0);
+    let patches = plane.mesh.clusters.len();
+    let color = |cluster: usize| [(cluster + 1) as f32 / 16.0; 3];
+    // Cluster `c` takes the material `c` before the last.
+    let own: Vec<MaterialId> = (0..patches)
+        .rev()
+        .map(|c| {
+            plane.material(&MaterialGpu {
+                base_color: color(c),
+                base_weight: 1.0,
+                flags: material_flags::DOUBLE_SIDED,
+                ..MaterialGpu::zeroed()
+            })
+        })
+        .collect();
+    let (eye, target) = (Vec3::new(0.0, 5.0, -2.9), Vec3::new(0.0, 0.0, -3.0));
+    for count in [patches, orr_pack::mesh::MAX_SECTIONS] {
+        let mut materials = vec![plane.material; count - patches];
+        materials.extend(&own);
+        let desc = plane.desc(&materials, 0, 8192);
+        plane.frame(Some(&desc), eye, target, eye);
+        let view = plane.frame(None, eye, target, eye);
+        let mut shown = vec![false; patches];
+        for s in rays(&view, 1, MASK_OPAQUE) {
+            // Rows are 1 m deep, two clusters each. Rays along their edges hit either side.
+            let (x, z) = (s.origin[0], -s.origin[2]);
+            let on_edge = x.abs() < 0.01 || (z - z.round()).abs() < 0.01;
+            if s.traced_entry == 0 || on_edge {
+                continue;
+            }
+            let cluster = 2 * z as usize + usize::from(x > 0.0);
+            let got = Vec3::from(s.traced_words);
+            assert!(
+                got.abs_diff_eq(Vec3::from(color(cluster)), 1e-3),
+                "{got} on cluster {cluster} of an entry of {count} materials"
+            );
+            shown[cluster] = true;
+        }
+        // The rays reach the first four rows.
+        assert!(
+            shown[..8].iter().all(|&s| s),
+            "{shown:?} of {count} materials"
+        );
+    }
+    assert_clean();
+}
+
 #[test]
 fn a_displaced_plane_with_a_uv_seam_closes_in_raster_and_rays_with_normals_of_its_field() {
     if !traced(true) {
@@ -2297,14 +2420,14 @@ fn moved_patches(linear: Mat3, share: f32, across: [f32; 2], uvs: bool) {
     );
     list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
     wait(render.submit(vec![list], &[]).unwrap());
-    let slot = d.alloc_image_slot().unwrap();
+    let mut slots = orr_gpu::ImageSlots::new(d);
     let mut m = MaterialGpu::zeroed();
     m.base_color = [0.5; 3];
     m.base_weight = 1.0;
     m.flags = material_flags::DOUBLE_SIDED | material_flags::DISPLACED;
     m.textures = [TextureIndex::NONE; orr_pack::material::slot::COUNT];
     m.textures[orr_pack::material::slot::DISPLACEMENT] =
-        d.write_sampled(slot, &texture, &orr_gpu::ViewDesc::default());
+        (slots.sampled(&texture, &orr_gpu::ViewDesc::default())).unwrap();
     m.samplers[orr_pack::material::slot::DISPLACEMENT].sampler =
         d.sampler(&SamplerDesc::default()).unwrap();
     m.displacement_scale = 0.2;
@@ -2338,7 +2461,6 @@ fn moved_patches(linear: Mat3, share: f32, across: [f32; 2], uvs: bool) {
         let n = Vec3::from(orr_pack::mesh::oct_decode(a[0]));
         assert!(n.dot(Vec3::Y) > 0.9999, "normal {n}");
     }
-    d.free_image_slot_after_submitted(slot);
     assert_clean();
 }
 
@@ -4145,19 +4267,29 @@ fn every_section_of_a_model_past_256_gives_its_hits_its_material() {
     }
     let view = s.frame(|_| {}, eye, target, target);
     let seen = seen_colors(&view);
+    // Rays take a cage's material from the geometry index its clusters were instantiated with.
+    let rays = traced(true).then(|| rays(&view, 0, MASK_OPAQUE));
     let sections = QUILT_SECTIONS as usize;
-    let mut shown = [vec![false; sections], vec![false; sections]];
-    for s in seen.iter().filter(|s| s.shown != 0) {
+    let mut shown = vec![vec![false; sections]; 2 + usize::from(rays.is_some())];
+    for (n, s) in seen.iter().enumerate().filter(|(_, s)| s.shown != 0) {
         let p = Vec3::from(s.object);
         let i = quilt_at(p);
-        let want = quilt_color(i);
-        let error = (0..3)
-            .map(|k| (s.base_color[k] - want[k]).abs())
-            .fold(0.0, f32::max);
-        assert!(error < 1e-3, "section {i} at {p} reads {:?}", s.base_color);
-        shown[s.shown as usize - 1][i as usize] = true;
+        let mut reads = |kind: usize, color: [f32; 3]| {
+            let error = (Vec3::from(color) - Vec3::from(quilt_color(i)))
+                .abs()
+                .max_element();
+            assert!(error < 1e-3, "section {i} at {p} reads {color:?}");
+            shown[kind][i as usize] = true;
+        };
+        reads(s.shown as usize - 1, s.base_color);
+        if let Some(rays) = &rays
+            && s.shown == 1
+            && rays[n].traced_entry != 0
+        {
+            reads(2, rays[n].traced_words);
+        }
     }
-    for (kind, shown) in ["cage", "mesh"].iter().zip(&shown) {
+    for (kind, shown) in ["cage", "mesh", "traced cage"].iter().zip(&shown) {
         let missed: Vec<usize> = (0..sections).filter(|&i| !shown[i]).collect();
         assert!(
             missed.is_empty(),

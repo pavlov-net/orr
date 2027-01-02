@@ -2089,6 +2089,15 @@ float2 lobe_alpha(float alpha, float anisotropy)
     return openpbr_compute_anisotropic_alpha(alpha, anisotropy, false, MIN_ALPHA);
 }
 
+// The roughness of the smoothest of the lobes of `p` that reflect, along the way it is smoothest.
+public float smoothest_lobe(BsdfParams p)
+{
+    bool coated = (p.flags & BSDF_COAT) != 0 && p.coat_weight > 0.0;
+    float2 alpha = lobe_alpha(sq(p.specular_roughness), specular_anisotropy(p));
+    float roughness = sqrt(min(alpha.x, alpha.y));
+    return coated ? min(roughness, p.coat_roughness) : roughness;
+}
+
 // Whether a thin wall of `p` is an ideal mirror and window: what `Bsdf.mirror` gives it, so a ray
 // through it keeps its direction exactly.
 public bool bsdf_thin_mirror(BsdfParams p)

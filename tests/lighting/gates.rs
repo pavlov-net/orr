@@ -292,7 +292,7 @@ fn gates() -> Vec<Row> {
                 let mask = texture(EXTENT[0], EXTENT[1], &mask, "dof mask");
                 let focus = upload(&[5.0f32], "focus distance");
                 paths.dof_background = Some(DofBackgroundPass {
-                    mask: mask.index,
+                    mask: mask.slot.index(),
                     aperture_radius: 0.05,
                     focus_distance: focus.gpu(),
                 });
@@ -359,6 +359,16 @@ fn gates() -> Vec<Row> {
             plain,
             ViewLighting {
                 sparse_paths: true,
+                ..real_time
+            },
+        ),
+        row(
+            "learned light in a box lit by an emissive quad",
+            &[view | u128::from(orr_scene::path_may3::MAY3_LEARNED_LIGHT) << 64],
+            || Bed::new(Analytic::CornellBox),
+            plain,
+            ViewLighting {
+                learned_light: true,
                 ..real_time
             },
         ),
@@ -506,8 +516,8 @@ fn specialized_pipelines_launch_the_paths_the_general_one_does_through_producer_
     gate_rows(20..27);
 }
 
-/// As above, from light reuse's first lights, under sparse paths, on strands of hair, on brushed
-/// metal, in a debug view of the caustics, and in any row past them.
+/// As above, from light reuse's first lights, under sparse paths and learned light, on strands of
+/// hair, on brushed metal, in a debug view of the caustics, and in any row past them.
 #[test]
 fn specialized_pipelines_launch_the_paths_the_general_one_does_under_sparse_paths() {
     gate_rows(27..gates().len());

@@ -11,8 +11,8 @@ use orr_atmosphere::reference::{Channels, Light, Precision, Reference};
 use orr_atmosphere::spectrum::SPECTRAL;
 use orr_color::{RgbPrimaries, delta_uv_1976, luminance};
 use orr_math::{DQuat, DVec3, Vec3};
-use tests::atmosphere::{Probe, Rig, SUN, dir, earth, probe, sky_radiance, uniform_texture};
-use tests::gpu::{assert_clean, read_buffer};
+use tests::atmosphere::{Probe, Rig, SUN, dir, earth, probe, sky_radiance};
+use tests::gpu::{assert_clean, read_buffer, texture};
 
 const EYE: DVec3 = DVec3::new(0.0, 2.0, 0.0);
 const MOON: LightId = LightId(1);
@@ -47,11 +47,11 @@ fn lunar_albedo_matches_the_phase_curve() {
     let curve_lux = luminance(rec2020(&curve));
 
     let gray = LUNAR_ALBEDO as f32;
-    let albedo = uniform_texture([gray, gray, gray, 1.0], "lunar albedo");
+    let albedo = texture(1, 1, &[[gray, gray, gray, 1.0]], "lunar albedo");
     let lambertian = DirectionalLight {
         illuminance: Vec3::ZERO,
         disc: DiscProfile::Textured {
-            albedo: albedo.index,
+            albedo: albedo.slot.index(),
             up: Vec3::Y,
             lit_by: [SUN, LightId::NONE, LightId::NONE, LightId::NONE],
         },

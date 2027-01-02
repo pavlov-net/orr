@@ -90,7 +90,7 @@ struct FirstLayer
 // while the chain's hits shade.
 static groupshared FirstLayer first_layers[LAYER_GROUP_X * LAYER_GROUP_Y];
 
-// The guides, in `g`, of a pixel whose first layer is hit `h`, with triangle corners `positions`
+// The layer, in `g`, of a pixel whose first layer is hit `h`, with triangle corners `positions`
 // and context `context`, of its camera `ray` with `interior` the eye's list, which its chain
 // changes. False where the hit has no surface. Presence layers give their own guides at their
 // opacity. A dielectric gives its `LayerChain`; the dominant one of its reflection and its chain
@@ -99,12 +99,13 @@ static groupshared FirstLayer first_layers[LAYER_GROUP_X * LAYER_GROUP_Y];
 // shows. Where transmission dominates, `frost` gets the blur the chain's rough interfaces
 // give what it reaches, the widths adding in quadrature. `front` is the layer's overlay front
 // word. `depth_change` is `GBufferGpu.depth_change` of what gives depth and motion.
-bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitContext context, RayDesc ray, inout Interior interior, uint thread, out LayerGuide g, out uint64_t front, out float depth_change)
+bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitContext context, RayDesc ray, inout Interior interior, uint thread, out FirstLayerGuides g, out uint frost, out uint64_t front, out float depth_change)
 {
     SceneRoot* s = r.scene;
     ViewConstants* v = r.view;
     float exposure = v.exposure[v.exposure_slot].pre_exposure;
-    g = LayerGuide();
+    g = FirstLayerGuides();
+    frost = 0;
     front = 0;
     depth_change = 0.0;
     float3 dir = ray.Direction;
@@ -184,7 +185,6 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
                 g.normal = own.normal;
                 g.roughness = own.roughness;
                 g.weight = coverage;
-                g.dominant = coverage >= 0.5 ? 1 : 0;
                 g.depth = own_depth;
                 g.motion = own_motion;
                 depth_change = own_depth_change;
@@ -213,7 +213,6 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
     g.normal = c.guides.normal;
     g.roughness = c.guides.roughness;
     g.weight = 1.0;
-    g.dominant = 1;
     front = overlay_front_word(first.depth, first.motion, wt > 0.0 ? wr / (wr + wt) : 1.0);
     float traveled = c.traveled;
     g.specular_motion = first.specular_motion;
@@ -240,7 +239,7 @@ bool layer_guides<S : ISurfaces>(PathRoot r, Hit h, float3 positions[3], HitCont
         float radius = isfinite(traveled)
             ? sqrt(max(traveled * traveled * blur.x - 2.0 * traveled * blur.y + blur.z, 0.0)) / (spread * (first.distance + traveled))
             : sqrt(blur.x) / spread;
-        g.frost = pack_half(min(radius, FROST_MAX_RADIUS)) | (pack_half(guide_luminance(c.through)) << 16);
+        frost = pack_half(min(radius, FROST_MAX_RADIUS)) | (pack_half(guide_luminance(c.through)) << 16);
     }
     return true;
 }
@@ -284,13 +283,15 @@ public uint layer_guide_body<S : ISurfaces>(PathRoot r, uint2 pixel, uint thread
     {
         HitContext context = hit_context(HIT_PRIMARY, 0, cone, h.t);
         context.chance = pick_chance(pixel, r.frame, r.seed, 0);
+        FirstLayerGuides layer;
         uint64_t front;
         float depth_change;
-        if (layer_guides<S>(r, h, positions, context, ray, interior, thread, guide, front, depth_change))
+        if (layer_guides<S>(r, h, positions, context, ray, interior, thread, layer, guide.frost, front, depth_change))
         {
+            guide.pack(layer);
             if (r.gbuffer.turns.index != IMAGE_NONE && overlay_front_weight(front) >= 0.5)
                 replace_turn(*r.gbuffer, pixel, hit_turn(s, v, h.instance_index, uint(h.cluster_id), h.primitive_index, h.barycentrics));
-            if (guide.dominant != 0 && r.gbuffer.depth_change.index != IMAGE_NONE)
+            if (guide.dominant() && r.gbuffer.depth_change.index != IMAGE_NONE)
                 r.gbuffer.depth_change.store(pixel, depth_change);
             if (r.overlay_front != nullptr)
                 r.overlay_front[index] = front;

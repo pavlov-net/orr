@@ -139,7 +139,7 @@ fn a_group_takes_memory_for_its_motion_once_it_moves_and_frees_all_of_it() {
         root
     };
     let device_local = || {
-        d.collect_garbage();
+        d.wait_submitted(tests::gpu::patience()).unwrap();
         d.memory_report().kind(MemoryKind::DeviceLocal).bytes
     };
     let write = |w: &mut SceneWriter<'_>, g| w.transforms(g, 7, 1).unwrap()[0] = filled(3.0);

@@ -737,7 +737,7 @@ fn lit_through_a_texture(
     let mut textured = emitting([1.0, 0.6, 0.3], 400.0, flags);
     textured.geometry_opacity = 1.0;
     textured.alpha_cutoff = 0.5;
-    textured.textures[s] = image.index;
+    textured.textures[s] = image.slot.index();
     textured.samplers[s].sampler = linear_clamp();
     let p = pipeline(&emit::MODULE, "main");
     scene.frame(

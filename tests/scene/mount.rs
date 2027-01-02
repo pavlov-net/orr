@@ -42,7 +42,8 @@ use orr_scene::{
 };
 use test_util::rng::Rng;
 use tests::gpu::{
-    assert_clean, assert_clean_on, device, read_buffer_on, read_texture_on, serial, wait_on,
+    assert_clean, assert_clean_on, device, eventually, read_buffer_on, read_texture_on, serial,
+    wait_on,
 };
 use tests::renderer::{
     Workers, empty_frame, load_meshes, mounted_with, ready, renderer_desc, settle, time,
@@ -352,8 +353,8 @@ fn assert_texels(
     let want = d
         .create_texture(desc, TextureMemory::Dedicated, "cooked texels")
         .unwrap();
-    let slot = d.alloc_image_slot().unwrap();
-    let want_index = d.write_sampled(slot, &want, &HeapViewDesc::default());
+    let mut slots = orr_gpu::ImageSlots::new(d);
+    let want_index = slots.sampled(&want, &HeapViewDesc::default()).unwrap();
     let nearest = d
         .sampler(&SamplerDesc {
             mag: Filter::Nearest,
@@ -423,7 +424,6 @@ fn assert_texels(
     }
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
     wait_on(d, render.submit(vec![list], &[]).unwrap());
-    d.free_image_slot_after_submitted(slot);
     for ([mip, layer], &differs) in parts.iter().zip(differs.as_slice().unwrap()) {
         assert_eq!(
             differs, 0,
@@ -1443,15 +1443,11 @@ fn metal_io_packs_place_the_same_assets() {
     assert_clean();
 }
 
-/// The bytes in the memory that packs are placed in.
-fn pack_bytes() -> u64 {
-    use orr_gpu::MemoryKind;
-    let kind = if device().caps().rebar {
-        MemoryKind::Upload
-    } else {
-        MemoryKind::DeviceLocal
-    };
-    device().memory_report().kind(kind).bytes
+/// The bytes of the memory that packs place their meshes in.
+fn mesh_bytes() -> u64 {
+    let labels = device().memory_breakdown().labels;
+    let meshes = labels.iter().filter(|l| &*l.label == "mesh");
+    meshes.map(|l| l.bytes).sum()
 }
 
 /// The resident cluster table holds no memory with nothing mounted, binds memory for a
@@ -1490,7 +1486,7 @@ fn the_resident_cluster_table_binds_what_mounts_hold_and_unbinds_it_after_they_g
 }
 
 #[test]
-fn models_emit_and_unmounted_packs_free_after_frames_in_flight() {
+fn models_emit_and_unmounted_packs_free_without_a_further_frame() {
     let _serial = serial();
     let bytes = pack();
     let a = Archive::from_memory(Arc::clone(bytes)).unwrap();
@@ -1575,36 +1571,17 @@ fn models_emit_and_unmounted_packs_free_after_frames_in_flight() {
         e.area
     );
 
-    // The pages the pack's mount placed alone are a lower bound of what the unmount frees.
-    let pages: u64 = a
-        .entries()
-        .iter()
-        .filter(|e| e.class == Class::Mesh as u16)
-        .flat_map(|e| {
-            let mut info = MeshInfo::parse(&blob(&a, e, 0)).unwrap();
-            if info.levels.is_empty() {
-                info.pages.truncate(info.header.pinned_pages as usize);
-            }
-            info.pages
-        })
-        .map(|p| u64::from(p.resident_len))
-        .sum();
-    let mounted = pack_bytes();
+    let mounted = mesh_bytes();
+    assert!(mounted > 0);
+    let open = render.command_list().unwrap();
     scenes.unmount(m);
     assert_matches!(scenes.model(m, panel_id), Err(Error::UnknownMount(_)));
-    assert_eq!(
-        pack_bytes(),
-        mounted,
-        "freed while frames that read it are in flight"
-    );
-    let start = Instant::now();
-    while pack_bytes() > mounted - pages {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "an unmounted pack stays allocated"
-        );
-        empty_frame(&mut scenes);
-    }
+    device().wait_submitted(tests::gpu::patience()).unwrap();
+    assert_eq!(mesh_bytes(), mounted, "freed while a list may read it");
+    drop(open);
+    device().wait_submitted(tests::gpu::patience()).unwrap();
+    assert_eq!(mesh_bytes(), 0, "bytes that wait for a further frame");
+    empty_frame(&mut scenes);
     // The model table no longer holds the model's record.
     let mut f = scenes
         .begin_frame(&FrameDesc {
@@ -2778,6 +2755,18 @@ fn streamed_texture_tiles_load_exact_and_evict_after_their_hold() {
             assert_tiled(&scenes, dev, m, t, 2..9);
         }
 
+        // What the loads are staged in comes back without a further frame. Only tiles to decode are
+        // staged on every device: some copy the others from where the read put them.
+        if path == &gdeflate {
+            scenes.prefetch_texture(m, index(&scenes, 1), 0);
+            empty_frame(&mut scenes);
+            let staging_is_free = || {
+                let pools = scenes.memory().pools;
+                let staging = pools.iter().find(|p| p.name == "stream staging").unwrap();
+                staging.made > 0 && staging.used == 0
+            };
+            eventually(staging_is_free, "staging stays taken");
+        }
         stream_tiles(&mut scenes, m, &[1], budget);
         assert_tiled(&scenes, dev, m, 1, 0..2);
 

@@ -15,15 +15,15 @@ use orr_cook::{
     VolumeInput, VolumeSettings,
 };
 use orr_gpu::{
-    Allocation, CommandList, ComputePipeline, Format, GpuPtr, Hazards, HitTable, KernelSet,
-    MemoryKind, RayPipeline, Stages, StorageImageIndex, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureRegion, TextureUsage,
+    Allocation, CommandList, ComputePipeline, Format, GpuPtr, Hazards, HitTable, ImageSlots,
+    KernelSet, MemoryKind, RayPipeline, Stages, StorageImageIndex, Texture, TextureDesc,
+    TextureIndex, TextureMemory, TextureRegion, TextureUsage,
 };
 use orr_lighting::path_may::{MAY_BACKGROUND, MAY_PHOTON, MAY_UPDATE, MAY_VIEW};
 use orr_lighting::{
-    BsdfTables, CausticSettings, DofBackgroundPass, ExtraGuides, LightingKernels, LightingView,
-    ParticleDraw, PathNeeds, ReferenceSettings, SceneKernels, SceneLighting, SceneLightingSettings,
-    ScenePass, ViewLighting, ViewPass,
+    BsdfTables, CausticSettings, DofBackgroundPass, ExtraGuides, LightingKernels, LightingScratch,
+    LightingView, ParticleDraw, PathNeeds, ReferenceSettings, SceneKernels, SceneLighting,
+    SceneLightingSettings, ScenePass, ViewLighting, ViewPass,
 };
 use orr_math::{Affine3, DAffine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::AffineRows;
@@ -2465,10 +2465,38 @@ pub struct GuideImages {
     pub motion: Vec<[f32; 4]>,
 }
 
+impl GuideImages {
+    /// Checks that `what`'s two views left the same guides, bit for bit.
+    pub fn assert_same(&self, other: &Self, what: &str) {
+        for (name, x, y) in [
+            (
+                "diffuse albedo",
+                &self.diffuse_albedo,
+                &other.diffuse_albedo,
+            ),
+            (
+                "specular albedo",
+                &self.specular_albedo,
+                &other.specular_albedo,
+            ),
+            ("normal", &self.normal_roughness, &other.normal_roughness),
+            (
+                "specular motion",
+                &self.specular_motion,
+                &other.specular_motion,
+            ),
+            ("depth", &self.depth, &other.depth),
+            ("motion", &self.motion, &other.motion),
+        ] {
+            assert!(x == y, "{what}: {name} guide differs");
+        }
+    }
+}
+
 /// A bed view's radiance and guide targets read at one point of a frame's list.
 pub struct Capture {
     /// Each recording's image slots and root, held until the capture drops.
-    slots: Vec<u32>,
+    slots: ImageSlots,
     roots: Vec<Allocation<guide_read::Root>>,
     read: ComputePipeline,
     guides: Allocation<[f32; 4]>,
@@ -2487,7 +2515,7 @@ impl Capture {
     pub fn new() -> Self {
         let guides = super::readback::<[f32; 4]>(PIXELS * 6, "guide readback");
         Self {
-            slots: Vec::new(),
+            slots: ImageSlots::new(device()),
             roots: Vec::new(),
             read: pipeline(&guide_read::MODULE, "main"),
             guides,
@@ -2499,7 +2527,6 @@ impl Capture {
     /// Copies `view`'s targets as the work before it in `list` leaves them; order that work
     /// before compute and transfer. The view is read as it is laid out when this records.
     pub fn record(&mut self, list: &mut CommandList<'_>, view: &LightingView) {
-        let d = device();
         let textures = [
             view.diffuse_albedo(),
             view.specular_albedo(),
@@ -2512,9 +2539,8 @@ impl Capture {
         let index: Vec<_> = textures
             .iter()
             .map(|t| {
-                let slot = d.alloc_image_slot().unwrap();
-                self.slots.push(slot);
-                d.write_sampled(slot, t, &orr_gpu::ViewDesc::default())
+                let view = orr_gpu::ViewDesc::default();
+                self.slots.sampled(t, &view).unwrap()
             })
             .collect();
         let root = guide_read::Root {
@@ -2572,14 +2598,6 @@ impl Capture {
         } else {
             let bits: &[[u16; 4]] = bytemuck::cast_slice(v);
             bits[..PIXELS as usize].to_vec()
-        }
-    }
-}
-
-impl Drop for Capture {
-    fn drop(&mut self) {
-        for &slot in &self.slots {
-            device().free_image_slot_after_submitted(slot);
         }
     }
 }
@@ -2708,7 +2726,7 @@ impl Bed {
             let map = texture(2, 2, &[[c[0], c[1], c[2], 1.0]; 4], "bed environment");
             let data = upload(
                 &[DomeGpu {
-                    map: map.index,
+                    map: map.slot.index(),
                     sampler: linear_clamp(),
                     color: [1.0; 3],
                     primaries: orr_color::Primaries::Rec2020.id().into(),
@@ -2854,7 +2872,7 @@ impl Bed {
             history,
             mount,
             _environment: environment,
-            target: LightingView::new(d, &arena, true).unwrap(),
+            target: LightingView::new(d, &arena, &LightingScratch::new(true)).unwrap(),
             arena,
             sum: buffer(MemoryKind::DeviceLocal, "bed sum"),
             out: buffer(MemoryKind::Readback, "bed readback"),
@@ -4838,6 +4856,11 @@ pub struct SpareView {
 
 impl SpareView {
     pub fn new() -> Self {
+        Self::over(&LightingScratch::new(true))
+    }
+
+    /// One whose passes take `scratch` in turn with the other views made over it.
+    pub fn over(scratch: &LightingScratch) -> Self {
         let d = device();
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();
@@ -4851,7 +4874,7 @@ impl SpareView {
         let point = render().submit(vec![list], &[]).unwrap();
         wait(point);
         Self {
-            view: LightingView::new(d, &arena, true).unwrap(),
+            view: LightingView::new(d, &arena, scratch).unwrap(),
             arena,
         }
     }
@@ -4870,6 +4893,7 @@ pub struct FrostGuide {
     region: TextureRegion,
     store: StorageImageIndex,
     fill: Allocation<u16>,
+    _slots: ImageSlots,
 }
 
 impl FrostGuide {
@@ -4884,17 +4908,15 @@ impl FrostGuide {
         let texture = d
             .create_texture(&desc, TextureMemory::Dedicated, "frost guide")
             .unwrap();
-        let store = d.write_storage(
-            d.alloc_image_slot().unwrap(),
-            &texture,
-            &orr_gpu::ViewDesc::default(),
-        );
+        let mut slots = ImageSlots::new(d);
+        let store = (slots.storage(&texture, &orr_gpu::ViewDesc::default())).unwrap();
         let bits = half::f16::from_f32(value).to_bits();
         Self {
             texture,
             region: TextureRegion::whole_mip(&desc, 0),
             store,
             fill: upload(&vec![bits; PIXELS as usize], "frost guide fill"),
+            _slots: slots,
         }
     }
 
@@ -4916,11 +4938,5 @@ impl FrostGuide {
         bits.iter()
             .map(|&b| half::f16::from_bits(b).to_f32())
             .collect()
-    }
-}
-
-impl Drop for FrostGuide {
-    fn drop(&mut self) {
-        device().free_image_slot_after_submitted(self.store.0);
     }
 }

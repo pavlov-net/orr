@@ -1,12 +1,14 @@
 //! Memory that GPU work needs only while it runs: a [`Workspace`] hands out pieces of blocks that
 //! its device keeps between one and the next.
 
+use std::alloc::Layout;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 
 use crate::backend::{Allocation, Shared};
+use crate::reclaim::Progress;
 use crate::{Error, GpuAddress, GpuPtr, MemoryKind, QueueKind, TimelinePoint};
 
 /// Every piece starts at a multiple of this many bytes, as an allocation does.
@@ -16,29 +18,9 @@ const LEAST_BYTES: u64 = 256 << 10;
 /// How long what GPU work used stays unused at most: longer than a frame, whose work the next one
 /// repeats.
 pub(crate) const KEPT_FOR: Duration = Duration::from_millis(250);
-
-/// How far each queue has come, by [`QueueKind`], and the first command list that is unresolved
-/// ([`OpenLists`](crate::queue::OpenLists)).
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Progress {
-    pub(crate) queues: [u64; QueueKind::ALL.len()],
-    pub(crate) lists: u64,
-}
-
-impl Progress {
-    /// Where `point` has completed.
-    pub(crate) fn at(point: TimelinePoint) -> Self {
-        let mut after = Self::default();
-        let queue = after.queues.get_mut(point.timeline as usize);
-        *queue.expect("frees wait for a queue's points, not a host timeline's") = point.value;
-        after
-    }
-
-    fn reaches(&self, other: &Self) -> bool {
-        self.lists >= other.lists && self.queues.iter().zip(&other.queues).all(|(a, b)| a >= b)
-    }
-}
-
+/// How long it stays unused where a budget counts it as free already: long enough for the next of
+/// several pieces of work in a row to take it.
+const KEPT_SHORTLY: Duration = Duration::from_millis(16);
 /// A block no workspace has.
 struct Unused {
     memory: Allocation<u8>,
@@ -47,7 +29,7 @@ struct Unused {
     /// The CPU steps of this queue can have it before, since each starts once the GPU is done with
     /// the ones before it.
     steps: Option<QueueKind>,
-    /// The first collection from here on frees it.
+    /// From here on it goes.
     until: Instant,
 }
 
@@ -60,31 +42,29 @@ impl Blocks {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Frees the unused blocks that `goes` picks, and returns how many.
-    fn free(&self, goes: impl Fn(&Unused) -> bool) -> usize {
-        let gone: Vec<_> = self.unused().extract_if(.., |u| goes(u)).collect();
-        let count = gone.len();
-        for u in gone {
+    /// Frees the unused blocks that `goes` picks. Under the lock, so that whoever looks for memory to
+    /// free finds them either here or among what waits for the GPU.
+    fn free(&self, goes: impl Fn(&Unused) -> bool) {
+        let mut unused = self.unused();
+        for u in unused.extract_if(.., |u| goes(u)) {
             u.memory.free_at(u.after);
         }
-        count
     }
 
-    /// Frees the blocks that no work has taken in time. For each garbage collection.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.unused().is_empty()
+    }
+
+    /// Frees the blocks that no work has taken in time.
     pub(crate) fn age(&self) {
         let now = Instant::now();
         self.free(|u| now >= u.until);
     }
 
-    /// Frees the blocks that the GPU is done with at once; returns whether there were any.
-    pub(crate) fn reclaim(&self, shared: &Shared) -> bool {
+    /// Frees the blocks that the GPU is done with, at the next collection.
+    pub(crate) fn reclaim(&self, shared: &Shared) {
         let now = shared.completed_progress();
-        let count = self.free(|u| now.reaches(&u.after));
-        // A collection frees only a few large blocks.
-        for _ in 0..count {
-            shared.collect();
-        }
-        count > 0
+        self.free(|u| now.reaches(&u.after));
     }
 
     /// A block of `kind` with room for `bytes`, for a CPU step of queue `steps` or for any work.
@@ -114,7 +94,7 @@ impl Blocks {
                 return Ok(unused.swap_remove(i).memory);
             }
         }
-        let new = |bytes| shared.allocate(kind, bytes, "work memory");
+        let new = |bytes| shared.allocate_work(kind, bytes);
         new(block_bytes(bytes)).or_else(|_| new(bytes))
     }
 }
@@ -155,17 +135,38 @@ impl Workspace {
 
     /// `count` values of `T` in `kind` memory, of any content, at a multiple of 256 bytes.
     pub fn allocate<T>(&mut self, kind: MemoryKind, count: u64) -> Result<GpuPtr<T>, Error> {
-        let bytes = (count * size_of::<T>() as u64).max(1);
-        let open =
-            (self.blocks.iter()).position(|(m, used)| m.kind() == kind && used + bytes <= m.size());
+        let bytes = count * size_of::<T>() as u64;
+        Ok(self.place(kind, bytes, ALIGN)?.cast())
+    }
+
+    /// `layout.size()` bytes of `kind` memory, of any content, at a multiple of `layout.align()` and
+    /// of 256 bytes.
+    pub fn allocate_layout(
+        &mut self,
+        kind: MemoryKind,
+        layout: Layout,
+    ) -> Result<GpuPtr<u8>, Error> {
+        self.place(kind, layout.size() as u64, layout.align() as u64)
+    }
+
+    fn place(&mut self, kind: MemoryKind, bytes: u64, align: u64) -> Result<GpuPtr<u8>, Error> {
+        let (bytes, align) = (bytes.max(1), align.max(ALIGN));
+        // Where in the block a piece starts after the first `used` bytes.
+        let start = |m: &Allocation<u8>, used: u64| {
+            let address = m.gpu().address().0;
+            (address + used).next_multiple_of(align) - address
+        };
+        let open = (self.blocks.iter())
+            .position(|(m, used)| m.kind() == kind && start(m, *used) + bytes <= m.size());
         let block = match open {
             Some(b) => b,
-            None => self.add(kind, bytes)?,
+            // A block starts at a multiple of `ALIGN`.
+            None => self.add(kind, bytes + (align - ALIGN))?,
         };
         let (memory, used) = &mut self.blocks[block];
-        let at = *used;
-        *used = (at + bytes).next_multiple_of(ALIGN);
-        Ok(memory.gpu().offset(at).cast())
+        let at = start(memory, *used);
+        *used = at + bytes;
+        Ok(memory.gpu().offset(at))
     }
 
     /// A block with at least `bytes` bytes of `kind` memory that later pieces take nothing of, for
@@ -214,10 +215,10 @@ impl Workspace {
         self.give_back(Progress::at(after), KEPT_FOR);
     }
 
-    /// As [`Self::free_after`], but the next garbage collection frees what no work has taken by then:
-    /// for memory that a budget counts as free from here on.
+    /// As [`Self::free_after`], but what no work takes soon goes back to the system: for memory that a
+    /// budget counts as free from here on.
     pub fn free_soon(mut self, after: TimelinePoint) {
-        self.give_back(Progress::at(after), Duration::ZERO);
+        self.give_back(Progress::at(after), KEPT_SHORTLY);
     }
 
     /// Gives the memory back, which no work uses any more.
@@ -240,6 +241,7 @@ impl Workspace {
             }
         });
         self.kept.unused().extend(blocks);
+        self.shared.reclaim_later();
     }
 
     /// The block with `bytes` bytes at `address`, and where in it they start.

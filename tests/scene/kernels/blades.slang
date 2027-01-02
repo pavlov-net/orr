@@ -1,7 +1,7 @@
 // A producer of `count` grass blades (`blade_shape.slang`) at time `time`. Even blades
 // instantiate topology 0, odd ones carry the same triangles directly. Cluster word: `base` + i;
-// vertex word of corner k: 8 i + k. Previous positions, where the batch keeps them, are the
-// blade at `previous_time`.
+// vertex word of corner k: 8 i + k. The blades take the entry's materials in turn. Previous
+// positions, where the batch keeps them, are the blade at `previous_time`.
 #include "orr_root.h"
 import orr_scene.producer;
 import orr_scene.tables;
@@ -30,6 +30,7 @@ void main(uint3 id: SV_DispatchThreadID)
     if (i >= root.count)
         return;
     ProducerBatch b = root.scene.batches[root.producer];
+    uint material = i % root.scene.producers[root.producer].material_count;
     uint first = alloc_vertices(b, 5);
     if (first == NO_ROOM)
         return;
@@ -43,7 +44,7 @@ void main(uint3 id: SV_DispatchThreadID)
             b.previous[first + k] = blade_vertex(root.z, i, k, root.previous_time);
     }
     if (i % 2 == 0)
-        emit_template_cluster(b, 0, first, 0, root.base + i);
+        emit_template_cluster(b, 0, first, material, root.base + i);
     else
-        emit_direct_cluster(b, 3, 5, first, root.triangles, 0, root.base + i);
+        emit_direct_cluster(b, 3, 5, first, root.triangles, material, root.base + i);
 }

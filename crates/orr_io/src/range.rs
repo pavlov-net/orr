@@ -1,32 +1,64 @@
-//! First-fit allocation of index ranges.
+//! Allocation of index ranges.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// First-fit allocation of index ranges in `0..capacity`; freed ranges merge with their
-/// neighbors.
+/// Allocation of index ranges in `0..capacity`, first fit or best fit; freed ranges merge with
+/// their neighbors.
 #[derive(Debug)]
 pub struct RangeAllocator {
     /// Free ranges by start: start -> end.
     free: BTreeMap<u32, u32>,
+    /// With best fit, the same ranges by length, then start.
+    by_len: Option<BTreeSet<(u32, u32)>>,
 }
 
 impl RangeAllocator {
-    /// An allocator with all of `0..capacity` free.
+    /// An allocator with all of `0..capacity` free, which takes the lowest free run that holds a
+    /// request: it searches them from the lowest on.
     pub fn new(capacity: u32) -> Self {
-        let mut free = BTreeMap::new();
-        if capacity > 0 {
-            free.insert(0, capacity);
-        }
-        Self { free }
+        Self::with(capacity, None)
     }
 
-    /// The start of `count` free indices, or `None` when no free run is that long.
-    pub fn alloc(&mut self, count: u32) -> Option<u32> {
-        let (&start, &end) = self.free.iter().find(|&(&s, &e)| e - s >= count)?;
-        self.free.remove(&start);
-        if end - start > count {
-            self.free.insert(start + count, end);
+    /// An allocator with all of `0..capacity` free, which takes the shortest free run that holds a
+    /// request, the lowest of those: it finds that by length, however many runs are free.
+    pub fn best_fit(capacity: u32) -> Self {
+        Self::with(capacity, Some(BTreeSet::new()))
+    }
+
+    fn with(capacity: u32, by_len: Option<BTreeSet<(u32, u32)>>) -> Self {
+        let mut a = Self {
+            free: BTreeMap::new(),
+            by_len,
+        };
+        a.free(0, capacity);
+        a
+    }
+
+    fn insert(&mut self, start: u32, end: u32) {
+        self.free.insert(start, end);
+        if let Some(by_len) = &mut self.by_len {
+            by_len.insert((end - start, start));
         }
+    }
+
+    fn remove(&mut self, start: u32, end: u32) {
+        self.free.remove(&start);
+        if let Some(by_len) = &mut self.by_len {
+            by_len.remove(&(end - start, start));
+        }
+    }
+
+    /// The start of `count` free indices, or `None` when no free run is that long. No indices
+    /// take none, from 0, however full the runs are.
+    pub fn alloc(&mut self, count: u32) -> Option<u32> {
+        if count == 0 {
+            return Some(0);
+        }
+        let start = match &self.by_len {
+            Some(by_len) => by_len.range((count, 0)..).next()?.1,
+            None => *self.free.iter().find(|&(&s, &e)| e - s >= count)?.0,
+        };
+        assert!(self.take(start, count), "a free run holds the range");
         Some(start)
     }
 
@@ -57,12 +89,12 @@ impl RangeAllocator {
         if at + count > end {
             return false;
         }
-        self.free.remove(&start);
+        self.remove(start, end);
         if start < at {
-            self.free.insert(start, at);
+            self.insert(start, at);
         }
         if at + count < end {
-            self.free.insert(at + count, end);
+            self.insert(at + count, end);
         }
         true
     }
@@ -110,14 +142,19 @@ impl RangeAllocator {
         if let Some((&ps, &pe)) = self.free.range(..s).next_back() {
             debug_assert!(pe <= s, "range {start}+{count} freed twice");
             if pe == s {
-                self.free.remove(&ps);
+                self.remove(ps, pe);
                 s = ps;
             }
         }
-        if let Some(ne) = self.free.remove(&e) {
+        debug_assert!(
+            (self.free.range(start..).next()).is_none_or(|(&ns, _)| ns >= e),
+            "range {start}+{count} freed twice"
+        );
+        if let Some(&ne) = self.free.get(&e) {
+            self.remove(e, ne);
             e = ne;
         }
-        self.free.insert(s, e);
+        self.insert(s, e);
     }
 }
 
@@ -171,5 +208,54 @@ mod tests {
             "8..16 and 24..33 are too short"
         );
         assert_eq!((a.alloc_aligned(9, 8), a.alloc(13)), (Some(24), Some(3)));
+    }
+
+    /// Runs of random lengths, none among them, taken and freed at random against a map of the
+    /// taken units: each is the start of the shortest free run that holds it, and none is refused
+    /// that one would hold.
+    #[test]
+    fn best_fit_takes_the_shortest_run_that_holds_a_request_and_frees_merge() {
+        const UNITS: u32 = 64;
+        // Numbers below what each call asks.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut rng = |below: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(below)) as u32
+        };
+        let mut a = RangeAllocator::best_fit(UNITS);
+        let mut taken = 0_u64;
+        let mut live = Vec::new();
+        let units = |start: u32, count: u32| (((1_u128 << count) - 1) << start) as u64;
+        for step in 0..8_000 {
+            if !live.is_empty() && rng(2) == 0 {
+                let (start, count) = live.swap_remove(rng(live.len() as u32) as usize);
+                a.free(start, count);
+                taken &= !units(start, count);
+                continue;
+            }
+            let count = rng(12);
+            // The start and the length of each free run.
+            let mut runs = Vec::new();
+            let mut at = 0;
+            while at < UNITS {
+                let len = (taken >> at).trailing_zeros().min(UNITS - at);
+                runs.push((len, at));
+                at += len;
+                at += (!(taken.checked_shr(at).unwrap_or(0))).trailing_zeros();
+            }
+            let best = runs.into_iter().filter(|r| r.0 >= count).min();
+            let start = a.alloc(count);
+            if count == 0 {
+                assert!(start.is_some(), "step {step}: no room for nothing");
+            } else {
+                assert_eq!(start, best.map(|r| r.1), "step {step}: {count} units");
+            }
+            if let Some(start) = start {
+                taken |= units(start, count);
+                live.push((start, count));
+            }
+        }
     }
 }

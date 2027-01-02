@@ -2,7 +2,7 @@
 
 use orr_gpu::{
     Blend, ClearColor, ColorAttachment, ColorLoad, ColorMask, ColorTarget, CompareOp,
-    DepthAttachment, DepthLoad, DepthTarget, Format, Generated, Hazards, MeshArgs,
+    DepthAttachment, DepthLoad, DepthTarget, Format, Generated, Hazards, MemoryKind, MeshArgs,
     MeshPipelineDesc, Rendering, Sequence, ShaderStage, SpecData, Stages, StoreOp, Texture,
     TextureDesc, TextureMemory, TextureRegion, TextureUsage,
 };
@@ -408,15 +408,15 @@ fn generated_draws_match_recorded_draws() {
     let sequences = upload(&sequences, "tile sequences");
     let count = upload(&[tile_count], "tile sequence count");
     let layout = set.preprocess_layout(max).unwrap();
-    let arenas = d
-        .create_device_arenas(1, layout.size() as u64 + 4096, "tile preprocess")
-        .unwrap();
+    let mut work = d.workspace();
     let run_set = Generated {
         set: &set,
         sequences: sequences.gpu(),
         count: count.gpu(),
         max,
-        preprocess: arenas.allocate(layout).unwrap(),
+        preprocess: work
+            .allocate_layout(MemoryKind::DeviceLocal, layout)
+            .unwrap(),
     };
 
     let targets: Vec<_> = Vec::from_fn(2, |i| {

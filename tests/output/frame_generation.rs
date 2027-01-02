@@ -16,8 +16,8 @@ use std::time::Duration;
 use egui::epaint::ClippedShape;
 use egui::{Color32, Context, FullOutput, Pos2, RawInput, Rect, Shape, TexturesDelta, vec2};
 use orr::gpu::{
-    Device, Format, MemoryKind, OutputFormat, QueueKind, SpecData, StorageImageIndex, Texture,
-    TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc as ImageView,
+    Device, Format, ImageSlots, MemoryKind, OutputFormat, QueueKind, SpecData, StorageImageIndex,
+    Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc as ImageView,
 };
 use orr::output::{Display, DisplayRequest, FrameGenerationMode};
 use orr::scene::{
@@ -56,6 +56,7 @@ struct Targets {
     depth_store: StorageImageIndex,
     motion: Arc<Texture>,
     motion_store: StorageImageIndex,
+    _slots: ImageSlots,
 }
 
 impl Targets {
@@ -70,19 +71,20 @@ impl Targets {
             .unwrap()
         };
         let view = ImageView::default();
-        let store = |t: &Texture| gpu.write_storage(gpu.alloc_image_slot().unwrap(), t, &view);
+        let mut slots = ImageSlots::new(gpu);
         let color = texture(Format::Rgba16Float, "bar color");
         let depth = Arc::new(texture(Format::R32Float, "bar depth"));
         let motion = Arc::new(texture(Format::Rg16Float, "bar motion"));
         Self {
             extent,
-            color_sampled: gpu.write_sampled(gpu.alloc_image_slot().unwrap(), &color, &view),
-            color_store: store(&color),
-            depth_store: store(&depth),
-            motion_store: store(&motion),
+            color_sampled: slots.sampled(&color, &view).unwrap(),
+            color_store: slots.storage(&color, &view).unwrap(),
+            depth_store: slots.storage(&depth, &view).unwrap(),
+            motion_store: slots.storage(&motion, &view).unwrap(),
             color,
             depth,
             motion,
+            _slots: slots,
         }
     }
 }
@@ -356,6 +358,6 @@ fn frame_generation_presents_generated_images_before_each_frame() {
     drop(roots);
     drop(targets);
     drop(renderer);
-    gpu.collect_garbage();
+    gpu.wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean_on(&gpu);
 }

@@ -85,6 +85,6 @@ fn every_frame_id_gets_a_complete_ordered_report() {
     }
     let (last, reports) = render_thread.join().unwrap();
     check_latency_reports(&reports, last);
-    device().collect_garbage();
+    device().wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean();
 }

@@ -646,7 +646,7 @@ impl Forest {
         let mut r = Renderer::new(device, desc).unwrap();
         let workers = Workers::with_loading(r.loading(), 4);
         // Earlier forests' memory goes first, so the mount's own shows.
-        device.collect_garbage();
+        device.wait_submitted(tests::gpu::patience()).unwrap();
         let before = device.memory_report().kind(MemoryKind::DeviceLocal).bytes;
         let start = Instant::now();
         let m = mount(&mut r, pack);
@@ -1280,7 +1280,7 @@ fn main() {
     raster_sweep(device, &pack, &args);
     ptlas_sweep(device, &pack, &args);
     cpu_sweep(device, &pack, &args);
-    device.collect_garbage();
+    device.wait_submitted(tests::gpu::patience()).unwrap();
     if args.validate {
         assert_eq!(device.validation_messages(), 0, "validation messages");
         println!("validation clean");

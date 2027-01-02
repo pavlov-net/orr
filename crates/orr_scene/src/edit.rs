@@ -33,7 +33,7 @@ use crate::accel::{
 use crate::clusters::ClusterIds;
 use crate::loading::{BlobSource, Loading, Msg, Queue, landed, read_decoded};
 use crate::memory::{Block, UploadWindow};
-use crate::mount::{Staged, StagedCopy, page_infos, submit_copies};
+use crate::mount::{StagedCopy, page_infos, submit_copies};
 use crate::producer::scratch_align;
 use crate::scene::ModelId;
 use crate::shaders::accel::{AccelRoot, AddressJob};
@@ -443,10 +443,9 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<EditTask>) {
                 dst: block.gpu().address().0,
             }];
             let accel = &task.accel;
-            let ids = ClusterIds::take(accel, device, task.clusters)
-                .and_then(|ids| Ok((ids, accel.clusters.bind(device)?)));
-            let built = ids.and_then(|(ids, bound)| {
+            let built = ClusterIds::take(accel, device, task.clusters).and_then(|ids| {
                 let copied = submit_copies(device, &copies, &[])?;
+                let bound = accel.clusters.bind(device)?;
                 let pages: Vec<(u64, Option<PageMicromap>)> =
                     addresses.iter().copied().zip(regions).collect();
                 let most = accel.limits.micromaps;
@@ -479,7 +478,7 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<EditTask>) {
 
 /// The edit's block, twice the bytes of `pages` laid out 256-aligned so that their state
 /// before a frame's kernels follows them, the staging holding them, and each page's address.
-fn stage(device: &Device, pages: &[Vec<u8>]) -> Result<(Allocation<u8>, Staged, Vec<u64>)> {
+fn stage(device: &Device, pages: &[Vec<u8>]) -> Result<(Allocation<u8>, Block, Vec<u64>)> {
     let mut at = 0u64;
     let places: Vec<u64> = pages
         .iter()
@@ -491,9 +490,9 @@ fn stage(device: &Device, pages: &[Vec<u8>]) -> Result<(Allocation<u8>, Staged, 
         .collect();
     let bytes = at.max(16);
     let block = scene_malloc::<u8>(device, MemoryPriority::Normal, 2 * bytes, "mesh edit pages")?;
-    let staging = Staged::new(device, MemoryKind::Upload, bytes)?;
+    let staging = Block::work(device, MemoryKind::Upload, bytes)?;
     for (p, &o) in pages.iter().zip(&places) {
-        staging.write(o, p);
+        assert!(staging.write_mapped(o, p), "upload is mapped");
     }
     let base = block.gpu().address().0;
     Ok((block, staging, places.iter().map(|o| base + o).collect()))
@@ -1224,7 +1223,7 @@ pub(crate) struct EditTablesDesc<'a> {
 /// placed element clusters, the elements it chose, its rest cut with its BLAS slots, its animated
 /// parts and, when its source is skinned, its skin table.
 pub(crate) struct EditTables {
-    _block: Allocation<u8>,
+    _block: Arc<Allocation<u8>>,
     pub(crate) edit: GpuPtr<EditGpu>,
     pub(crate) groups: GpuPtr<EditGroupGpu>,
     /// The elements it chose, ascending.
@@ -1266,11 +1265,9 @@ impl EditTables {
         let cut_first_at = take(8);
         let cut_error_at = take(4);
         let a = device.gpu_malloc::<u8>(MemoryKind::Upload, bytes, "mesh edit tables")?;
+        let a = Arc::new(a);
         let block = Block::of(&a);
-        let at = |o: u64| -> GpuPtr<u8> {
-            // SAFETY: each offset above lies in the block.
-            unsafe { GpuPtr::from_address(GpuAddress(block.gpu() + o)) }
-        };
+        let at = |o: u64| block.ptr::<u8>(o);
         let record = EditGpu {
             spheres: at(spheres_at).cast(),
             groups: at(groups_at).cast(),

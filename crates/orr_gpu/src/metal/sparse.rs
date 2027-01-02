@@ -318,12 +318,13 @@ impl Device {
         })
     }
 
-    /// Queues `binds` on the loading queue (the render queue without one), after everything
-    /// submitted to that queue so far. That queue's next submit waits for them; other queues
-    /// wait for the returned point. Bound memory must outlive its binding.
+    /// Queues `binds` after those of the calls before it, on [`QueueKind::Bind`], where they wait
+    /// for no other work; without that queue, after what was submitted to the render queue. What
+    /// uses the pages and tiles waits for the returned point; what used them before has completed.
+    /// Bound memory must outlive its binding.
     pub fn bind_sparse(&self, binds: &SparseBinds<'_>) -> Result<TimelinePoint, Error> {
-        let kind = match self.queue(QueueKind::Loading) {
-            Some(_) => QueueKind::Loading,
+        let kind = match self.queue(QueueKind::Bind) {
+            Some(_) => QueueKind::Bind,
             None => QueueKind::Render,
         };
         self.bind_sparse_on(kind, binds)

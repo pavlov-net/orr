@@ -220,7 +220,7 @@ mod run {
         drop(display);
         drop(painter);
         drop(renderer);
-        gpu.collect_garbage();
+        gpu.wait_submitted(Duration::from_secs(10)).unwrap();
         assert_clean();
         log::info!("validation clean");
     }

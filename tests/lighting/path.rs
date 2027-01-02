@@ -1031,7 +1031,7 @@ fn the_background_layer_sees_past_the_foreground_as_a_lens_does_without_it() {
     let focus = upload(&[lens.focus_distance], "focus distance");
     let mut layer_paths = paths(reference(2));
     layer_paths.dof_background = Some(DofBackgroundPass {
-        mask: mask.index,
+        mask: mask.slot.index(),
         aperture_radius: lens.aperture_radius,
         focus_distance: focus.gpu(),
     });

@@ -338,8 +338,9 @@ public struct PathRoot
     // The share of the source's paths a launch runs: `slice_count` from `slice_base` on.
     uint slice_base;
     uint slice_count;
-    // The froxels whose jobs the froxel source walks (`froxel_walks`); null for other sources.
-    FroxelRoot* froxel;
+    // What the launch's source keeps for it: the `FroxelRoot` whose jobs the froxel source walks
+    // (`froxel_walks`), or the `LearnedLightGpu` a view's paths leave light to; null for none.
+    uint8_t* source_data;
     // The launch's slots and records.
     LaunchHeader* launch;
     // The G-buffer's width, and 2^(30 plus the width's bit length) / width rounded up: with it a
@@ -380,19 +381,32 @@ public float2 overlay_front_motion(uint64_t word)
     return unpack_half2x16(uint(word));
 }
 
-// What the layer guide dispatch leaves the guide resolve of a pixel's first dielectric or
-// presence layer.
-public struct LayerGuide
+// What the guide resolve takes of a pixel's first dielectric or presence layer.
+public struct FirstLayerGuides
 {
     float3 diffuse;
-    float weight;            // of the layer against what the G-buffer holds; 0: no layer
+    float weight;            // of the layer against what the G-buffer holds
     float3 specular;
     float roughness;
     float3 normal;
     float depth;             // reverse-Z device depth of the dominant layer
     float2 motion;           // the dominant layer's, previous uv minus current uv
     float2 specular_motion;
-    uint dominant;           // 1: `depth` and `motion` replace the G-buffer's
+    // m from the dominant layer to what its mirror reflection hits; infinite toward the sky.
+    float specular_distance;
+}
+
+// What the layer guide dispatch leaves of a pixel: its first layer, as the half floats the guides'
+// targets hold, and what its paths and its media read.
+public struct LayerGuide
+{
+    uint2 diffuse_weight;    // `pack_half4x16`; a weight of 0: no layer
+    uint2 specular_roughness; // `pack_half4x16`
+    uint normal;             // `oct_encode_snorm16`
+    float depth;
+    uint motion;             // `pack_half2x16`
+    uint specular_motion;    // `pack_half2x16`
+    float specular_distance;
     // Written by the view dispatch: where the camera segment through the linked medium ends,
     // m from the eye to the layer the pixel shades; 0: at the G-buffer's surface or the sky;
     // below 0: nowhere, the path carries the segment through an interior.
@@ -403,8 +417,47 @@ public struct LayerGuide
     // floats of the blur its lobes give the background, as a radius in pixels (low), and of
     // the transmission's `guide_luminance` (high); 0 elsewhere.
     uint frost;
-    // m from the dominant layer to what its mirror reflection hits; infinite toward the sky.
-    float specular_distance;
+
+    bool layered()
+    {
+        return (diffuse_weight.y >> 16) != 0;
+    }
+
+    // Whether the layer's depth, motions and distance replace the G-buffer's.
+    bool dominant()
+    {
+        return unpack_half4x16(diffuse_weight).w >= 0.5;
+    }
+
+    FirstLayerGuides unpack()
+    {
+        float4 diffuse = unpack_half4x16(diffuse_weight);
+        float4 specular = unpack_half4x16(specular_roughness);
+        FirstLayerGuides l;
+        l.diffuse = diffuse.rgb;
+        l.weight = diffuse.a;
+        l.specular = specular.rgb;
+        l.roughness = specular.a;
+        l.normal = oct_decode_snorm16(normal);
+        l.depth = depth;
+        l.motion = unpack_half2x16(motion);
+        l.specular_motion = unpack_half2x16(specular_motion);
+        l.specular_distance = specular_distance;
+        return l;
+    }
+
+    // `l`'s diffuse albedo holds its emission, which may be past what a half holds.
+    [mutating]
+    void pack(FirstLayerGuides l)
+    {
+        diffuse_weight = pack_half4x16(float4(apply_hdr_ceiling(l.diffuse), l.weight));
+        specular_roughness = pack_half4x16(float4(l.specular, l.roughness));
+        normal = oct_encode_snorm16(l.normal);
+        depth = l.depth;
+        motion = pack_half2x16(l.motion);
+        specular_motion = pack_half2x16(l.specular_motion);
+        specular_distance = l.specular_distance;
+    }
 }
 
 // This frame's paths look for layers in the tile, and its layer guides were written.
@@ -1695,7 +1748,7 @@ public uint2 block_pixel(PathRoot r, uint2 block, uint stream = 0u)
 }
 
 // Whether `pixel` runs its block's full path.
-bool full_at(PathRoot r, uint2 pixel)
+public bool full_at(PathRoot r, uint2 pixel)
 {
     return all(block_pixel(r, pixel >> firstbitlow(r.block)) == pixel);
 }

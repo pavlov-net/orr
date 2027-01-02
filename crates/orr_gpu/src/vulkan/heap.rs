@@ -9,9 +9,9 @@ use lye::vk;
 use super::device::{Device, Shared};
 use super::garbage::{Item, RawBuffer};
 use super::texture::{Texture, vk_address_mode, vk_compare, vk_filter, vk_mipmap_mode};
+use crate::slots::SlotList;
 use crate::{
-    Error, FIRST_FREE_IMAGE_SLOT, MemoryKind, SamplerDesc, SamplerIndex, StorageImageIndex,
-    TextureIndex, TimelinePoint, ViewDesc,
+    Error, MemoryKind, SamplerDesc, SamplerIndex, StorageImageIndex, TextureIndex, ViewDesc,
 };
 
 /// Descriptor sizes and limits of one heap.
@@ -106,71 +106,10 @@ impl HeapBuffer {
     }
 }
 
-/// Free slots below a capacity: never-used slots count up from `next`; freed ones are reused
-/// first.
-#[derive(Default)]
-pub(super) struct SlotAllocator {
-    next: u32,
-    free: Vec<u32>,
-}
-
-impl SlotAllocator {
-    /// Image slots, which never include slot 0, [`TextureIndex::NONE`], or the slots reserved for
-    /// the OpenPBR tables.
-    fn images() -> Self {
-        Self {
-            next: FIRST_FREE_IMAGE_SLOT,
-            free: Vec::new(),
-        }
-    }
-
-    pub(super) fn take(&mut self, capacity: u32) -> Option<u32> {
-        if let Some(slot) = self.free.pop() {
-            return Some(slot);
-        }
-        (self.next < capacity).then(|| {
-            self.next += 1;
-            self.next - 1
-        })
-    }
-
-    /// The first of `count` consecutive slots: a run of freed ones, else never-used ones.
-    fn take_run(&mut self, count: u32, capacity: u32) -> Option<u32> {
-        assert!(count > 0, "a run of no slots");
-        let n = count as usize;
-        self.free.sort_unstable();
-        if let Some(i) = self
-            .free
-            .windows(n)
-            .position(|w| w[n - 1] - w[0] == count - 1)
-        {
-            let first = self.free[i];
-            self.free.drain(i..i + n);
-            return Some(first);
-        }
-        (capacity.saturating_sub(self.next) >= count).then(|| {
-            self.next += count;
-            self.next - count
-        })
-    }
-
-    pub(super) fn release(&mut self, slot: u32) {
-        self.free.push(slot);
-    }
-}
-
-/// Panics unless the heap could have handed out `slot`.
-fn assert_freeable(slot: u32) {
-    assert!(
-        slot >= FIRST_FREE_IMAGE_SLOT,
-        "freeing the empty or a reserved image slot: {slot}"
-    );
-}
-
 pub(super) struct Heaps {
     pub(crate) resource: HeapBuffer,
     pub(crate) sampler: HeapBuffer,
-    slots: Mutex<SlotAllocator>,
+    slots: Mutex<SlotList>,
     /// Samplers [`Device::sampler`] has written, from the top slot down.
     shared_samplers: Mutex<Vec<SamplerDesc>>,
 }
@@ -215,7 +154,7 @@ impl Heaps {
         Ok(Heaps {
             resource: DropGuard::dismiss(resource),
             sampler,
-            slots: Mutex::new(SlotAllocator::images()),
+            slots: Mutex::new(SlotList::new(image_slots)),
             shared_samplers: Mutex::default(),
         })
     }
@@ -241,52 +180,31 @@ impl Device {
 
     /// Takes a free image slot, never [`TextureIndex::NONE`]. Sampled and storage views
     /// share the slot space.
-    pub fn alloc_image_slot(&self) -> Result<u32, Error> {
-        let heaps = self.shared.heaps();
-        heaps
-            .slots
-            .lock()
-            .unwrap()
-            .take(heaps.resource.slots)
-            .ok_or(Error::HeapFull("image"))
-    }
-
-    /// Takes `count` consecutive free image slots and returns the first, for views a shader
-    /// reaches as a base slot plus an offset. Each slot is freed on its own.
-    pub fn alloc_image_slots(&self, count: u32) -> Result<u32, Error> {
-        let heaps = self.shared.heaps();
-        heaps
-            .slots
-            .lock()
-            .unwrap()
-            .take_run(count, heaps.resource.slots)
-            .ok_or(Error::HeapFull("image"))
-    }
-
-    /// Returns `slot` to the free list once `after` has completed.
-    pub fn free_image_slot(&self, slot: u32, after: TimelinePoint) {
-        assert_freeable(slot);
-        self.shared
-            .defer(self.shared.after_point(after), Item::ImageSlot(slot));
+    pub(crate) fn alloc_image_slot(&self) -> Result<u32, Error> {
+        self.shared.heaps().slots.lock().unwrap().take()
     }
 
     /// Returns `slot` to the free list once the GPU is done with the work submitted so far
     /// and with the command lists open now, as dropping a [`Texture`] does.
-    pub fn free_image_slot_after_submitted(&self, slot: u32) {
-        assert_freeable(slot);
+    pub(crate) fn free_image_slot_after_submitted(&self, slot: u32) {
         self.shared.defer_after_submitted(Item::ImageSlot(slot));
     }
 
     /// Writes a sampled view of `tex` into `slot`. A slot is written once while live; a
     /// changed view takes a new slot.
-    pub fn write_sampled(&self, slot: u32, tex: &Texture, view: &ViewDesc) -> TextureIndex {
+    pub(crate) fn write_sampled(&self, slot: u32, tex: &Texture, view: &ViewDesc) -> TextureIndex {
         self.write_image(slot, tex, view, vk::DescriptorType::SAMPLED_IMAGE);
         TextureIndex(slot)
     }
 
     /// Writes a storage view of `tex` into `slot`; `tex` needs
     /// [`TextureUsage::STORAGE`](crate::TextureUsage::STORAGE).
-    pub fn write_storage(&self, slot: u32, tex: &Texture, view: &ViewDesc) -> StorageImageIndex {
+    pub(crate) fn write_storage(
+        &self,
+        slot: u32,
+        tex: &Texture,
+        view: &ViewDesc,
+    ) -> StorageImageIndex {
         self.write_image(slot, tex, view, vk::DescriptorType::STORAGE_IMAGE);
         StorageImageIndex(slot)
     }
@@ -351,38 +269,5 @@ impl Device {
         // SAFETY: the destination is one descriptor's bytes inside the mapped heap.
         unsafe { self.shared.heap_fn.write_sampler_descriptors(&info, &dst) }
             .expect("vkWriteSamplerDescriptorsEXT");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use bytemuck::Zeroable;
-
-    use super::SlotAllocator;
-    use crate::{FIRST_FREE_IMAGE_SLOT, StorageImageIndex, TextureIndex};
-
-    #[test]
-    fn zeroed_image_indices_name_a_slot_the_heap_never_hands_out() {
-        assert_eq!(TextureIndex::zeroed(), TextureIndex::NONE);
-        assert_eq!(StorageImageIndex::zeroed(), StorageImageIndex::NONE);
-        let mut a = SlotAllocator::images();
-        let run = a.take_run(3, 16).unwrap();
-        let rest: Vec<u32> = std::iter::from_fn(|| a.take(16)).collect();
-        let first = FIRST_FREE_IMAGE_SLOT;
-        assert_eq!((run, rest), (first, (first + 3..16).collect()));
-    }
-
-    #[test]
-    fn runs_are_consecutive_and_reuse_freed_runs() {
-        let mut a = SlotAllocator::default();
-        let singles: Vec<u32> = Vec::from_fn(6, |_| a.take(100).unwrap());
-        for s in [4, 1, 2, 5] {
-            a.release(singles[s]);
-        }
-        assert_eq!(a.take_run(3, 100), Some(6), "no three freed slots in a row");
-        assert_eq!(a.take_run(2, 100), Some(1));
-        assert_eq!(a.take_run(2, 100), Some(4));
-        assert_eq!(a.take_run(91, 100), Some(9));
-        assert_eq!(a.take_run(1, 100), None);
     }
 }

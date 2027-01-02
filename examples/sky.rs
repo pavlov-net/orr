@@ -13,8 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orr::gpu::{
-    Device, Format, Hazards, MemoryKind, QueueKind, Stages, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc as TextureView,
+    Device, Format, Hazards, ImageSlots, MemoryKind, QueueKind, Stages, Texture, TextureDesc,
+    TextureIndex, TextureMemory, TextureRegion, TextureUsage, TimelinePoint,
+    ViewDesc as TextureView,
 };
 use orr::lighting::{ReferenceSettings, SceneLightingSettings, ViewLighting};
 use orr::math::camera::rh::view;
@@ -94,7 +95,7 @@ fn moon(suns: [(LightId, &DirectionalLight); 2], moon_albedo: TextureIndex) -> D
 }
 
 /// A small texture of the lunar disc's mean albedo.
-fn moon_texture(gpu: &Device) -> (Texture, TextureIndex) {
+fn moon_texture(gpu: &Device) -> (Texture, ImageSlots, TextureIndex) {
     let desc = TextureDesc::d2(Format::Rgba32Float, 4, 4, TextureUsage::SAMPLED);
     let texture = gpu
         .create_texture(&desc, TextureMemory::Dedicated, "moon albedo")
@@ -115,9 +116,9 @@ fn moon_texture(gpu: &Device) -> (Texture, TextureIndex) {
     list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
     let point = render.submit(vec![list], &[]).expect("submit");
     render.wait(point, Duration::from_secs(10)).expect("wait");
-    let slot = gpu.alloc_image_slot().expect("moon slot");
-    let index = gpu.write_sampled(slot, &texture, &TextureView::default());
-    (texture, index)
+    let mut slots = ImageSlots::new(gpu);
+    let index = (slots.sampled(&texture, &TextureView::default())).expect("moon slot");
+    (texture, slots, index)
 }
 
 fn main() {
@@ -165,7 +166,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     };
     let mut sky =
         AtmosphereState::new(&renderer.pipeline_jobs(), &atmosphere, 0).expect("atmosphere");
-    let (_moon_texture, moon_albedo) = moon_texture(gpu);
+    let (_moon_texture, _moon_slots, moon_albedo) = moon_texture(gpu);
 
     let scene = renderer
         .create_scene(
@@ -368,7 +369,6 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     drop(sky);
     drop(renderer);
     drop(window);
-    gpu.collect_garbage();
     captured
 }
 

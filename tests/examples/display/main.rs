@@ -11,8 +11,8 @@ use egui::{Color32, Context, FullOutput, Pos2, RawInput, Rect, RichText, vec2};
 use half::f16;
 use orr_egui::Painter;
 use orr_gpu::{
-    Allocation, Format, Hazards, MemoryKind, QueueKind, Stages, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc,
+    Allocation, Format, Hazards, ImageSlot, MemoryKind, QueueKind, Stages, Texture, TextureDesc,
+    TextureMemory, TextureRegion, TextureUsage, TimelinePoint,
 };
 use orr_output::{
     CalibrationPattern, ComposePass, ComposeRoot, ComposeSource, Display, DisplayRequest,
@@ -60,7 +60,7 @@ fn image(
 /// The display-linear image and the upload it was copied from.
 struct Linear {
     _texture: Texture,
-    index: TextureIndex,
+    slot: ImageSlot,
     _upload: Allocation<[u16; 4]>,
     key: (ResolvedDisplay, usize, [u32; 2]),
 }
@@ -139,11 +139,6 @@ fn main() {
             let texture = gpu
                 .create_texture(&desc, TextureMemory::Dedicated, "display linear")
                 .unwrap();
-            let index = gpu.write_sampled(
-                gpu.alloc_image_slot().unwrap(),
-                &texture,
-                &ViewDesc::default(),
-            );
             list.discard(&texture);
             list.copy_to_texture(
                 &texture,
@@ -151,12 +146,9 @@ fn main() {
                 upload.gpu().cast(),
             );
             list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
-            if let Some(old) = linear.take() {
-                gpu.free_image_slot_after_submitted(old.index.0);
-            }
             linear = Some(Linear {
+                slot: ImageSlot::new(gpu, &texture).unwrap(),
                 _texture: texture,
-                index,
                 _upload: upload,
                 key,
             });
@@ -166,7 +158,10 @@ fn main() {
             &mut list,
             &mut roots[(frame % u64::from(FRAMES_IN_FLIGHT)) as usize],
             &ComposePass {
-                source: ComposeSource::Linear(linear.as_ref().unwrap().index, resolved.primaries()),
+                source: ComposeSource::Linear(
+                    linear.as_ref().unwrap().slot.index(),
+                    resolved.primaries(),
+                ),
                 ui: None,
                 target,
                 extent,
@@ -227,17 +222,14 @@ fn main() {
         let point = render.submit(vec![list], wait_for.as_slice()).unwrap();
         display.present(&[point], false).unwrap();
         last = Some(point);
-        gpu.collect_garbage();
     }
     drop(display);
     if let Some(p) = last {
         render.wait(p, Duration::from_secs(10)).unwrap();
     }
-    if let Some(l) = linear {
-        gpu.free_image_slot_after_submitted(l.index.0);
-    }
+    drop(linear);
     drop(painter);
-    gpu.collect_garbage();
+    gpu.wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean();
     log::info!("{frame} frames, validation clean");
 }

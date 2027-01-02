@@ -40,8 +40,9 @@ impl Unit<'_> {
     }
 }
 
-/// A session per target of one recipe and variant, which every kernel a thread compiles with
-/// them shares: a module that kernels import parses once per thread, not once per kernel.
+/// A session per target of one recipe and what [`parsed_for`] keeps of a variant, which every kernel
+/// a thread compiles with them shares: a module that kernels import parses once per thread, not
+/// once per kernel.
 pub(super) struct Sessions {
     pub(super) spirv: Session,
     /// For the portable form of modules with ray tracing entries; none with
@@ -326,8 +327,8 @@ pub(super) fn compile_kernel(
 }
 
 /// The modules composed with a kernel besides its own: `ASSERTS = true` with asserts; for
-/// `spirv`, `MICROMAPS = true`, `COOPERATIVE_VECTORS = true`, `CLUSTER_STRUCTURES = true` and
-/// `FLOAT_ATOMIC_ADD = true` with the features of those names, which Metal code never reads; and
+/// `spirv`, `MICROMAPS = true`, `COOPERATIVE_VECTORS = true`, `COOPERATIVE_VECTOR_TRAINING = true`,
+/// `CLUSTER_STRUCTURES = true` and `FLOAT_ATOMIC_ADD = true` with the features of those names, which Metal code never reads; and
 /// the job's link modules.
 fn link_modules(
     session: &Session,
@@ -342,6 +343,11 @@ fn link_modules(
             "orr_cooperative_vectors",
             "COOPERATIVE_VECTORS",
             spirv && variant.cooperative_vectors,
+        ),
+        (
+            "orr_cooperative_vector_training",
+            "COOPERATIVE_VECTOR_TRAINING",
+            spirv && variant.cooperative_vector_training,
         ),
         (
             "orr_cluster_structures",
@@ -677,11 +683,22 @@ fn metal_code(
     Ok(Ok(libs))
 }
 
-/// The sessions of a Slang library, recipe and variant, and the sources they read.
+/// The sessions of a Slang library, recipe and variant, as [`parsed_for`] has it, and the sources
+/// they read.
 struct Held {
     id: (PathBuf, [u8; 32], Variant),
     sessions: Sessions,
     sources: Sources,
+}
+
+/// What of `variant` the sessions depend on. [`link_modules`] sets the rest, so variants that differ
+/// only in that share the modules a session parsed.
+fn parsed_for(variant: Variant) -> Variant {
+    Variant {
+        debug: variant.debug,
+        cluster_structures: variant.cluster_structures,
+        ..Variant::PLAIN
+    }
 }
 
 /// A module's code compiled from its sources.
@@ -751,7 +768,7 @@ pub(super) fn compile_code(
     let id = (
         manifest.library.clone(),
         *blake3::hash(&json).as_bytes(),
-        variant,
+        parsed_for(variant),
     );
     let held = HELD.take().filter(|h| h.id == id && h.sources.current());
     let mut held = match held {
@@ -815,7 +832,7 @@ fn compile_in(
     let interfaces = store.map(Interfaces::in_store);
     // Modules hold the debug info of the variant they were parsed for.
     let parsed_with = Recipe {
-        options: recipe.options(variant),
+        options: recipe.options(held.id.2),
         ..recipe.clone()
     };
     let kept = interfaces

@@ -4,6 +4,7 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use io_uring::{IoUring, Probe, opcode, types};
 
@@ -69,8 +70,11 @@ impl Event {
     }
 }
 
-/// Blocks until any of `events` is set, and resets the ones that are.
-pub(crate) fn wait_any(events: &[&Event]) {
+/// Blocks until any of `events` is set or `timeout` passes, and resets the ones that are set.
+pub(crate) fn wait_any(events: &[&Event], timeout: Option<Duration>) {
+    let ms = timeout.map_or(-1, |t| {
+        t.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32
+    });
     let mut fds: Vec<libc::pollfd> = events
         .iter()
         .map(|e| libc::pollfd {
@@ -81,7 +85,7 @@ pub(crate) fn wait_any(events: &[&Event]) {
         .collect();
     loop {
         // SAFETY: `fds` holds live descriptors.
-        let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        let r = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
         if r >= 0 {
             break;
         }

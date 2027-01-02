@@ -64,15 +64,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{
     self, AccelShared, Animated, ClusterInfo, Cut, CutMember, CutRow, FineCut, FineSource,
-    PageMicromap,
+    MountAccel, PageMicromap,
 };
 use crate::clas_pool::{self, ClasPool, NO_UNIT, PageBuild, PoolBatch, PoolMicromap, Shortfall};
 use crate::clusters::{ClusterEntries, ClusterTable};
 use crate::detail::LOW;
 use crate::edit::Mirror;
 use crate::loading::{
-    BlobSource, Decompressions, Loading, Msg, Queue, Resumable, decodes_on_gpu, failure, landed,
-    read_into, read_stored_into, reads_straight, stored_room,
+    BlobSource, Decompressions, Loading, Msg, Queue, Resumable, completion, decodes_on_gpu,
+    failure, landed, read_into, read_stored_into, reads_straight, stored_room,
 };
 use crate::memory::{Block, Pool, PoolSlot, SceneMemory};
 use crate::mount::{Apply, MeshPages, PageId, page_infos};
@@ -257,6 +257,8 @@ pub(crate) struct FineInit {
     /// By page: its clusters and their CLAS while it is resident, the pinned pages' from
     /// mount. A cut's clusters sit in the pinned pages and its `pages`.
     pub(crate) resident: Vec<Option<Box<PageClusters>>>,
+    /// What holds the CLAS of the pinned pages.
+    pub(crate) accel: Arc<MountAccel>,
 }
 
 /// A resident page's clusters as its records name them, and the CLAS of each.
@@ -1805,6 +1807,7 @@ impl Streaming {
                 },
                 members,
                 parts: f.init.animated.count,
+                pinned: Arc::clone(&f.init.accel),
             },
         }));
     }
@@ -1953,12 +1956,6 @@ impl Streaming {
     ) -> Result<Vec<TimelinePoint>> {
         let mut points = self.finish_tile_moves(frame, output, w.device)?;
         for mut batch in loading.take_streams(w.device) {
-            // The CLAS batch is the task's last submit.
-            let last = batch.points.last();
-            let clas_failed = last.is_some_and(|&p| w.device.failure(p).is_some());
-            if let Some(e) = failure(w.device, &batch.points) {
-                batch.error = fail_loads(&mut batch.loads, e, |_| true).or(batch.error);
-            }
             points.extend(batch.points);
             self.carried.append(&mut batch.unbinds);
             match batch.error {
@@ -1968,24 +1965,6 @@ impl Streaming {
                 Some(e) => log::warn!("a stream task's GPU work failed: {e}"),
                 None => {}
             }
-            let mut staging = self.staging.lock().unwrap();
-            let mut scratch = self.scratch.lock().unwrap();
-            if let Some(d) = batch.decode {
-                d.fail_pages(&mut batch.loads);
-                staging.free(d.slot);
-            }
-            if let Some(r) = batch.regions {
-                staging.free(r);
-            }
-            for l in &mut batch.loads {
-                if let Some(Staged::Pool(s)) = l.staging.take() {
-                    staging.free(s);
-                }
-                for s in l.scratch.drain(..) {
-                    scratch.free(s);
-                }
-            }
-            drop((staging, scratch));
             let mut clas = Vec::new();
             if let Some(mut c) = batch.clas {
                 let range_short = match c.take_shortfall() {
@@ -1996,7 +1975,8 @@ impl Streaming {
                     Some(Shortfall::Range) => true,
                     None => false,
                 };
-                clas = self.replay(c, clas_failed);
+                let pool = self.clas.as_ref().expect("a CLAS batch has its pool");
+                clas = pool.replay(c, batch.clas_failed);
                 // The range is as large as the mesh page budget, but beside the CLAS that
                 // budget counts it holds those of evicted pages until their frees apply and
                 // the pages reserved for batches, at the largest sizes their CLAS may build:
@@ -2697,18 +2677,6 @@ impl Streaming {
         Ok(())
     }
 
-    /// Replays a landed batch's CLAS work, whose submit `failed` or not, on the pool's
-    /// reference; returns the unit and the unit count of each of its CLAS.
-    fn replay(&self, batch: PoolBatch, failed: bool) -> Vec<(u32, u32)> {
-        let pool = self.clas.as_ref().expect("a CLAS batch has its pool");
-        let (placed, held) = pool.replay(batch, failed);
-        let mut staging = self.staging.lock().unwrap();
-        for slot in held {
-            staging.free(slot);
-        }
-        placed
-    }
-
     /// Whether `k` depends on one of `keys`.
     fn depends_on(&self, k: Key, keys: &FxHashSet<Key>) -> bool {
         self.residency.deps(k).iter().any(|&unit| {
@@ -3142,20 +3110,20 @@ enum Copy {
     },
 }
 
-/// The copy load `kind` makes from `src`: `pool_bytes` to its pool slot `block`, or `len` to
+/// The copy load `kind` makes from `src`: `pool_bytes` to its pool slot at `slot_at`, or `len` to
 /// the user's buffer or texture. None for other kinds, and for an empty blob, which copies
 /// nothing (a copy of no bytes is invalid).
 fn load_copy(
     kind: &LoadKind,
-    block: Option<Block>,
+    slot_at: Option<u64>,
     src: Src,
     pool_bytes: u64,
     len: u64,
 ) -> Option<Copy> {
-    let copy = match (kind, block) {
-        (LoadKind::Pool { .. }, Some(block)) => Copy::Buffer {
+    let copy = match (kind, slot_at) {
+        (LoadKind::Pool { .. }, Some(slot)) => Copy::Buffer {
             src,
-            dst: block.gpu(),
+            dst: slot,
             bytes: pool_bytes,
         },
         (LoadKind::User { target, .. }, _) => match target {
@@ -3249,6 +3217,52 @@ pub(crate) struct StreamBatch {
     /// A failure of the task's GPU work that no load carries: unbinds or the CLAS pool's
     /// own work.
     error: Option<Error>,
+    /// The pools its staging and scratch go back to, until they have.
+    pools: Option<[Arc<Mutex<Pool>>; 2]>,
+    /// The submit of its CLAS pool batch failed.
+    clas_failed: bool,
+}
+
+impl StreamBatch {
+    pub(crate) fn landed(&self, device: &Device) -> bool {
+        landed(device, &self.points)
+    }
+
+    /// Once its GPU work has completed, fails the loads that work failed, takes what the kernels
+    /// wrote out of its staging and gives that and its scratch back. Does nothing a second time.
+    pub(crate) fn settle(&mut self, device: &Device) {
+        let Some([staging, scratch]) = self.pools.take() else {
+            return;
+        };
+        // The CLAS batch is the task's last submit.
+        let last = self.points.last();
+        self.clas_failed = last.is_some_and(|&p| device.failure(p).is_some());
+        if let Some(e) = failure(device, &self.points) {
+            let failed = fail_loads(&mut self.loads, e, |_| true);
+            self.error = failed.or_else(|| self.error.take());
+        }
+        let mut slots: Vec<PoolSlot> = self.regions.take().into_iter().collect();
+        if let Some(d) = self.decode.take() {
+            d.fail_pages(&mut self.loads);
+            slots.push(d.slot);
+        }
+        if let Some(c) = &mut self.clas {
+            slots.extend(c.take_outcome());
+        }
+        let mut staging = staging.lock().unwrap();
+        let mut scratch = scratch.lock().unwrap();
+        for l in &mut self.loads {
+            if let Some(Staged::Pool(s)) = l.staging.take() {
+                slots.push(s);
+            }
+            for s in l.scratch.drain(..) {
+                scratch.free(s);
+            }
+        }
+        for s in slots {
+            staging.free(s);
+        }
+    }
 }
 
 /// A batch's mesh page decode: the page records, the status word of each page and the
@@ -3281,12 +3295,6 @@ impl PageDecodes {
                 l.result = Err(Arc::clone(e));
             }
         }
-    }
-}
-
-impl StreamBatch {
-    pub(crate) fn landed(&self, device: &Device) -> bool {
-        landed(device, &self.points)
     }
 }
 
@@ -3477,13 +3485,14 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
             }
             LoadKind::User { .. } => (None, None),
         };
+        let slot_at = block.as_ref().map(Block::gpu);
         if gpu {
-            start_gpu(loading, task, i, b, chunk, len, slot_len, placed, block);
+            start_gpu(loading, task, i, b, chunk, len, slot_len, placed, slot_at);
             continue;
         }
         // A mesh page's head is checked on the CPU, so it is read like other blobs.
         if b.codec() == Codec::MetalIo && !matches!(load.kind, LoadKind::MeshPage { .. }) {
-            start_file(task, i, b, chunk, len, placed, block);
+            start_file(task, i, b, chunk, len, placed, slot_at);
             continue;
         }
         // Decoders read what they write, so they write cached memory, which a copy or the
@@ -3509,7 +3518,7 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
             &load.source,
             b,
             chunk,
-            staged,
+            staged.clone(),
             Queue::Stream,
             Box::new(move |decoded, read| {
                 let load = &t.loads[i];
@@ -3519,7 +3528,7 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
                         l.flush(&staged)?;
                     }
                     if let LoadKind::MeshPage { stream, page, .. } = &load.kind {
-                        let to = (block.expect("a pool slot").gpu(), slot_len);
+                        let to = (slot_at.expect("a pool slot"), slot_len);
                         let checked = orr_pack::mesh::check_stored_page(bytes, bytes.len())?;
                         let stored = (staged.gpu(), bytes.len() as u32);
                         mesh = Some(stage_page(stream, *page, checked, stored, to, &t.decodes)?);
@@ -3529,7 +3538,7 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
                 let mut landed = Landed {
                     what: load.what,
                     placed,
-                    gpu: block.map_or_default(|b| b.gpu()),
+                    gpu: slot_at.unwrap_or_default(),
                     tile: match &load.kind {
                         LoadKind::Tile { stream, tile, .. } => Some((Arc::clone(stream), *tile)),
                         _ => None,
@@ -3545,7 +3554,7 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
                     t.free(landed.placed.take(), landed.staging.take(), Vec::new());
                 } else if !direct {
                     let src = Src::Staged(staged.gpu());
-                    let copy = load_copy(&load.kind, block, src, slot_len, len);
+                    let copy = load_copy(&load.kind, slot_at, src, slot_len, len);
                     t.copies.lock().unwrap().extend(copy);
                 }
                 t.done.lock().unwrap().push(landed);
@@ -3586,7 +3595,7 @@ fn stage(loading: &Loading, task: &StreamTask, len: u64) -> Result<(Staged, Bloc
 
 /// Starts load `i` of `task`, of chunk `chunk` of blob `b`, which the loading queue
 /// decompresses: reads its stored bytes into staging, then queues the decompression of its
-/// `len` decoded bytes into its pool slot (`block`, of `slot_len` bytes) or the user's buffer,
+/// `len` decoded bytes into its pool slot (at `slot_at`, of `slot_len` bytes) or the user's buffer,
 /// or into scratch that the tile copy, the texture copy or the mesh page decode reads. A
 /// filtered blob decompresses into scratch of its own, which the undo of its filter reads.
 #[allow(clippy::too_many_arguments)]
@@ -3599,7 +3608,7 @@ fn start_gpu(
     len: u64,
     slot_len: u64,
     placed: Option<Placed>,
-    block: Option<Block>,
+    slot_at: Option<u64>,
 ) {
     let load = &task.loads[i];
     let copied = matches!(
@@ -3628,7 +3637,7 @@ fn start_gpu(
             }
         }
     }
-    let dst = match (&load.kind, block) {
+    let dst = match (&load.kind, slot_at) {
         _ if copied => at[0],
         (
             LoadKind::User {
@@ -3637,7 +3646,7 @@ fn start_gpu(
             },
             _,
         ) => at.address().0,
-        (_, Some(block)) => block.gpu(),
+        (_, Some(slot)) => slot,
         _ => unreachable!("every load has somewhere to land"),
     };
     let decompressed = at.last().copied().filter(|_| filtered).unwrap_or(dst);
@@ -3656,7 +3665,7 @@ fn start_gpu(
         &load.source,
         b,
         chunk,
-        staged,
+        staged.clone(),
         Queue::Stream,
         Box::new(move |stored| {
             let read = stored.as_ref().map_or_default(|s| s.1.len() as u64);
@@ -3670,7 +3679,7 @@ fn start_gpu(
                 if let LoadKind::MeshPage { stream, page, .. } = &load.kind {
                     let head = page_head(a, &b, bytes)?;
                     let checked = orr_pack::mesh::check_stored_page(&head, b.raw_len as usize)?;
-                    let to = (block.expect("a pool slot").gpu(), slot_len);
+                    let to = (slot_at.expect("a pool slot"), slot_len);
                     let stored = (dst, b.raw_len);
                     mesh = Some(stage_page(stream, *page, checked, stored, to, &t.decodes)?);
                 }
@@ -3682,7 +3691,7 @@ fn start_gpu(
             let mut landed = Landed {
                 what: load.what,
                 placed,
-                gpu: block.map_or_default(|b| b.gpu()),
+                gpu: slot_at.unwrap_or_default(),
                 tile: match &load.kind {
                     LoadKind::Tile { stream, tile, .. } => Some((Arc::clone(stream), *tile)),
                     _ => None,
@@ -3720,7 +3729,7 @@ fn start_gpu(
 }
 
 /// Starts load `i` of `task`, of chunk `chunk` of [`Codec::MetalIo`] blob `b`: its `len` bytes
-/// load from the archive's Metal IO file straight into its pool slot (`block`), the user's
+/// load from the archive's Metal IO file straight into its pool slot (at `slot_at`), the user's
 /// buffer or texture, or its tile, in the task's submit.
 fn start_file(
     task: &Arc<StreamTask>,
@@ -3729,7 +3738,7 @@ fn start_file(
     chunk: Option<u32>,
     len: u64,
     placed: Option<Placed>,
-    block: Option<Block>,
+    slot_at: Option<u64>,
 ) {
     let load = &task.loads[i];
     let src = &load.source;
@@ -3738,7 +3747,7 @@ fn start_file(
         .expect("an archive with Metal IO blobs mounts with its Metal IO file");
     let copy = load_copy(
         &load.kind,
-        block,
+        slot_at,
         Src::File(Arc::clone(&file), offset),
         len,
         len,
@@ -3751,7 +3760,7 @@ fn start_file(
     task.done.lock().unwrap().push(Landed {
         what: load.what,
         placed,
-        gpu: block.map_or_default(|b| b.gpu()),
+        gpu: slot_at.unwrap_or_default(),
         tile,
         staging: None,
         src: Src::File(file, offset),
@@ -3821,8 +3830,12 @@ fn stage_page(
 /// Ends a stream task on the loading thread: unbinds the evicted tiles and binds the new
 /// ones, copies the tiles in on the loading queue, submits the copies into the stream pool
 /// and the users' targets, builds the streamed mesh pages' CLAS and hands the batch to the
-/// render thread.
-pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<StreamTask>) {
+/// render thread. Returns what settles it once its GPU work has completed, if it has any.
+pub(crate) fn finish<'a>(
+    loading: &'a Loading,
+    device: &'a Device,
+    task: &Arc<StreamTask>,
+) -> Option<Resumable<'a>> {
     let mut loads = std::mem::take(&mut *task.done.lock().unwrap());
     let copies = std::mem::take(&mut *task.copies.lock().unwrap());
     let mut decode = None;
@@ -3859,7 +3872,11 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<StreamTask>)
     };
     // The CLAS batch stays last.
     points.splice(..0, loaded);
+    let pools = Some([&task.staging, &task.scratch].map(Arc::clone));
+    let work = points.clone();
     loading.push_stream(StreamBatch {
+        pools,
+        clas_failed: false,
         points,
         loads,
         clas,
@@ -3872,6 +3889,17 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<StreamTask>)
         },
         error,
     });
+    (!work.is_empty()).then(|| -> Resumable<'a> {
+        Box::pin(async move {
+            for p in work {
+                // A batch that never completes is the frames' to report.
+                if completion(device, p).await.is_err() {
+                    return;
+                }
+            }
+            loading.settle_streams(device);
+        })
+    })
 }
 
 /// Bytes of a block of the streamed pools and the resident cluster table on `device`: see
@@ -3940,7 +3968,7 @@ fn fail_loads(loads: &mut [Landed], e: Error, which: impl Fn(&Landed) -> bool) -
 /// `regions` the decompression's region table and `points` each submission's point as soon as
 /// it is submitted, so the batch frees nothing the work submitted before a failure still uses;
 /// `loaded` takes instead the points of submissions with file loads, which the CLAS build
-/// doesn't wait for, since a queue waiting for them would hold back other tasks' binds.
+/// doesn't wait for, since a queue waiting for them would hold back other tasks' work.
 /// `unbound` is set once the task's unbinds are queued.
 #[allow(clippy::too_many_arguments)]
 fn submit(
@@ -3953,12 +3981,7 @@ fn submit(
     (points, loaded): (&mut Vec<TimelinePoint>, &mut Vec<TimelinePoint>),
     unbound: &mut bool,
 ) -> Result<()> {
-    let clusters = task.accel.clusters.bind(device)?;
-    // Only mesh pages have cluster ids, and the bind may be behind a long build that the other
-    // loads need not wait for.
-    if (loads.iter()).any(|l| matches!(l.placed, Some(Placed::MeshPage(_)))) {
-        points.extend(clusters);
-    }
+    points.extend(task.accel.clusters.bind(device)?);
     // What the copies and decodes read is decompressed first.
     let decompressed = decompress(device, task, regions, points)?;
     let after: &[TimelinePoint] = decompressed.as_slice();
@@ -4004,16 +4027,15 @@ fn submit(
         // until the unbinds below return theirs, keep the memory they lie in.
         drop(tiles);
         points.push(device.bind_sparse(&binds)?);
+        *unbound = true;
+        let mut tiles = task.tiles.lock().unwrap();
+        for u in &task.unbinds {
+            tiles.free_retired(u.slot);
+        }
     }
-    *unbound = true;
-    let mut tiles = task.tiles.lock().unwrap();
-    for u in &task.unbinds {
-        tiles.free_retired(u.slot);
-    }
-    drop(tiles);
     if !bound.is_empty() {
-        // A queue waits for the file loads it submits, which would hold back the binds of later
-        // tasks on the loading queue: those tiles load on the copy queue.
+        // A queue waits for the file loads it submits, which would hold back later tasks' work on
+        // the loading queue: those tiles load on the copy queue.
         let file = bound.iter().any(|b| matches!(b.3.src, Src::File(..)));
         let kinds: &[QueueKind] = match file {
             true => &[QueueKind::Copy, QueueKind::Loading, QueueKind::Render],

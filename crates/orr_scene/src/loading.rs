@@ -4,8 +4,8 @@
 //! The loading thread never blocks on the GPU. Work that reads results back between submits
 //! (a mount's acceleration structures, a finer cut's BLAS) or frees what a submit used once it
 //! completes (a mount's staged copies) is a [`Resumable`] future it polls in place of waiting,
-//! and watcher threads that only wait wake it once the points such work waits for have
-//! completed, so it sleeps until a message, a read or the GPU.
+//! and the device wakes it once the points such work waits for have completed, so it sleeps until
+//! a message, a read or the GPU.
 //!
 //! A pipeline compile holds a lent thread for seconds or minutes. While compiles hold them all, a
 //! helper thread runs the jobs of loads, so what frames stream does not wait for the compiles.
@@ -318,7 +318,7 @@ pub struct Loading {
     held_up: Condvar,
     signal: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     inbox: Mutex<VecDeque<Msg>>,
-    wake: Wake,
+    wake: Arc<Wake>,
     batches: Mutex<Vec<Batch>>,
     streams: Mutex<Vec<StreamBatch>>,
     edits: Mutex<Vec<EditBatch>>,
@@ -354,6 +354,8 @@ struct Status {
     mounts: (usize, Option<TimelinePoint>),
     cuts: (usize, Option<TimelinePoint>),
     copies: (usize, Option<TimelinePoint>),
+    /// Batches of streamed loads in flight, likewise.
+    batches: (usize, Option<TimelinePoint>),
 }
 
 /// A mount's bytes in the in-flight limit, of a started read or of staged copies, which end
@@ -436,7 +438,7 @@ impl Loading {
             held_up: Condvar::new(),
             signal: Mutex::new(None),
             inbox: Mutex::new(VecDeque::new()),
-            wake: Wake::default(),
+            wake: Arc::default(),
             batches: Mutex::new(Vec::new()),
             streams: Mutex::new(Vec::new()),
             edits: Mutex::new(Vec::new()),
@@ -493,10 +495,11 @@ impl Loading {
         );
         let _ = writeln!(
             out,
-            "lanes: mount builds {}; cut builds {}; staged copies {}",
+            "lanes: mount builds {}; cut builds {}; staged copies {}; streamed loads {}",
             lane(s.mounts),
             lane(s.cuts),
             lane(s.copies),
+            lane(s.batches),
         );
         {
             let jobs = self.jobs.lock().unwrap();
@@ -759,6 +762,7 @@ impl Loading {
         };
         let at = self.buffers.offset(&buf).expect("an arena range") as u64;
         let block = Block::arena(
+            &self.buffers,
             imported.gpu().0 + at,
             buf.as_mut_ptr() as usize,
             buf.capacity() as u64,
@@ -831,13 +835,26 @@ impl Loading {
         take_landed(&self.edits, |b| b.landed(device))
     }
 
-    /// Takes the stream batches whose GPU work has completed, without waiting, in the order
-    /// their tasks were sent up to the first that has not: a load lands no earlier than one
+    /// Settles the stream batches whose GPU work has completed, which a frame then takes.
+    pub(crate) fn settle_streams(&self, device: &Device) {
+        let mut streams = self.streams.lock().unwrap();
+        for b in streams.iter_mut().filter(|b| b.landed(device)) {
+            b.settle(device);
+        }
+    }
+
+    /// Takes the stream batches whose GPU work has completed, settled, without waiting, in the
+    /// order their tasks were sent up to the first that has not: a load lands no earlier than one
     /// it depends on, and CLAS pool batches replay in the order they ran.
     pub(crate) fn take_streams(&self, device: &Device) -> Vec<StreamBatch> {
         let mut streams = self.streams.lock().unwrap();
         let landed = streams.iter().take_while(|b| b.landed(device)).count();
-        streams.drain(..landed).collect()
+        let mut taken: Vec<_> = streams.drain(..landed).collect();
+        drop(streams);
+        for b in &mut taken {
+            b.settle(device);
+        }
+        taken
     }
 }
 
@@ -864,8 +881,15 @@ pub(crate) fn failure(device: &Device, points: &[TimelinePoint]) -> Option<Error
 pub(crate) type Resumable<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
 
 thread_local! {
-    /// The point the last pending [`Completion`] polled on this thread waits for.
-    static UNTIL: Cell<Option<TimelinePoint>> = const { Cell::new(None) };
+    /// What the last pending [`Completion`] polled on this thread waits for.
+    static UNTIL: Cell<Option<Until>> = const { Cell::new(None) };
+}
+
+/// A point that loading work waits for, and when it gives up.
+#[derive(Clone, Copy)]
+struct Until {
+    point: TimelinePoint,
+    limit: Instant,
 }
 
 /// How long loading work waits for a point of its own submits on `d` before it fails.
@@ -878,20 +902,23 @@ pub(crate) fn completion(device: &Device, point: TimelinePoint) -> Completion<'_
     Completion {
         device,
         point,
-        since: Instant::now(),
+        limit: Instant::now() + wait_limit(device),
+        told: false,
     }
 }
 
 pub(crate) struct Completion<'d> {
     device: &'d Device,
     point: TimelinePoint,
-    since: Instant,
+    limit: Instant,
+    /// The device has the waker.
+    told: bool,
 }
 
 impl Future for Completion<'_> {
     type Output = Result<()>;
 
-    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<()>> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<()>> {
         let render = self.device.queue(QueueKind::Render).expect("render queue");
         match render.wait(self.point, Duration::ZERO) {
             Ok(()) => Poll::Ready(Ok(())),
@@ -899,11 +926,19 @@ impl Future for Completion<'_> {
             Err(orr_gpu::Error::Timeout) if self.device.is_lost() => {
                 Poll::Ready(Err(orr_gpu::Error::DeviceLost.into()))
             }
-            Err(orr_gpu::Error::Timeout) if self.since.elapsed() >= wait_limit(self.device) => {
+            Err(orr_gpu::Error::Timeout) if Instant::now() >= self.limit => {
                 Poll::Ready(Err(orr_gpu::Error::Timeout.into()))
             }
             Err(orr_gpu::Error::Timeout) => {
-                UNTIL.set(Some(self.point));
+                // The loading thread polls all its work with the one waker.
+                if !std::mem::replace(&mut self.told, true) {
+                    let waker = cx.waker().clone();
+                    self.device.when_complete(self.point, || waker.wake());
+                }
+                UNTIL.set(Some(Until {
+                    point: self.point,
+                    limit: self.limit,
+                }));
                 Poll::Pending
             }
             Err(e) => Poll::Ready(Err(e.into())),
@@ -916,14 +951,14 @@ impl Future for Completion<'_> {
 #[derive(Default)]
 struct Lane<'a> {
     items: VecDeque<Resumable<'a>>,
-    /// The point the front item waits for.
-    until: Option<TimelinePoint>,
+    /// What the front item waits for.
+    until: Option<Until>,
 }
 
 impl Lane<'_> {
     /// Polls the front item, and each next one once the one before has finished.
-    fn advance(&mut self) {
-        let mut cx = Context::from_waker(Waker::noop());
+    fn advance(&mut self, waker: &Waker) {
+        let mut cx = Context::from_waker(waker);
         while let Some(item) = self.items.front_mut() {
             UNTIL.set(None);
             let _zone = orr_gpu::zone!("resume loading work");
@@ -935,58 +970,10 @@ impl Lane<'_> {
         }
         self.until = None;
     }
-}
 
-/// Watchers, each waiting on points of one queue: builds', then mounts' staged copies'.
-const WATCHERS: usize = 2;
-const BUILDS: usize = 0;
-const COPIES: usize = 1;
-
-/// The point each watcher waits for, and whether the loading thread has stopped.
-#[derive(Default)]
-struct Watch {
-    state: Mutex<([Option<TimelinePoint>; WATCHERS], bool)>,
-    changed: Condvar,
-}
-
-impl Watch {
-    fn until(&self, watcher: usize, point: Option<TimelinePoint>) {
-        let mut state = self.state.lock().unwrap();
-        if state.0[watcher] != point {
-            state.0[watcher] = point;
-            self.changed.notify_all();
-        }
-    }
-
-    fn stop(&self) {
-        self.state.lock().unwrap().1 = true;
-        self.changed.notify_all();
-    }
-
-    /// Sets `wake` each time the point `watcher` was given completes, the device is lost or
-    /// [`wait_limit`] passes, until [`Watch::stop`]. Its wait starts after the [`Completion`] of that
-    /// point was made, so it ends no sooner than that one's time runs out.
-    fn run(&self, watcher: usize, device: &Device, wake: &Wake) {
-        orr_gpu::name_thread!(&format!("orr loading watch {watcher}"));
-        let render = device.queue(QueueKind::Render).expect("render queue");
-        let mut state = self.state.lock().unwrap();
-        loop {
-            state = self
-                .changed
-                .wait_while(state, |s| s.0[watcher].is_none() && !s.1)
-                .unwrap();
-            let Some(point) = state.0[watcher].filter(|_| !state.1) else {
-                return;
-            };
-            drop(state);
-            // The loading thread's poll tells which way it ended.
-            let _ = render.wait(point, wait_limit(device));
-            state = self.state.lock().unwrap();
-            if state.0[watcher] == Some(point) {
-                state.0[watcher] = None;
-            }
-            wake.set();
-        }
+    /// How many items it has, and the point the front one waits for.
+    fn status(&self) -> (usize, Option<TimelinePoint>) {
+        (self.items.len(), self.until.map(|u| u.point))
     }
 }
 
@@ -1171,15 +1158,16 @@ pub(crate) fn read_into(
     assert!(len as u64 <= dst.size(), "a decode outside its slot");
     let at = dst.cpu().expect("mapped staging");
     if b.codec() == Codec::MetalIo {
-        let dst = NonNull::new(at as *mut u8).expect("mapped staging");
+        let to = NonNull::new(at as *mut u8).expect("mapped staging");
         let done = move |r: Result<()>| {
             // SAFETY: the caller gives this load the first `len` bytes at `at`, which the
             // Metal IO load has filled.
             let out = unsafe { std::slice::from_raw_parts(at as *const u8, len) };
             then(r.map(|()| out), len as u64);
+            drop(dst);
         };
         // SAFETY: the caller gives this load the first `len` bytes at `at` until `then` returns.
-        unsafe { load_metal_io(src, &b, chunk, dst, queue, done) };
+        unsafe { load_metal_io(src, &b, chunk, to, queue, done) };
         return;
     }
     // Vulkan maps memory at `minMemoryMapAlignment`, which may be below a sector.
@@ -1187,7 +1175,7 @@ pub(crate) fn read_into(
         && at.is_multiple_of(SECTOR)
         && len.next_multiple_of(SECTOR) as u64 <= dst.size()
     {
-        read_straight(src, b, chunk, at, len, queue, then);
+        read_straight(src, b, chunk, dst, len, queue, then);
         return;
     }
     let a = Arc::clone(&src.archive);
@@ -1197,7 +1185,7 @@ pub(crate) fn read_into(
         chunk,
         queue,
         Box::new(move |stored| {
-            // SAFETY: the caller gives this load the first `len` bytes at `at`.
+            // SAFETY: the caller gives this load the first `len` bytes of `dst`.
             let out = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, len) };
             let read = stored.as_ref().map_or_default(|s| s.len() as u64);
             let decoded = stored.and_then(|s| {
@@ -1205,6 +1193,7 @@ pub(crate) fn read_into(
                 Ok(&*out)
             });
             then(decoded, read);
+            drop(dst);
         }),
     );
 }
@@ -1407,12 +1396,13 @@ pub(crate) fn read_stored_into(
             queue,
             Box::new(move |stored| {
                 then(stored.map(|s| {
-                    // SAFETY: the caller gives this load the first `range.len` bytes at `at`,
+                    // SAFETY: the caller gives this load the first `range.len` bytes of `dst`,
                     // which hold the stored bytes.
                     let out = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, s.len()) };
                     out.copy_from_slice(s);
                     (0, &*out)
                 }));
+                drop(dst);
             }),
         );
         return;
@@ -1428,7 +1418,7 @@ pub(crate) fn read_stored_into(
     let ptr = NonNull::new(at as *mut u8).expect("a mapping");
     // SAFETY: `at` is at a sector boundary and holds `range.len` bytes, which only this read
     // uses until `then` returns.
-    let buf = unsafe { AlignedBuf::borrowed(ptr, range.len as usize) };
+    let buf = unsafe { AlignedBuf::borrowed(ptr, range.len as usize, dst) };
     let file = Arc::clone(&src.file.as_ref().expect("file archive").reads);
     read_file(
         &loading,
@@ -1450,12 +1440,12 @@ pub(crate) fn read_stored_into(
 }
 
 /// Reads the `len` stored bytes of blob `b` or chunk `chunk`, which need no decode, straight
-/// into the mapped memory at `at`, on the ring or a worker, as [`read_into`] does.
+/// into `dst`, mapped at a sector, on the ring or a worker, as [`read_into`] does.
 fn read_straight(
     src: &BlobSource,
     b: Blob,
     chunk: Option<u32>,
-    at: usize,
+    dst: Block,
     len: usize,
     queue: Queue,
     then: Decoded,
@@ -1465,10 +1455,10 @@ fn read_straight(
     };
     let range = src.archive.stored_range(&b, chunk);
     debug_assert_eq!(range.skip, 0, "such chunks start on a page");
-    let at = NonNull::new(at as *mut u8).expect("a mapping");
+    let at = NonNull::new(dst.cpu().expect("mapped staging") as *mut u8).expect("a mapping");
     // SAFETY: `at` is at a sector boundary and holds `range.len` bytes, the decoded length
     // rounded up to a sector, which only this read uses until `then` returns.
-    let buf = unsafe { AlignedBuf::borrowed(at, range.len as usize) };
+    let buf = unsafe { AlignedBuf::borrowed(at, range.len as usize, dst) };
     let file = Arc::clone(&src.file.as_ref().expect("file archive").reads);
     read_file(
         &loading,
@@ -1575,46 +1565,28 @@ pub(crate) fn decoded<R>(
     })
 }
 
-/// The watcher threads and the helper thread, stopped and joined when this drops: as the loading
-/// thread ends, by `Msg::Stop` or a panic, or when a thread fails to start.
-struct Watchers {
+/// The helper thread, stopped and joined when this drops: as the loading thread ends, by
+/// `Msg::Stop` or a panic, or when it fails to start.
+struct Helper {
     loading: Arc<Loading>,
-    watch: Arc<Watch>,
-    threads: Vec<JoinHandle<()>>,
+    thread: Option<JoinHandle<()>>,
 }
 
-impl Drop for Watchers {
+impl Drop for Helper {
     fn drop(&mut self) {
-        self.watch.stop();
         self.loading.stop_helper();
-        for t in self.threads.drain(..) {
-            // A watcher only waits, and the helper sends what it panics with.
+        if let Some(t) = self.thread.take() {
+            // It sends what it panics with.
             let _ = t.join();
         }
     }
 }
 
 /// Starts the loading thread, which handles IO completions, messages and resumable work until
-/// `Msg::Stop`, and its watchers and the helper thread, which it joins before it ends.
+/// `Msg::Stop`, and the helper thread, which it joins before it ends.
 pub(crate) fn spawn(loading: &Arc<Loading>, device: &Device) -> std::io::Result<JoinHandle<()>> {
-    let mut watchers = Watchers {
-        loading: Arc::clone(loading),
-        watch: Arc::new(Watch::default()),
-        threads: Vec::with_capacity(WATCHERS + 1),
-    };
-    for watcher in 0..WATCHERS {
-        let (w, l, d) = (
-            Arc::clone(&watchers.watch),
-            Arc::clone(loading),
-            device.clone(),
-        );
-        let handle = std::thread::Builder::new()
-            .name(format!("orr loading watch {watcher}"))
-            .spawn(move || w.run(watcher, &d, &l.wake))?;
-        watchers.threads.push(handle);
-    }
     let l = Arc::clone(loading);
-    let helper = std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("orr loading help".into())
         .spawn(move || {
             orr_gpu::name_thread!("orr loading help");
@@ -1622,17 +1594,20 @@ pub(crate) fn spawn(loading: &Arc<Loading>, device: &Device) -> std::io::Result<
                 l.send(Msg::Panicked(panic));
             }
         })?;
-    watchers.threads.push(helper);
+    let helper = Helper {
+        loading: Arc::clone(loading),
+        thread: Some(thread),
+    };
     let (l, d) = (Arc::clone(loading), device.clone());
     std::thread::Builder::new()
         .name("orr loading".into())
         .spawn(move || {
-            let watchers = watchers;
-            run(&l, &d, &watchers.watch);
+            let _helper = helper;
+            run(&l, &d);
         })
 }
 
-fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
+fn run(loading: &Arc<Loading>, device: &Device) {
     orr_gpu::name_thread!("orr loading");
     let mut ring = if loading.positioned {
         None
@@ -1662,7 +1637,11 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
     // Mount builds and batches of finer cuts each run one at a time, so a cut does not wait out
     // a mount's build. Mounts' batches of staged copies complete in the order they were
     // submitted, on one queue, each then freeing its staging.
+    let waker = Waker::from(Arc::clone(&loading.wake));
     let (mut mounts, mut cuts, mut copies) = (Lane::default(), Lane::default(), Lane::default());
+    // Stream tasks' batches, whose staging goes back once their GPU work has completed, whether or
+    // not a frame begins.
+    let mut batches = Lane::default();
     // Finer cuts to build once the lane is free.
     let mut unbuilt: VecDeque<CutTask> = VecDeque::new();
     // Mount reads waiting for room in the in-flight limit, in the order they came.
@@ -1701,7 +1680,7 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
                 Msg::StreamDone => {
                     while let Some(task) = streams.pop_front_if(|t| t.read()) {
                         let _zone = orr_gpu::zone!("finish stream");
-                        stream::finish(loading, device, &task);
+                        batches.items.extend(stream::finish(loading, device, &task));
                     }
                 }
                 Msg::Cut(task) => unbuilt.push_back(task),
@@ -1709,7 +1688,7 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
                 Msg::EditDone(task) => edit::finish(loading, device, &task),
             }
         }
-        copies.advance();
+        copies.advance(&waker);
         loading
             .in_flight
             .start_mounts(&mut reads, |bytes, read| read.start(loading, bytes));
@@ -1719,14 +1698,15 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
         for task in placing.iter().filter(|t| t.batch_due(all)) {
             copies.items.extend(submit_staged(device, task));
         }
-        copies.advance();
-        mounts.advance();
-        cuts.advance();
+        copies.advance(&waker);
+        mounts.advance(&waker);
+        cuts.advance(&waker);
+        batches.advance(&waker);
         while cuts.items.is_empty() && !unbuilt.is_empty() {
             let batch = stream::next_cuts(&mut unbuilt);
             cuts.items
                 .push_back(stream::build_cuts(loading, device, batch));
-            cuts.advance();
+            cuts.advance(&waker);
         }
         if let Some(r) = &mut ring {
             r.pump();
@@ -1741,21 +1721,21 @@ fn run(loading: &Arc<Loading>, device: &Device, watch: &Watch) {
                 streams: streams.len(),
                 placing: placing.len(),
                 reads: reads.len(),
-                mounts: (mounts.items.len(), mounts.until),
-                cuts: (cuts.items.len() + unbuilt.len(), cuts.until),
-                copies: (copies.items.len(), copies.until),
+                mounts: mounts.status(),
+                cuts: (cuts.items.len() + unbuilt.len(), cuts.status().1),
+                copies: copies.status(),
+                batches: batches.status(),
             };
         }
         orr_gpu::plot!("orr loading streams", streams.len() as f64);
         orr_gpu::plot!("orr loading mount reads", reads.len() as f64);
         if waits {
-            // Both build lanes wait on points of the one queue their builds submit, which
-            // complete in order.
-            let until = mounts.until.into_iter().chain(cuts.until);
-            watch.until(BUILDS, until.min_by_key(|p| p.value()));
-            watch.until(COPIES, copies.until);
+            let limit = ([&mounts, &cuts, &copies, &batches].into_iter())
+                .filter_map(|lane| lane.until.map(|u| u.limit))
+                .min();
+            let timeout = limit.map(|l| l.saturating_duration_since(Instant::now()));
             let _zone = orr_gpu::zone!("loading idle");
-            loading.wake.wait(ring.as_ref());
+            loading.wake.wait(ring.as_ref(), timeout);
             // A round that then stalls reports as running, not as waiting.
             loading.status.lock().unwrap().waiting = false;
         }

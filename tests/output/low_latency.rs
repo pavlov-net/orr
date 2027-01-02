@@ -81,6 +81,6 @@ fn reports_stay_complete_as_low_latency_changes() {
     }
     let (last, reports) = render_thread.join().unwrap();
     check_latency_reports(&reports, last);
-    device().collect_garbage();
+    device().wait_submitted(tests::gpu::patience()).unwrap();
     assert_clean();
 }

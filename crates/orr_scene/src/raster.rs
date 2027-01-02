@@ -91,7 +91,7 @@ pub(crate) enum ResolveRun<'a> {
 
 impl ResolveRun<'_> {
     /// Preprocess memory one view's resolve over `bins` bins takes from
-    /// [`orr_gpu::DeviceArenas`], when it runs as device-generated commands.
+    /// a [`orr_gpu::Workspace`], when it runs as device-generated commands.
     pub(crate) fn preprocess_layout(self, bins: u32) -> Result<Option<Layout>> {
         Ok(match self {
             Self::Recorded(_) => None,

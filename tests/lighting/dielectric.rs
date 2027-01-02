@@ -8,7 +8,7 @@
 //! and each pixel's front layer.
 
 use orr_gpu::{Hazards, KernelSet, Stages};
-use orr_lighting::{LightingDebugView, ReferenceSettings, ThinLens, ViewLighting};
+use orr_lighting::{LightingDebugView, LightingScratch, ReferenceSettings, ThinLens, ViewLighting};
 use orr_math::{DVec3, Mat3, Vec2, Vec3};
 use orr_scene::Opacity;
 use orr_scene::{DirectionalLight, DiscProfile, Light};
@@ -1541,19 +1541,70 @@ fn layer_tiles_trace_what_every_tile_traces() {
             frost_apart <= 1e-2,
             "{what}: frosted-glass term differs by {frost_apart}"
         );
-        let (ga, gb) = (a.guides(), b.guides());
-        for (name, x, y) in [
-            ("diffuse albedo", &ga.diffuse_albedo, &gb.diffuse_albedo),
-            ("specular albedo", &ga.specular_albedo, &gb.specular_albedo),
-            ("normal", &ga.normal_roughness, &gb.normal_roughness),
-            ("specular motion", &ga.specular_motion, &gb.specular_motion),
-            ("depth", &ga.depth, &gb.depth),
-            ("motion", &ga.motion, &gb.motion),
-        ] {
-            assert!(x == y, "{what}: {name} guide differs");
-        }
+        a.guides().assert_same(&b.guides(), &what);
     }
 
+    assert_clean();
+}
+
+/// Two views that take one memory in turn show what two that each have their own do, bit for bit,
+/// in the same frames. The second takes more of the memory than the first, which so moves into
+/// larger blocks after its first frame, and back into smaller ones once the second is gone.
+#[test]
+fn views_over_one_scratch_show_what_views_with_their_own_do() {
+    let spec = from_above(
+        vec![
+            at(LIGHT_FLOOR, Vec3::ZERO),
+            at(ROUGH_SLAB, Vec3::new(0.0, 0.5, 0.0)),
+            at(GLASS_SPHERE, Vec3::new(0.4, 1.0, -0.3)),
+        ],
+        vec![Light::Directional(SUN)],
+        16.0,
+    );
+    // No local light samplers, which follow the history of each view's own light feedback.
+    let lighting = ViewLighting {
+        max_bounces: 2,
+        local_light_share: 0.0,
+        ..ViewLighting::default()
+    };
+    let frosted = |lighting| {
+        let mut p = paths(lighting);
+        p.frost_guide = Some(FrostGuide::new(0.25));
+        p
+    };
+    let small = frosted(lighting);
+    let large = frosted(ViewLighting {
+        sparse_paths: true,
+        ..lighting
+    });
+    let mut bed = Bed::with(spec);
+    let shared = LightingScratch::new(true);
+    let mut views = [
+        SpareView::over(&shared),
+        SpareView::over(&shared),
+        SpareView::new(),
+        SpareView::new(),
+    ];
+    let mut compare = |views: &mut [SpareView], paths: &[&Paths]| {
+        let mut captures: Vec<_> = views.iter().map(|_| Capture::new()).collect();
+        bed.accumulate(2, 1, &mut |list, f| {
+            for ((view, paths), capture) in views.iter_mut().zip(paths).zip(&mut captures) {
+                list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+                paths.record_on(list, f, view);
+                list.barrier(Stages::ALL, Stages::ALL, Hazards::empty());
+                capture.record(list, &view.view);
+            }
+        });
+        let (shared, own) = captures.split_at(views.len() / 2);
+        for (k, (a, b)) in shared.iter().zip(own).enumerate() {
+            assert!(a.radiance() == b.radiance(), "view {k}: radiance differs");
+            a.guides().assert_same(&b.guides(), &format!("view {k}"));
+        }
+    };
+    compare(&mut views, &[&small, &large, &small, &large]);
+    let [first, second, own, _] = views;
+    drop(second);
+    compare(&mut [first, own], &[&small, &small]);
     assert_clean();
 }
 

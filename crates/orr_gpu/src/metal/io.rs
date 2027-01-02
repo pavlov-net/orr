@@ -41,19 +41,32 @@ pub(super) struct IoQueue {
     /// The event's last value, held while a command buffer takes the next and commits, so the
     /// serial queue runs them in the order of their values.
     last: Mutex<u64>,
-    /// The submits whose file loads Metal has not reported yet.
-    pending: Mutex<Vec<TimelinePoint>>,
+    pending: Mutex<Pending>,
     /// Notified as each command buffer's completion handler reports its loads.
     reported: Condvar,
 }
 
-/// The lowest value of `timeline` in `pending`; `u64::MAX` when there is none.
-fn unreported(pending: &[TimelinePoint], timeline: u32) -> u64 {
-    (pending.iter())
-        .filter(|p| p.timeline == timeline)
-        .map(|p| p.value)
-        .min()
-        .unwrap_or(u64::MAX)
+#[derive(Default)]
+struct Pending {
+    /// The submits whose file loads Metal has not reported yet.
+    submits: Vec<TimelinePoint>,
+    /// What to run once the loads of the submits up to a point are reported.
+    waiting: Vec<(TimelinePoint, Box<dyn FnOnce() + Send>)>,
+}
+
+impl Pending {
+    /// The lowest value of `timeline` among the submits; `u64::MAX` when there is none.
+    fn unreported(&self, timeline: u32) -> u64 {
+        (self.submits.iter())
+            .filter(|p| p.timeline == timeline)
+            .map(|p| p.value)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
+    fn reported(&self, point: TimelinePoint) -> bool {
+        self.unreported(point.timeline) > point.value
+    }
 }
 
 impl IoQueue {
@@ -89,11 +102,21 @@ impl Shared {
         };
         let (pending, _) = io
             .reported
-            .wait_timeout_while(lock(&io.pending), timeout, |p| {
-                unreported(p, point.timeline) <= point.value
-            })
+            .wait_timeout_while(lock(&io.pending), timeout, |p| !p.reported(point))
             .unwrap_or_else(PoisonError::into_inner);
-        unreported(&pending, point.timeline) > point.value
+        pending.reported(point)
+    }
+
+    /// Runs `then` once [`Self::file_loads_reported`] holds for `point`, here if it does.
+    pub(super) fn after_file_loads(&self, point: TimelinePoint, then: Box<dyn FnOnce() + Send>) {
+        if let Some(io) = self.io.get() {
+            let mut pending = lock(&io.pending);
+            if !pending.reported(point) {
+                pending.waiting.push((point, then));
+                return;
+            }
+        }
+        then();
     }
 
     /// The first value of `timeline` whose submit's file loads Metal has not reported yet;
@@ -101,7 +124,7 @@ impl Shared {
     pub(super) fn file_loads_unreported(&self, timeline: u32) -> u64 {
         self.io
             .get()
-            .map_or(u64::MAX, |io| unreported(&lock(&io.pending), timeline))
+            .map_or(u64::MAX, |io| lock(&io.pending).unreported(timeline))
     }
 }
 
@@ -281,7 +304,7 @@ impl Queue {
         *last += 1;
         let value = *last;
         buffer.signalEvent_value(&io.event, value);
-        lock(&io.pending).push(point);
+        lock(&io.pending).submits.push(point);
         let shared = Arc::downgrade(&self.shared);
         let kind = self.kind;
         let done = RcBlock::new(move |b: NonNull<ProtocolObject<dyn MTLIOCommandBuffer>>| {
@@ -303,8 +326,18 @@ impl Queue {
                 let timeline = &shared.timelines[point.timeline as usize];
                 timeline.issued.fail(point.value, e);
             }
-            lock(&io.pending).retain(|&p| p != point);
+            let due: Vec<_> = {
+                let mut pending = lock(&io.pending);
+                pending.submits.retain(|&p| p != point);
+                let waiting = std::mem::take(&mut pending.waiting);
+                let (due, later) = (waiting.into_iter()).partition(|(p, _)| pending.reported(*p));
+                pending.waiting = later;
+                due
+            };
             io.reported.notify_all();
+            for (_, then) in due {
+                then();
+            }
         });
         // SAFETY: Metal copies the block, which captures only `Send` values.
         unsafe { buffer.addCompletedHandler(RcBlock::as_ptr(&done)) };

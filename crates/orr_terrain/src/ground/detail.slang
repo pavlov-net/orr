@@ -4,6 +4,9 @@
 //
 // An entry holds what it takes for the ground around it too, the farther off the longer the
 // segments, so that no patch is diced much finer along one side than along the next.
+//
+// A second table has how coarsely the land may be read: an entry holds too how far off the ground is
+// with its land read no finer than each length. Beside a drop that takes the land finer than its dicing.
 module detail;
 
 import orr_shaders.abi;
@@ -14,8 +17,10 @@ import orr_terrain.ground.layers;
 /// entries has the most of four.
 [Host] public static const uint DETAIL_SIDE = 64;
 [Host] public static const uint DETAIL_HALF = DETAIL_SIDE / 2;
-/// A ring's entries.
-[Host] public static const uint DETAIL_ENTRIES = DETAIL_SIDE * DETAIL_SIDE + DETAIL_HALF * DETAIL_HALF;
+// A ring's entries in one table.
+static const uint TABLE_ENTRIES = DETAIL_SIDE * DETAIL_SIDE + DETAIL_HALF * DETAIL_HALF;
+/// A ring's entries in both.
+[Host] public static const uint DETAIL_ENTRIES = 2 * TABLE_ENTRIES;
 
 public static const uint LEVELS = 8;
 /// How much longer than the finest the segments are at least. A hit finds the ground's own normals and
@@ -44,11 +49,12 @@ public uint level_byte(uint2 entry, uint level)
     return (entry[level >> 2] >> (8 * (level & 3))) & 255;
 }
 
-// The entry of the table of ring `ring` at `at`, of the half detail with `half`.
-public uint detail_index(uint ring, uint2 at, bool half)
+// The entry of the table of ring `ring` at `at`, of the half detail with `half`: of how finely the
+// ground is diced, or with `read` of how coarsely its land is read.
+public uint detail_index(uint ring, bool read, uint2 at, bool half)
 {
     uint within = half ? DETAIL_SIDE * DETAIL_SIDE + at.y * DETAIL_HALF + at.x : at.y * DETAIL_SIDE + at.x;
-    return ring * DETAIL_ENTRIES + within;
+    return ring * DETAIL_ENTRIES + (read ? TABLE_ENTRIES : 0) + within;
 }
 
 // The finest ring that covers `xz`, or the last.
@@ -80,11 +86,37 @@ struct DetailAbout
         precise float e = across.x * (1.0 - t.y) + across.y * t.y;
         return e;
     }
+
+    // m: the longest length whose error is at most `error` m, or `longest` patches where that of a
+    // patch is.
+    float length_within(float error, float longest)
+    {
+        precise float most = STEPS * (log2(error) - LEAST);
+        float coarser = 0.0;
+        precise float at_level = 0.0;
+        for (uint k = 0; k < LEVELS; k++)
+        {
+            at_level = level(k);
+            if (at_level <= most)
+            {
+                if (k == 0)
+                    return longest * wide;
+                // Between the two lengths whose errors lie about it.
+                precise float longer = (most - at_level) / (coarser - at_level);
+                precise float found = wide * exp2(longer - float(k));
+                return found;
+            }
+            coarser = at_level;
+        }
+        // Finer than the table goes, the error falls as the length does.
+        precise float finest = wide * exp2((most - at_level) / STEPS - float(LEVELS - 1));
+        return finest;
+    }
 }
 
-// The table about `xz` for an edge `length` m long: what the patches on both sides of it hold as far
-// off as it is long to each side.
-DetailAbout detail_about(GroundGpu* g, float2 xz, float length)
+// The table about `xz` for an edge `length` m long, as `detail_index` has `read`: what the patches on
+// both sides of it hold as far off as it is long to each side.
+DetailAbout detail_about(GroundGpu* g, bool read, float2 xz, float length)
 {
     uint ring = ring_at(g, xz);
     GroundRing r = g.rings[ring];
@@ -99,7 +131,7 @@ DetailAbout detail_about(GroundGpu* g, float2 xz, float length)
     d.t = t;
     d.wide = r.wide;
     for (uint k = 0; k < 4; k++)
-        d.corners[k] = g.detail[detail_index(ring, uint2((k & 1) != 0 ? next.x : first.x, (k & 2) != 0 ? next.y : first.y), half)];
+        d.corners[k] = g.detail[detail_index(ring, read, uint2((k & 1) != 0 ? next.x : first.x, (k & 2) != 0 ? next.y : first.y), half)];
     return d;
 }
 
@@ -108,32 +140,21 @@ DetailAbout detail_about(GroundGpu* g, float2 xz, float length)
 // arithmetic is exact, so the patches on both sides of it get the same bits.
 public float detail_segment(GroundGpu* g, float2 xz, float length, float error)
 {
-    DetailAbout d = detail_about(g, xz, length);
-    precise float most = STEPS * (log2(error) - LEAST);
-    float coarser = 0.0;
-    precise float at_level = 0.0;
-    for (uint k = 0; k < LEVELS; k++)
-    {
-        at_level = d.level(k);
-        if (at_level <= most)
-        {
-            // Between the two lengths whose errors lie about it, or as long as any edge of a patch.
-            precise float longer = k == 0 ? 1.0 : (most - at_level) / (coarser - at_level);
-            precise float found = d.wide * exp2(longer - float(k));
-            return found;
-        }
-        coarser = at_level;
-    }
-    // Finer than the table goes, the error falls as the length does.
-    precise float finest = d.wide * exp2((most - at_level) / STEPS - float(LEVELS - 1));
-    return finest;
+    // No edge of a patch is twice as long as the patch is wide.
+    return detail_about(g, false, xz, length).length_within(error, 2.0);
 }
 
-// m: how far off the ground may be from what segments `length` m long about `xz` draw of it, no
-// longer than a patch. As exact as `detail_segment`.
+// m: how coarsely the land may be read at `xz` for the ground to be within `error` m of what is read.
+public float detail_step(GroundGpu* g, float2 xz, float error)
+{
+    return detail_about(g, true, xz, 0.0).length_within(error, 1.0);
+}
+
+// m: how far off the ground may be from what segments `length` m long about `xz` draw of it with its
+// land read as coarsely, no longer than a patch. As exact as `detail_segment`.
 public float detail_error(GroundGpu* g, float2 xz, float length)
 {
-    DetailAbout d = detail_about(g, xz, length);
+    DetailAbout d = detail_about(g, true, xz, length);
     precise float level = clamp(log2(d.wide / length), 0.0, float(LEVELS - 1));
     uint k = min(uint(level), LEVELS - 2);
     precise float e = lerp(d.level(k), d.level(k + 1), level - float(k));

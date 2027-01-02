@@ -12,6 +12,7 @@ use crate::scene::FRAME_SLOTS;
 use crate::scratch::Range;
 use crate::shaders::types::{CompanionList, LaunchHeader, RayList, ReplayList};
 use crate::shaders::{
+    learned_light::LEARNED_BLOCK,
     path::state::{
         PATH_CHAIN_WORDS, PATH_FULL_RECORD_WORDS, PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS,
         PATH_SPARSE_VIEW_RECORD_WORDS, PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS,
@@ -38,9 +39,15 @@ const PATH_BLOCK: u32 = 4;
 const PATH_BLOCK_APART: u32 = 2;
 
 /// The side in pixels of the blocks of a view that each run one full path, which takes the light
-/// through solid glass for them where `apart`.
-pub(crate) fn path_block(apart: bool) -> u32 {
-    if apart { PATH_BLOCK_APART } else { PATH_BLOCK }
+/// through solid glass for them where `apart`; those of learned light where the view is `learned`.
+pub(crate) fn path_block(apart: bool, learned: bool) -> u32 {
+    if learned {
+        LEARNED_BLOCK
+    } else if apart {
+        PATH_BLOCK_APART
+    } else {
+        PATH_BLOCK
+    }
 }
 
 /// How a source's slots are laid out beside what [`SlotParts`] says: the words of a slot's record,
@@ -50,6 +57,8 @@ pub(crate) fn path_block(apart: bool) -> u32 {
 pub(crate) struct SlotLayout {
     record_words: u32,
     blocks: u32,
+    /// The paths of a block's pixels but its full one.
+    others: u32,
     replays: GpuPtr<ReplayList>,
 }
 
@@ -68,8 +77,8 @@ impl SlotLayout {
     }
 
     /// The slots of a view's full paths, which keep the cells they feed where their pipeline may
-    /// run `sparse` paths, and the light of `blocks` blocks.
-    pub(crate) fn full(sparse: bool, blocks: u32) -> Self {
+    /// run `sparse` paths, and the light of `blocks` blocks of `block` pixels a side.
+    pub(crate) fn full(sparse: bool, blocks: u32, block: u32) -> Self {
         let feeds = if sparse {
             SPARSE_FEEDS * SPARSE_FEED_WORDS
         } else {
@@ -77,6 +86,7 @@ impl SlotLayout {
         };
         Self {
             blocks,
+            others: block * block - 1,
             ..Self::of(PATH_FULL_RECORD_WORDS + feeds)
         }
     }
@@ -95,6 +105,7 @@ impl SlotLayout {
         Self {
             record_words,
             blocks: 0,
+            others: 0,
             replays: GpuPtr::NULL,
         }
     }
@@ -161,27 +172,16 @@ pub(crate) struct CompanionDispatches {
 
 impl SourceMemory {
     /// The slots of `items` paths, as many as a launch runs at most, laid out as `layout`, with
-    /// what `parts` says beside them, their words in `words`, a range of each of [`slot_words`],
-    /// or else in memory of their own.
+    /// what `parts` says beside them, their words in `words`, ranges of [`range_bytes`].
     pub(crate) fn new(
         device: &Device,
-        words: Option<Arc<[Range]>>,
+        words: &Arc<[Range]>,
         items: u32,
         layout: SlotLayout,
         parts: SlotParts,
         name: &str,
     ) -> Result<Self, Error> {
         let slots = slots(items, layout, parts);
-        let words = match words {
-            Some(words) => words,
-            None => slot_words(layout, parts)
-                .iter()
-                .map(|(what, words)| {
-                    let bytes = u64::from(*words) * u64::from(slots) * SLOT_WORD;
-                    Range::of(device, bytes, &format!("{name} {what}"))
-                })
-                .collect::<Result<_, Error>>()?,
-        };
         let bounce_list = parts
             .lists_paths()
             .then(|| {
@@ -205,10 +205,7 @@ impl SourceMemory {
             .transpose()?;
         // Every path of a block but its full one may run again.
         let replays = (layout.blocks != 0)
-            .then(|| {
-                let others = PATH_BLOCK_APART * PATH_BLOCK_APART - 1;
-                Replays::new(device, others * layout.blocks, slots, name)
-            })
+            .then(|| Replays::new(device, layout.others * layout.blocks, slots, name))
             .transpose()?;
         let companions = parts
             .companions
@@ -229,8 +226,8 @@ impl SourceMemory {
             slots,
             layout,
             parts,
-            header: placed_header(device, header, &words, name)?,
-            words,
+            header: placed_header(device, header, words, name)?,
+            words: Arc::clone(words),
             bounce_list,
             companions,
             _block_light: block_light,
@@ -240,7 +237,7 @@ impl SourceMemory {
 
     /// Moves its slots to `words`.
     fn follow(&mut self, device: &Device, words: &Arc<[Range]>, name: &str) -> Result<(), Error> {
-        if !Arc::ptr_eq(words, &self.words) {
+        if *words != self.words {
             let header = self.header.as_slice().expect("mapped")[0];
             // Frames before may still read theirs.
             self.header = placed_header(device, header, words, name)?;
@@ -360,34 +357,44 @@ impl SourceMemory {
 /// Bytes of a word of a slot.
 const SLOT_WORD: u64 = 16;
 
-/// The words of each part of a slot laid out as `layout` with `parts`, named, 0 for a part it does
-/// not hold, in the order [`placed_header`] takes them.
-fn slot_words(layout: SlotLayout, parts: SlotParts) -> [(&'static str, u32); 8] {
+/// The words of each part of a slot laid out as `layout` with `parts`, 0 for a part it does not
+/// hold, in the order [`placed_header`] takes them.
+fn slot_words(layout: SlotLayout, parts: SlotParts) -> [u32; 8] {
     let only = |held: bool, words: u32| if held { words } else { 0 };
     [
-        ("paths", PATH_HOT_WORDS),
-        ("path interiors", parts.cold_words),
-        ("path manifold walks", parts.manifold_words),
-        ("path chains", only(parts.chain, PATH_CHAIN_WORDS)),
-        (
-            "path wavelengths",
-            only(parts.spectral, PATH_SPECTRAL_WORDS),
-        ),
-        ("path debug views", only(parts.debug, 1)),
-        (
-            "path bounces",
-            only(parts.bounces, PATH_BOUNCE_WORDS) + only(parts.packs, PATH_PACKED_WORDS),
-        ),
-        ("path records", layout.record_words),
+        PATH_HOT_WORDS,
+        parts.cold_words,
+        parts.manifold_words,
+        only(parts.chain, PATH_CHAIN_WORDS),
+        only(parts.spectral, PATH_SPECTRAL_WORDS),
+        only(parts.debug, 1),
+        only(parts.bounces, PATH_BOUNCE_WORDS) + only(parts.packs, PATH_PACKED_WORDS),
+        layout.record_words,
     ]
 }
 
-/// The bytes of each of [`slot_words`] for the slots of a slice of a view of `extent` pixels with
-/// `parts`, whose pipeline may run sparse paths where `sparse`.
+/// The bytes of each of [`slot_words`] for the slots of a slice of `items` paths laid out as
+/// `layout` with `parts`.
+pub(crate) fn range_bytes(items: u32, layout: SlotLayout, parts: SlotParts) -> [u64; 8] {
+    let slots = u64::from(slots(items, layout, parts));
+    slot_words(layout, parts).map(|words| u64::from(words) * slots * SLOT_WORD)
+}
+
+/// [`range_bytes`] of the slots [`LaunchMemory::view`] makes.
 pub(crate) fn view_slot_bytes(extent: [u32; 2], parts: SlotParts, sparse: bool) -> [u64; 8] {
     let layout = SlotLayout::view(sparse, GpuPtr::NULL);
-    let slots = u64::from(slots(extent[0] * extent[1], layout, parts));
-    slot_words(layout, parts).map(|(_, words)| u64::from(words) * slots * SLOT_WORD)
+    range_bytes(extent[0] * extent[1], layout, parts)
+}
+
+/// [`range_bytes`] of the slots [`LaunchMemory::full`] makes.
+pub(crate) fn full_slot_bytes(
+    extent: [u32; 2],
+    block: u32,
+    parts: SlotParts,
+    sparse: bool,
+) -> [u64; 8] {
+    let paths = full_paths(extent, block);
+    range_bytes(paths, SlotLayout::full(sparse, 0, block), parts)
 }
 
 /// `header` over the slots whose words lie in `words`, a range of each of [`slot_words`].
@@ -644,7 +651,7 @@ fn companion_capacity(items: u32, slots: u32) -> u32 {
 /// The bytes of a slot laid out as `layout` with `parts`.
 fn slot_bytes(layout: SlotLayout, parts: SlotParts) -> u64 {
     let words = slot_words(layout, parts);
-    SLOT_WORD * words.iter().map(|(_, n)| u64::from(*n)).sum::<u64>()
+    SLOT_WORD * words.iter().map(|n| u64::from(*n)).sum::<u64>()
 }
 
 /// The slots of a launch of `items` paths laid out as `layout` with `parts`.
@@ -666,13 +673,14 @@ pub(crate) fn full_paths(extent: [u32; 2], block: u32) -> u32 {
 }
 
 /// What a view's paths keep in the pipeline: the slots of its own paths, of its full paths where a
-/// launch of their own runs them, and of its update paths, each made at the first frame that runs
-/// them.
+/// launch of their own runs them, of its update paths and of the caustic photons that run in it,
+/// each made at the first frame that runs them.
 #[derive(Default)]
 pub(crate) struct LaunchMemory {
     view: Option<SourceMemory>,
     full: Option<SourceMemory>,
     update: Option<SourceMemory>,
+    photons: Option<SourceMemory>,
 }
 
 impl LaunchMemory {
@@ -693,39 +701,40 @@ impl LaunchMemory {
             .as_ref()
             .and_then(|full| full.replays.as_ref())
             .map_or(GpuPtr::NULL, |r| r.list.gpu().cast());
-        let name = "launched view";
-        let memory = fitted(
+        fitted(
             &mut self.view,
             device,
-            Some(words),
+            words,
             extent[0] * extent[1],
             SlotLayout::view(sparse, replays),
             parts,
-            name,
-        )?;
-        memory.follow(device, words, name)?;
-        Ok(memory)
+            "launched view",
+        )
     }
 
-    /// As [`Self::view`], for its full paths, one of each block ([`path_block`]), which keep the
-    /// light through solid glass for their blocks where they take it `apart`. Those of a view's
-    /// background layer, a path a pixel, take the same slots after them.
+    /// As [`Self::view`], for its full paths, one of each `block` x `block` pixels, in ranges of
+    /// [`full_slot_bytes`]. They keep the light through solid glass for their blocks where they take
+    /// it `apart`. Those of a view's background layer, a path a pixel, take the same slots after
+    /// them.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn full(
         &mut self,
         device: &Device,
+        words: &Arc<[Range]>,
         extent: [u32; 2],
+        block: u32,
         apart: bool,
         parts: SlotParts,
         sparse: bool,
     ) -> Result<&mut SourceMemory, Error> {
-        let paths = full_paths(extent, path_block(apart));
+        let paths = full_paths(extent, block);
         let blocks = if apart { paths } else { 0 };
         fitted(
             &mut self.full,
             device,
-            None,
+            words,
             paths,
-            SlotLayout::full(sparse, blocks),
+            SlotLayout::full(sparse, blocks, block),
             parts,
             "launched full",
         )
@@ -748,22 +757,43 @@ impl LaunchMemory {
         [&mut self.view, &mut self.full].into_iter().flatten()
     }
 
-    /// Slots for a slice of a view's `update` update paths with `parts`, made again where those it
-    /// holds do not fit.
+    /// Slots in `words`, ranges of [`range_bytes`] of as many paths or more, for a slice of a view's
+    /// `update` update paths with `parts`, made again where those it holds do not fit.
     pub(crate) fn update(
         &mut self,
         device: &Device,
+        words: &Arc<[Range]>,
         update: u32,
         parts: SlotParts,
     ) -> Result<&SourceMemory, Error> {
         fitted(
             &mut self.update,
             device,
-            None,
+            words,
             update,
             SlotLayout::update(),
             parts,
             "launched update",
+        )
+        .map(|m| &*m)
+    }
+
+    /// As [`Self::update`], for a launch of `photons` caustic photons.
+    pub(crate) fn photons(
+        &mut self,
+        device: &Device,
+        words: &Arc<[Range]>,
+        photons: u32,
+        parts: SlotParts,
+    ) -> Result<&SourceMemory, Error> {
+        fitted(
+            &mut self.photons,
+            device,
+            words,
+            photons,
+            SlotLayout::photon(),
+            parts,
+            "launched photons",
         )
         .map(|m| &*m)
     }
@@ -782,23 +812,28 @@ impl LaunchMemory {
     }
 }
 
-/// The slots `memory` holds, made again for `items` paths laid out as `layout` with `parts` where
-/// they do not fit, in `words` or else in memory of their own.
+/// The slots `memory` holds, moved to `words`, and made again for `items` paths laid out as `layout`
+/// with `parts` where they do not fit.
 fn fitted<'a>(
     memory: &'a mut Option<SourceMemory>,
     device: &Device,
-    words: Option<&Arc<[Range]>>,
+    words: &Arc<[Range]>,
     items: u32,
     layout: SlotLayout,
     parts: SlotParts,
     name: &str,
 ) -> Result<&'a mut SourceMemory, Error> {
+    let needs = range_bytes(items, layout, parts);
+    debug_assert!(
+        words.iter().zip(needs).all(|(w, needed)| w.bytes >= needed),
+        "{name}: ranges too short for {needs:?}"
+    );
     if !memory
         .as_ref()
         .is_some_and(|m| m.fits(items, layout, parts))
     {
         *memory = None;
-        let made = SourceMemory::new(device, words.cloned(), items, layout, parts, name)?;
+        let made = SourceMemory::new(device, words, items, layout, parts, name)?;
         log::debug!(
             "{name}: {} slots of {} bytes",
             made.slots,
@@ -806,5 +841,7 @@ fn fitted<'a>(
         );
         *memory = Some(made);
     }
-    Ok(memory.as_mut().expect("made above"))
+    let memory = memory.as_mut().expect("made above");
+    memory.follow(device, words, name)?;
+    Ok(memory)
 }

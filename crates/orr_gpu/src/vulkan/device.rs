@@ -23,7 +23,8 @@ use super::memory::{MemoryTypes, Pools, Range, buffer_info, buffer_usage};
 #[cfg(feature = "nsight-perf")]
 use super::perf::{self, Perf};
 use super::portable;
-use super::queue::{Calibration, Queue, Timeline};
+use super::queue::{Calibration, Queue, Timeline, timeline_semaphore};
+use super::reclaim::{Reclaimer, Reclaiming};
 use super::rtas::{NativeClusters, cluster_caps};
 use super::surface;
 use super::texture::{image_info, vk_format};
@@ -50,7 +51,7 @@ pub(crate) struct Shared {
     /// With cluster and partitioned acceleration structures of its own.
     pub(crate) native_clusters: Option<NativeClusters>,
     /// What stands in for them, and their debug check, while the [`Device`] is held.
-    pub(super) clusters: OnceLock<Weak<Clusters>>,
+    pub(crate) clusters: OnceLock<Weak<Clusters>>,
     /// With `Caps::device_address_commands`.
     pub(super) dac_fn: Option<lye::khr::device_address_commands::Device>,
     /// With `Caps::indirect_copy`.
@@ -118,7 +119,15 @@ pub(crate) struct Shared {
     pub(super) ledger: crate::memory::Ledger,
     /// Usage of every `gpu_malloc` buffer.
     pub(super) buffer_usage: vk::BufferUsageFlags2,
-    pub(super) garbage: Mutex<Garbage>,
+    pub(super) garbage: Garbage,
+    /// Per heap, the bytes of device memory of their own that what waits there has yet to give back.
+    pub(super) freeing: [AtomicU64; vk::MAX_MEMORY_HEAPS as usize],
+    /// Held while due objects are destroyed, so that an allocation that needs their memory comes
+    /// after them.
+    pub(super) collecting: Mutex<()>,
+    /// How many times some were destroyed.
+    pub(crate) collected: AtomicU64,
+    pub(super) reclaimer: Reclaimer,
     /// Command lists that frees made while they are open wait for.
     pub(super) lists: Mutex<crate::queue::OpenLists>,
     /// Held while a queue takes sparse binds.
@@ -182,7 +191,7 @@ impl Drop for Shared {
             if let Some(p) = self.perf.take() {
                 p.shut_down();
             }
-            for item in self.garbage.get_mut().unwrap().take_all() {
+            for (_, (_, item)) in self.garbage.look(std::mem::take) {
                 self.destroy(item);
             }
             for (_, p) in self
@@ -209,6 +218,7 @@ impl Drop for Shared {
             for &s in self.host_timelines.get_mut().unwrap().iter() {
                 self.device.destroy_semaphore(s, None);
             }
+            self.device.destroy_semaphore(self.reclaimer.wake, None);
             ManuallyDrop::drop(&mut self.pools);
             self.device.destroy_device(None);
             self.messenger
@@ -230,6 +240,8 @@ pub struct Device {
     empty_tlas: Option<Arc<EmptyTlas>>,
     /// Added to the flags of pipelines created through this handle.
     pub(super) creation_flags: vk::PipelineCreateFlags2,
+    /// Last, so that it ends after the queues, which wait for their work.
+    _reclaiming: Arc<Reclaiming>,
 }
 
 impl PartialEq for Device {
@@ -293,6 +305,18 @@ fn plan_queues(
     }
     if request.copy {
         take(QueueKind::Copy, transfer);
+    }
+    // On a queue it shared, a bind would wait for the other kind's work.
+    let family = props[compute as usize];
+    if request.async_compute
+        && family.queue_flags.contains(vk::QueueFlags::SPARSE_BINDING)
+        && used[compute as usize] < family.queue_count
+    {
+        plans.push(QueuePlan {
+            kind: QueueKind::Bind,
+            family: compute,
+            index: used[compute as usize],
+        });
     }
     Ok(plans)
 }
@@ -386,6 +410,7 @@ impl Device {
         let mut generated_props = vk::PhysicalDeviceDeviceGeneratedCommandsPropertiesEXT::default();
         let mut indirect_copy_props = vk::PhysicalDeviceCopyMemoryIndirectPropertiesKHR::default();
         let mut host_memory_props = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
+        let mut coop_props = vk::PhysicalDeviceCooperativeVectorPropertiesNV::default();
         let mut v11_props = vk::PhysicalDeviceVulkan11Properties::default();
         let mut v13_props = vk::PhysicalDeviceVulkan13Properties::default();
         let mut mesh_props = vk::PhysicalDeviceMeshShaderPropertiesEXT::default();
@@ -415,6 +440,9 @@ impl Device {
         }
         if optional.host_memory {
             props2 = props2.push(&mut host_memory_props);
+        }
+        if optional.cooperative_vector {
+            props2 = props2.push(&mut coop_props);
         }
         // SAFETY: every struct in the chain belongs to an enabled extension or core 1.4.
         unsafe { instance.get_physical_device_properties2(physical, &mut props2) };
@@ -493,6 +521,9 @@ impl Device {
             kernels: requested.narrowed(Variant {
                 micromaps: optional.omm,
                 cooperative_vectors: !coop.is_empty(),
+                cooperative_vector_training: !coop.is_empty()
+                    && optional.cooperative_vector_training
+                    && coop_props.cooperative_vector_training_float16_accumulation != 0,
                 cluster_structures: optional.clusters,
                 float_atomic_add: optional.float_atomic_add,
                 asserts: optional.shader_abort,
@@ -625,16 +656,8 @@ impl Device {
             },
         );
         for plan in &plans {
-            let mut ty = vk::SemaphoreTypeCreateInfo::default()
-                .semaphore_type(vk::SemaphoreType::TIMELINE)
-                .initial_value(0);
-            // SAFETY: valid create info.
-            let semaphore = unsafe {
-                device.create_semaphore(&vk::SemaphoreCreateInfo::default().push(&mut ty), None)
-            }
-            .map_err(Error::vk("vkCreateSemaphore"))?;
             timelines[plan.kind.index()] = Some(Timeline {
-                semaphore,
+                semaphore: timeline_semaphore(&device)?,
                 submitted: AtomicU64::new(0),
                 issued: Issued::default(),
             });
@@ -646,6 +669,7 @@ impl Device {
             physical,
             device: &device,
             api_version: vk::API_VERSION_1_4,
+            name: &caps.device_name,
             memory_priority: optional.memory_priority,
         };
         let placement = placement_align(
@@ -690,6 +714,7 @@ impl Device {
         } else {
             None
         };
+        let reclaimer = Reclaimer::new(&device)?;
         let timelines = DropGuard::dismiss(timelines);
         #[cfg(feature = "nsight-perf")]
         let perf = DropGuard::dismiss(perf);
@@ -776,7 +801,11 @@ impl Device {
             freed: Mutex::default(),
             ledger: crate::memory::Ledger::default(),
             buffer_usage: usage,
-            garbage: Mutex::default(),
+            garbage: Garbage::default(),
+            freeing: Default::default(),
+            collecting: Mutex::default(),
+            collected: AtomicU64::new(0),
+            reclaimer,
             lists: Mutex::default(),
             sparse_binding: Mutex::default(),
             results: Mutex::default(),
@@ -828,6 +857,8 @@ impl Device {
             );
             queues[plan.kind.index()] = Some(q);
         }
+        let queues = Arc::new(queues);
+        let reclaiming = Arc::new(Reclaiming::start(&shared, &queues)?);
         if optional.buffer_marker {
             let marker_fn = lye::amd::buffer_marker::Device::load(&shared.instance, &shared.device);
             let _ = shared
@@ -846,10 +877,11 @@ impl Device {
         let _ = shared.classic_bind.set(ClassicBind::new(&shared.device)?);
         let mut device = Device {
             shared,
-            queues: Arc::new(queues),
+            queues,
             clusters,
             empty_tlas: None,
             creation_flags: vk::PipelineCreateFlags2::empty(),
+            _reclaiming: reclaiming,
         };
         device.empty_tlas = Some(Arc::new(build_empty_tlas(&device)?));
         for hooks in desc.hooks {
@@ -913,9 +945,12 @@ impl Device {
         (self.creation_flags).contains(vk::PipelineCreateFlags2::FAIL_ON_PIPELINE_COMPILE_REQUIRED)
     }
 
-    /// Blocks until everything submitted so far, on every queue, has completed.
+    /// Blocks until everything submitted so far, on every queue, has completed, then frees all
+    /// memory that nothing uses any more, what workspaces have given back included.
     pub fn wait_submitted(&self, timeout: Duration) -> Result<(), Error> {
-        self.shared.wait_submitted(timeout)
+        self.shared.wait_submitted(timeout)?;
+        self.shared.free_unused();
+        Ok(())
     }
 
     /// Whether a call has reported the device lost.

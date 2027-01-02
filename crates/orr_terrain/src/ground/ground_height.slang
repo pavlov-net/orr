@@ -18,7 +18,15 @@ public struct GroundHeight : IDisplacement
     override static DisplacedPoint displaced_point(DisplacementInput i)
     {
         GroundGpu* g = (GroundGpu*)i.data;
-        GroundPoint p = ground_point(g, i.position.xz, spacing(i));
+        // m: how far apart the vertices about this one are. What is finer than that would only throw them
+        // up and down in turn.
+        float shaded = SHADED * i.segment;
+        float step = max(shaded, detail_segment(g, i.position.xz, 0.0, STRAYS * i.segment));
+        // Read as coarsely as that, the land may be off where they are far apart, as on level ground
+        // beside a drop.
+        float land = max(shaded, detail_step(g, i.position.xz, STRAYS * i.segment));
+        Roughness rough;
+        GroundPoint p = ground_point(g, i.position.xz, step, land, rough);
         // Segments are longer on the sides of blocks.
         float3 px, py;
         orthonormal_basis(p.out, px, py);
@@ -60,10 +68,3 @@ public struct GroundHeight : IDisplacement
 // The most that the sides of blocks and stones rise off the land per m along it, but for the few
 // places where those of several sizes meet.
 static const float STEEPEST = 3.0;
-
-// m: how far apart the vertices about one are. What is finer than that would only throw them up and
-// down in turn.
-float spacing(DisplacementInput i)
-{
-    return max(SHADED * i.segment, detail_segment((GroundGpu*)i.data, i.position.xz, 0.0, STRAYS * i.segment));
-}

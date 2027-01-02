@@ -3,6 +3,7 @@
 //! program names one, else compiled from the module's sources (with the `build` feature) into
 //! that store, or only into memory where there is none.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::CStr;
 use std::fmt;
@@ -71,6 +72,10 @@ pub struct Variant {
     /// materials decode neural texture sets with cooperative vectors, which pipelines from them
     /// need. Metal code has none.
     pub cooperative_vectors: bool,
+    /// Links `orr_shaders.features`' `COOPERATIVE_VECTOR_TRAINING = true`, so networks that learn
+    /// while frames render run and learn with cooperative vectors, which pipelines from them need
+    /// `cooperativeVectorTraining` for. Without, they run on plain math, or on Metal's matrix unit.
+    pub cooperative_vector_training: bool,
     /// Links `orr_shaders.features`' `CLUSTER_STRUCTURES = true`, so traces read the clusters of
     /// the device's own cluster acceleration structures, which pipelines from them need. Without,
     /// they find them through the tables orr_gpu keeps beside plain structures, and ray tracing
@@ -96,6 +101,7 @@ impl Variant {
     pub const PLAIN: Self = Self {
         micromaps: false,
         cooperative_vectors: false,
+        cooperative_vector_training: false,
         cluster_structures: false,
         float_atomic_add: false,
         asserts: false,
@@ -120,9 +126,11 @@ impl Variant {
         };
         let debug_var = std::env::var("ORR_SHADER_DEBUG_INFO").ok();
         let debug = debug_var.as_deref().unwrap_or(DEFAULT_DEBUG);
+        let neural = flag("ORR_SHADER_NEURAL", true)?;
         Ok(Self {
             micromaps: flag("ORR_SHADER_OMM", true)?,
-            cooperative_vectors: flag("ORR_SHADER_NEURAL", true)?,
+            cooperative_vectors: neural,
+            cooperative_vector_training: neural,
             cluster_structures: flag("ORR_SHADER_CLUSTERS", true)?,
             float_atomic_add: flag("ORR_SHADER_FLOAT_ADD", true)?,
             asserts: flag("ORR_SHADER_ASSERTS", DEFAULT_ASSERTS)?,
@@ -139,6 +147,8 @@ impl Variant {
         Self {
             micromaps: self.micromaps && device.micromaps,
             cooperative_vectors: self.cooperative_vectors && device.cooperative_vectors,
+            cooperative_vector_training: self.cooperative_vector_training
+                && device.cooperative_vector_training,
             cluster_structures: self.cluster_structures && device.cluster_structures,
             float_atomic_add: self.float_atomic_add && device.float_atomic_add,
             asserts: self.asserts && device.asserts,
@@ -156,10 +166,11 @@ impl Variant {
     }
 
     /// The variant's part of a variant key.
-    pub(crate) fn tag(self) -> [u8; 6] {
+    pub(crate) fn tag(self) -> [u8; 7] {
         [
             u8::from(self.micromaps),
             u8::from(self.cooperative_vectors),
+            u8::from(self.cooperative_vector_training),
             u8::from(self.cluster_structures),
             u8::from(self.float_atomic_add),
             u8::from(self.asserts),
@@ -182,9 +193,10 @@ impl fmt::Display for Variant {
         let on = |b: bool| if b { "on" } else { "off" };
         write!(
             f,
-            "micromaps {}, cooperative vectors {}, cluster structures {}, atomic float adds {}, asserts {}, debug info {}",
+            "micromaps {}, cooperative vectors {}, training them {}, cluster structures {}, atomic float adds {}, asserts {}, debug info {}",
             on(self.micromaps),
             on(self.cooperative_vectors),
+            on(self.cooperative_vector_training),
             on(self.cluster_structures),
             on(self.float_atomic_add),
             on(self.asserts),
@@ -196,7 +208,7 @@ impl fmt::Display for Variant {
 /// What a ray tracing entry runs of its pipeline's other stages, as the compute form of its code
 /// says (`orr_shaders.pipeline` on Metal): every call, trace and invoke the code holds, also one
 /// no launch reaches. An any-hit or intersection entry runs none.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageCalls {
     /// The callable records it calls, by index and in order; `None` where the code writes an
     /// index as no literal, so it may call any.
@@ -209,11 +221,13 @@ pub struct StageCalls {
 }
 
 /// One variant of a module's code.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Code {
-    /// The SPIR-V words.
+    /// The SPIR-V words. Empty in [`ShaderModule::code`] on Apple targets, where pipelines take
+    /// the Metal libraries, if a kernel store holds them: [`ShaderModule::whole_code`] has them.
     pub spirv: Box<[u32]>,
-    /// The separated debug info of [`Self::spirv`] ([`DebugInfo::Separate`]); empty otherwise.
+    /// The separated debug info of [`Self::spirv`] ([`DebugInfo::Separate`]); empty otherwise, and
+    /// where that is.
     pub debug: Box<[u32]>,
     /// The Metal library of the compute, task and mesh entries; empty unless the module's build
     /// makes Metal libraries (for Apple targets with the MSL check on).
@@ -254,6 +268,28 @@ impl Code {
         self.metal_names
             .get(entry.to_str().ok()?)
             .map(String::as_str)
+    }
+
+    /// Whether pipelines take the Metal libraries and nothing else of the code.
+    pub(crate) fn runs_libraries(&self) -> bool {
+        let libraries = [
+            &self.metallib,
+            &self.metallib_fragment,
+            &self.metallib_stages,
+        ];
+        cfg!(target_vendor = "apple") && libraries.iter().any(|l| !l.is_empty())
+    }
+
+    /// The code as a process keeps it where a kernel store holds all of it: what pipelines take.
+    pub(crate) fn kept(self) -> Self {
+        if !self.runs_libraries() {
+            return self;
+        }
+        Self {
+            spirv: Box::new([]),
+            debug: Box::new([]),
+            ..self
+        }
     }
 }
 
@@ -374,6 +410,18 @@ impl ShaderModule {
         self.code_of(variant, &self.variant_key(variant)?)
     }
 
+    /// [`Self::code`] with its [`Code::spirv`], which is read again from the kernel store where
+    /// the process keeps none.
+    pub fn whole_code(&'static self, variant: Variant) -> Result<Cow<'static, Code>, KernelError> {
+        let code = self.code(variant)?;
+        if code.spirv.is_empty() {
+            let (whole, _) = find(self, variant, &self.variant_key(variant)?)?;
+            Ok(Cow::Owned(whole))
+        } else {
+            Ok(Cow::Borrowed(code))
+        }
+    }
+
     /// [`Self::code`] where it takes no compile: this process has it, or a store does.
     pub fn stored_code(
         &'static self,
@@ -389,7 +437,7 @@ impl ShaderModule {
             let Some(code) = code else {
                 return Ok(None);
             };
-            slot.get_or_init(|| Ok(Box::leak(Box::new(code))));
+            slot.get_or_init(|| Ok(Box::leak(Box::new(code.kept()))));
         }
         slot.get().expect("set above").clone().map(Some)
     }
@@ -410,7 +458,12 @@ impl ShaderModule {
         key: &Key,
     ) -> Result<&'static Code, KernelError> {
         slot(key)
-            .get_or_init(|| find(self, variant, key).map(|code| &*Box::leak(Box::new(code))))
+            .get_or_init(|| {
+                let (whole, stored) = find(self, variant, key)?;
+                // Without a store its SPIR-V would take another compile.
+                let code = if stored { whole.kept() } else { whole };
+                Ok(&*Box::leak(Box::new(code)))
+            })
             .clone()
     }
 }
@@ -475,9 +528,15 @@ fn edited_in_store(
     }
 }
 
-fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Code, KernelError> {
+/// The whole code of `module` in `variant`, whose variant key is `key`, and whether a store holds
+/// it.
+fn find(
+    module: &'static ShaderModule,
+    variant: Variant,
+    key: &Key,
+) -> Result<(Code, bool), KernelError> {
     if let Some(code) = in_stores(key)? {
-        return Ok(code);
+        return Ok((code, true));
     }
     #[cfg(feature = "build")]
     {
@@ -491,7 +550,8 @@ fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Co
                 );
             });
         }
-        crate::build::compile_variant(dir.as_deref(), module, variant)
+        let code = crate::build::compile_variant(dir.as_deref(), module, variant)?;
+        Ok((code, dir.is_some()))
     }
     #[cfg(not(feature = "build"))]
     Err(KernelError::Missing {

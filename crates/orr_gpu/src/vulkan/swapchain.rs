@@ -12,11 +12,13 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 use super::debug::name_object;
 use super::device::{Device, PresentFns, Shared};
+use super::queue::timeline_semaphore;
 use super::surface;
 use super::texture::Texture;
 use crate::{
-    Error, Format, HdrMetadata, LatencyMarker, LatencyTimings, OutputFormat, PresentMode,
-    QueueKind, Refresh, StorageImageIndex, SwapchainDesc, TextureDesc, TextureUsage, ViewDesc,
+    Error, Format, HdrMetadata, ImageSlots, LatencyMarker, LatencyTimings, OutputFormat,
+    PresentMode, QueueKind, Refresh, StorageImageIndex, SwapchainDesc, TextureDesc, TextureUsage,
+    ViewDesc,
 };
 
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -427,6 +429,8 @@ struct Generation {
     id: u64,
     raw: vk::SwapchainKHR,
     images: Vec<(Arc<Texture>, StorageImageIndex)>,
+    /// Holds the slots of the images' views.
+    slots: ImageSlots,
     format: OutputFormat,
     extent: [u32; 2],
     /// The present modes a present can switch between.
@@ -479,19 +483,9 @@ impl Swapchain {
         // SAFETY: the caller's handles name a live window and its connection.
         let surface = unsafe { surface::create(shared, &fns.surface_extensions, window, display) }?;
         let sleep = if shared.caps.low_latency {
-            let mut ty = vk::SemaphoreTypeCreateInfo::default()
-                .semaphore_type(vk::SemaphoreType::TIMELINE)
-                .initial_value(0);
-            // SAFETY: valid create info.
-            unsafe {
-                shared
-                    .device
-                    .create_semaphore(&vk::SemaphoreCreateInfo::default().push(&mut ty), None)
-            }
-            .map_err(|e| {
+            timeline_semaphore(&shared.device).inspect_err(|_| {
                 // SAFETY: nothing else holds the surface yet.
                 unsafe { fns.surface.destroy_surface(surface, None) };
-                Error::vk("vkCreateSemaphore")(e)
             })?
         } else {
             vk::Semaphore::null()
@@ -993,6 +987,7 @@ impl Swapchain {
             id,
             raw,
             images: Vec::new(),
+            slots: ImageSlots::new(&self.device),
             format,
             extent,
             modes,
@@ -1009,10 +1004,7 @@ impl Swapchain {
                 let name = format!("swapchain {id} image {i}");
                 name_object(&shared.debug_fn, image, &name);
                 let texture = Texture::swapchain_image(&shared, image, &desc, &name)?;
-                let slot = self.device.alloc_image_slot()?;
-                let storage = self
-                    .device
-                    .write_storage(slot, &texture, &ViewDesc::default());
+                let storage = g.slots.storage(&texture, &ViewDesc::default())?;
                 g.images.push((Arc::new(texture), storage));
             }
             Ok(())
@@ -1121,15 +1113,13 @@ impl Swapchain {
     }
 
     fn destroy_generation(&self, g: Generation) {
-        let heaps = self.device.shared.heaps();
-        for (texture, storage) in g.images {
+        for (texture, _) in g.images {
             debug_assert_eq!(
                 Arc::strong_count(&texture),
                 1,
                 "a frame outlived its present"
             );
             drop(texture);
-            heaps.release_image_slot(storage.0);
         }
         // SAFETY: no work uses the swapchain or its images any more, and no other call
         // names it: the lock holds only the current swapchain.

@@ -11528,7 +11528,7 @@ fn clas_pool_pages_that_wait_for_other_threads_binds_trace_exact() {
 }
 
 /// Runs `work` while two other threads take turns at binding a page that nothing uses. The binds
-/// go on the loading queue where there is one, so the frames' work doesn't queue behind them.
+/// go on a queue of their own where there is one, so the frames' work doesn't queue behind them.
 #[cfg(not(target_vendor = "apple"))]
 fn while_binding(work: impl FnOnce()) {
     let (dev, render) = (device(), tests::gpu::render());
@@ -13822,7 +13822,7 @@ fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
     let out = d
         .gpu_malloc::<[f32; 4]>(MemoryKind::Readback, cases.len() as u64, "means")
         .unwrap();
-    let slot = d.alloc_image_slot().unwrap();
+    let mut slots = orr_gpu::ImageSlots::new(d);
     let sampler = d
         .sampler(&SamplerDesc {
             mag: Filter::Linear,
@@ -13836,7 +13836,9 @@ fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
         &[Root {
             footprints: input.gpu(),
             out: out.gpu(),
-            texture: d.write_sampled(slot, &texture, &orr_gpu::ViewDesc::default()),
+            texture: slots
+                .sampled(&texture, &orr_gpu::ViewDesc::default())
+                .unwrap(),
             sampler,
             count: cases.len() as u32,
             taps: TAPS,
@@ -13873,7 +13875,6 @@ fn stochastic_texture_taps_average_to_the_bicubic_filter_under_magnification() {
             );
         }
     }
-    d.free_image_slot_after_submitted(slot);
     assert_clean();
 }
 
@@ -14016,8 +14017,8 @@ fn material_slots_read_their_wrap_and_filter_like_a_cpu_reference() {
     let texture = d
         .create_texture(&desc, TextureMemory::Dedicated, "wrapped texture")
         .unwrap();
-    let slot_index = d.alloc_image_slot().unwrap();
-    let index = d.write_sampled(slot_index, &texture, &orr_gpu::ViewDesc::default());
+    let mut slots = orr_gpu::ImageSlots::new(d);
+    let index = (slots.sampled(&texture, &orr_gpu::ViewDesc::default())).unwrap();
     let mut records = Vec::new();
     for (wi, &modes) in wraps.iter().enumerate() {
         for (fi, f) in filters.iter().enumerate() {
@@ -14116,7 +14117,6 @@ fn material_slots_read_their_wrap_and_filter_like_a_cpu_reference() {
             );
         }
     }
-    d.free_image_slot_after_submitted(slot_index);
     assert_clean();
 }
 
@@ -14216,6 +14216,7 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
     let wraps = [wrap::CLAMP, wrap::REPEAT, wrap::CONSTANT];
 
     let mut textures = Vec::new();
+    let mut slots = orr_gpu::ImageSlots::new(d);
     let mut indices = Vec::new();
     for &n in &SIZES {
         let desc = TextureDesc {
@@ -14230,11 +14231,7 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
         let texture = d
             .create_texture(&desc, TextureMemory::Dedicated, "tile")
             .unwrap();
-        let slot_index = d.alloc_image_slot().unwrap();
-        indices.push((
-            slot_index,
-            d.write_sampled(slot_index, &texture, &Default::default()),
-        ));
+        indices.push(slots.sampled(&texture, &Default::default()).unwrap());
         textures.push((texture, desc));
     }
     let texture_id = |t: usize| AssetId::from_name(&t.to_string());
@@ -14255,7 +14252,7 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
         .table(|id| {
             (0..SIZES.len())
                 .find(|&t| texture_id(t) == id)
-                .map(|t| indices[t].1.0)
+                .map(|t| indices[t].0)
         })
         .unwrap();
     let table = upload(&words, "tile table");
@@ -14273,7 +14270,7 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
             m.textures[slot::BASE_COLOR] = binding;
             let mut bound = [BoundTexture::NONE; slot::COUNT];
             bound[slot::BASE_COLOR] = BoundTexture {
-                index: indices[0].1,
+                index: indices[0],
                 sampler: d.sampler(&orr_scene::binding_sampler(&binding)).unwrap(),
                 tiles: table.gpu(),
                 ..BoundTexture::NONE
@@ -14373,7 +14370,7 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
         &[Root {
             footprints: input.gpu(),
             out: out.gpu(),
-            texture: indices[0].1,
+            texture: indices[0],
             sampler: orr_gpu::SamplerIndex(0),
             count: cases.len() as u32,
             taps: TAPS,
@@ -14413,9 +14410,6 @@ fn material_tile_sets_read_each_square_like_a_cpu_reference() {
                 want[c]
             );
         }
-    }
-    for (slot_index, _) in indices {
-        d.free_image_slot_after_submitted(slot_index);
     }
     assert_clean();
 }
@@ -15942,8 +15936,8 @@ fn every_slot_reaches_its_parameter() {
     let texture = d
         .create_texture(&desc, TextureMemory::Dedicated, "one texel")
         .unwrap();
-    let slot_index = d.alloc_image_slot().unwrap();
-    let index = d.write_sampled(slot_index, &texture, &orr_gpu::ViewDesc::default());
+    let mut slots = orr_gpu::ImageSlots::new(d);
+    let index = (slots.sampled(&texture, &orr_gpu::ViewDesc::default())).unwrap();
     let binding = TextureBinding {
         ..bytemuck::Zeroable::zeroed()
     };
@@ -16220,7 +16214,6 @@ fn every_slot_reaches_its_parameter() {
         n.abs_diff_eq(want, 1e-4),
         "baked object normal {n} against {want}"
     );
-    d.free_image_slot_after_submitted(slot_index);
     assert_clean();
 }
 
@@ -16657,8 +16650,8 @@ fn vertex_colors_multiply_a_texel_in_rec709_whatever_its_primaries() {
     let texture = d
         .create_texture(&desc, TextureMemory::Dedicated, "one texel")
         .unwrap();
-    let slot_index = d.alloc_image_slot().unwrap();
-    let index = d.write_sampled(slot_index, &texture, &orr_gpu::ViewDesc::default());
+    let mut slots = orr_gpu::ImageSlots::new(d);
+    let index = (slots.sampled(&texture, &orr_gpu::ViewDesc::default())).unwrap();
     let binding: TextureBinding = bytemuck::Zeroable::zeroed();
     let sampler = d.sampler(&orr_scene::binding_sampler(&binding)).unwrap();
     let factor = 0.8;
@@ -16718,7 +16711,6 @@ fn vertex_colors_multiply_a_texel_in_rec709_whatever_its_primaries() {
             );
         }
     }
-    d.free_image_slot_after_submitted(slot_index);
     assert_clean();
 }
 

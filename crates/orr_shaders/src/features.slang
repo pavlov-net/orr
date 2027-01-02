@@ -7,6 +7,8 @@ module features;
 public extern static const bool MICROMAPS = false;
 /// Kernels decode neural textures with cooperative vectors.
 public extern static const bool COOPERATIVE_VECTORS = false;
+/// Networks that learn while frames render run and learn with cooperative vectors.
+public extern static const bool COOPERATIVE_VECTOR_TRAINING = false;
 /// Hits report clusters of the device's own cluster acceleration structures. Otherwise orr_gpu
 /// stands plain triangle structures in for them, and a hit finds its cluster in memory
 /// (`Tlas.cluster_triangle`), and ray tracing pipelines use no hit objects, which the devices with

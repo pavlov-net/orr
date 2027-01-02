@@ -26,6 +26,7 @@ mod pipeline;
 mod portable;
 mod queue;
 mod ray;
+mod reclaim;
 mod rtas;
 mod sparse;
 mod spirv;
@@ -55,7 +56,7 @@ pub use interop::{
 };
 pub use io::IoFile;
 pub use lye;
-pub use memory::{Allocation, DeviceArenas, HostArenas};
+pub use memory::Allocation;
 pub use mesh::{MeshPipeline, VertexPipeline};
 #[cfg(feature = "nsight-perf")]
 pub use perf::CounterSession;

@@ -29,6 +29,7 @@ import orr_lighting.media;
 import orr_lighting.environment;
 import orr_lighting.froxels;
 import orr_lighting.light_sampling;
+import orr_lighting.learned_light;
 import orr_lighting.shadow;
 import orr_lighting.specialize;
 import orr_lighting.world_cache;
@@ -969,7 +970,9 @@ struct ApartPick
 // is no rival of the others: they keep their winner, and the vertex takes it as well
 // (`LightPick.apart`), by up to twice the chance it would have won by. Its job takes straight light
 // alone, as every job does in the launches where `apart` may hold.
-LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, float3 position, float3 normal, uint2 pixel, uint candidates, bool estimates, float run, bool weight_one, bool local, inout Sampler rng, FirstLight* given = nullptr, bool apart = false)
+// Where `emitters_whole` holds, the vertex takes emissive surfaces by this light alone
+// (`NetworkShare.stops`).
+LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, float3 position, float3 normal, uint2 pixel, uint candidates, bool estimates, float run, bool weight_one, bool local, inout Sampler rng, FirstLight* given = nullptr, bool apart = false, bool emitters_whole = false)
 {
     LightSetGpu* set = r.set;
     LightPick k;
@@ -1049,7 +1052,7 @@ LightPick resample_light<let LOCAL : bool, B : ILightDensity>(PathRoot r, B b, f
             // Resampled without the weight its winner takes, a candidate in a sharp lobe would make any
             // other that wins a rare, very bright sample.
             float density = b.density(c.dir);
-            float share = weight_one ? density : density * nee_weight(c.kind, run * c.pdf, density);
+            float share = weight_one || (emitters_whole && c.kind == LIGHT_SAMPLE_EMISSIVE) ? density : density * nee_weight(c.kind, run * c.pdf, density);
             // A manifold walk takes its light whole, and may bend a directional light to where the
             // vertex takes it from a direction its scatter never draws.
             if (walks && walks_kind(c.kind))
@@ -1170,6 +1173,10 @@ void pick_values<B : IVertexScatter>(B b, inout LightPick k, bool chained, float
     }
 }
 
+// Separates the draw of whether a path goes on by the reflections of a surface it leaves to the network
+// from its others.
+static const uint GLOSS_STREAM = 0x5317E;
+
 // The light a path's vertex takes from its surface, as the stage that runs the vertex knows it:
 // a hit's stage made for emitters weighs it against the light pick of the vertex its ray left,
 // the first vertex's callable takes the G-buffer's, and every other stage holds none of it.
@@ -1180,6 +1187,8 @@ interface IVertexLight
     // `w0`: in nits, for the vertex reached after `scattered`
     // scatters, its path's first where `first` holds. With `whole` the path is of one technique.
     float3 light(PathRoot r, PathWords at, float3 passed, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole);
+    // Whether the light of a path past its first vertex is weighed against a light pick.
+    bool weighed(PathWords at);
 }
 
 // A stage made for surfaces that emit nothing.
@@ -1189,6 +1198,11 @@ struct NoLight : IVertexLight
     {
         return float3(0.0);
     }
+
+    bool weighed(PathWords at)
+    {
+        return false;
+    }
 }
 
 // The G-buffer's surface, which holds its emission pre-exposed.
@@ -1197,6 +1211,11 @@ struct GBufferLight : IVertexLight
     float3 light(PathRoot r, PathWords at, float3 passed, GSurface g, uint2 pixel, uint4 w0, bool first, uint scattered, bool whole)
     {
         return passed * g.bsdf.emission / r.view.exposure[r.view.exposure_slot].pre_exposure;
+    }
+
+    bool weighed(PathWords at)
+    {
+        return false;
     }
 }
 
@@ -1239,6 +1258,50 @@ struct HitLight : IVertexLight
             local = pixel_local_lights(r, pixel);
         return e * mis_balance(pdf, abs(run) * nee_emissive_pdf(r.set, local, left_normal(w0.w, w1), emitter, distance, cos_to));
     }
+
+    bool weighed(PathWords at)
+    {
+        float pdf = asfloat(load_coherent(at + 3)).w;
+        return emitter.density > 0.0 && (tracks_may() ? ray_density(pdf) : pdf) > 0.0;
+    }
+}
+
+// What a view's first vertex leaves to the network of its learned light.
+struct NetworkShare
+{
+    bool stops;     // its path ends past its shadow rays, but where it shines
+    bool shines;    // its path traces its reflections (LEARNED_SHINES)
+}
+
+// Leaves the first vertex of `slot`'s path, on G-buffer surface `g` of `pixel` with BSDF `b` and the
+// path's `throughput` there, to the network of the view's learned light, where it answers for such a
+// surface: for none whose light is nearly all reflection, as a metal's, which it would blur.
+NetworkShare leave_to_network<B : IBsdf>(PathRoot r, uint slot, uint2 pixel, GSurface g, B b, float3 view, float3 throughput)
+{
+    NetworkShare share = { false, false };
+    LobeAlbedo lobes = b.albedo();
+    float3 diffuse = lobes.diffuse + lobes.subsurface * g.bsdf.subsurface_color;
+    if (luminance_rec2020(diffuse) < 0.1 * luminance_rec2020(lobes.specular))
+        return share;
+    share.stops = !learned_whole(r, pixel);
+    share.shines = smoothest_lobe(g.bsdf) < LEARNED_SMOOTH;
+    // A path that runs again keeps nothing: the pixel's first one did.
+    if (replays_paths(r))
+        return share;
+    LearnedSurface hit;
+    hit.position = g.position;
+    hit.normal = oct_encode_snorm16(g.normal);
+    hit.light = float3(0.0);
+    hit.view = oct_encode_snorm16(view);
+    hit.through = pack_rgb9e5(throughput);
+    hit.diffuse = pack_rgb9e5(diffuse);
+    hit.specular = share.shines ? 0 : pack_rgb9e5(lobes.specular);
+    hit.state = LEARNED_KEPT | (share.shines ? LEARNED_SHINES : 0) | pack_half(g.bsdf.specular_roughness);
+    store_learned(r, pixel, hit);
+    // The companions of a path that split past here would add light the network answers for.
+    if (path_disperses(r))
+        reset_spectral(path_spectral(r, slot), false);
+    return share;
 }
 
 // The vertex `x` of `slot`'s path, whose hot words are `at`, reached along `dir` by a ray `t` m
@@ -1386,8 +1449,16 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     PathChain chain = new_chain();
     if (owns && !first)
         chain = load_chain(path_chain(r, slot), bent);
+    // What of `added` settles at the view's first surface under learned light: an emitter that surface
+    // draws in its light picks too, by which alone a path that ends there takes it.
+    float3 settles = float3(0.0);
     if (may(MAY_EMITTER) && along && (first || mode.count_bsdf) && any(g.bsdf.emission > 0.0))
-        added += throughput * emits.light(r, at, b.emission_layer(), g, pixel, w0, first, scattered, mode.one_technique);
+    {
+        float3 found = throughput * emits.light(r, at, b.emission_layer(), g, pixel, w0, first, scattered, mode.one_technique);
+        added += found;
+        if (FIRST != 1 && !LAYER && scattered == 1 && notes_learned(r) && emits.weighed(at) && (!may(MAY_LAYERS) || (w0.w & HOT_WINDOW) != 0 || met_layers(cold) == 0) && (learned_state(r, pixel) & (LEARNED_SETTLED | LEARNED_SHINES)) == LEARNED_SETTLED)
+            settles = path_disperses(r) ? found * load_transfer(path_spectral(r, slot)) : found;
+    }
 
     // The cache holds the light a vertex scatters by its albedo: a path ends in it past its first
     // vertex where its ray was diffuse or its footprint has outgrown the cell, at a surface that
@@ -1489,12 +1560,20 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     }
     // The last bounce's hit scatters nothing the path estimates.
     alive = alive && opaque <= bounces + 1;
+    // Hair, a surface whose light a walk carries on and one behind the layers of a frost pass's pixel
+    // take whole paths.
+    NetworkShare network = { false, false };
+    if (FIRST == 1 && !LAYER && !class_has(CLASS_HAIR) && alive && !bent && !walks && learned_light(r) && !shades_hair(g) && !(frost_pass(r) && pixel_traced(r, pixel)))
+        network = leave_to_network(r, slot, pixel, g, b, x.view, throughput);
+    bool emitters_whole = network.stops && !network.shines;
     if (UNIFORM_REORDER && !may(MAY_GO_ON) && alive)
         return PAYLOAD_GOES_PAST;
     if (any(added != 0.0))
     {
         float4 gathered = asfloat(load_coherent(at + 3));
         store_coherent(at + 3, asuint(float4(gathered.xyz + added, gathered.w)));
+        if (any(settles != 0.0))
+            store_learned_light(r, pixel, load_learned_light(r, pixel) + settles);
     }
     if (!alive || (UNIFORM_REORDER && !may(MAY_GO_ON)))
     {
@@ -1621,7 +1700,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     // far from the first's to inside the strand, whose own surface then blocks the ray.
     bool weighs_chain = owns && chains;
     bool apart = directional_apart() && FIRST == 1 && !LAYER && !inside && !weighs_chain && !shades_hair(g) && from_view(r) && !path_reference(r) && !path_manifolds(r);
-    LightPick k = resample_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, run, mode.one_technique, local, rng, given, apart);
+    LightPick k = resample_light<true>(r, b, g.position, nee_normal, pixel, candidates, estimates, run, mode.one_technique, local, rng, given, apart, emitters_whole);
     // The last lane of the scatter's draw says whether a chain vertex's path goes on by its diffuse
     // lobes or as a chain.
     float4 u = ahead.next4();
@@ -1709,7 +1788,7 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
                     radiance = float3(0.0);
             }
         }
-        float mis = mode.one_technique || checks ? 1.0 : nee_weight(k.kind, run * k.pdf, k.scatter_pdf);
+        float mis = mode.one_technique || checks || (emitters_whole && k.kind == LIGHT_SAMPLE_EMISSIVE) ? 1.0 : nee_weight(k.kind, run * k.pdf, k.scatter_pdf);
         // A bent job leaves the surface on the side the path's ray reached it from, and its
         // straight way's light is none where that way reaches the surface from a side it takes no
         // light from.
@@ -1848,13 +1927,34 @@ uint path_vertex<M : IMedium, let FIRST : uint, L : IVertexLight, V : IVertexKin
     bool walking = path_walks(LAYER) && walks && (s.lobe & LOBE_VOLUME) != 0;
     bool window = LAYER && may2(MAY2_THIN_DIELECTRICS) && (s.lobe & (LOBE_SPECULAR | LOBE_TRANSMISSION)) == (LOBE_SPECULAR | LOBE_TRANSMISSION) && thin_walled(g) && on.ideal(b);
     PathChain after = chain;
+    if (network.stops && network.shines && goes)
+    {
+        // The draw stands for every lobe: the path goes on by the others' part.
+        float3 gloss = max(s.weight - s.diffuse, 0.0);
+        float survive = saturate(max_component(gloss) / max(max_component(s.weight), 1e-12));
+        network.stops = !(unit_float(pcg3d(uint3(pixel, hash_combine(r.seed ^ GLOSS_STREAM, r.frame))).x) < survive);
+        s.weight = gloss / max(survive, 1e-6);
+        s.diffuse = float3(0.0);
+    }
+    goes = goes && !network.stops;
     if (goes)
     {
         float3 factor = s.weight;
+        // Where the network answers for what a surface that shines sends by its diffuse lobes, what of the
+        // light the path finds from here came by those. The photons take the light past chain vertices
+        // from them alone, so there the path goes on by one of the two parts, as at a chain vertex.
+        bool parts = FIRST == 1 && network.shines && any(s.diffuse > 0.0);
+        float3 matte = parts ? saturate(s.diffuse / max(s.weight, 1e-12)) : float3(0.0);
         if (photon)
             factor = max(s.weight - s.diffuse, 0.0);
         else if (owns && !walking && !window)
-            factor = chain_scatter(s, chains, u.w, after);
+        {
+            factor = chain_scatter(s, chains || parts, u.w, after);
+            matte = float3(after.through ? 0.0 : 1.0);
+            after.through = after.through && chains;
+        }
+        if (parts && !replays_paths(r))
+            store_learned_matte(r, pixel, matte);
         throughput *= factor;
         if (opaque > r.roulette_depth && !LAYER)
         {

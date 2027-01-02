@@ -7,7 +7,7 @@
 //! # Components
 //!
 //! - Buffers: [`ReadBuffers`] manages a single arena and hands out [`SECTOR`]-aligned
-//!   [`AlignedBuf`]s using [`RangeAllocator`] (first-fit).
+//!   [`AlignedBuf`]s using [`RangeAllocator`], first fit.
 //! - Files: [`ReadFile`] opens files for unbuffered reads, [`open_shared`] opens plain handles
 //!   that permit concurrent replace-by-rename, and [`read_at`] / [`read_exact_at`] perform
 //!   stateless positioned reads.
@@ -35,6 +35,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicPtr;
 #[cfg(not(any(windows, target_os = "linux")))]
 use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 mod buffers;
 #[cfg(target_os = "linux")]
@@ -83,18 +84,23 @@ impl AlignedBuf {
         ))
     }
 
-    /// An empty buffer over the `len` bytes at `ptr`, which stay the caller's: reads write
-    /// into them, and dropping the buffer leaves them.
+    /// An empty buffer over the `len` bytes at `ptr`, in memory that `keeps` holds: reads write
+    /// into them, and dropping the buffer drops `keeps`.
     ///
     /// # Safety
     ///
-    /// `ptr` is at a [`SECTOR`] boundary and `len` is a multiple of it. The bytes stay valid,
-    /// and nothing else reads or writes them, until the buffer is dropped.
-    pub unsafe fn borrowed(ptr: NonNull<u8>, len: usize) -> Self {
+    /// `ptr` is at a [`SECTOR`] boundary and `len` is a multiple of it. The bytes stay valid
+    /// while `keeps` lives, and nothing else reads or writes them until the buffer is dropped.
+    pub unsafe fn borrowed(
+        ptr: NonNull<u8>,
+        len: usize,
+        keeps: impl Send + Sync + 'static,
+    ) -> Self {
         debug_assert!(ptr.as_ptr().addr().is_multiple_of(SECTOR) && len.is_multiple_of(SECTOR));
         let alloc = ReadAlloc::Borrowed {
             at: AtomicPtr::new(ptr.as_ptr()),
             len,
+            _keeps: Box::new(keeps),
         };
         Self(Vec::with_capacity_in(len, alloc))
     }
@@ -488,24 +494,34 @@ impl Wake {
         }
     }
 
-    /// Blocks until [`Wake::set`] is called or `ring` has a completion to pump. May return
-    /// early.
-    pub fn wait(&self, ring: Option<&Ring>) {
+    /// Blocks until [`Wake::set`] is called, `ring` has a completion to pump or `timeout` passes.
+    /// May return early.
+    pub fn wait(&self, ring: Option<&Ring>, timeout: Option<Duration>) {
         let ring = ring.filter(|r| r.busy());
         cfg_select! {
             any(windows, target_os = "linux") => match ring.map(|r| &r.backend) {
-                Some(Backend::Native(r)) => sys::wait_any(&[&self.event, &**r.ring.event()]),
-                None => sys::wait_any(&[&self.event]),
+                Some(Backend::Native(r)) => {
+                    sys::wait_any(&[&self.event, &**r.ring.event()], timeout);
+                }
+                None => sys::wait_any(&[&self.event], timeout),
             },
             _ => {
                 // No ring exists here.
                 let _ = ring;
-                let mut set = self.set.lock().unwrap();
-                while !*set {
-                    set = self.cv.wait(set).unwrap();
-                }
+                let set = self.set.lock().unwrap();
+                let mut set = match timeout {
+                    Some(t) => self.cv.wait_timeout_while(set, t, |set| !*set).unwrap().0,
+                    None => self.cv.wait_while(set, |set| !*set).unwrap(),
+                };
                 *set = false;
             }
         }
+    }
+}
+
+/// As the waker of futures that the waiting thread polls.
+impl std::task::Wake for Wake {
+    fn wake(self: Arc<Self>) {
+        self.set();
     }
 }

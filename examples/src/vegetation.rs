@@ -2256,7 +2256,6 @@ pub fn run(options: &Options, settings: &Settings) -> Run {
     drop(workers);
     drop(renderer);
     drop(window);
-    gpu.collect_garbage();
     run
 }
 

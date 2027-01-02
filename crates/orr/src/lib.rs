@@ -101,14 +101,15 @@ pub use orr_pack as pack;
 pub use orr_scene as scene;
 
 use orr_gpu::{
-    CommandList, Device, Format, GpuPtr, Hazards, KernelSet, OutputFormat, PipelineJobs,
-    ShaderModule, Stages, StorageImageIndex, TextureDesc, TextureIndex, TextureUsage,
+    CommandList, Device, Format, GpuPtr, Hazards, ImageSlots, KernelSet, OutputFormat,
+    PipelineJobs, ShaderModule, Stages, StorageImageIndex, TextureDesc, TextureIndex, TextureUsage,
     TimelinePoint,
 };
 use orr_lighting::{
-    BsdfTables, CompilingKernels, ExtraGuides, LightingDebugView, LightingKernels, LightingStats,
-    LightingView, MediaStats, OriginProbes, ParticleLighting, PathNeeds, PathsRan, SceneKernels,
-    SceneLighting, SceneLightingSettings, ScenePass, TracedViews, ViewLighting, ViewPass,
+    BsdfTables, CompilingKernels, ExtraGuides, LightingDebugView, LightingKernels, LightingScratch,
+    LightingStats, LightingView, MediaStats, OriginProbes, ParticleLighting, PathNeeds, PathsRan,
+    SceneKernels, SceneLighting, SceneLightingSettings, ScenePass, TracedViews, ViewLighting,
+    ViewPass,
 };
 use orr_math::{DVec3, Quat, UVec2, Vec2};
 use orr_output::{
@@ -297,10 +298,10 @@ pub struct LitView<'a> {
     pub camera_cut: bool,
     /// Menus and loading screens: frame generation is told the frame shows no scene.
     pub not_rendering_scene: bool,
-    /// A capture of this render, read back through [`Renderer::screenshots`], which holds its
-    /// memory until then: set it only on the renders to capture. A display capture needs an
-    /// image, so a [`ViewTarget::Radiance`] view takes none, and it holds the UI only on
-    /// [`ViewTarget::Display`]. While the path tracing kernels compile it captures black.
+    /// A capture of this render, read back through [`Renderer::screenshots`], which holds the
+    /// memory of a view's newest eight until then: set it only on the renders to capture. A display
+    /// capture needs an image, so a [`ViewTarget::Radiance`] view takes none, and it holds the UI
+    /// only on [`ViewTarget::Display`]. While the path tracing kernels compile it captures black.
     pub screenshot: Option<ScreenshotRequest>,
     /// How the view filters material textures.
     pub texture_filter: TextureFilter,
@@ -377,8 +378,8 @@ struct Recorded {
     lit: Vec<SceneId>,
     /// The views it rendered, as it found them.
     views: Vec<ViewBefore>,
-    /// Heap slots of texture targets' storage views, freed once the frame completes.
-    slots: Vec<u32>,
+    /// The heap slots of texture targets' storage views, which the frame holds until it is submitted.
+    slots: Vec<ImageSlots>,
 }
 
 /// A view as a frame that renders it finds it.
@@ -463,6 +464,8 @@ struct Lighting {
     scene_kernels: Arc<SceneKernels>,
     scenes: HashMap<SceneId, SceneLighting>,
     tables: BsdfTables,
+    /// What the lighting of every view takes in turn.
+    scratch: LightingScratch,
 }
 
 impl Lighting {
@@ -881,6 +884,7 @@ impl Renderer {
                 scene_kernels: Arc::new(SceneKernels::new(&jobs, desc.kernels)?),
                 scenes: HashMap::new(),
                 tables,
+                scratch: LightingScratch::new(desc.alias_view_targets),
             },
             output: Output::new(&jobs, desc.frames_in_flight)?,
         })
@@ -1067,7 +1071,8 @@ impl Renderer {
     }
 
     /// Takes the view's screenshots of frames at or before `completed`, a frame whose work
-    /// has completed ([`FrameStats::frame`]), oldest first.
+    /// has completed ([`FrameStats::frame`]), oldest first. The view holds the newest eight that
+    /// have not been taken: one more drops the oldest, with a warning in the log.
     pub fn screenshots(&mut self, history: ViewHistoryId, completed: u64) -> Vec<Screenshot> {
         self.output
             .views
@@ -2145,7 +2150,7 @@ impl<'a> Frame<'a> {
         }
         match &mut state.lighting {
             Some(l) if l.extent() == render => l.bind(arena)?,
-            l => *l = Some(LightingView::new(&gpu, arena, arena.aliasing())?),
+            l => *l = Some(LightingView::new(&gpu, arena, &self.lighting.scratch)?),
         }
         let paths = state.lighting.as_mut().expect("lighting view");
         let features = path_features(
@@ -2866,13 +2871,9 @@ impl<'a> Frame<'a> {
             };
             d.record_frame_generation(list)?;
         }
-        let gpu = self.output.device.clone();
         let exact = self.scenes.exact_timing();
         let submits = self.scenes.end_submits(wait.as_slice())?;
         let last = *submits.last().expect("a frame submits");
-        for slot in self.recorded.slots.drain(..) {
-            gpu.free_image_slot(slot, last);
-        }
         if let Some(d) = self.display.as_deref_mut() {
             d.present(&submits, exact)?;
         }
@@ -2885,9 +2886,6 @@ impl<'a> Frame<'a> {
 impl Drop for Frame<'_> {
     fn drop(&mut self) {
         let recorded = std::mem::take(&mut self.recorded);
-        for slot in recorded.slots {
-            self.output.device.free_image_slot_after_submitted(slot);
-        }
         if self.scenes.ended() {
             return;
         }
@@ -2919,7 +2917,7 @@ struct ViewEnd<'x> {
 /// its target and a display screenshot.
 fn finish_view(
     scenes: &mut orr_scene::Frame<'_>,
-    slots: &mut Vec<u32>,
+    slots: &mut Vec<ImageSlots>,
     gpu: &Device,
     kernels: &OutputKernels,
     state: &mut ViewState,
@@ -2953,9 +2951,8 @@ fn finish_view(
     let store = match (view.target, frame) {
         (ViewTarget::Texture(t), _) => {
             list.discard_after_use(t);
-            let slot = gpu.alloc_image_slot()?;
-            slots.push(slot);
-            gpu.write_storage(slot, t, &orr_gpu::ViewDesc::default())
+            let slot = slots.push_mut(ImageSlots::new(gpu));
+            slot.storage(t, &orr_gpu::ViewDesc::default())?
         }
         (_, Some(frame)) => frame.backbuffer(list),
         _ => StorageImageIndex::NONE,

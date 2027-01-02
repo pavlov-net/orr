@@ -198,6 +198,9 @@ struct Exposed {
     steps: [bool; 2],
 }
 
+/// The most screenshots a view holds that nothing has taken.
+const MAX_SCREENSHOTS: usize = 8;
+
 /// A screenshot recorded into a frame, read back once the frame completes.
 struct Capture {
     readback: Allocation<[f32; 4]>,
@@ -355,7 +358,8 @@ impl OutputView {
     }
 
     /// Takes the screenshots of frames at or before `completed`, oldest first. `completed`
-    /// must be a frame whose work has completed on the GPU.
+    /// must be a frame whose work has completed on the GPU. The view holds the newest eight that
+    /// have not been taken: one more drops the oldest, with a warning in the log.
     pub fn screenshots(&mut self, completed: u64) -> Vec<Screenshot> {
         let (mut done, pending): (Vec<Capture>, _) = std::mem::take(&mut self.captures)
             .into_iter()
@@ -374,7 +378,7 @@ impl OutputView {
     }
 
     /// Readback memory for a capture of `frame`, kept until [`OutputView::screenshots`]
-    /// takes it.
+    /// takes it or [`MAX_SCREENSHOTS`] newer ones are there.
     fn capture(
         &mut self,
         frame: u64,
@@ -398,6 +402,12 @@ impl OutputView {
             "screenshot",
         )?;
         let ptr = readback.gpu();
+        if self.captures.len() == MAX_SCREENSHOTS {
+            let oldest = self.captures.remove(0).shot.frame;
+            log::warn!(
+                "frame {oldest}'s screenshot is dropped: {MAX_SCREENSHOTS} newer wait to be taken"
+            );
+        }
         self.captures.push(Capture { readback, shot });
         Ok(ptr)
     }

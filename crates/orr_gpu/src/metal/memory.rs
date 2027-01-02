@@ -1,10 +1,9 @@
-use std::alloc::{AllocError, Layout};
-use std::cell::RefCell;
+use std::alloc::Layout;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Weak};
 
 use bytemuck::Pod;
 use objc2::rc::autoreleasepool;
@@ -12,16 +11,15 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBuffer, MTLCPUCacheMode, MTLDevice, MTLHazardTrackingMode, MTLHeap, MTLHeapDescriptor,
-    MTLResidencySet, MTLResource, MTLResourceCPUCacheModeShift, MTLResourceOptions, MTLSharedEvent,
-    MTLStorageMode,
+    MTLResidencySet, MTLResource, MTLResourceCPUCacheModeShift, MTLResourceOptions, MTLStorageMode,
 };
-use orr_memory::{Arena, HeapAllocation, HeapPool};
+use orr_memory::{HeapAllocation, HeapPool};
 
 use super::device::{Device, Shared};
 use super::sparse::SPARSE_PAGE;
 use super::{Buffer, Obj, Release, lock};
 use crate::memory::Charge;
-use crate::workspace::Progress;
+use crate::reclaim::Progress;
 use crate::{
     Error, GpuAddress, GpuPtr, HeapReport, MemoryBreakdown, MemoryKind, MemoryPriority,
     MemoryReport, PoolUsage, TimelinePoint,
@@ -208,18 +206,15 @@ impl<T> Drop for Allocation<T> {
 
 /// The release of a freed buffer, whose heap of its own counts as freeing until it runs.
 fn release(shared: &Shared, start: u64, raw: RawBuffer) -> Release {
-    if raw.memory.own_heap() {
-        shared
-            .freeing
-            .fetch_add(raw.memory.size(), Ordering::Relaxed);
-    }
+    let own = if raw.memory.own_heap() {
+        raw.memory.size()
+    } else {
+        0
+    };
+    shared.freeing.fetch_add(own, Ordering::Relaxed);
     Box::new(move |shared| {
-        if raw.memory.own_heap() {
-            shared
-                .freeing
-                .fetch_sub(raw.memory.size(), Ordering::Relaxed);
-        }
         release_buffer(shared, start, raw);
+        shared.freeing.fetch_sub(own, Ordering::Release);
     })
 }
 
@@ -281,10 +276,9 @@ impl Device {
     }
 
     /// Frees the memory that workspaces gave back and that the GPU is done with, which the device
-    /// keeps for the next ones; returns whether there was any. An allocation that finds no memory
-    /// does so itself.
-    pub fn reclaim_workspaces(&self) -> bool {
-        self.clusters.blocks.reclaim(&self.shared)
+    /// keeps for the next ones. An allocation that finds no memory does so itself.
+    pub fn reclaim_workspaces(&self) {
+        self.shared.free_unused();
     }
 
     /// Frees `a` once `after` has completed.
@@ -304,6 +298,8 @@ impl Device {
     pub fn memory_report(&self) -> MemoryReport {
         let s = &self.shared;
         let kinds = s.ledger.kinds();
+        // Before the usage, so that what goes meanwhile never counts as used and not as freeing.
+        let freeing = s.freeing.load(Ordering::Acquire);
         // The working set Metal recommends, against what the device has allocated.
         let budget = s.device.recommendedMaxWorkingSetSize();
         MemoryReport {
@@ -315,7 +311,7 @@ impl Device {
                     + lock(&s.own_textures).bytes,
                 budget,
                 usage: s.device.currentAllocatedSize() as u64,
-                freeing: s.freeing.load(Ordering::Relaxed),
+                freeing,
             }],
             kind_heaps: [0; MemoryKind::ALL.len()],
             device_allocations: s.device_allocations.load(Ordering::Relaxed),
@@ -358,34 +354,6 @@ impl Device {
             max_device_allocations: u64::from(s.caps.limits.max_memory_allocations),
         }
     }
-
-    /// `count` arenas of `bytes` each in `kind` memory, Upload or Readback.
-    pub fn create_host_arenas(
-        &self,
-        kind: MemoryKind,
-        count: u32,
-        bytes: u64,
-        name: &str,
-    ) -> Result<HostArenas, Error> {
-        if kind == MemoryKind::DeviceLocal {
-            return Err(Error::Invalid(format!(
-                "{name}: host arenas take Upload or Readback memory"
-            )));
-        }
-        let ring = Ring::new(&self.shared, kind, count, bytes, name)?;
-        Ok(HostArenas { ring })
-    }
-
-    /// `count` arenas of `bytes` each in DeviceLocal memory.
-    pub fn create_device_arenas(
-        &self,
-        count: u32,
-        bytes: u64,
-        name: &str,
-    ) -> Result<DeviceArenas, Error> {
-        let ring = Ring::new(&self.shared, MemoryKind::DeviceLocal, count, bytes, name)?;
-        Ok(DeviceArenas { ring })
-    }
 }
 
 /// `count` values of `T` in `kind` memory of `shared`'s device, in a heap of their own with
@@ -406,15 +374,7 @@ pub(super) fn malloc<T>(
                 size_of::<T>()
             ))
         })?;
-    let create = || shared.create_buffer(kind, size, name, name, own);
-    let created = create().or_else(|e| {
-        if shared.reclaims(&e) {
-            create()
-        } else {
-            Err(e)
-        }
-    });
-    let raw = created?;
+    let raw = shared.create_buffer(kind, size, name, name, own)?;
     let cpu = (kind != MemoryKind::DeviceLocal).then(|| raw.buffer.contents().cast::<T>());
     if let Some(p) = cpu {
         assert!(
@@ -448,12 +408,6 @@ impl Shared {
         found
     }
 
-    /// Whether, `e` being for want of memory, freeing what workspaces have given back made some.
-    fn reclaims(&self, e: &Error) -> bool {
-        matches!(e, Error::OutOfMemory { .. })
-            && (self.clusters.get().and_then(Weak::upgrade)).is_some_and(|c| c.blocks.reclaim(self))
-    }
-
     /// [`Device::gpu_malloc`].
     pub(crate) fn allocate<T>(
         self: &Arc<Self>,
@@ -462,6 +416,15 @@ impl Shared {
         name: &str,
     ) -> Result<Allocation<T>, Error> {
         malloc(self, kind, count, name, false)
+    }
+
+    /// A block of `bytes` bytes for workspaces.
+    pub(crate) fn allocate_work(
+        self: &Arc<Self>,
+        kind: MemoryKind,
+        bytes: u64,
+    ) -> Result<Allocation<u8>, Error> {
+        malloc(self, kind, bytes, "work memory", false)
     }
 
     /// A buffer of `size` bytes of `kind` memory, placed in one of the kind's heaps, resident,
@@ -503,22 +466,24 @@ impl Shared {
                 "{name}: {bytes} bytes aligned to {align} exceed the address space"
             ))
         })?;
-        let mut pool = lock(&self.heaps[kind.index()]);
-        let placed = if own {
-            pool.allocate_own(layout).map(|a| (a, true))
-        } else {
-            pool.allocate(layout)
-        };
-        let (memory, new_heap) = placed.map_err(|_| no_memory("newHeapWithDescriptor"))?;
-        if new_heap {
-            // Under the pool's lock: once it is free, another thread can place a buffer in the
-            // heap and submit work that uses it.
-            let mut r = lock(&self.residency);
-            r.set.addAllocation(ProtocolObject::from_ref(memory.heap()));
-            r.dirty = true;
-            self.device_allocations.fetch_add(1, Ordering::Relaxed);
-        }
-        drop(pool);
+        let memory = self.with_reclaim(|| {
+            let mut pool = lock(&self.heaps[kind.index()]);
+            let placed = if own {
+                pool.allocate_own(layout).map(|a| (a, true))
+            } else {
+                pool.allocate(layout)
+            };
+            let (memory, new_heap) = placed.map_err(|_| no_memory("newHeapWithDescriptor"))?;
+            if new_heap {
+                // Under the pool's lock: once it is free, another thread can place a buffer in the
+                // heap and submit work that uses it.
+                let mut r = lock(&self.residency);
+                r.set.addAllocation(ProtocolObject::from_ref(memory.heap()));
+                r.dirty = true;
+                self.device_allocations.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(memory)
+        })?;
         // SAFETY: the buffer lies in the range the pool placed, which no other resource uses.
         let buffer = unsafe {
             memory.heap().newBufferWithLength_options_offset(
@@ -562,326 +527,5 @@ impl Shared {
     pub(super) fn sparse_page_bytes(&self) -> u64 {
         self.device
             .sparseTileSizeInBytesForSparsePageSize(SPARSE_PAGE) as u64
-    }
-
-    /// Waits until `point` has completed.
-    fn wait(&self, point: TimelinePoint) -> Result<(), Error> {
-        if self
-            .event(point.timeline)
-            .waitUntilSignaledValue_timeoutMS(point.value, u64::MAX)
-        {
-            Ok(())
-        } else {
-            Err(Error::Timeout)
-        }
-    }
-}
-
-/// The buffers behind [`HostArenas`] and [`DeviceArenas`]: a ring of linear arenas, one per
-/// frame in flight on the render queue, or one per loading batch in flight on the loading
-/// queue. Allocation bumps the current arena; `reset` closes it at a timeline point and moves
-/// to the next arena once the point that closed that one has completed.
-struct Ring {
-    blocks: Vec<Block>,
-    current: usize,
-    /// The current arena, over mapped addresses for host arenas and device addresses for
-    /// device arenas.
-    arena: RefCell<Arena>,
-    name: Box<str>,
-    shared: Arc<Shared>,
-}
-
-struct Block {
-    raw: RawBuffer,
-    address: u64,
-    mapped: Option<NonNull<u8>>,
-    size: u64,
-    /// The point given to the `reset` that closed the arena.
-    done: Option<TimelinePoint>,
-}
-
-// SAFETY: the blocks and their mappings belong to the ring alone.
-unsafe impl Send for Ring {}
-
-impl Block {
-    fn mapped_addr(&self) -> usize {
-        self.mapped.unwrap().addr().get()
-    }
-
-    /// The arena's base: the mapped address when mapped, else the device address.
-    fn base(&self) -> u64 {
-        self.mapped.map_or(self.address, |p| p.addr().get() as u64)
-    }
-}
-
-impl Ring {
-    fn new(
-        shared: &Arc<Shared>,
-        kind: MemoryKind,
-        count: u32,
-        bytes: u64,
-        name: &str,
-    ) -> Result<Self, Error> {
-        if count == 0 || bytes == 0 {
-            return Err(Error::Invalid(format!(
-                "{name}: {count} transient arenas of {bytes} bytes"
-            )));
-        }
-        // From the first block on, so that dropping it frees those made before one that fails.
-        let mut ring = Self {
-            blocks: Vec::with_capacity(count as usize),
-            current: 0,
-            arena: RefCell::new(Arena::new(0, bytes)),
-            name: name.into(),
-            shared: Arc::clone(shared),
-        };
-        for i in 0..count {
-            let raw = shared.create_buffer(kind, bytes, &format!("{name} {i}"), name, false)?;
-            let mapped = (kind != MemoryKind::DeviceLocal)
-                .then(|| NonNull::new(raw.buffer.contents().as_ptr().cast::<u8>()))
-                .flatten();
-            let address = raw.buffer.gpuAddress();
-            ring.blocks.push(Block {
-                raw,
-                address,
-                mapped,
-                size: bytes,
-                done: None,
-            });
-        }
-        if let Some(b) = ring.blocks.iter().find(|b| {
-            !b.base()
-                .wrapping_sub(b.address)
-                .is_multiple_of(MALLOC_ALIGN)
-        }) {
-            return Err(Error::Invalid(format!(
-                "{name}: mapping {:#x} is not aligned like address {:#x}",
-                b.base(),
-                b.address
-            )));
-        }
-        ring.start(0);
-        Ok(ring)
-    }
-
-    /// Makes block `i` the current arena, empty.
-    fn start(&mut self, i: usize) {
-        let arena = self.arena.get_mut();
-        *arena = Arena::new(self.blocks[i].base(), arena.size());
-        self.current = i;
-    }
-
-    /// The current block and the offset of `layout` in it.
-    fn bump(&self, layout: Layout) -> Result<(&Block, u64), AllocError> {
-        let mut arena = self.arena.borrow_mut();
-        let start = arena.allocate(layout)?;
-        Ok((&self.blocks[self.current], start - arena.base()))
-    }
-
-    fn reset(&mut self, after: TimelinePoint) -> Result<(), Error> {
-        self.blocks[self.current].done = Some(after);
-        let next = (self.current + 1) % self.blocks.len();
-        if let Some(done) = self.blocks[next].done {
-            self.shared.wait(done)?;
-            self.blocks[next].done = None;
-        }
-        self.start(next);
-        Ok(())
-    }
-}
-
-impl Drop for Ring {
-    fn drop(&mut self) {
-        for b in self.blocks.drain(..) {
-            self.shared.defer(release(&self.shared, b.address, b.raw));
-        }
-    }
-}
-
-/// Short-lived host-visible memory, Upload or Readback, for the CPU to fill or read: a ring
-/// of linear arenas, one per frame in flight on the render queue or one per loading batch in
-/// flight on the loading queue.
-///
-/// The ring is a `std` [`Allocator`](std::alloc::Allocator), so containers can live in it
-/// through `&HostArenas`, as in `Vec::new_in(&arenas)`. Allocation bumps a pointer in the
-/// current arena and deallocation does nothing: the memory comes back only once the GPU is
-/// done with it, when the ring returns to the arena through [`HostArenas::reset`]. `reset`
-/// takes `&mut self`, so it ends every block allocated before it, and no container borrowing
-/// the ring outlives it. The GPU may use the memory until the point given to the `reset`
-/// that closed the arena has completed.
-///
-/// One thread owns the ring. Dropping it frees the blocks once the GPU is done with the
-/// work submitted before the drop and with the command lists open at it.
-pub struct HostArenas {
-    ring: Ring,
-}
-
-// SAFETY: blocks lie in the mapping of the current arena, disjoint from every other block
-// allocated since the last `reset`. Only `reset` returns the ring to an arena, and it takes
-// `&mut self`, which the trait counts as invalidating the blocks; the mappings last until the
-// ring drops. The ring touches a block only to copy or zero it in `grow` and `shrink`, and
-// no call holds the arena's `RefCell` borrow across another.
-unsafe impl std::alloc::Allocator for HostArenas {
-    /// `layout.size()` bytes from the current arena at a multiple of `layout.align()`; up to
-    /// 256 bytes of alignment the device address is aligned the same. Fails when the arena
-    /// has no room left.
-    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-        let (ptr, _) = self.place(layout)?;
-        Ok(NonNull::slice_from_raw_parts(ptr, layout.size()))
-    }
-
-    /// Does nothing. The memory comes back once the GPU is done with it, after a
-    /// [`HostArenas::reset`].
-    unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {}
-
-    /// In place when `ptr` is the last block allocated and the arena has room.
-    unsafe fn grow(
-        &self,
-        ptr: NonNull<u8>,
-        old: Layout,
-        new: Layout,
-    ) -> Result<NonNull<[u8]>, AllocError> {
-        if self.resize_last(ptr, old.size(), new) {
-            return Ok(NonNull::slice_from_raw_parts(ptr, new.size()));
-        }
-        self.moved(ptr, old, new)
-    }
-
-    unsafe fn grow_zeroed(
-        &self,
-        ptr: NonNull<u8>,
-        old: Layout,
-        new: Layout,
-    ) -> Result<NonNull<[u8]>, AllocError> {
-        // SAFETY: the caller's contract for `grow_zeroed` is the one for `grow`.
-        let block = unsafe { self.grow(ptr, old, new)? };
-        // SAFETY: the bytes past `old.size()` lie in the block.
-        unsafe {
-            let tail = block.cast::<u8>().add(old.size());
-            tail.write_bytes(0, new.size() - old.size());
-        }
-        Ok(block)
-    }
-
-    /// In place when `ptr` meets the new alignment; the last block allocated gives its tail
-    /// back to the arena.
-    unsafe fn shrink(
-        &self,
-        ptr: NonNull<u8>,
-        old: Layout,
-        new: Layout,
-    ) -> Result<NonNull<[u8]>, AllocError> {
-        if !ptr.addr().get().is_multiple_of(new.align()) {
-            return self.moved(ptr, old, new);
-        }
-        self.resize_last(ptr, old.size(), new);
-        Ok(NonNull::slice_from_raw_parts(ptr, new.size()))
-    }
-}
-
-impl HostArenas {
-    /// Resizes the block at `ptr` of `size` bytes to `layout` in place, if it is the last
-    /// block allocated, the arena has room and `ptr` meets `layout.align()`.
-    fn resize_last(&self, ptr: NonNull<u8>, size: usize, layout: Layout) -> bool {
-        let start = ptr.addr().get() as u64;
-        let mut arena = self.ring.arena.borrow_mut();
-        arena.resize_last(start, size as u64, layout).is_ok()
-    }
-
-    /// A new block for `new` holding the start of `old`'s block at `ptr`.
-    fn moved(
-        &self,
-        ptr: NonNull<u8>,
-        old: Layout,
-        new: Layout,
-    ) -> Result<NonNull<[u8]>, AllocError> {
-        let (to, _) = self.place(new)?;
-        // SAFETY: `ptr` holds `old.size()` bytes and the new block `new.size()`, and blocks
-        // allocated since the last reset are disjoint.
-        unsafe { ptr.copy_to_nonoverlapping(to, old.size().min(new.size())) };
-        Ok(NonNull::slice_from_raw_parts(to, new.size()))
-    }
-
-    /// The mapped and device addresses of `layout` in the current arena.
-    fn place(&self, layout: Layout) -> Result<(NonNull<u8>, u64), AllocError> {
-        let (block, offset) = self.ring.bump(layout)?;
-        // SAFETY: the range lies in the block's mapping.
-        let ptr = unsafe { block.mapped.unwrap().add(offset as usize) };
-        Ok((ptr, block.address + offset))
-    }
-
-    /// The device address of `ptr`. Panics if `ptr` is not in the arenas; the end of an
-    /// arena counts, where an empty allocation can land.
-    pub fn gpu_ptr<T>(&self, ptr: NonNull<T>) -> GpuPtr<T> {
-        let addr = ptr.addr().get();
-        let blocks = &self.ring.blocks;
-        // Two blocks can be adjacent in the mapping; a pointer at the start of one is in it,
-        // not at the end of the other.
-        let block = blocks
-            .iter()
-            .find(|b| (b.mapped_addr()..b.mapped_addr() + b.size as usize).contains(&addr))
-            .or_else(|| {
-                blocks
-                    .iter()
-                    .find(|b| b.mapped_addr() + b.size as usize == addr)
-            })
-            .unwrap_or_else(|| panic!("{}: {ptr:p} is not in the arenas", self.ring.name));
-        let offset = (addr - block.mapped_addr()) as u64;
-        // SAFETY: the address lies in or at the end of the block.
-        unsafe { GpuPtr::from_address(GpuAddress(block.address + offset)) }
-    }
-
-    /// Copies `values` into the current arena, at a multiple of 16 and of `T`'s alignment.
-    pub fn upload<T: Pod>(&self, values: &[T]) -> Result<GpuPtr<T>, AllocError> {
-        let layout = Layout::for_value(values)
-            .align_to(16)
-            .map_err(|_| AllocError)?;
-        let (ptr, gpu) = self.place(layout)?;
-        let ptr = ptr.cast::<T>();
-        assert!(
-            ptr.is_aligned(),
-            "{}: upload is not aligned",
-            self.ring.name
-        );
-        // SAFETY: the range was just allocated for `values.len()` values, aligned (asserted
-        // above), and nothing else uses it.
-        unsafe {
-            ptr.copy_from_nonoverlapping(NonNull::from(values).cast(), values.len());
-        }
-        // SAFETY: the range lies in the block.
-        Ok(unsafe { GpuPtr::from_address(GpuAddress(gpu)) })
-    }
-
-    /// Closes the current arena: the work signaling `after` is the last to use it. Moves to
-    /// the next arena, first waiting for the point that closed it.
-    pub fn reset(&mut self, after: TimelinePoint) -> Result<(), Error> {
-        self.ring.reset(after)
-    }
-}
-
-/// Short-lived DeviceLocal memory for scratch and other data the GPU writes and reads within
-/// a frame or a loading batch: a ring of linear arenas, as [`HostArenas`]. Nothing is freed
-/// one by one; [`DeviceArenas::reset`] closes the current arena.
-///
-/// One thread owns the ring. Dropping it frees the blocks once the GPU is done with the
-/// work submitted before the drop and with the command lists open at it.
-pub struct DeviceArenas {
-    ring: Ring,
-}
-
-impl DeviceArenas {
-    /// `layout.size()` bytes from the current arena, at a device address that is a multiple
-    /// of `layout.align()` and of 16. Fails when the arena has no room left.
-    pub fn allocate(&self, layout: Layout) -> Result<GpuPtr<u8>, AllocError> {
-        let layout = layout.align_to(16).map_err(|_| AllocError)?;
-        let (block, offset) = self.ring.bump(layout)?;
-        // SAFETY: the range lies in the block.
-        Ok(unsafe { GpuPtr::from_address(GpuAddress(block.address + offset)) })
-    }
-
-    /// Closes the current arena: the work signaling `after` is the last to use it. Moves to
-    /// the next arena, first waiting for the point that closed it.
-    pub fn reset(&mut self, after: TimelinePoint) -> Result<(), Error> {
-        self.ring.reset(after)
     }
 }
