@@ -1093,6 +1093,7 @@ fn run(options: &Options) -> Option<Screenshot> {
         Ok("traced") => LightingDebugView::Traced(TracedKind::Distance),
         Ok("traced-normal") => LightingDebugView::Traced(TracedKind::Normal),
         Ok("traced-disagree") => LightingDebugView::Traced(TracedKind::Disagreement),
+        Ok("wireframe") => LightingDebugView::Traced(TracedKind::Wireframe),
         Ok("traced-sun") => LightingDebugView::Traced(TracedKind::Sun),
         Ok(other) => panic!("ZORAH_DEBUG_VIEW {other}"),
     };

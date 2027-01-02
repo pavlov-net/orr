@@ -55,6 +55,15 @@ shows progress), and remains responsive. Every launch after that takes the compi
 from a cache on disk.
 :::
 
+Try `--show edges`, `lit`, `clusters`, `normals` or `albedo` to inspect the geometry and materials
+that rays meet. The viewer saves these as linear Rec.709 EXRs by default, except for `lit`,
+which uses PNG. Use `--clay` to keep the scene's lights and replace opaque materials with matte
+gray. The [render passes](/start/cli/#light-camera-and-passes) work on your own scenes too.
+
+```sh
+bazelisk run //examples:viewer -- --headless --show normals --out "$PWD/normals.exr"
+```
+
 To see your own glTF or USD file instead, open it with [the `orr` command](/start/cli/).
 
 ## Common flags

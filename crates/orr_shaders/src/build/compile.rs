@@ -154,6 +154,17 @@ impl Build {
         self
     }
 
+    /// Wraps the standard and linked surfaces of [`LinkPoint::Surface`] in `ty<S>`, a public
+    /// `ISurfaces` generic over `S : ISurfaces`. The wrapper takes no surface id and applies even
+    /// when no custom surfaces are linked. A build takes one wrapper at most.
+    ///
+    /// [`Self::link`] describes how the build finds `module`. For matte gray surfaces under the
+    /// scene's lights, use `.wrap_surfaces("orr_scene.clay", "ClaySurface")`.
+    pub fn wrap_surfaces(mut self, module: &str, ty: &str) -> Self {
+        self.links.push(Link::wrapper(module, ty));
+        self
+    }
+
     /// Uses an existing `#[repr(C)]` Rust type for a Slang struct instead of generating
     /// one; the generated code asserts its size and field offsets.
     pub fn extern_type(mut self, slang_name: &str, rust_path: &str) -> Self {

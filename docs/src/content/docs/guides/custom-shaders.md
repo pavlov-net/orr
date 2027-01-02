@@ -94,6 +94,17 @@ For a complete working example of linking shading ([`ISurface`](/slang/orr_scene
 [`orr_terrain`](/rust/orr_terrain/) in the repository. [Terrain and grass](/guides/terrain/) walks
 through a land and a site of your own.
 
+### Inspect lighting on clay
+
+Add `.wrap_surfaces("orr_scene.clay", "ClaySurface")` before `.compile()` to shade opaque
+surfaces as matte gray under the same lights. This wraps the standard surface and all linked
+types together, so their ids stay the same. The wrapper preserves coverage, normal maps, depth
+offsets and emission, and leaves glass and hair alone. To build both versions, give each its own
+`.out_dir(...)` as in `examples/build.rs` and choose the kernel set in `RendererDesc`.
+
+A wrapper implements `ISurfaces` and takes the original `S : ISurfaces` as its type parameter.
+Only one wrapper can be linked in a build.
+
 ### What a surface or displacement may leave to orr
 
 `IDisplacement` needs only `displace`, and `ISurface` only what your surface changes. The rest have

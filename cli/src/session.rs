@@ -21,7 +21,6 @@ use orr::{FrameDesc, LitView, Renderer, SceneWriter, ViewHooks, ViewTarget};
 use orr_atmosphere::{Aerosol, Atmosphere, AtmosphereState, MAX_SKY_LIGHTS, Ozone, Rayleigh};
 use orr_cook::{Source, TextureSettings, Usage};
 use orr_examples::fly::Camera;
-use orr_examples::linked::KERNELS;
 use orr_examples::scene::{direction, sun};
 use orr_examples::{
     StartingReconstruction, Workers, entries, fixed_time, try_device, try_mount_all_at,
@@ -162,7 +161,7 @@ impl Session {
         let denoiser = (window || picture.output.reconstruction != Reconstruction::Off)
             .then(StartingReconstruction::new);
         let mut desc = RendererDesc {
-            kernels: &KERNELS,
+            kernels: orr_examples::sky_kernels(light.clay),
             ..RendererDesc::default()
         };
         if let Some(page) = entries(&scene.archive, Class::InstancePage).next() {

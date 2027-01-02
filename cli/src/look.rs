@@ -1,6 +1,8 @@
 //! What the options about the picture ask of the renderer.
 
-use orr::lighting::{GuideKind, LightingDebugView, ReferenceSettings, ThinLens, ViewLighting};
+use orr::lighting::{
+    GuideKind, LightingDebugView, ReferenceSettings, ThinLens, TracedKind, ViewLighting,
+};
 use orr::math::camera::rh::view as looking;
 use orr::math::{Quat, Vec3};
 use orr::output::{
@@ -58,8 +60,13 @@ impl Picture {
         }
         if let Some(pass) = pass {
             picture.lighting.debug_view = pass.into();
-            if matches!(picture.lighting.debug_view, LightingDebugView::Guide(_)) {
-                picture.show_values();
+            match picture.lighting.debug_view {
+                LightingDebugView::Guide(_) => picture.show_values(),
+                LightingDebugView::Traced(kind) => {
+                    picture.output = orr_examples::traced_output(kind);
+                    picture.lens.shutter = 0.0;
+                }
+                _ => {}
             }
         }
         Ok(picture)
@@ -159,6 +166,11 @@ impl Picture {
 impl From<Pass> for LightingDebugView {
     fn from(pass: Pass) -> Self {
         match pass {
+            Pass::Edges => Self::Traced(TracedKind::Wireframe),
+            Pass::Lit => Self::Traced(TracedKind::Lit),
+            Pass::Clusters => Self::Traced(TracedKind::Clusters),
+            Pass::ViewNormal => Self::Traced(TracedKind::ViewNormal),
+            Pass::Albedo => Self::Traced(TracedKind::BaseColor),
             Pass::DiffuseAlbedo => Self::Guide(GuideKind::DiffuseAlbedo),
             Pass::SpecularAlbedo => Self::Guide(GuideKind::SpecularAlbedo),
             Pass::Normal => Self::Guide(GuideKind::Normal),
