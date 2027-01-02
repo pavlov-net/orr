@@ -966,18 +966,22 @@ pub(crate) fn build(
     } else {
         None
     };
+    let max_material = (desc.materials.len() as u32).max(1) - 1;
+    let pattern_templates = tessellated
+        .then(|| patterns.templates(max_material))
+        .flatten();
     let build_record = traced.then(|| ProducerBuildGpu {
         template_records: at(template_records_at),
         instantiate_records: at(instantiate_records_at),
         direct_records: at(direct_records_at),
         blas_record: at(blas_record_at),
-        templates: if tessellated {
-            let set = if opaque || desc.opacity == Opacity::Sections {
+        templates: if let Some(set) = pattern_templates {
+            let first = if opaque || desc.opacity == Opacity::Sections {
                 0
             } else {
                 PATTERNS as u64
             };
-            patterns.templates.offset(set)
+            set.addresses.offset(first)
         } else {
             at(templates_at).cast()
         },
@@ -1091,8 +1095,9 @@ pub(crate) fn build(
                 name,
             )
         };
-        // Templates hold geometry index 0; instantiations add the cluster's material.
-        let max_material = (desc.materials.len() as u32).max(1) - 1;
+        // Templates hold geometry index 0; instantiations add the cluster's material, which the
+        // templates' own limit covers too and sizes what is instantiated from them.
+        let max_instantiated = pattern_templates.map_or(max_material, |t| t.max_geometry_index);
         let topology_op =
             |op_kind, args, max| cluster_desc(op_kind, args, topology_tris, topology_verts, max);
         Some(Accel {
@@ -1109,7 +1114,7 @@ pub(crate) fn build(
             templates: own_templates
                 .then(|| {
                     op(
-                        topology_op(RtasOp::BuildTemplates, n_topo as u32, 0),
+                        topology_op(RtasOp::BuildTemplates, n_topo as u32, max_material),
                         template_records_at,
                         BUILD_TEMPLATES,
                         templates_at,
@@ -1120,7 +1125,11 @@ pub(crate) fn build(
             instantiate: instantiated
                 .then(|| {
                     op(
-                        topology_op(RtasOp::InstantiateTemplates, built_clusters, max_material),
+                        topology_op(
+                            RtasOp::InstantiateTemplates,
+                            built_clusters,
+                            max_instantiated,
+                        ),
                         instantiate_records_at,
                         BUILD_INSTANTIATED,
                         instantiated_at,
@@ -1300,6 +1309,7 @@ pub(crate) fn build(
                 record: at(tess_at).cast(),
                 args: at(l.args).cast(),
                 weld_slots: l.weld_slots,
+                templates: pattern_templates,
             }),
             subd: subd.map(|s| (copy_ptr, s.shape)),
             groom,
