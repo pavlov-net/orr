@@ -3,8 +3,9 @@
 use orr::Renderer;
 use orr::gpu::{
     AddressMode, Allocation, Device, Filter, Format, GpuAddress, GpuPtr, Hazards, ImageSlots,
-    LinkPoint, MemoryKind, SamplerDesc, SamplerIndex, SpecData, Stages, StorageImageIndex, Texture,
-    TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc, check_data,
+    LinkPoint, MemoryKind, Recorded, SamplerDesc, SamplerIndex, SpecData, Stages,
+    StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
+    check_data,
 };
 use orr::scene::{PipelineId, SceneCompute, WorldPos};
 use orr_math::{DVec2, DVec3, Vec2, Vec3};
@@ -493,9 +494,8 @@ pub struct OceanState {
     density: Density,
     /// What each cascade of `desc` holds.
     held: Vec<Held>,
-    /// The viewer's point as the next `record` shows the water, and as the last one did.
+    /// The viewer's point as the next `record` shows the water.
     here: Here,
-    before: Option<Here>,
     pipelines: Pipelines,
     cascades: Vec<CascadeState>,
     block: Allocation<OceanGpu>,
@@ -509,12 +509,22 @@ pub struct OceanState {
     strays: [f32; OCEAN_STRAYS as usize],
     /// Seconds the sea has run.
     time: f64,
-    /// The amplitudes are seeded from `desc` at `time` by the next `record`.
+    water: Recorded<Water>,
+}
+
+/// The sea that the cascades' memory holds, and what it lacks.
+#[derive(Clone, Copy)]
+struct Water {
+    /// Where the viewer was.
+    before: Option<Here>,
+    /// The amplitudes are to be seeded from `desc` at `time`.
     seed: bool,
-    /// Which of each cascade's amplitudes and displacements the last `record` wrote.
+    /// Which of each cascade's amplitudes and displacements were written last.
     current: usize,
-    /// Frames recorded since the textures were created, up to 2.
+    /// Frames since the textures were created, up to 2.
     recorded: u32,
+    /// Seconds it lies behind `time`.
+    behind: f64,
 }
 
 impl OceanState {
@@ -562,7 +572,6 @@ impl OceanState {
             strays: strays(desc, &density),
             density,
             here: Here::new(&desc.chart, DVec2::ZERO),
-            before: None,
             pipelines,
             cascades,
             block,
@@ -571,9 +580,13 @@ impl OceanState {
             maps: desc.shore.map(|s| Maps::new(device, s)).transpose()?,
             land: None,
             time: 0.0,
-            seed: true,
-            current: 0,
-            recorded: 0,
+            water: Recorded::new(Water {
+                before: None,
+                seed: true,
+                current: 0,
+                recorded: 0,
+                behind: 0.0,
+            }),
         })
     }
 
@@ -589,14 +602,14 @@ impl OceanState {
             ));
         }
         if desc.spectrum != self.desc.spectrum || desc.cascades != self.desc.cascades {
-            self.seed = true;
+            self.water.set(|w| w.seed = true);
             self.density = desc.spectrum.density();
             self.held = all_held(desc, &self.density);
         }
         self.strays = strays(desc, &self.density);
         if desc.chart != self.desc.chart {
             self.here = Here::new(&desc.chart, DVec2::ZERO);
-            self.before = None;
+            self.water.set(|w| w.before = None);
             self.maps.iter_mut().for_each(Maps::forget);
         }
         self.desc = desc.clone();
@@ -651,7 +664,7 @@ impl OceanState {
     /// Moves the sea to `time` seconds; the next [`record`](Self::record) adds its own.
     pub fn seek(&mut self, time: f64) {
         self.time = time;
-        self.seed = true;
+        self.water.set(|w| (w.seed, w.behind) = (true, 0.0));
     }
 
     /// The [`OceanGpu`] block's address: the consumer data of the water's material, which the
@@ -685,7 +698,7 @@ impl OceanState {
     pub fn textures(&self, cascade: usize) -> [&Texture; 3] {
         let c = &self.cascades[cascade];
         [
-            &c.displacement[self.current].texture,
+            &c.displacement[self.water.get().current].texture,
             &c.gradient.texture,
             &c.moments.texture,
         ]
@@ -695,9 +708,12 @@ impl OceanState {
     /// Call it once per frame during scene compute.
     pub fn record(&mut self, cx: &mut SceneCompute<'_, '_>, dt: f32) -> Result<()> {
         self.time += f64::from(dt);
-        let (from, to) = (self.current, 1 - self.current);
+        self.water.set(|w| w.behind += f64::from(dt));
+        let water = self.water.record(cx.cmd);
+        let dt = water.behind as f32;
+        let (from, to) = (water.current, 1 - water.current);
         let density = &self.density;
-        let seeded = self.seed;
+        let seeded = water.seed;
         if seeded {
             for (c, s) in self.desc.cascades.iter().zip(&mut self.cascades) {
                 s.staging
@@ -710,7 +726,6 @@ impl OceanState {
                     s.staging.size(),
                 );
             }
-            self.seed = false;
         }
         // A seeded frame's amplitudes are already at its time.
         let turn = if seeded { 0.0 } else { dt };
@@ -720,14 +735,14 @@ impl OceanState {
         block.cascade_count = self.cascades.len() as u32;
         block.sampler = self.sampler;
         block.choppiness = self.desc.choppiness;
-        block.inverse_dt = if self.recorded == 0 || dt == 0.0 {
+        block.inverse_dt = if water.recorded == 0 || dt == 0.0 {
             0.0
         } else {
             1.0 / dt
         };
         let at = self.here.at;
         let curvature = self.desc.chart.curvature();
-        block.before = self.here.into(self.before.as_ref().unwrap_or(&self.here));
+        block.before = self.here.into(water.before.as_ref().unwrap_or(&self.here));
         let [along_x, up, along_z] = self.here.axes.map(|a| a.as_vec3().to_array());
         (block.along_x, block.up, block.along_z) = (along_x, up, along_z);
         let origin = WorldPos::new(self.here.origin, 0);
@@ -794,7 +809,7 @@ impl OceanState {
             *g = CascadeGpu {
                 displacement: s.displacement[to].sampled,
                 // Nothing has moved yet on the first frame.
-                previous: s.displacement[if self.recorded == 0 { to } else { from }].sampled,
+                previous: s.displacement[if water.recorded == 0 { to } else { from }].sampled,
                 gradient: s.gradient.sampled,
                 moments: s.moments.sampled,
                 tile: c.tile,
@@ -818,10 +833,10 @@ impl OceanState {
             size_of::<OceanGpu>() as u64,
         );
         for s in &self.cascades {
-            if self.recorded < 2 {
+            if water.recorded < 2 {
                 cx.cmd.discard(&s.displacement[to].texture);
             }
-            if self.recorded == 0 {
+            if water.recorded == 0 {
                 cx.cmd.discard(&s.gradient.texture);
                 cx.cmd.discard(&s.moments.texture);
             }
@@ -889,9 +904,13 @@ impl OceanState {
         cx.cmd
             .barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         cx.cmd.end_pass();
-        self.current = to;
-        self.before = Some(self.here);
-        self.recorded = (self.recorded + 1).min(2);
+        *water = Water {
+            before: Some(self.here),
+            seed: false,
+            current: to,
+            recorded: (water.recorded + 1).min(2),
+            behind: 0.0,
+        };
         Ok(())
     }
 }

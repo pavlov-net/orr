@@ -97,6 +97,7 @@ mod queue;
 mod raster;
 mod ray;
 mod reclaim;
+mod recorded;
 pub mod rtas;
 mod rtas_ops;
 mod slots;
@@ -197,6 +198,7 @@ pub use ray::{
     Call, CompileThreads, HitGroup, HitTable, RayPipelineDesc, RayPipelineFlags, RaygenRecord,
     Reach, ShaderRecord,
 };
+pub use recorded::Recorded;
 pub use rtas::partition_translation;
 pub use rtas_ops::{
     BlasLimits, ClusterCaps, ClusterLimits, ClusterVertexFormat, MoveKind, MoveLimits, PtlasArgs,

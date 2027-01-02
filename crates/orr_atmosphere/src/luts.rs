@@ -3,7 +3,7 @@
 use orr::Result;
 use orr::gpu::{
     AddressMode, Allocation, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards, ImageSlots,
-    MemoryKind, PipelineJobs, SamplerDesc, SpecData, Stages, StorageImageIndex, Texture,
+    MemoryKind, PipelineJobs, Recorded, SamplerDesc, SpecData, Stages, StorageImageIndex, Texture,
     TextureDesc, TextureIndex, TextureKind, TextureMemory, TextureUsage, ViewDesc,
 };
 use orr::math::{DVec3, Vec3};
@@ -234,8 +234,7 @@ fn volume_tiles(size: [u32; 3]) -> [u32; 3] {
 /// the atmosphere too.
 pub struct AtmosphereState {
     desc: Atmosphere,
-    medium_changed: bool,
-    discarded: bool,
+    tables: Recorded<Tables>,
     pipelines: Pipelines,
     /// The block as the next `record` writes it.
     record: AtmosphereGpu,
@@ -254,13 +253,22 @@ pub struct AtmosphereState {
     ms_aux: Allocation<[f32; 4]>,
     ms_sum: Allocation<[f32; 4]>,
     ms_ground: Allocation<[f32; 4]>,
+    sky_views: Vec<Lut>,
+    /// The sky at the ground beneath the focus.
+    ground_view: Lut,
+}
+
+/// What the tables on the GPU hold, and lack.
+#[derive(Clone, Copy)]
+struct Tables {
+    medium_changed: bool,
+    /// The next fold starts over ([`AtmosphereGpu::fold_reset`]).
+    fold_reset: bool,
+    discarded: bool,
     /// The planet and top radii, aerosol asymmetry, droplet diameter and, with height fog, the
     /// fog's falloff height, which places the table's altitude rows, the phase operator was built
     /// for.
     ms_kernel_for: Option<[f32; 5]>,
-    sky_views: Vec<Lut>,
-    /// The sky at the ground beneath the focus.
-    ground_view: Lut,
 }
 
 fn check(desc: &Atmosphere) {
@@ -368,12 +376,16 @@ impl AtmosphereState {
         record.sky_view_count = 1;
         record.sky_view_weight[0] = 1.0;
         record.multiple_scattering_scale = 1.0;
-        record.fold_reset = 1;
         block::medium(desc, &mut record);
+        let tables = Tables {
+            medium_changed: true,
+            fold_reset: true,
+            discarded: false,
+            ms_kernel_for: None,
+        };
         Ok(Self {
             desc: *desc,
-            medium_changed: true,
-            discarded: false,
+            tables: Recorded::new(tables),
             pipelines: Pipelines {
                 transmittance: pipeline("transmittance")?,
                 ms_kernel: pipeline("ms_kernel")?,
@@ -399,7 +411,6 @@ impl AtmosphereState {
             ms_aux,
             ms_sum,
             ms_ground,
-            ms_kernel_for: None,
             sky_views,
             ground_view,
         })
@@ -410,7 +421,7 @@ impl AtmosphereState {
         check(desc);
         self.desc = *desc;
         block::medium(desc, &mut self.record);
-        self.medium_changed = true;
+        self.tables.set(|t| t.medium_changed = true);
     }
 
     /// The candidate lights, at most [`MAX_SKY_LIGHTS`]: ids in the scene's light table. The sky
@@ -449,7 +460,7 @@ impl AtmosphereState {
     /// Makes the next [`record`](Self::record) set every fold weight to its target instead of
     /// fading: for a cut or a jump in the time of day, where a fade would show the old lights.
     pub fn skip_fades(&mut self) {
-        self.record.fold_reset = 1;
+        self.tables.set(|t| t.fold_reset = true);
     }
 
     /// The block, for [`SceneWriter::set_environment`](orr::scene::SceneWriter::set_environment)
@@ -487,6 +498,7 @@ impl AtmosphereState {
     /// Sky light on surfaces comes from one environment for the whole scene: the sky at the focus,
     /// turning into the sky at the ground beneath it as the focus rises from 5 to 30 km.
     pub fn record(&mut self, cx: &mut SceneCompute<'_, '_>, eyes: &[DVec3]) -> Result<()> {
+        let tables = self.tables.record(cx.cmd);
         let d = &self.desc;
         let radius = d.planet_radius;
         let position = cx.foci.first().map_or(d.planet_top, |f| f.position);
@@ -501,6 +513,7 @@ impl AtmosphereState {
         let r = &mut self.record;
         block::anchor(d, position, r);
         r.scene = cx.root.address().0;
+        r.fold_reset = tables.fold_reset.into();
         r.sky_view_count = views as u32;
         r.sky_view_weight[0] = 1.0;
         for (i, eye) in placed[..views].iter().enumerate() {
@@ -517,13 +530,12 @@ impl AtmosphereState {
         r.ground_weight = ground_weight(focus.altitude);
 
         let block = cx.put(&self.record)?;
-        self.record.fold_reset = 0;
         cx.cmd.copy(
             self.block.gpu().cast(),
             block.cast(),
             size_of::<AtmosphereGpu>() as u64,
         );
-        if self.medium_changed {
+        if tables.medium_changed {
             let groups = cx.put(&block::groups(&self.desc))?;
             cx.cmd.copy(
                 self.groups.gpu().cast(),
@@ -531,14 +543,14 @@ impl AtmosphereState {
                 size_of::<[AtmosphereGroups; PASSES]>() as u64,
             );
         }
-        if !self.discarded {
+        if !tables.discarded {
             cx.cmd.discard(&self.transmittance.texture);
             cx.cmd.discard(&self.multiple_scattering.texture);
             cx.cmd.discard(&self.ms_march.texture);
             for lut in self.sky_views.iter().chain([&self.ground_view]) {
                 cx.cmd.discard(&lut.texture);
             }
-            self.discarded = true;
+            tables.discarded = true;
         }
         cx.cmd
             .barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
@@ -559,7 +571,7 @@ impl AtmosphereState {
             last: 0,
             march: StorageImageIndex::NONE,
         };
-        if self.medium_changed {
+        if tables.medium_changed {
             cx.cmd.begin_pass("atmosphere medium", false);
             let t = cx.put_root(&Root {
                 output: self.transmittance.storage,
@@ -585,14 +597,14 @@ impl AtmosphereState {
                     0.0
                 },
             ];
-            if self.ms_kernel_for != Some(kernel_for) {
+            if tables.ms_kernel_for != Some(kernel_for) {
                 let k = cx.put_root(&base)?;
                 cx.cmd.dispatch(
                     &self.pipelines.ms_kernel,
                     k,
                     [MS_VIEW_ZENITHS, MS_ALTITUDES, 1],
                 );
-                self.ms_kernel_for = Some(kernel_for);
+                tables.ms_kernel_for = Some(kernel_for);
             }
             let fog = self.record.fog_density > 0.0;
             let s = cx.put_root(&base)?;
@@ -660,11 +672,12 @@ impl AtmosphereState {
                 [GROUND_SIZE, PASSES as u32, 1],
             );
             cx.cmd.end_pass();
-            self.medium_changed = false;
+            tables.medium_changed = false;
         }
 
         cx.cmd.begin_pass("atmosphere sky view", false);
         let f = cx.put_root(&base)?;
+        tables.fold_reset = false;
         cx.cmd.dispatch(&self.pipelines.fold, f, [1, 1, 1]);
         cx.cmd
             .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());

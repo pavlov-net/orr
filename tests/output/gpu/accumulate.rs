@@ -175,6 +175,19 @@ fn accumulator_mean_matches_f64_mean() {
                 });
             }
             in_flight.push_back(queue.submit(vec![list], &[]).unwrap());
+            // One more of the same is lost: it joins no mean and gives no capture.
+            if k % 8 == 7 {
+                in_flight.drain(..).for_each(wait);
+                let mut list = queue.command_list().unwrap();
+                accumulator
+                    .add(&mut list, frame, sampled, view.gpu(), EXTENT, true)
+                    .unwrap();
+                drop(list);
+                assert_eq!(
+                    accumulator.frames(),
+                    k + 1 - if run == 0 { SKIP } else { 0 }
+                );
+            }
         }
     }
     for point in in_flight {

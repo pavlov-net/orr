@@ -2,7 +2,7 @@
 //! viewer from the land an application links.
 
 use orr::gpu::{
-    Device, Format, GpuAddress, Hazards, ImageSlots, Stages, StorageImageIndex, Texture,
+    Device, Format, GpuAddress, Hazards, ImageSlots, Recorded, Stages, StorageImageIndex, Texture,
     TextureDesc, TextureIndex, TextureMemory, TextureUsage, ViewDesc,
 };
 use orr::scene::SceneCompute;
@@ -80,9 +80,14 @@ pub(super) struct Maps {
     sampled: TextureIndex,
     store: StorageImageIndex,
     _slots: ImageSlots,
-    /// The corner of each as it was last filled.
-    filled: Vec<Option<DVec2>>,
-    /// The one to fill again next though it hasn't moved, as its land may have changed.
+    filled: Recorded<Filled>,
+}
+
+#[derive(Clone)]
+struct Filled {
+    /// The corner of each map as it was last filled.
+    corners: Vec<Option<DVec2>>,
+    /// The map to fill again next though it hasn't moved, as its land may have changed.
     turn: u32,
 }
 
@@ -112,8 +117,10 @@ impl Maps {
             store: slots.storage(&texture, &view)?,
             texture,
             _slots: slots,
-            filled: vec![None; shore.maps as usize],
-            turn: 0,
+            filled: Recorded::new(Filled {
+                corners: vec![None; shore.maps as usize],
+                turn: 0,
+            }),
         })
     }
 
@@ -123,7 +130,7 @@ impl Maps {
 
     /// Has every map filled again, for a chart that has changed.
     pub(super) fn forget(&mut self) {
-        self.filled.fill(None);
+        self.filled.set(|f| f.corners.fill(None));
     }
 
     /// Fills the maps that a viewer at `at` of `chart` has moved out of the middle of, and one more in
@@ -137,6 +144,7 @@ impl Maps {
         land: Option<Land>,
         block: &mut OceanGpu,
     ) -> Result<()> {
+        let filled = self.filled.record(cx.cmd);
         let shore = self.shore;
         block.shore = self.sampled.0;
         block.shore_levels = shore.maps;
@@ -147,7 +155,7 @@ impl Maps {
                 .as_vec2()
                 .to_array();
         }
-        let moved = |map: usize| self.filled[map] != Some(corners[map]);
+        let moved = |map: usize| filled.corners[map] != Some(corners[map]);
         let Some(land) = land else {
             return if (0..corners.len()).any(moved) {
                 Err(Error::Input(
@@ -157,11 +165,11 @@ impl Maps {
                 Ok(())
             };
         };
-        let turn = self.turn as usize;
+        let turn = filled.turn as usize;
         let due: Vec<_> = (0..corners.len())
             .filter(|&map| map == turn || moved(map))
             .collect();
-        if self.filled.iter().all(Option::is_none) {
+        if filled.corners.iter().all(Option::is_none) {
             cx.cmd.discard(&self.texture);
         }
         let axes = [chart.x, chart.x.cross(chart.up)];
@@ -183,12 +191,12 @@ impl Maps {
             let groups = SHORE_SIDE / GROUP;
             cx.cmd
                 .dispatch(cx.pipeline(pipelines.shore), root, [groups, groups, 1]);
-            self.filled[map] = Some(corners[map]);
+            filled.corners[map] = Some(corners[map]);
         }
         cx.cmd
             .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         cx.cmd.end_pass();
-        self.turn = (self.turn + 1) % shore.maps;
+        filled.turn = (filled.turn + 1) % shore.maps;
         Ok(())
     }
 }

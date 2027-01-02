@@ -7,7 +7,7 @@ use std::time::Duration;
 use orr::Result;
 use orr::gpu::{
     AddressMode, Allocation, CommandList, ComputePipeline, Device, Filter, Format, GpuPtr, Hazards,
-    ImageSlots, MemoryKind, PipelineJobs, QueueKind, SamplerDesc, SpecData, Stages,
+    ImageSlots, MemoryKind, PipelineJobs, QueueKind, Recorded, SamplerDesc, SpecData, Stages,
     StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureKind, TextureMemory,
     TextureRegion, TextureUsage, ViewDesc,
 };
@@ -141,10 +141,19 @@ const FLOW_TOP: f32 = 1.5;
 struct Relief {
     heights: Image,
     texels: Allocation<f32>,
-    uploaded: bool,
+    uploaded: Recorded<bool>,
     axes: [Vec3; 3],
     width: f64,
     flow: Flow,
+}
+
+/// What the clouds' own textures lack.
+#[derive(Clone, Copy)]
+struct Lacks {
+    /// Their first contents.
+    uploads: bool,
+    /// The weather of the clouds' seed.
+    weather: bool,
 }
 
 /// Texels waiting to be copied into a texture's mip.
@@ -174,8 +183,7 @@ fn volume(format: Format, extent: [u32; 3], mips: u32) -> TextureDesc {
 /// link `CloudySky` and `CloudyAir`. A scene of the same kernels without clouds takes [`ClearAir`]'s.
 pub struct CloudState {
     desc: Clouds,
-    weather_changed: bool,
-    uploaded: bool,
+    lacks: Recorded<Lacks>,
     weather: ComputePipeline,
     bounds: ComputePipeline,
     frame: ComputePipeline,
@@ -183,7 +191,7 @@ pub struct CloudState {
     record: CloudsGpu,
     clock: f64,
     /// The clock of the last frame recorded.
-    shown: Option<f64>,
+    shown: Recorded<Option<f64>>,
     block: Allocation<CloudsGpu>,
     frame_block: Allocation<ShadowFrame>,
     /// The noise, then the slab tables, as `staged` indexes them.
@@ -371,15 +379,17 @@ impl CloudState {
         record.frame = frame_block.gpu();
         let mut state = Self {
             desc: *desc,
-            weather_changed: true,
-            uploaded: false,
+            lacks: Recorded::new(Lacks {
+                uploads: true,
+                weather: true,
+            }),
             weather,
             bounds,
             frame,
             map,
             record,
             clock: 0.0,
-            shown: None,
+            shown: Recorded::default(),
             block,
             frame_block,
             images,
@@ -406,7 +416,9 @@ impl CloudState {
             desc.droplet_diameter, self.desc.droplet_diameter,
             "the slab tables hold one droplet diameter"
         );
-        self.weather_changed |= desc.seed != self.desc.seed;
+        if desc.seed != self.desc.seed {
+            self.lacks.set(|l| l.weather = true);
+        }
         self.desc = *desc;
         self.describe();
     }
@@ -450,7 +462,7 @@ impl CloudState {
         self.relief = Some(Relief {
             heights,
             texels,
-            uploaded: false,
+            uploaded: Recorded::new(false),
             axes: ground.axes(),
             width: ground.width.into(),
             flow,
@@ -518,7 +530,8 @@ impl CloudState {
         block: GpuPtr<CloudsGpu>,
         weather: GpuPtr<weather::Root>,
     ) {
-        if !self.uploaded {
+        let lacks = self.lacks.record(cmd);
+        if std::mem::take(&mut lacks.uploads) {
             let written = [
                 &self.weather_map,
                 &self.weather_blocks,
@@ -537,19 +550,18 @@ impl CloudState {
                     s.texels.gpu().cast(),
                 );
             }
-            self.uploaded = true;
         }
-        if let Some(r) = self.relief.as_mut().filter(|r| !r.uploaded) {
+        if let Some(r) = self.relief.as_mut().filter(|r| !r.uploaded.get()) {
             let texture = &r.heights.texture;
             cmd.discard(texture);
             let whole = TextureRegion::whole_mip(texture.desc(), 0);
             cmd.copy_to_texture(texture, &whole, r.texels.gpu().cast());
-            r.uploaded = true;
+            *r.uploaded.record(cmd) = true;
         }
         let bytes = size_of::<CloudsGpu>() as u64;
         cmd.copy(self.block.gpu().cast(), block.cast(), bytes);
         cmd.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
-        if self.weather_changed {
+        if std::mem::take(&mut lacks.weather) {
             cmd.dispatch(
                 &self.weather,
                 weather,
@@ -567,7 +579,6 @@ impl CloudState {
                 [WEATHER_WIDTH / across, WEATHER_HEIGHT / across, 1],
             );
             cmd.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
-            self.weather_changed = false;
         }
     }
 
@@ -668,7 +679,7 @@ impl CloudState {
         let Wind { low, high } = self.desc.wind;
         self.record.carried = carried_back(low, self.clock, radius);
         self.record.ice_carried = carried_back(high, self.clock, radius);
-        let since = self.clock - self.shown.replace(self.clock).unwrap_or(self.clock);
+        let since = self.clock - self.shown.get().unwrap_or(self.clock);
         let turned = |wind: Vec3| {
             (wind.as_dvec3() * (since / radius))
                 .as_vec3()
@@ -704,6 +715,7 @@ impl CloudState {
                 self.catch_up(&planet)?;
             }
         }
+        *self.shown.record(cx.cmd) = Some(self.clock);
         let block = cx.put(&self.record)?;
         let weather = cx.put_root(&self.weather_root())?;
         self.prepare(cx.cmd, block, weather);

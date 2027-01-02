@@ -130,10 +130,10 @@ fn ripples_alone_raise_no_foam() {
 /// The record `SlopingLand` reads (`land/land.slang`).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Slope {
-    at: [f32; 2],
-    height: f32,
-    rise: f32,
+pub(super) struct Slope {
+    pub(super) at: [f32; 2],
+    pub(super) height: f32,
+    pub(super) rise: f32,
 }
 
 impl LandData for Slope {
