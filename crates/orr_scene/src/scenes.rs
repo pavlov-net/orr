@@ -12,7 +12,7 @@ use orr_gpu::{
     DEFAULT_ENVIRONMENT, DEFAULT_MEDIUM, Device, DispatchArgs, Filter, GpuAddress, GpuPtr, Hazards,
     HitTable, KernelSet, LatencyMarker, LowLatency, MemoryKind, MeshPipeline, PassResult,
     QueueKind, RayPipeline, SamplerDesc, SamplerIndex, ShaderModule, SpecData, Stages,
-    StorageImageIndex, TextureIndex, TimelinePoint,
+    StorageImageIndex, TextureIndex, TimelinePoint, Workspace,
 };
 use orr_math::{DVec3, IVec3, Quat, Vec3};
 use orr_pack::AssetId;
@@ -36,7 +36,7 @@ use crate::lights::LightTables;
 use crate::loading::{self, Loading, Msg, Urgency, failure};
 use crate::material::{MaterialId, MaterialTable, MaterialWriter};
 use crate::medium_proxy::{ProxyBlas, VolumeRef};
-use crate::memory::{PreprocessArenas, SceneMemory, UploadWindow};
+use crate::memory::{SceneMemory, UploadWindow};
 use crate::mount::{
     Apply, ClipRef, InstancePage, LoadState, MountId, MountTask, Mounts, PackSource, PageId,
     SkeletonRef,
@@ -797,7 +797,8 @@ struct Core {
     ended_frame: u64,
     /// Work of the loading side that the next submit waits for.
     loading: Vec<TimelinePoint>,
-    preprocess: PreprocessArenas,
+    /// Preprocess memory of the frame's device-generated commands.
+    preprocess: Workspace,
     seq: AtomicU64,
     next_frame: u64,
     completed_frame: u64,
@@ -993,7 +994,7 @@ impl Scenes {
                 clock: 1,
                 ended_frame: 0,
                 loading: Vec::new(),
-                preprocess: PreprocessArenas::new(desc.frames_in_flight),
+                preprocess: device.workspace(),
                 seq: AtomicU64::new(1),
                 next_frame: 1,
                 completed_frame: 0,
@@ -4091,9 +4092,9 @@ impl<'a> Frame<'a> {
         let rays = traced.then(|| core.raster.camera_rays(self.pipelines, may));
         let preprocess = match run.preprocess_layout(core.raster.bins)? {
             Some(layout) => {
-                let memory = core.preprocess.allocate(device, layout);
+                let memory = (core.preprocess).allocate_layout(MemoryKind::DeviceLocal, layout);
                 if let Err(e) = &memory {
-                    core.mounts.streaming.out_of_memory(e);
+                    core.mounts.streaming.device_out_of_memory(e);
                 }
                 Some(memory?)
             }
@@ -4507,7 +4508,8 @@ impl<'a> Frame<'a> {
         let points = frame.points.clone();
         self.core.ended_frame = self.id;
         // What fails from here on loses nothing the frame did ([`Self::ended`]).
-        self.core.preprocess.end_frame(last)?;
+        let next = self.device.workspace();
+        std::mem::replace(&mut self.core.preprocess, next).free_after(last);
         let render = self.device.queue(QueueKind::Render).expect("render queue");
         render.mark_frame_end(self.id)?;
         Ok(points)

@@ -16,7 +16,7 @@ use super::device::{Device, Shared};
 use super::queue::Queue;
 use super::{MAX_TIMELINES, lock};
 use crate::TimelinePoint;
-use crate::workspace::FREE_EVERY;
+use crate::reclaim::FREE_EVERY;
 
 type Queues = [Option<Queue>; MAX_TIMELINES];
 
@@ -82,10 +82,12 @@ fn look(shared: &Shared, queues: &Queues) {
     for queue in queues.iter().flatten() {
         queue.free_unused_list();
     }
+    shared.resolve_passes();
     shared.collect();
     // Before the look at what is left, so that whoever adds something after it schedules the next.
     shared.reclaimer.scheduled.store(false, Ordering::Release);
-    let left = !lock(&shared.garbage).is_empty()
+    let left = !shared.garbage.is_empty()
+        || !lock(&shared.unresolved).is_empty()
         || blocks.is_some_and(|c| !c.blocks.is_empty())
         || queues.iter().flatten().any(Queue::keeps_lists);
     if left {

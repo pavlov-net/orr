@@ -309,7 +309,7 @@ pub(super) struct Finished {
 }
 
 // SAFETY: a finished list moves to the thread that commits it, encodes there and is dropped on
-// whichever thread collects garbage. Its commands capture Metal objects, which may be used from
+// whichever thread frees memory. Its commands capture Metal objects, which may be used from
 // any thread one at a time, plain values, and the `Send` closures of `metal_raw`.
 unsafe impl Send for Finished {}
 

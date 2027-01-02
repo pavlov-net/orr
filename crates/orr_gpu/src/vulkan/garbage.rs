@@ -8,7 +8,7 @@ use lye::vk;
 
 use super::device::Shared;
 use crate::memory::Charge;
-use crate::workspace::Progress;
+use crate::reclaim::{Progress, Waiting};
 use crate::{MemoryKind, QueueKind};
 
 /// Timelines a device can have: one per queue kind.
@@ -16,6 +16,9 @@ pub(super) const MAX_TIMELINES: usize = QueueKind::ALL.len();
 
 /// Per timeline, the value that must complete before an item is destroyed (0: none).
 pub(super) type After = [u64; MAX_TIMELINES];
+
+/// What waits for the GPU, each with its device memory of its own.
+pub(super) type Garbage = Waiting<(Option<Own>, Item)>;
 
 pub(super) enum Item {
     Buffer(RawBuffer),
@@ -91,93 +94,37 @@ impl Item {
     }
 }
 
-/// Items waiting for timeline points and command lists, in the order they were deferred.
-pub(super) struct Waiting<T> {
-    /// Each item's points, the first list sequence number it does not wait for (see
-    /// [`crate::queue::OpenLists`]), its memory of its own and the item.
-    entries: Vec<(After, u64, Option<Own>, T)>,
-    /// Per heap, the bytes of the entries' device memory of their own.
-    own_bytes: [u64; vk::MAX_MEMORY_HEAPS as usize],
-}
-
-impl<T> Default for Waiting<T> {
-    fn default() -> Self {
-        Self {
-            entries: Vec::new(),
-            own_bytes: [0; vk::MAX_MEMORY_HEAPS as usize],
-        }
-    }
-}
-
-pub(super) type Garbage = Waiting<Item>;
-
-impl<T> Waiting<T> {
-    fn push(&mut self, after: After, lists: u64, own: Option<Own>, item: T) {
-        if let Some(o) = own {
-            self.own_bytes[o.heap] += o.bytes;
-        }
-        self.entries.push((after, lists, own, item));
-    }
-
-    /// Removes and returns the items whose points have all completed and whose lists have all
-    /// resolved, `first_unresolved` being the smallest sequence number of a list that has not,
-    /// oldest first. `paced`, it takes of those with device memory of their own the oldest
-    /// [`OWN_FREES`], or one in [`OWN_SHARE`] of them when that is more; the rest wait for the
-    /// next collections. Each comes with that memory, which counts as waiting until
-    /// [`Self::freed`].
-    fn take_due(
-        &mut self,
-        completed: &After,
-        first_unresolved: u64,
-        paced: bool,
-    ) -> Vec<(Option<Own>, T)> {
-        let ready = |after: &After, lists: u64| {
-            lists <= first_unresolved && after.iter().zip(completed).all(|(a, c)| a <= c)
-        };
-        let due_own = self
-            .entries
-            .iter()
-            .filter(|(after, lists, own, _)| own.is_some() && ready(after, *lists))
-            .count();
-        let mut quota = if paced {
-            due_own.div_ceil(OWN_SHARE).max(OWN_FREES)
-        } else {
-            due_own
-        };
-        self.entries
-            .extract_if(.., |(after, lists, own, _)| {
-                if !ready(after, *lists) {
-                    return false;
-                }
-                if own.is_none() {
-                    return true;
-                }
-                let taken = quota > 0;
-                quota = quota.saturating_sub(1);
-                taken
-            })
-            .map(|(_, _, own, item)| (own, item))
-            .collect()
-    }
-
-    /// `own` has gone back to the system.
-    fn freed(&mut self, own: Own) {
-        self.own_bytes[own.heap] -= own.bytes;
-    }
-
-    /// Per heap, the bytes of device memory of their own that items have yet to give back.
-    pub(super) fn own_bytes(&self) -> [u64; vk::MAX_MEMORY_HEAPS as usize] {
-        self.own_bytes
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub(super) fn take_all(&mut self) -> Vec<T> {
-        self.own_bytes = [0; vk::MAX_MEMORY_HEAPS as usize];
-        self.entries.drain(..).map(|(_, _, _, item)| item).collect()
-    }
+/// Removes and returns the items that the GPU has come to, `done`, oldest first. `paced`, it takes of
+/// those with device memory of their own the oldest [`OWN_FREES`], or one in [`OWN_SHARE`] of them
+/// when that is more; the rest wait for the next collections.
+fn take_due<T>(
+    items: &mut Vec<(Progress, (Option<Own>, T))>,
+    done: &Progress,
+    paced: bool,
+) -> Vec<(Option<Own>, T)> {
+    let due_own = items
+        .iter()
+        .filter(|(after, (own, _))| own.is_some() && done.reaches(after))
+        .count();
+    let mut quota = if paced {
+        due_own.div_ceil(OWN_SHARE).max(OWN_FREES)
+    } else {
+        due_own
+    };
+    items
+        .extract_if(.., |(after, (own, _))| {
+            if !done.reaches(after) {
+                return false;
+            }
+            if own.is_none() {
+                return true;
+            }
+            let taken = quota > 0;
+            quota = quota.saturating_sub(1);
+            taken
+        })
+        .map(|(_, item)| item)
+        .collect()
 }
 
 impl Shared {
@@ -194,8 +141,10 @@ impl Shared {
             heap: types[ty as usize].heap_index as usize,
             bytes,
         });
-        let Progress { queues, lists } = after;
-        self.garbage.lock().unwrap().push(queues, lists, own, item);
+        if let Some(own) = own {
+            self.freeing[own.heap].fetch_add(own.bytes, Ordering::Relaxed);
+        }
+        self.garbage.push(after, (own, item));
         self.reclaim_later();
     }
 
@@ -218,25 +167,25 @@ impl Shared {
     }
 
     /// Destroys what is due, but only a few of the allocations with device memory of their own.
-    pub(super) fn collect(&self) {
+    pub(crate) fn collect(&self) {
         self.destroy_due(true);
     }
 
     /// Destroys all that is due, and what that frees in turn.
-    pub(super) fn collect_all(&self) {
+    pub(crate) fn collect_all(&self) {
         while self.destroy_due(false) {}
     }
 
     /// Returns whether anything was due.
     fn destroy_due(&self, paced: bool) -> bool {
         let _collecting = self.collecting.lock().unwrap();
-        let Progress { queues, lists } = self.completed_progress();
-        let due = (self.garbage.lock().unwrap()).take_due(&queues, lists, paced);
+        let done = self.completed_progress();
+        let due = (self.garbage).look(|items| take_due(items, &done, paced));
         let any = !due.is_empty();
         for (own, item) in due {
             self.destroy(item);
             if let Some(own) = own {
-                self.garbage.lock().unwrap().freed(own);
+                self.freeing[own.heap].fetch_sub(own.bytes, Ordering::Release);
             }
         }
         if any {
@@ -323,7 +272,12 @@ impl Shared {
 mod tests {
     use super::*;
 
-    const DONE: After = [1; MAX_TIMELINES];
+    fn at(value: u64) -> Progress {
+        Progress {
+            queues: [value; MAX_TIMELINES],
+            lists: 0,
+        }
+    }
 
     fn own(bytes: u64) -> Option<Own> {
         Some(Own { heap: 1, bytes })
@@ -336,38 +290,33 @@ mod tests {
     fn own_memory_frees_oldest_first_at_a_rate_that_follows_what_waits() {
         const BURST: u32 = 400;
         const STEADY: u32 = 3;
-        let mut w = Waiting::<u32>::default();
+        let mut w = Vec::new();
         // Not due until the end, ahead of everything else.
-        w.push([2; MAX_TIMELINES], 0, own(1), u32::MAX);
+        w.push((at(2), (own(1), u32::MAX)));
         for i in 0..BURST {
-            w.push([0; MAX_TIMELINES], 0, own(10), i);
+            w.push((at(0), (own(10), i)));
         }
         let mut next = BURST;
         let mut freed = Vec::new();
         let mut longest = 0;
         for collection in 0..200u32 {
             for _ in 0..STEADY {
-                w.push([1; MAX_TIMELINES], 0, own(10), next);
+                w.push((at(1), (own(10), next)));
                 next += 1;
             }
-            w.push([0; MAX_TIMELINES], 0, None, u32::MAX - 1);
-            let due = w.take_due(&DONE, 0, true);
+            w.push((at(0), (None, u32::MAX - 1)));
+            let due = take_due(&mut w, &at(1), true);
             assert_eq!(
                 due.last(),
                 Some(&(None, u32::MAX - 1)),
                 "an entry without memory"
             );
-            for &(o, i) in &due[..due.len() - 1] {
+            for &(_, i) in &due[..due.len() - 1] {
                 // Entry `i` was deferred at the collection its number gives.
                 let deferred = i.saturating_sub(BURST) / STEADY;
                 longest = longest.max(collection - deferred);
-                w.freed(o.unwrap());
                 freed.push(i);
             }
-            assert_eq!(
-                w.own_bytes()[1],
-                1 + 10 * (u64::from(next) - freed.len() as u64)
-            );
         }
         assert!(freed.is_sorted(), "oldest first");
         let waiting = next as usize - freed.len();
@@ -376,7 +325,7 @@ mod tests {
             "{waiting} still wait"
         );
         assert!(longest <= 64, "an entry waited {longest} collections");
-        let rest = w.take_due(&[2; MAX_TIMELINES], 0, false);
+        let rest = take_due(&mut w, &at(2), false);
         assert_eq!((rest[0].1, rest.len()), (u32::MAX, 1 + waiting));
     }
 }

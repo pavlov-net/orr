@@ -31,13 +31,13 @@ fn run_on(queue: &Queue, list: CommandList<'_>, wait: &[TimelinePoint]) -> Timel
 }
 
 /// The texels of `region` of `source`, which `read`, the `texel_read` kernel, reads on the
-/// render queue after `wait`, and the point it read them by.
+/// render queue after `wait`.
 fn sampled_texels(
     read: &ComputePipeline,
     source: TextureIndex,
     region: &TextureRegion,
     wait: &[TimelinePoint],
-) -> (Allocation<[f32; 4]>, TimelinePoint) {
+) -> Allocation<[f32; 4]> {
     let [x, y, _] = region.offset;
     let [width, height, _] = region.extent;
     let out = readback::<[f32; 4]>(u64::from(width * height), "texels");
@@ -56,8 +56,8 @@ fn sampled_texels(
     let mut list = render().command_list().unwrap();
     list.dispatch(read, root.gpu(), [width.div_ceil(8), height.div_ceil(8), 1]);
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    let point = run_on(render(), list, wait);
-    (out, point)
+    run_on(render(), list, wait);
+    out
 }
 
 fn random_bytes(rng: &mut Rng, n: usize) -> Vec<u8> {
@@ -373,7 +373,7 @@ fn compressed_tails_sample_as_copied() {
             for (mip, want) in (0..desc.mips).zip(mips) {
                 let region = TextureRegion::whole_mip(&desc, mip);
                 let width = region.extent[0];
-                let (out, _) = sampled_texels(&read, source, &region, &[copied]);
+                let out = sampled_texels(&read, source, &region, &[copied]);
                 let wrong = (out.as_slice().unwrap().iter().zip(0..))
                     .filter(|&(texel, i)| {
                         let (x, y) = (i % width, i / width);
@@ -436,7 +436,7 @@ fn tile_sampled_after_loading_wait() {
     let mut slots = ImageSlots::new(d);
     let source = slots.sampled(&t, &ViewDesc::default()).unwrap();
     let read = pipeline(&texel_read::MODULE, "main");
-    let (out, _) = sampled_texels(&read, source, &region, &[loaded]);
+    let out = sampled_texels(&read, source, &region, &[loaded]);
     let wrong = out
         .as_slice()
         .unwrap()

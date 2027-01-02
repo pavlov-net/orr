@@ -1,7 +1,6 @@
 //! Sub-allocation: index ranges in fixed tables, the per-frame upload windows, the frames'
 //! preprocess memory and which frame wrote each readback slot.
 
-use std::alloc::Layout;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::ptr::NonNull;
@@ -9,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use bytemuck::Pod;
 use orr_gpu::{
-    Allocation, Device, DeviceArenas, GpuAddress, GpuPtr, MemoryKind, MemoryPriority, PageBind,
-    ROOT_ALIGN, TimelinePoint, Workspace,
+    Allocation, Device, GpuAddress, GpuPtr, MemoryKind, MemoryPriority, PageBind, ROOT_ALIGN,
+    TimelinePoint, Workspace,
 };
 
 use orr_io::ReadBuffers;
@@ -972,59 +971,6 @@ impl UploadWindow {
             bytes: w.blocks.iter().map(Allocation::size).sum(),
             used: w.last,
         }
-    }
-}
-
-/// Preprocess memory of the frames' device-generated commands: one arena per frame in flight
-/// and one more, each closed at its frame's end, so the arena a frame moves to was last used
-/// by a frame that had completed when it began. The ring is made at the first allocation; a
-/// frame that finds no room moves to a ring of twice the size.
-pub(crate) struct PreprocessArenas {
-    arenas: Option<DeviceArenas>,
-    count: u32,
-    bytes: u64,
-    /// Rings outgrown this frame, dropped once its work is submitted.
-    outgrown: Vec<DeviceArenas>,
-}
-
-impl PreprocessArenas {
-    /// Bytes of the first ring's arenas.
-    const FIRST_BYTES: u64 = 1 << 16;
-
-    pub(crate) fn new(frames_in_flight: u32) -> Self {
-        Self {
-            arenas: None,
-            count: frames_in_flight + 1,
-            bytes: Self::FIRST_BYTES / 2,
-            outgrown: Vec::new(),
-        }
-    }
-
-    /// Memory for `layout` in the current frame's arena.
-    pub(crate) fn allocate(&mut self, device: &Device, layout: Layout) -> Result<GpuPtr<u8>> {
-        if let Some(Ok(p)) = self.arenas.as_mut().map(|a| a.allocate(layout)) {
-            return Ok(p);
-        }
-        let need = (layout.size() + layout.align()) as u64;
-        let bytes = (2 * self.bytes).max(need.next_power_of_two());
-        let grown = device.create_device_arenas(self.count, bytes, "preprocess")?;
-        self.bytes = bytes;
-        self.outgrown.extend(self.arenas.replace(grown));
-        Ok(self
-            .arenas
-            .as_mut()
-            .and_then(|a| a.allocate(layout).ok())
-            .expect("a new preprocess arena holds the layout"))
-    }
-
-    /// Closes the current frame's arena: the work signaling `after`, already submitted, is
-    /// the last to use it.
-    pub(crate) fn end_frame(&mut self, after: TimelinePoint) -> Result<()> {
-        if let Some(a) = &mut self.arenas {
-            a.reset(after)?;
-        }
-        self.outgrown.clear();
-        Ok(())
     }
 }
 

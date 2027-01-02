@@ -164,10 +164,15 @@ impl Device {
             )));
         }
         let raw = match memory {
-            TextureMemory::Dedicated | TextureMemory::Sparse => {
-                if sparse {
-                    d.setPlacementSparsePageSize(SPARSE_PAGE);
-                }
+            TextureMemory::Dedicated => self.shared.with_reclaim(|| {
+                let device = &self.shared.device;
+                device.newTextureWithDescriptor(&d).ok_or_else(|| {
+                    let bytes = device.heapTextureSizeAndAlignWithDescriptor(&d).size as u64;
+                    Error::no_memory("newTexture", name, bytes, MemoryKind::DeviceLocal)
+                })
+            })?,
+            TextureMemory::Sparse => {
+                d.setPlacementSparsePageSize(SPARSE_PAGE);
                 self.shared
                     .device
                     .newTextureWithDescriptor(&d)

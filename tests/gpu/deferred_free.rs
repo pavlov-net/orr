@@ -4,28 +4,19 @@
 
 use std::cell::RefCell;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use orr_gpu::interop::defer_after_submitted;
 use orr_gpu::{
     Device, DeviceDesc, Format, Hazards, ImageSlots, MemoryKind, QueueKind, Stages, TextureDesc,
     TextureMemory, TextureUsage, ViewDesc, Workspace,
 };
-use tests::gpu::{assert_clean, device, readback, render, serial, upload};
+use tests::gpu::{assert_clean, device, eventually, readback, render, serial, upload};
 
 const WAIT: Duration = Duration::from_secs(10);
 
 /// Longer than what is due waits to be freed.
 const LOOKED_AT: Duration = Duration::from_millis(50);
-
-/// Waits until `done`, which nothing this thread does brings about.
-fn eventually(done: impl Fn() -> bool, what: &str) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < WAIT, "{what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
 
 fn device_local_allocations() -> u64 {
     device()

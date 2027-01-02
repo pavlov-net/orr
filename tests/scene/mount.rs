@@ -42,7 +42,8 @@ use orr_scene::{
 };
 use test_util::rng::Rng;
 use tests::gpu::{
-    assert_clean, assert_clean_on, device, read_buffer_on, read_texture_on, serial, wait_on,
+    assert_clean, assert_clean_on, device, eventually, read_buffer_on, read_texture_on, serial,
+    wait_on,
 };
 use tests::renderer::{
     Workers, empty_frame, load_meshes, mounted_with, ready, renderer_desc, settle, time,
@@ -2724,21 +2725,12 @@ fn streamed_texture_tiles_load_exact_and_evict_after_their_hold() {
         // What the loads are staged in comes back without a further frame.
         scenes.prefetch_texture(m, index(&scenes, 1), 0);
         empty_frame(&mut scenes);
-        let start = Instant::now();
-        loop {
+        let staging_is_free = || {
             let pools = scenes.memory().pools;
             let staging = pools.iter().find(|p| p.name == "stream staging").unwrap();
-            if staging.bytes > 0 && staging.used == 0 {
-                break;
-            }
-            assert!(
-                start.elapsed() < tests::gpu::load_patience(),
-                "{} of {} bytes of staging stay taken",
-                staging.used,
-                staging.bytes
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+            staging.bytes > 0 && staging.used == 0
+        };
+        eventually(staging_is_free, "staging stays taken");
         stream_tiles(&mut scenes, m, &[1], budget);
         assert_tiled(&scenes, dev, m, 1, 0..2);
 

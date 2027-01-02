@@ -123,6 +123,34 @@ struct HeapClock {
     at: Instant,
 }
 
+/// The passes of a submit whose timings have yet to be read.
+pub(super) struct Unresolved {
+    point: TimelinePoint,
+    /// Each one's name and the sequence number of its first entry.
+    passes: Vec<(&'static str, u64)>,
+    submitted: Instant,
+}
+
+impl Shared {
+    /// Reads the timings of the submits that have completed, before the ring goes round.
+    pub(super) fn resolve_passes(&self) {
+        let mut unresolved = lock(&self.unresolved);
+        for u in unresolved.extract_if(.., |u| self.is_complete(u.point)) {
+            let clock = HeapClock::now(&self.device);
+            let results = self.timestamps.resolve(&u.passes, u.submitted, clock);
+            let mut r = lock(&self.results);
+            if r.len() == MAX_RESULTS {
+                r.pop_front();
+            }
+            r.push_back((u.point, results));
+        }
+    }
+
+    fn is_complete(&self, point: TimelinePoint) -> bool {
+        self.event(point.timeline).signaledValue() >= point.value
+    }
+}
+
 impl HeapClock {
     fn now(device: &ProtocolObject<dyn MTLDevice>) -> Self {
         Self {
@@ -283,7 +311,7 @@ impl Queue {
         let mut backlog = lock(&self.backlog);
         let point = self.next_point();
         lock(&self.shared.lists).submitted(finished.iter().map(|f| f.seq), point);
-        self.resolve_passes(point, passes);
+        self.time_passes(point, passes);
         let unissued = wait.iter().any(|&p| {
             self.queue_timeline(p)
                 .is_some_and(|t| !t.issued.reached(p.value))
@@ -363,21 +391,15 @@ impl Queue {
     }
 
     /// Keeps the timings of `passes` once the submit signaling `point` completes.
-    fn resolve_passes(&self, point: TimelinePoint, passes: Vec<(&'static str, u64)>) {
+    fn time_passes(&self, point: TimelinePoint, passes: Vec<(&'static str, u64)>) {
         if !passes.is_empty() {
             let submitted = Instant::now();
-            // Read once the submit completes, before the ring goes round.
-            let resolve = move |shared: &Shared| {
-                let clock = HeapClock::now(&shared.device);
-                let results = shared.timestamps.resolve(&passes, submitted, clock);
-                let mut r = lock(&shared.results);
-                if r.len() == MAX_RESULTS {
-                    r.pop_front();
-                }
-                r.push_back((point, results));
-            };
-            self.shared
-                .defer_until(self.timeline(), point.value, Box::new(resolve));
+            lock(&self.shared.unresolved).push(Unresolved {
+                point,
+                passes,
+                submitted,
+            });
+            self.shared.reclaim_later();
         }
     }
 
@@ -649,7 +671,7 @@ impl Device {
 
     /// Whether `point`, on any queue's or host timeline, has completed.
     pub fn is_complete(&self, point: TimelinePoint) -> bool {
-        self.shared.event(point.timeline).signaledValue() >= point.value
+        self.shared.is_complete(point)
     }
 
     /// Why the submit that signals `point`, which has completed, did not run whole: a CPU step
@@ -665,8 +687,7 @@ impl Device {
         if !self.is_complete(point) {
             return None;
         }
-        // Runs the resolves of completed submits.
-        self.shared.collect();
+        self.shared.resolve_passes();
         let store = lock(&self.shared.results);
         let found = store.iter().find(|(p, _)| *p == point);
         Some(found.map_or_default(|(_, r)| r.clone()))

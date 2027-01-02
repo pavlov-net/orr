@@ -323,6 +323,12 @@ impl Queue {
         pools
     }
 
+    /// Frees the lists of completed submits, so that a queue that records nothing new still delivers
+    /// its passes to the profiler. Returns whether others have yet to complete.
+    pub(super) fn retire_completed(&self) -> bool {
+        !self.retire(self.completed()).pending.is_empty()
+    }
+
     fn destroy_resources(&self, r: ListResources) {
         let d = &self.shared.device;
         // SAFETY: the resources are idle and owned by this queue alone.
@@ -648,6 +654,7 @@ impl Queue {
             .lock()
             .unwrap()
             .submitted(finished.iter().map(|f| f.seq), point);
+        let timed = finished.iter().any(|f| !f.passes.is_empty());
         let mut pools = self.pools.lock().unwrap();
         for f in finished {
             pools.pending.push_back(Pending {
@@ -657,6 +664,10 @@ impl Queue {
             });
         }
         drop(pools);
+        // The thread hands over the timings where the queue records nothing new.
+        if timed {
+            self.shared.reclaim_later();
+        }
         timeline.issued.issue(point.value);
         Ok(())
     }
@@ -1138,19 +1149,20 @@ impl HostTimeline {
     }
 }
 
+/// A new timeline semaphore at 0.
+pub(super) fn timeline_semaphore(device: &lye::Device) -> Result<vk::Semaphore, Error> {
+    let mut ty = vk::SemaphoreTypeCreateInfo::default()
+        .semaphore_type(vk::SemaphoreType::TIMELINE)
+        .initial_value(0);
+    let info = vk::SemaphoreCreateInfo::default().push(&mut ty);
+    // SAFETY: valid create info.
+    unsafe { device.create_semaphore(&info, None) }.map_err(Error::vk("vkCreateSemaphore"))
+}
+
 impl Device {
     /// A host timeline at 0.
     pub fn create_host_timeline(&self, name: &str) -> Result<HostTimeline, Error> {
-        let mut ty = vk::SemaphoreTypeCreateInfo::default()
-            .semaphore_type(vk::SemaphoreType::TIMELINE)
-            .initial_value(0);
-        // SAFETY: valid create info.
-        let semaphore = unsafe {
-            self.shared
-                .device
-                .create_semaphore(&vk::SemaphoreCreateInfo::default().push(&mut ty), None)
-        }
-        .map_err(Error::vk("vkCreateSemaphore"))?;
+        let semaphore = timeline_semaphore(&self.shared.device)?;
         name_object(&self.shared.debug_fn, semaphore, name);
         let mut hosts = self.shared.host_timelines.lock().unwrap();
         hosts.push(semaphore);
@@ -1178,10 +1190,6 @@ impl Device {
     pub fn pass_results(&self, point: TimelinePoint) -> Option<Vec<PassResult>> {
         if !self.is_complete(point) {
             return None;
-        }
-        // So that a queue that records nothing new still delivers its passes to the profiler.
-        for queue in QueueKind::ALL.iter().filter_map(|&k| self.queue(k)) {
-            drop(queue.retire(queue.completed()));
         }
         // A submit keeps its passes before it is issued.
         self.shared.wait_issued(point);

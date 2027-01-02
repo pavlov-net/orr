@@ -18,12 +18,12 @@ use orr_memory::HeapPool;
 use super::accel;
 use super::cache::{Compiler, PipelineCache, new_compiler};
 use super::heap::Bindings;
-use super::queue::{Queue, TimestampRing};
+use super::queue::{Queue, TimestampRing, Unresolved};
 use super::reclaim::{Reclaimer, Reclaiming};
 use super::{Buffers, Garbage, MAX_TIMELINES, Obj, Release, Timeline, lock};
 use crate::accel::{EmptyTlas, build_empty_tlas};
 use crate::clusters::{self, Clusters};
-use crate::workspace::Progress;
+use crate::reclaim::Progress;
 use crate::{
     Caps, DeviceDesc, Diagnostics, Error, Limits, MemoryUsage, PassResult, QueueKind,
     TimelinePoint, Tlas, Validation,
@@ -58,15 +58,14 @@ pub(crate) struct Shared {
     ///
     /// [`HostTimeline`]: super::HostTimeline
     pub(super) host_timelines: Mutex<Vec<Obj<ProtocolObject<dyn MTLSharedEvent>>>>,
-    pub(super) garbage: Mutex<Garbage>,
+    pub(super) garbage: Garbage,
     pub(super) reclaimer: Reclaimer,
     /// Command lists that releases deferred while they are open wait for.
     pub(super) lists: Mutex<crate::queue::OpenLists>,
-    /// Held while releases run, so that a thread finding nothing left to take still returns
-    /// after what another thread took: [`Device::pass_results`] reads what they write.
+    /// Held while releases run, so that an allocation that needs their memory comes after them.
     pub(super) collecting: Mutex<()>,
     /// How many times some releases ran.
-    pub(super) collected: AtomicU64,
+    pub(crate) collected: AtomicU64,
     pub(super) buffers: Mutex<Buffers>,
     /// The heaps `gpu_malloc` places buffers in, by [`MemoryKind`](crate::MemoryKind).
     pub(super) heaps: [Mutex<HeapPool>; crate::MemoryKind::ALL.len()],
@@ -78,12 +77,14 @@ pub(crate) struct Shared {
     pub(super) device_allocations: AtomicU64,
     /// Bytes of freed buffers' heaps of their own whose release waits for the GPU.
     pub(super) freeing: AtomicU64,
+    /// The passes of submits whose timings have yet to be read.
+    pub(super) unresolved: Mutex<Vec<Unresolved>>,
     /// Pass results by the point of their submit, oldest first.
     pub(super) results: Mutex<VecDeque<(TimelinePoint, Vec<PassResult>)>>,
     pub(super) timestamps: TimestampRing,
     /// What stands in for cluster and partitioned acceleration structures, while the [`Device`]
     /// is held.
-    pub(super) clusters: OnceLock<Weak<Clusters>>,
+    pub(crate) clusters: OnceLock<Weak<Clusters>>,
     pub(super) accel_kernels: OnceLock<accel::Kernels>,
     /// What every ray tracing pipeline shares, made by the first.
     pub(super) ray: OnceLock<super::ray::RayShared>,
@@ -146,7 +147,7 @@ impl Shared {
 
     /// Runs `release` once the GPU has come to `after`.
     pub(super) fn defer_at(&self, after: Progress, release: Release) {
-        lock(&self.garbage).push(after.queues, after.lists, release);
+        self.garbage.push(after, release);
         self.reclaim_later();
     }
 
@@ -158,19 +159,27 @@ impl Shared {
     /// a finished list's allocations, which free once what was submitted when they dropped has.
     pub(crate) fn collect(&self) {
         let _collecting = lock(&self.collecting);
-        let Progress { queues, lists } = self.completed_progress();
-        self.run_releases(&queues, lists);
+        self.run_releases(&self.completed_progress());
     }
 
-    /// Runs the releases [`Garbage::take_done`] takes, and those they queue in turn.
-    fn run_releases(&self, completed: &[u64; MAX_TIMELINES], first_unresolved: u64) {
+    /// As [`Self::collect`], which leaves nothing that is due.
+    pub(crate) fn collect_all(&self) {
+        self.collect();
+    }
+
+    /// Runs the releases that the GPU has come to, `done`, and those they queue in turn.
+    fn run_releases(&self, done: &Progress) {
         autoreleasepool(|_| {
             loop {
-                let done = lock(&self.garbage).take_done(completed, first_unresolved);
-                if done.is_empty() {
+                let due: Vec<_> = (self.garbage).look(|items| {
+                    items
+                        .extract_if(.., |(after, _)| done.reaches(after))
+                        .collect()
+                });
+                if due.is_empty() {
                     break;
                 }
-                for release in done {
+                for (_, release) in due {
                     release(self);
                 }
                 self.collected.fetch_add(1, Ordering::Release);
@@ -211,7 +220,10 @@ impl Drop for Shared {
     /// Runs what is left to release. The queues, which hold the shared state, are gone, and each
     /// waited for its work.
     fn drop(&mut self) {
-        self.run_releases(&[u64::MAX; MAX_TIMELINES], u64::MAX);
+        self.run_releases(&Progress {
+            queues: [u64::MAX; MAX_TIMELINES],
+            lists: u64::MAX,
+        });
     }
 }
 
@@ -312,7 +324,7 @@ impl Device {
             }),
             timelines,
             host_timelines: Mutex::default(),
-            garbage: Mutex::default(),
+            garbage: Garbage::default(),
             reclaimer: Reclaimer::new(),
             lists: Mutex::default(),
             collecting: Mutex::default(),
@@ -323,6 +335,7 @@ impl Device {
             own_textures: Mutex::default(),
             device_allocations: AtomicU64::new(0),
             freeing: AtomicU64::new(0),
+            unresolved: Mutex::default(),
             results: Mutex::default(),
             timestamps,
             clusters: OnceLock::new(),

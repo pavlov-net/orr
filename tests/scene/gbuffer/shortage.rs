@@ -199,21 +199,6 @@ fn a_renderer_that_runs_out_of_memory_as_it_is_made_leaves_nothing() {
     assert_nothing_left(&before);
 }
 
-/// Arenas whose first blocks find memory and a later one none give those back.
-#[test]
-fn arenas_that_run_out_of_memory_leave_nothing() {
-    let _serial = serial();
-    if shortage().is_none() {
-        return;
-    }
-    let before = taken();
-    drop(with_shortages(Shortages::All, || {
-        assert_nothing_left(&before);
-        device().create_device_arenas(3, 1 << 16, "arenas")
-    }));
-    assert_nothing_left(&before);
-}
-
 /// A block that a workspace makes smaller than usual where memory is short goes with the work that
 /// asked for it.
 #[test]
@@ -331,9 +316,8 @@ fn a_scene_table_past_the_memory_budget_is_refused_by_name() {
     let set_budget = |bytes: u64| {
         budget(bytes);
         let limited = |h: &orr_gpu::HeapReport| h.budget == 1;
-        while (device().memory_report().heaps.iter()).any(limited) != (bytes == 1) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        let taken_up = || (device().memory_report().heaps.iter()).any(limited) == (bytes == 1);
+        tests::gpu::eventually(taken_up, "the device still has its old budget");
     };
     set_budget(1);
     let f = w.scenes.begin_frame(&desc).unwrap();

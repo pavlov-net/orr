@@ -1,4 +1,4 @@
-//! Sub-allocation and transient arenas. In its own process so the device-memory counts it
+//! Sub-allocation and the memory of work. In its own process so the device-memory counts it
 //! reads are its own.
 
 use std::alloc::Layout;
@@ -78,34 +78,26 @@ fn steady_frames_reuse_memory_without_allocating() {
     let out = d
         .gpu_malloc::<u32>(MemoryKind::Readback, 1, "gate out")
         .unwrap();
-    let mut arenas = d
-        .create_device_arenas(FRAMES_IN_FLIGHT as u32, 1 << 16, "frame")
-        .unwrap();
-    let mut frames: Vec<(_, TimelinePoint)> = Vec::new();
+    let mut frames: Vec<(GpuAddress, TimelinePoint)> = Vec::new();
     let mut before = None;
-    for frame in 0..12 {
+    for frame in 0..12usize {
         if frame == 4 {
             before = Some(d.memory_report().device_allocations);
         }
-        let flag = (arenas.allocate(Layout::new::<u32>()).unwrap()).cast::<u32>();
-        if let Some(&(address, point)) = frames
-            .len()
-            .checked_sub(FRAMES_IN_FLIGHT)
-            .map(|i| &frames[i])
-        {
-            assert_eq!(
-                flag.address(),
-                address,
-                "frame {frame} did not reuse its arena"
-            );
+        if let Some(i) = frame.checked_sub(FRAMES_IN_FLIGHT) {
+            queue.wait(frames[i].1, Duration::from_secs(10)).unwrap();
+        }
+        let mut work = d.workspace();
+        let flag = work.allocate::<u32>(MemoryKind::DeviceLocal, 1).unwrap();
+        for (i, &(address, point)) in frames.iter().enumerate() {
             assert!(
-                queue.completed() >= point.value(),
-                "frame {frame} reused its arena before the arena's point completed"
+                flag.address() != address || queue.completed() >= point.value(),
+                "frame {frame} has frame {i}'s memory before its point completed"
             );
         }
-        let aligned = arenas.allocate(Layout::from_size_align(4, 256).unwrap());
-        assert!(aligned.unwrap().address().0.is_multiple_of(256));
-        let mut work = d.workspace();
+        let layout = Layout::from_size_align(4, 4096).unwrap();
+        let aligned = work.allocate_layout(MemoryKind::DeviceLocal, layout);
+        assert!(aligned.unwrap().address().0.is_multiple_of(4096));
         let one = work.upload(&[1u32]).unwrap();
         let root = gate::Root {
             flag,
@@ -123,14 +115,12 @@ fn steady_frames_reuse_memory_without_allocating() {
         let point = queue.submit(vec![list], &[]).unwrap();
         d.gpu_free(scratch, point);
         work.free_after(point);
-        arenas.reset(point).unwrap();
         frames.push((flag.address(), point));
     }
-    assert_ne!(frames[0].0, frames[1].0, "frames in flight share an arena");
     queue
         .wait(frames.last().unwrap().1, Duration::from_secs(10))
         .unwrap();
-    assert_eq!(out.as_slice().unwrap()[0], 1, "the kernel read the arena");
+    assert_eq!(out.as_slice().unwrap()[0], 1, "the kernel read the copy");
     let before = before.unwrap();
     assert!(before > 0, "the count sees no allocations");
     assert_eq!(
@@ -142,8 +132,8 @@ fn steady_frames_reuse_memory_without_allocating() {
 }
 
 /// The bytes counted by label are those the allocator's pools hold in allocations, and the
-/// pools hold every block on the heaps, while buffers of every kind, transient rings and
-/// textures with memory of their own come and go.
+/// pools hold every block on the heaps, while buffers of every kind, memory of
+/// work and textures with memory of their own come and go.
 #[test]
 fn labels_add_up_to_the_pools_allocations() {
     let d = Device::new(&DeviceDesc {
@@ -184,7 +174,10 @@ fn labels_add_up_to_the_pools_allocations() {
             );
         }
     }
-    let rings = d.create_device_arenas(3, 1 << 20, "ledger ring").unwrap();
+    let mut work = d.workspace();
+    for kind in MemoryKind::ALL {
+        work.allocate::<u8>(kind, 1 << 20).unwrap();
+    }
     let textures: Vec<_> = [64, 4096]
         .map(|extent| {
             let desc = TextureDesc::d2(
@@ -198,12 +191,6 @@ fn labels_add_up_to_the_pools_allocations() {
         })
         .into();
     let b = check("with everything held");
-    let ring = b
-        .labels
-        .iter()
-        .find(|l| &*l.label == "ledger ring")
-        .unwrap();
-    assert_eq!(ring.allocations, 3, "a ring's blocks share its label");
     let texture = b
         .labels
         .iter()
@@ -211,11 +198,10 @@ fn labels_add_up_to_the_pools_allocations() {
         .unwrap();
     assert!(texture.dedicated >= 1, "a large texture's own memory");
     held.truncate(7);
-    drop(rings);
+    drop(work);
     drop(textures);
     settle();
-    let b = check("after frees");
-    assert!(!b.labels.iter().any(|l| &*l.label == "ledger ring"));
+    check("after frees");
     drop(held);
     settle();
     check("with nothing held");

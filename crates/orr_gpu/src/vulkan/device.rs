@@ -23,7 +23,7 @@ use super::memory::{MemoryTypes, Pools, Range, buffer_info, buffer_usage};
 #[cfg(feature = "nsight-perf")]
 use super::perf::{self, Perf};
 use super::portable;
-use super::queue::{Calibration, Queue, Timeline};
+use super::queue::{Calibration, Queue, Timeline, timeline_semaphore};
 use super::reclaim::{Reclaimer, Reclaiming};
 use super::rtas::{NativeClusters, cluster_caps};
 use super::surface;
@@ -51,7 +51,7 @@ pub(crate) struct Shared {
     /// With cluster and partitioned acceleration structures of its own.
     pub(crate) native_clusters: Option<NativeClusters>,
     /// What stands in for them, and their debug check, while the [`Device`] is held.
-    pub(super) clusters: OnceLock<Weak<Clusters>>,
+    pub(crate) clusters: OnceLock<Weak<Clusters>>,
     /// With `Caps::device_address_commands`.
     pub(super) dac_fn: Option<lye::khr::device_address_commands::Device>,
     /// With `Caps::indirect_copy`.
@@ -119,12 +119,14 @@ pub(crate) struct Shared {
     pub(super) ledger: crate::memory::Ledger,
     /// Usage of every `gpu_malloc` buffer.
     pub(super) buffer_usage: vk::BufferUsageFlags2,
-    pub(super) garbage: Mutex<Garbage>,
+    pub(super) garbage: Garbage,
+    /// Per heap, the bytes of device memory of their own that what waits there has yet to give back.
+    pub(super) freeing: [AtomicU64; vk::MAX_MEMORY_HEAPS as usize],
     /// Held while due objects are destroyed, so that an allocation that needs their memory comes
     /// after them.
     pub(super) collecting: Mutex<()>,
     /// How many times some were destroyed.
-    pub(super) collected: AtomicU64,
+    pub(crate) collected: AtomicU64,
     pub(super) reclaimer: Reclaimer,
     /// Command lists that frees made while they are open wait for.
     pub(super) lists: Mutex<crate::queue::OpenLists>,
@@ -189,7 +191,7 @@ impl Drop for Shared {
             if let Some(p) = self.perf.take() {
                 p.shut_down();
             }
-            for item in self.garbage.get_mut().unwrap().take_all() {
+            for (_, (_, item)) in self.garbage.look(std::mem::take) {
                 self.destroy(item);
             }
             for (_, p) in self
@@ -646,16 +648,8 @@ impl Device {
             },
         );
         for plan in &plans {
-            let mut ty = vk::SemaphoreTypeCreateInfo::default()
-                .semaphore_type(vk::SemaphoreType::TIMELINE)
-                .initial_value(0);
-            // SAFETY: valid create info.
-            let semaphore = unsafe {
-                device.create_semaphore(&vk::SemaphoreCreateInfo::default().push(&mut ty), None)
-            }
-            .map_err(Error::vk("vkCreateSemaphore"))?;
             timelines[plan.kind.index()] = Some(Timeline {
-                semaphore,
+                semaphore: timeline_semaphore(&device)?,
                 submitted: AtomicU64::new(0),
                 issued: Issued::default(),
             });
@@ -799,7 +793,8 @@ impl Device {
             freed: Mutex::default(),
             ledger: crate::memory::Ledger::default(),
             buffer_usage: usage,
-            garbage: Mutex::default(),
+            garbage: Garbage::default(),
+            freeing: Default::default(),
             collecting: Mutex::default(),
             collected: AtomicU64::new(0),
             reclaimer,
@@ -826,7 +821,6 @@ impl Device {
             physical,
             device,
         });
-        let reclaiming = Arc::new(Reclaiming::start(&shared)?);
         for (i, t) in shared.timelines.iter().enumerate() {
             if let Some(t) = t {
                 name_object(
@@ -855,6 +849,8 @@ impl Device {
             );
             queues[plan.kind.index()] = Some(q);
         }
+        let queues = Arc::new(queues);
+        let reclaiming = Arc::new(Reclaiming::start(&shared, &queues)?);
         if optional.buffer_marker {
             let marker_fn = lye::amd::buffer_marker::Device::load(&shared.instance, &shared.device);
             let _ = shared
@@ -873,7 +869,7 @@ impl Device {
         let _ = shared.classic_bind.set(ClassicBind::new(&shared.device)?);
         let mut device = Device {
             shared,
-            queues: Arc::new(queues),
+            queues,
             clusters,
             empty_tlas: None,
             creation_flags: vk::PipelineCreateFlags2::empty(),

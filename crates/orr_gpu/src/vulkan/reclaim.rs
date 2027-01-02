@@ -7,11 +7,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use lye::vk;
-use lye::vk::TaggedStructure as _;
 
 use super::debug::name_object;
 use super::device::{Device, Shared};
-use crate::workspace::FREE_EVERY;
+use super::garbage::MAX_TIMELINES;
+use super::queue::{Queue, timeline_semaphore};
+use crate::reclaim::FREE_EVERY;
 use crate::{Error, TimelinePoint};
 
 type Then = Box<dyn FnOnce() + Send>;
@@ -22,6 +23,8 @@ pub(super) struct Reclaiming {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
 }
+
+type Queues = [Option<Queue>; MAX_TIMELINES];
 
 /// What the thread shares with the others.
 pub(super) struct Reclaimer {
@@ -52,15 +55,8 @@ struct Until {
 
 impl Reclaimer {
     pub(super) fn new(device: &lye::Device) -> Result<Self, Error> {
-        let mut ty = vk::SemaphoreTypeCreateInfo::default()
-            .semaphore_type(vk::SemaphoreType::TIMELINE)
-            .initial_value(0);
-        let info = vk::SemaphoreCreateInfo::default().push(&mut ty);
-        // SAFETY: valid create info.
-        let wake = unsafe { device.create_semaphore(&info, None) }
-            .map_err(Error::vk("vkCreateSemaphore"))?;
         Ok(Reclaimer {
-            wake,
+            wake: timeline_semaphore(device)?,
             state: Mutex::default(),
             idle: AtomicBool::new(false),
         })
@@ -81,16 +77,16 @@ impl Reclaimer {
 }
 
 impl Reclaiming {
-    pub(super) fn start(shared: &Arc<Shared>) -> Result<Self, Error> {
+    pub(super) fn start(shared: &Arc<Shared>, queues: &Arc<Queues>) -> Result<Self, Error> {
         name_object(
             &shared.debug_fn,
             shared.reclaimer.wake,
             "orr reclaimer wake",
         );
-        let s = Arc::clone(shared);
+        let (s, q) = (Arc::clone(shared), Arc::downgrade(queues));
         let thread = std::thread::Builder::new()
             .name("orr reclaim".into())
-            .spawn(move || run(&s))
+            .spawn(move || run(&s, &q))
             .map_err(|e| Error::Invalid(format!("the thread that frees memory: {e}")))?;
         Ok(Reclaiming {
             shared: Arc::clone(shared),
@@ -117,10 +113,10 @@ impl Drop for Reclaiming {
     }
 }
 
-fn run(shared: &Shared) {
+fn run(shared: &Shared, queues: &Weak<Queues>) {
     crate::name_thread!("orr reclaim");
     let mut next = Instant::now();
-    while let Some(until) = shared.reclaim(&mut next) {
+    while let Some(until) = shared.reclaim(queues, &mut next) {
         let info = vk::SemaphoreWaitInfo::default()
             .flags(vk::SemaphoreWaitFlags::ANY)
             .semaphores(&until.semaphores)
@@ -150,7 +146,7 @@ impl Shared {
     /// Tells who waits for points that have completed and, from `next` on, frees what is due and
     /// sets the next time to. `None` once the device's last handle has gone, and everything with it
     /// that the GPU is done with.
-    fn reclaim(&self, next: &mut Instant) -> Option<Until> {
+    fn reclaim(&self, queues: &Weak<Queues>, next: &mut Instant) -> Option<Until> {
         let r = &self.reclaimer;
         let (ends, woken, done) = {
             let mut state = r.state.lock().unwrap();
@@ -181,7 +177,9 @@ impl Shared {
         }
         // Before the look, so that whoever adds something after it wakes the thread.
         r.idle.store(true, Ordering::Release);
-        let left = !self.garbage.lock().unwrap().is_empty()
+        let left = (queues.upgrade()).is_some_and(|q| {
+            (q.iter().flatten()).fold(false, |left, q| left | q.retire_completed())
+        }) || !self.garbage.is_empty()
             || clusters.is_some_and(|c| !c.blocks.is_empty());
         if left {
             r.idle.store(false, Ordering::Release);

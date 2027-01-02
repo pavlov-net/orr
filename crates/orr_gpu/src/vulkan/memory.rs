@@ -1,23 +1,22 @@
 //! `gpu_malloc` and transient arenas: buffers with device addresses, sub-allocated from
 //! orr_memory pools.
 
-use std::alloc::{AllocError, Layout};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
 use lye::vk;
 use lye::vk::TaggedStructure as _;
-use orr_memory::{AllocationFlags, Allocator, AllocatorDesc, Arena, Pool, PoolDesc};
+use orr_memory::{AllocationFlags, Allocator, AllocatorDesc, Pool, PoolDesc};
 
 use super::debug::name_object;
 use super::device::{Device, Shared};
 use super::garbage::{Item, RawBuffer};
-use crate::workspace::Progress;
+use crate::reclaim::Progress;
 use crate::{
     Error, GpuAddress, GpuPtr, HeapReport, MemoryBreakdown, MemoryKind, MemoryPriority,
     MemoryReport, PoolUsage, TimelinePoint,
@@ -293,14 +292,14 @@ const PLACEMENT_MIN_BYTES: u64 = 64 << 10;
 /// maps at a page, file reads go straight into them, as unbuffered reads need.
 const STAGING_ALIGN: u64 = 4096;
 
-/// The allocator and its pools: per kind one buffer pool per priority, one pool of transient
-/// arena blocks, image pools apart from buffer pools, and render targets apart from both.
+/// The allocator and its pools: per kind one buffer pool per priority, one pool of the blocks of
+/// workspaces, image pools apart from buffer pools, and render targets apart from both.
 pub(super) struct Pools {
     pub(super) allocator: Allocator,
     /// By priority, then kind.
     buffers: [[Pool; MemoryKind::ALL.len()]; 3],
-    /// DeviceLocal arena blocks.
-    transient: Pool,
+    /// DeviceLocal blocks of workspaces.
+    work: Pool,
     /// DeviceLocal and Upload (host-copy) textures.
     images: [Pool; 2],
     targets: Pool,
@@ -348,7 +347,7 @@ impl Pools {
             kinds(Normal, "")?,
             kinds(High, " high")?,
         ];
-        let transient = pool("orr transient", DeviceLocal, High)?;
+        let work = pool("orr work", DeviceLocal, High)?;
         let images = [
             pool("orr textures", DeviceLocal, Normal)?,
             pool("orr host-copy textures", Upload, Normal)?,
@@ -357,7 +356,7 @@ impl Pools {
         Ok(Self {
             allocator,
             buffers,
-            transient,
+            work,
             images,
             targets,
             placement_align,
@@ -387,13 +386,18 @@ impl Pools {
 
     /// The budgets, asked of the system again where the last answer is older than [`BUDGET_AGE`].
     pub(super) fn budgets(&self) -> Vec<orr_memory::HeapBudget> {
-        {
+        let frame = {
             let mut asked = self.asked.lock().unwrap();
-            if asked.is_none_or(|(at, _)| at.elapsed() >= BUDGET_AGE) {
+            let old = asked.is_none_or(|(at, _)| at.elapsed() >= BUDGET_AGE);
+            old.then(|| {
                 let frame = asked.map_or(0, |(_, frame)| frame + 1);
-                self.allocator.set_frame(frame);
                 *asked = Some((Instant::now(), frame));
-            }
+                frame
+            })
+        };
+        // Outside the lock: meanwhile other threads read the last answer.
+        if let Some(frame) = frame {
+            self.allocator.set_frame(frame);
         }
         self.allocator.heap_budgets()
     }
@@ -416,8 +420,8 @@ enum Place {
     Pool(MemoryPriority),
     /// A `VkDeviceMemory` of its own, at the priority of that pool.
     Own(MemoryPriority),
-    /// The pool of arena blocks, which are DeviceLocal.
-    Transient,
+    /// The pools of blocks for workspaces.
+    Work,
 }
 
 impl Shared {
@@ -431,28 +435,13 @@ impl Shared {
         self.malloc(Place::Pool(MemoryPriority::Normal), kind, count, name)
     }
 
-    /// What `create` makes, which tries again where it found no memory and some has been freed since
-    /// it began: here, or meanwhile on another thread.
-    fn with_reclaim<T>(&self, create: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
-        let before = self.collected.load(Ordering::Acquire);
-        create().or_else(|e| {
-            if !matches!(e, Error::OutOfMemory { .. }) {
-                return Err(e);
-            }
-            self.free_unused();
-            if self.collected.load(Ordering::Acquire) == before {
-                return Err(e);
-            }
-            create()
-        })
-    }
-
-    /// Frees at once all memory that the GPU is done with, what workspaces have given back included.
-    pub(super) fn free_unused(&self) {
-        if let Some(c) = self.clusters.get().and_then(Weak::upgrade) {
-            c.blocks.reclaim(self);
-        }
-        self.collect_all();
+    /// A block of `bytes` bytes for workspaces.
+    pub(crate) fn allocate_work(
+        self: &Arc<Self>,
+        kind: MemoryKind,
+        bytes: u64,
+    ) -> Result<Allocation<u8>, Error> {
+        self.malloc(Place::Work, kind, bytes, "work memory")
     }
 
     fn malloc<T>(
@@ -473,8 +462,7 @@ impl Shared {
             })?;
         let align = (align_of::<T>() as u64).max(MALLOC_ALIGN);
         let usage = self.buffer_usage;
-        let (raw, mapped) = self
-            .with_reclaim(|| self.create_buffer_in(place, kind, size, usage, align, name, name))?;
+        let (raw, mapped) = self.create_buffer_in(place, kind, size, usage, align, name, name)?;
         let cpu = mapped.map(NonNull::cast::<T>);
         if let Some(p) = cpu {
             assert!(
@@ -544,15 +532,16 @@ impl Shared {
         if kind == MemoryKind::Staging {
             offset_align = offset_align.max(STAGING_ALIGN);
         }
-        // Device-generated commands preprocess into arena memory.
-        if matches!(place, Place::Transient) && self.caps.generated_commands {
+        // Device-generated commands preprocess into work memory.
+        if matches!(place, Place::Work) && self.caps.generated_commands {
             usage |= vk::BufferUsageFlags2::PREPROCESS_BUFFER_EXT;
         }
         let mut usage = vk::BufferUsageFlags2CreateInfo::default().usage(usage);
         let info = buffer_info(size, &self.families, &mut usage);
         let pool = match place {
             Place::Pool(p) | Place::Own(p) => pools.buffers[p as usize][kind.index()],
-            Place::Transient => pools.transient,
+            Place::Work if kind == MemoryKind::DeviceLocal => pools.work,
+            Place::Work => pools.buffers[MemoryPriority::Normal as usize][kind.index()],
         };
         let mut flags = if self.memory.host_visible(kind) {
             AllocationFlags::MAPPED
@@ -566,18 +555,20 @@ impl Shared {
         if placeable {
             flags |= AllocationFlags::CAN_ALIAS;
         }
-        // SAFETY: valid create info for this device.
-        let (buffer, allocation) = unsafe {
-            pools
-                .allocator
-                .create_buffer(pool, &info, offset_align, flags, name)
-        }
-        .map_err(|e| match e {
-            orr_memory::Error::Vulkan {
-                call,
-                result: vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
-            } => Error::no_memory(call, name, size, kind),
-            e => memory_error(e),
+        let (buffer, allocation) = self.with_reclaim(|| {
+            // SAFETY: valid create info for this device.
+            let made = unsafe {
+                pools
+                    .allocator
+                    .create_buffer(pool, &info, offset_align, flags, name)
+            };
+            made.map_err(|e| match e {
+                orr_memory::Error::Vulkan {
+                    call,
+                    result: vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+                } => Error::no_memory(call, name, size, kind),
+                e => memory_error(e),
+            })
         })?;
         let mapped = allocation.mapped;
         // SAFETY: the buffer has device-address usage and bound memory.
@@ -667,7 +658,7 @@ impl Shared {
     fn heap_reports(&self) -> Vec<HeapReport> {
         let p = &self.memory.properties;
         // Before the usage, so that what goes meanwhile never counts as used and not as freeing.
-        let freeing = self.garbage.lock().unwrap().own_bytes();
+        let freeing = self.freeing.each_ref().map(|f| f.load(Ordering::Acquire));
         (self.pools.budgets().iter().enumerate())
             .map(|(i, b)| HeapReport {
                 size: p.memory_heaps[i].size,
@@ -689,14 +680,8 @@ impl Shared {
 
     fn breakdown(&self) -> MemoryBreakdown {
         let allocator = &self.pools.allocator;
-        let blocks = self
-            .pools
-            .budgets()
-            .iter()
-            .map(|b| u64::from(b.blocks))
-            .sum();
         let p = &self.memory.properties;
-        let pools = allocator
+        let pools: Vec<_> = allocator
             .pool_stats()
             .into_iter()
             .map(|s| PoolUsage {
@@ -708,11 +693,12 @@ impl Shared {
                 allocation_bytes: s.allocation_bytes,
             })
             .collect();
+        let live = pools.iter().map(|p| p.blocks).sum();
         MemoryBreakdown {
             labels: self.ledger.labels(),
             pools,
             heaps: self.heap_reports(),
-            device_allocations: blocks,
+            device_allocations: live,
             max_device_allocations: u64::from(self.caps.limits.max_memory_allocations),
         }
     }
@@ -794,100 +780,5 @@ impl Device {
     /// [`Device::memory_report`], for reading on demand.
     pub fn memory_breakdown(&self) -> MemoryBreakdown {
         self.shared.breakdown()
-    }
-}
-
-/// Short-lived DeviceLocal memory for the GPU, handed out as device addresses: a ring of
-/// linear arenas, one per frame in flight on the render queue or one per loading batch in
-/// flight on the loading queue. The blocks hold only transient memory. Nothing is freed one
-/// by one; [`DeviceArenas::reset`] closes the current arena.
-///
-/// One thread owns the ring. Dropping it frees the blocks once the GPU is done with the
-/// work submitted before the drop and with the command lists open at it.
-pub struct DeviceArenas {
-    blocks: Vec<Block>,
-    current: usize,
-    shared: Arc<Shared>,
-}
-
-struct Block {
-    raw: RawBuffer,
-    arena: Arena,
-    /// The point given to the `reset` that closed the arena.
-    done: Option<TimelinePoint>,
-}
-
-impl Device {
-    /// `count` arenas of `bytes` each in DeviceLocal memory, from transient-only blocks.
-    pub fn create_device_arenas(
-        &self,
-        count: u32,
-        bytes: u64,
-        name: &str,
-    ) -> Result<DeviceArenas, Error> {
-        if count == 0 || bytes == 0 {
-            return Err(Error::Invalid(format!(
-                "{name}: {count} transient arenas of {bytes} bytes"
-            )));
-        }
-        // From the first block on, so that dropping it frees those made before one that fails.
-        let mut arenas = DeviceArenas {
-            blocks: Vec::with_capacity(count as usize),
-            current: 0,
-            shared: Arc::clone(&self.shared),
-        };
-        for i in 0..count {
-            let (raw, _) = self.shared.create_buffer_in(
-                Place::Transient,
-                MemoryKind::DeviceLocal,
-                bytes,
-                self.shared.buffer_usage,
-                MALLOC_ALIGN,
-                &format!("{name} {i}"),
-                name,
-            )?;
-            let address = raw.address;
-            arenas.blocks.push(Block {
-                raw,
-                arena: Arena::new(address, bytes),
-                done: None,
-            });
-        }
-        Ok(arenas)
-    }
-}
-
-impl DeviceArenas {
-    /// `layout.size()` bytes from the current arena, at a device address that is a multiple
-    /// of `layout.align()` and of 16. Fails when the arena has no room left.
-    pub fn allocate(&mut self, layout: Layout) -> Result<GpuPtr<u8>, AllocError> {
-        let layout = layout
-            .align_to(MIN_ALIGN as usize)
-            .map_err(|_| AllocError)?;
-        let address = self.blocks[self.current].arena.allocate(layout)?;
-        // SAFETY: the range lies in the block.
-        Ok(unsafe { GpuPtr::from_address(GpuAddress(address)) })
-    }
-
-    /// Closes the current arena: the work signaling `after` is the last to use it. Moves to
-    /// the next arena, first waiting for the point that closed it.
-    pub fn reset(&mut self, after: TimelinePoint) -> Result<(), Error> {
-        self.blocks[self.current].done = Some(after);
-        let next = (self.current + 1) % self.blocks.len();
-        if let Some(done) = self.blocks[next].done {
-            self.shared.wait(done, Duration::MAX)?;
-            self.blocks[next].done = None;
-        }
-        self.blocks[next].arena.reset();
-        self.current = next;
-        Ok(())
-    }
-}
-
-impl Drop for DeviceArenas {
-    fn drop(&mut self) {
-        for b in self.blocks.drain(..) {
-            self.shared.defer_after_submitted(Item::Buffer(b.raw));
-        }
     }
 }

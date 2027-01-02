@@ -3,8 +3,7 @@
 //! and [Metal placement heaps](https://developer.apple.com/documentation/metal/mtlheap).
 //!
 //! Applications using `orr` or `orr_gpu` normally allocate through `orr_gpu`'s
-//! `Device::gpu_malloc`, `Device::workspace` and `DeviceArenas` rather than calling `orr_memory`
-//! directly. Use this crate directly when building custom sub-allocators or GPU backends.
+//! `Device::gpu_malloc` and `Device::workspace` rather than calling `orr_memory` directly. Use this crate directly when building custom sub-allocators or GPU backends.
 //!
 //! # Allocators
 //!
@@ -17,7 +16,6 @@
 //!   (Apple targets only).
 //! - [`VirtualBlock`] places ranges ([`VirtualAllocation`], [`VirtualStats`]) inside any address
 //!   space the caller owns, using VMA's virtual allocator. Needs no GPU device.
-//! - [`Arena`] bump-allocates device-address ranges and frees them all in one step.
 //!
 //! # Layouts and errors
 //!
@@ -38,11 +36,9 @@
 // The crate docs link the Vulkan allocator, which Apple targets lack.
 #![cfg_attr(target_vendor = "apple", allow(rustdoc::broken_intra_doc_links))]
 
-mod arena;
 mod sys;
 mod virtual_block;
 
-pub use arena::Arena;
 pub use virtual_block::{VirtualAllocation, VirtualBlock, VirtualStats};
 pub use vulkan_memory_allocator_sys::LOG_TARGET;
 
