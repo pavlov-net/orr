@@ -4,17 +4,23 @@
 //! overlay shows the exposure. The camera orbits the scene; a still camera averages its
 //! frames in a scene-referred hook. Windowed runs denoise with ray reconstruction.
 //!
-//! `viewer [--still] [--reference] [--frames N] [--headless] [--out file.png]`. `--reference`
-//! renders the accumulation reference at 64 bounces and 64 dielectric vertices, without a denoiser.
+//! `viewer [--still] [--reference] [--frames N] [--headless] [--extent WxH] [--out FILE]`.
+//! `--reference` renders at 64 bounces and 64 dielectric vertices, without a denoiser.
 //! Headless runs keep the camera still, render 480 x 270 for 120 frames unless told otherwise
 //! and write the last frame as a PNG; windowed runs with `--out` write their last frame as the
 //! window shows it, overlay included. `--record FILE` writes a film along the orbit
 //! instead (`orr_examples::film` describes its flags).
+//!
+//! `--show edges` captures the coverage of triangle edges, `--show clusters` colors each cluster,
+//! `--show normals` shows view-space shading normals and `--show albedo` shows base colors through
+//! glass. These captures default to linear Rec. 709 EXRs. Lay the edges over `--show lit`, a PNG of the
+//! triangles under a white sky, for a wireframe. `--clay` keeps the scene's lights and replaces
+//! opaque surfaces with matte gray.
 
 use std::time::{Duration, Instant};
 
 use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
-use orr::lighting::{ReferenceSettings, ViewLighting};
+use orr::lighting::{LightingDebugView, ReferenceSettings, TracedKind, ViewLighting};
 use orr::math::Vec3;
 use orr::math::camera::rh::view;
 use orr::output::{
@@ -23,7 +29,6 @@ use orr::output::{
 };
 use orr::scene::{FrameTime, Lens, Projection, RendererDesc, TextureFilter};
 use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
-use orr_examples::linked::KERNELS;
 use orr_examples::overlay::Overlay;
 use orr_examples::scene::{FOV_Y, Showcase, TARGET, orbit_eye};
 use orr_examples::window::Window;
@@ -47,7 +52,16 @@ fn main() {
 fn example() {
     let options = Options::from_args_or_record();
     if let Some(c) = run(&options) {
-        options.save("viewer", |path| c.save(path));
+        let mut path = options.out_path("viewer");
+        if c.scene_referred
+            && !path
+                .extension()
+                .unwrap_or_default()
+                .eq_ignore_ascii_case("exr")
+        {
+            path.as_mut_os_string().push(".exr");
+        }
+        orr_examples::save(&path, |path| c.save(path));
     }
     assert_clean();
 }
@@ -55,12 +69,25 @@ fn example() {
 /// Runs the example; headless runs and runs with `--out` return their last frame.
 pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let reference = options.has("--reference");
+    let traced = options.value("--show").map(|kind| match kind {
+        "edges" => TracedKind::Wireframe,
+        "lit" => TracedKind::Lit,
+        "clusters" => TracedKind::Clusters,
+        "normals" => TracedKind::ViewNormal,
+        "albedo" => TracedKind::BaseColor,
+        _ => panic!("--show takes edges, lit, clusters, normals or albedo, got {kind}"),
+    });
     let gpu = device();
-    let starting = (!options.headless && !reference).then(StartingReconstruction::new);
-    let mut window = (!options.headless)
-        .then(|| Window::for_run(options, "orr viewer", options.extent([1920, 1080])));
+    let starting =
+        (!options.headless && !reference && traced.is_none()).then(StartingReconstruction::new);
+    let extent = options.extent(if options.headless {
+        HEADLESS_EXTENT
+    } else {
+        [1920, 1080]
+    });
+    let mut window = (!options.headless).then(|| Window::for_run(options, "orr viewer", extent));
     let desc = RendererDesc {
-        kernels: &KERNELS,
+        kernels: orr_examples::sky_kernels(options.has("--clay")),
         ..RendererDesc::default()
     };
     let mut display = window
@@ -79,7 +106,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let listed = [scene];
 
     let headless_target = options.headless.then(|| {
-        let [w, h] = HEADLESS_EXTENT;
+        let [w, h] = extent;
         gpu.create_texture(
             &TextureDesc::d2(
                 Format::Rgba8Unorm,
@@ -97,7 +124,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let still = options.headless || options.has("--still");
     let mut average =
         Accumulator::new(gpu, desc.frames_in_flight, ACCUMULATE_AFTER).expect("accumulator");
-    let lighting = if reference {
+    let mut lighting = if reference {
         ViewLighting {
             max_bounces: REFERENCE_DEPTH,
             dielectric_depth: REFERENCE_DEPTH,
@@ -106,6 +133,21 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         }
     } else {
         ViewLighting::default()
+    };
+    lighting.debug_view = traced.map_or(LightingDebugView::None, LightingDebugView::Traced);
+    let output = traced.map_or_else(ViewOutput::default, orr_examples::traced_output);
+    let png = options
+        .out
+        .as_ref()
+        .and_then(|p| p.extension())
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    let screenshot = match traced {
+        Some(kind) if kind != TracedKind::Lit && !png => {
+            ScreenshotRequest::SceneReferred { rec709: true }
+        }
+        _ => ScreenshotRequest::Display {
+            include_ui: !options.headless && traced.is_none(),
+        },
     };
     let frames = options
         .frames
@@ -146,7 +188,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         let id = f.id();
         let telemetry = f.exposure_telemetry(history);
         let (extent, target) = match (&headless_target, f.display()) {
-            (Some(t), _) => (HEADLESS_EXTENT, ViewTarget::Texture(t)),
+            (Some(t), _) => (extent, ViewTarget::Texture(t)),
             (None, Some((resolved, extent))) => {
                 let text = readout(extent, time, &resolved, telemetry.as_ref());
                 overlay.layout(extent, time, &text);
@@ -169,13 +211,10 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             lens: Lens::default(),
             camera_cut: false,
             not_rendering_scene: false,
-            screenshot: (capture && final_frame).then_some(ScreenshotRequest::Display {
-                include_ui: !options.headless,
-            }),
+            screenshot: (capture && final_frame).then_some(screenshot),
             texture_filter: TextureFilter::Hardware,
             target,
         };
-        let output = ViewOutput::default();
         f.prepare_view(&view, &lighting, &output)
             .expect("prepare view");
         f.update_scenes(&mut |c| showcase.sky.record(c, &[]).expect("sky passes"))

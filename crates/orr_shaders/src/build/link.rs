@@ -342,7 +342,7 @@ impl LinkPoint {
     }
 }
 
-/// One `Build::link` call.
+/// One `Build::link` or `Build::wrap_surfaces` call.
 #[derive(Clone, Debug)]
 pub(super) struct Link {
     pub(crate) point: LinkPoint,
@@ -354,6 +354,8 @@ pub(super) struct Link {
     pub(super) source: Option<Source>,
     /// What the type declares by the methods its source has; set by [`resolve`].
     pub(super) declares: u32,
+    /// `ty` wraps the whole surface switch and takes no id.
+    pub(super) wraps: bool,
 }
 
 impl Link {
@@ -365,6 +367,15 @@ impl Link {
             ty: ty.to_owned(),
             source: None,
             declares: 0,
+            wraps: false,
+        }
+    }
+
+    /// The wrapper `ty` of every surface.
+    pub(super) fn wrapper(module: &str, ty: &str) -> Self {
+        Self {
+            wraps: true,
+            ..Self::new(LinkPoint::Surface, "wrapper", module, ty)
         }
     }
 }
@@ -458,7 +469,7 @@ pub(super) fn resolve(
             // A switch goes by the methods the type's source declares, the same switch for each
             // target, and the override check looks for the type in this file: a module that only
             // re-exports it would hide both.
-            let Some(switch) = l.point.switch() else {
+            let Some(switch) = l.point.switch().filter(|_| !l.wraps) else {
                 return Ok(Link {
                     source: Some(source),
                     ..l.clone()
@@ -518,12 +529,18 @@ fn check(links: &[Link]) -> Result<(), Error> {
         if !ident(&l.ty) {
             return fail(format!("{:?} is not a Slang type name", l.ty));
         }
-        if !names.insert((l.point, l.name.as_str())) {
+        if !l.wraps && !names.insert((l.point, l.name.as_str())) {
             return fail(format!("{} {:?} is linked twice", l.point.label(), l.name));
         }
     }
+    if links.iter().filter(|l| l.wraps).count() > 1 {
+        return fail("the surfaces are wrapped twice".into());
+    }
     for p in &POINTS {
-        let n = links.iter().filter(|l| l.point == p.point).count();
+        let n = links
+            .iter()
+            .filter(|l| l.point == p.point && !l.wraps)
+            .count();
         let max = match p.types {
             Types::Many(_) => 255,
             Types::One(_) => 1,
@@ -573,7 +590,7 @@ pub(super) fn distinct(points: impl Iterator<Item = LinkPoint>) -> Vec<LinkPoint
 pub(super) fn surfaces(links: &[Link]) -> Vec<(&str, u32)> {
     links
         .iter()
-        .filter(|l| l.point == LinkPoint::Surface)
+        .filter(|l| l.point == LinkPoint::Surface && !l.wraps)
         .map(|l| (l.ty.as_str(), l.declares))
         .collect()
 }
@@ -585,7 +602,7 @@ pub(super) fn ids(links: &[Link]) -> BTreeMap<LinkPoint, Vec<(&str, u8)>> {
         .filter(|p| matches!(p.types, Types::Many(_)))
         .map(|p| (p.point, Vec::new()))
         .collect();
-    for l in links {
+    for l in links.iter().filter(|l| !l.wraps) {
         if let Some(list) = out.get_mut(&l.point) {
             let id = u8::try_from(list.len() + 1).expect("checked: at most 255");
             list.push((&l.name, id));
@@ -685,6 +702,7 @@ impl<'a> Linker<'a> {
         let uses = self.sources.points(self.targets, [&path]);
         let types = linked
             .iter()
+            .filter(|l| !l.wraps)
             .map(|l| {
                 let source = l.source.clone().expect("a resolved link");
                 (l.ty.clone(), source, l.declares)
@@ -728,6 +746,9 @@ fn source(decl: &Declared, linked: &[&Link]) -> String {
         );
         return out;
     };
+    let wrapper = linked.iter().find(|l| l.wraps);
+    let linked: Vec<&Link> = linked.iter().filter(|l| !l.wraps).copied().collect();
+    let linked = linked.as_slice();
     // The switch is the kernels' type, or with `wrap` the type the kernels' type wraps.
     let (ty, export) = match switch.wrap {
         Some(_) => (format!("{}Links", decl.name), ""),
@@ -741,9 +762,13 @@ fn source(decl: &Declared, linked: &[&Link]) -> String {
         wrapped = format!("{ty}, {narrowed}");
     }
     if let Some(wrap) = switch.wrap {
+        let mut wrapped = format!("{wrap}<{wrapped}>");
+        if let Some(l) = wrapper {
+            wrapped = format!("{}<{wrapped}>", l.ty);
+        }
         let _ = writeln!(
             out,
-            "\nexport struct {} : {} = {wrap}<{wrapped}>;",
+            "\nexport struct {} : {} = {wrapped};",
             decl.name, point.interface
         );
     }
@@ -992,6 +1017,30 @@ mod tests {
                 },
             ])
         );
+    }
+
+    /// A wrapper goes around the switch and takes none of its ids, also where nothing else links.
+    #[test]
+    fn a_wrapper_goes_around_the_linked_surfaces() {
+        let decl = Declared {
+            point: LinkPoint::Surface,
+            name: "Surface".into(),
+        };
+        let wrapper = Link::wrapper("clay", "Clay");
+        let plain = Link {
+            declares: surface_declares::SURFACE,
+            ..Link::new(LinkPoint::Surface, "plain", "types", "Plain")
+        };
+        let export = "export struct Surface : ISurfaces = \
+                      Clay<Surfaces<SurfaceLinks, SurfaceLinksEmitters>>;";
+        let links = [wrapper.clone(), plain];
+        let src = source(&decl, &links.iter().collect::<Vec<_>>());
+        assert!(src.contains("import clay;") && src.contains(export));
+        assert!(src.contains("case 1: return Plain.surface("));
+        assert_eq!(ids(&links)[&LinkPoint::Surface], [("plain", 1)]);
+        assert_eq!(surfaces(&links), [("Plain", surface_declares::SURFACE)]);
+        assert!(source(&decl, &[&wrapper]).contains(export));
+        assert!(check(&[wrapper.clone(), wrapper]).is_err());
     }
 
     /// The emitters' switch keeps a type whose materials may show a coat or fuzz, by its own

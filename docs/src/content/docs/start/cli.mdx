@@ -83,8 +83,33 @@ orr looks through the scene's first camera, or frames the whole scene if it has 
 by its name, `--view` looks from a place you give, and `--path` moves the camera along
 [a file of places](/guides/frames/#the-cameras-path).
 
-`--pass` renders one part of the picture: `diffuse-albedo`, `specular-albedo`, `normal`, `roughness`,
-`direct`, `indirect`, `media`, `subsurface` or `caustics`.
+Use `--pass` to isolate lighting (`direct`, `indirect`, `media`, `subsurface` or `caustics`) or a
+reconstruction guide (`diffuse-albedo`, `specular-albedo`, `normal` or `roughness`).
+
+Five more passes trace camera rays against the acceleration structure. Their EXRs store linear
+Rec.709 values at unit exposure. Use `--quality reference --samples N` to average samples of the
+same instant, including in a moving shot.
+
+| `--pass` | What each pixel shows |
+| --- | --- |
+| `edges` | Triangle edge coverage from 0 to 1, for compositing a wireframe |
+| `lit` | Gray triangles lit by a white sky, with shadows and bounced light |
+| `clusters` | A color per cluster |
+| `view-normal` | The mapped normal in camera space, with each component remapped from −1…1 to 0…1 |
+| `albedo` | Base color including metals, looking through glass |
+
+To see how the scene's own lights fall on its shapes, use `--clay`. Opaque surfaces turn matte gray
+and keep their normal maps and emission. Glass and hair keep their materials.
+
+```sh
+orr render boat.usd --pass edges --out edges.exr
+orr render boat.usd --pass lit --out lit.png --quality reference --samples 64
+orr render boat.usd --clay --out clay.png
+```
+
+[Compare the debug views](/start/examples/#compare-the-debug-views) on the viewer's built-in
+scene. For camera-space normals, use `--show normals` in the viewer and `--pass view-normal`
+in `orr render`.
 
 `orr render --help` lists every option, and `-h` only the common ones.
 

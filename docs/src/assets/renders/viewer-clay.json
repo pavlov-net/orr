@@ -1,0 +1,5 @@
+{
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/d4609dee81a5a2427ac724c56b0647de87d3acee8b4114b0b5dcda3ff803bef9/docs/viewer-clay.68f353de4ea2de8e.webp",
+  "sha256": "68f353de4ea2de8e05bdbb88a71f43aa7b6743fb716c5d4c0f1d656002c1772b",
+  "note": "viewer --headless --extent 960x540 --clay --out clay.png, orr da1d1c63, Apple M4 Max (Metal), no denoiser, lossless WebP"
+}

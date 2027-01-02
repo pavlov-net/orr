@@ -372,7 +372,7 @@ pub enum LightingDebugView {
 }
 
 /// What a [`LightingDebugView::Traced`] view shows of each pixel's traced camera ray, which
-/// meets opaque, alpha-tested and dielectric geometry.
+/// meets opaque, alpha-tested and dielectric geometry unless its kind says otherwise.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TracedKind {
     /// Gray falling with the hit's distance, blue where the ray leaves the scene.
@@ -388,6 +388,22 @@ pub enum TracedKind {
     /// the paths give it, against opaque and alpha-tested geometry: white by the cosine where it
     /// leaves the scene, dark red where something blocks it, dark blue on faces turned away.
     Sun,
+    /// How much of each pixel the edges of the structure's own triangles cover, from 0 to 1, to lay
+    /// over [`Lit`](Self::Lit) or the view's image. The edges of triangles too small to tell apart
+    /// fade.
+    Wireframe,
+    /// The structure's triangles as gray surfaces that a white sky lights evenly, from 0 to 1. Its
+    /// paths differ every frame, so frames of a still view average to a smooth one.
+    Lit,
+    /// A flat color per cluster of the structure, which it keeps from frame to frame. A pixel is the
+    /// mean of several rays, as in the kinds below, and the sky is [`Lit`](Self::Lit)'s.
+    Clusters,
+    /// The hit's shading normal with its maps in the view's axes, x right, y up and z toward the
+    /// viewer: `0.5 n + 0.5` as linear Rec. 709.
+    ViewNormal,
+    /// The hit's base color, a metal's too, without light. Rays pass through dielectrics to the
+    /// surface behind them.
+    BaseColor,
 }
 
 /// Whether the paths run a debug view of their own.

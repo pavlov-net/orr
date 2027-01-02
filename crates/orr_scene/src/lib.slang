@@ -4,6 +4,7 @@
 module orr_scene;
 
 __exported import orr_scene.air;
+__exported import orr_scene.clay;
 __exported import orr_scene.displacement;
 __exported import orr_scene.drawn;
 __exported import orr_scene.drawn_raster;

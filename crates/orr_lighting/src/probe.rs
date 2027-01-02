@@ -254,12 +254,16 @@ impl TracedViews {
             ));
         }
         let (pipeline, roots) = self.pass.as_mut().expect("made above");
-        // `TRACED_*` in `traced.slang`.
         let mode = match kind {
-            TracedKind::Distance => 0,
-            TracedKind::Normal => 1,
-            TracedKind::Disagreement => 2,
-            TracedKind::Sun => 3,
+            TracedKind::Distance => traced::TRACED_DISTANCE,
+            TracedKind::Normal => traced::TRACED_NORMAL,
+            TracedKind::Disagreement => traced::TRACED_DISAGREEMENT,
+            TracedKind::Sun => traced::TRACED_SUN,
+            TracedKind::Wireframe => traced::TRACED_WIREFRAME,
+            TracedKind::Lit => traced::TRACED_LIT,
+            TracedKind::Clusters => traced::TRACED_CLUSTERS,
+            TracedKind::ViewNormal => traced::TRACED_VIEW_NORMAL,
+            TracedKind::BaseColor => traced::TRACED_BASE_COLOR,
         };
         let root = roots.write(
             (frame % FRAME_SLOTS as u64) as usize,

@@ -175,6 +175,9 @@ pub(crate) struct Light {
     /// Add fog of this density per meter at the ground, thinning by e over FALLOFF meters
     #[arg(long, value_name = "DENSITY,FALLOFF", value_parser = parse_fog, hide_short_help = true)]
     pub(crate) fog: Option<HeightFog>,
+    /// Show the scene's lighting on matte gray surfaces, preserving glass and hair
+    #[arg(long, hide_short_help = true)]
+    pub(crate) clay: bool,
     /// A fixed exposure [default: automatic]
     #[arg(long, value_name = "EV", allow_hyphen_values = true)]
     pub(crate) ev100: Option<f32>,
@@ -288,7 +291,7 @@ pub(crate) struct Render {
     /// End a frame of the reference after this long, with the samples it has by then
     #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
     pub(crate) time_limit: Option<f64>,
-    /// Render one part of what the light or the surfaces are made of
+    /// Show a component of the light, a surface property or the geometry rays meet
     #[arg(long, value_name = "PASS", hide_short_help = true)]
     pub(crate) pass: Option<Pass>,
     /// Frames rendered first and left out, while light and exposure settle [default: 60, or 15 for
@@ -316,6 +319,17 @@ pub(crate) struct Render {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Pass {
+    /// The fraction of each pixel covered by triangle edges
+    Edges,
+    /// Gray triangles under a white sky
+    Lit,
+    /// A color per traced cluster
+    Clusters,
+    /// The shading normal in view space, from 0 to 1
+    #[value(alias = "normals")]
+    ViewNormal,
+    /// Base color, including metals, seen through glass
+    Albedo,
     /// The color of diffuse and subsurface reflection
     DiffuseAlbedo,
     /// The color of specular reflection

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use orr::lighting::LightingDebugView;
 use orr::output::{Display, Recording, RecordingDesc, ScreenshotRequest};
 use orr_examples::path::CameraPath;
 use serde_json::json;
@@ -313,7 +314,11 @@ impl Job<'_> {
             false => 1,
         };
         // Those of a film's frame are spread over the time that the shutter is open. A still holds.
-        let open = match reference && *self.out != Out::Image {
+        let traced = matches!(
+            self.picture.lighting.debug_view,
+            LightingDebugView::Traced(_)
+        );
+        let open = match reference && !traced && *self.out != Out::Image {
             true => f64::from(self.args.look.lens.shutter) / f64::from(samples),
             false => 0.0,
         };
@@ -461,7 +466,9 @@ impl Sink {
             Self::Images { pending, .. } => {
                 let extension = file.extension().unwrap_or_default();
                 shot.screenshot = Some(match extension.eq_ignore_ascii_case("exr") {
-                    true => ScreenshotRequest::SceneReferred { rec709: false },
+                    true => ScreenshotRequest::SceneReferred {
+                        rec709: matches!(shot.lighting.debug_view, LightingDebugView::Traced(_)),
+                    },
                     false => ScreenshotRequest::Display { include_ui: false },
                 });
                 pending.push_back((session.frame(None, shot)?, file));

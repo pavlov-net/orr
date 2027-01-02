@@ -14,7 +14,8 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use orr::gpu::{Allocation, Device, DeviceDesc, DeviceHooks, QueueRequest};
+use orr::gpu::{Allocation, Device, DeviceDesc, DeviceHooks, KernelSet, QueueRequest};
+use orr::lighting::TracedKind;
 use orr::math::Vec2;
 #[cfg(all(feature = "anr", not(target_vendor = "apple")))]
 use orr::output::anr::AnrSdk;
@@ -23,8 +24,8 @@ use orr::output::dlss::DlssSdk;
 #[cfg(all(feature = "dlss", not(target_vendor = "apple")))]
 use orr::output::dlss::Uuid;
 use orr::output::{
-    Display, FrameGenerationMode, Reconstruction, Screenshot, Srgb8Image, UpscaleMode,
-    UpscaleQuality,
+    Display, Exposure, FrameGenerationMode, OutputDebug, Reconstruction, Screenshot, Srgb8Image,
+    UpscaleMode, UpscaleQuality, ViewOutput, ev100_from_exposure,
 };
 use orr::pack::{Archive, AssetId, Class, Entry};
 use orr::scene::{FrameTime, Lens, LoadState, Loading, MountId, PackSource, Wind};
@@ -77,6 +78,36 @@ pub mod shaders {
 /// medium.
 pub mod linked {
     include!(concat!(env!("OUT_DIR"), "/linked/orr_kernels.rs"));
+}
+
+/// [`linked`]'s kernels with matte gray opaque surfaces under the same light.
+pub mod linked_clay {
+    include!(concat!(env!("OUT_DIR"), "/linked_clay/orr_kernels.rs"));
+}
+
+/// The atmosphere with the scene's materials or matte gray clay.
+pub fn sky_kernels(clay: bool) -> &'static KernelSet {
+    if clay {
+        &linked_clay::KERNELS
+    } else {
+        &linked::KERNELS
+    }
+}
+
+/// Leaves the traced values at unit exposure. Only the white-sky image takes the tone mapper.
+pub fn traced_output(kind: TracedKind) -> ViewOutput {
+    ViewOutput {
+        exposure: Exposure::Manual {
+            ev100: ev100_from_exposure(1.0),
+        },
+        reconstruction: Reconstruction::Off,
+        debug: if kind == TracedKind::Lit {
+            OutputDebug::None
+        } else {
+            OutputDebug::Linear
+        },
+        ..ViewOutput::default()
+    }
 }
 
 /// orr's kernels with `CloudySky` linked as the environment and `CloudyAir` as the medium.
@@ -635,12 +666,16 @@ impl Options {
 
     /// Has `write` write the image to `out`, or to `<name>.png` beside the executable.
     pub fn save(&self, name: &str, write: impl FnOnce(&Path) -> io::Result<()>) {
-        let out = self.out.clone().unwrap_or_else(|| {
+        save(&self.out_path(name), write);
+    }
+
+    /// `--out`, or `name` beside the executable.
+    pub fn out_path(&self, name: &str) -> PathBuf {
+        self.out.clone().unwrap_or_else(|| {
             std::env::current_exe()
                 .expect("executable path")
-                .with_file_name(format!("{name}.png"))
-        });
-        save(&out, write);
+                .with_file_name(name)
+        })
     }
 }
 

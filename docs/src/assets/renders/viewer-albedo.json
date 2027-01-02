@@ -1,0 +1,5 @@
+{
+  "url": "https://raw.githubusercontent.com/pavlov-net/orr_media/d4609dee81a5a2427ac724c56b0647de87d3acee8b4114b0b5dcda3ff803bef9/docs/viewer-albedo.0e2336c30d517672.webp",
+  "sha256": "0e2336c30d51767272e3a84aa55e96027ec858731fcc65badced7c515280791c",
+  "note": "viewer --headless --extent 960x540 --show albedo --out albedo.png, orr da1d1c63, Apple M4 Max (Metal), no denoiser, lossless WebP"
+}

@@ -1,9 +1,8 @@
 //! Compiles the examples' kernels against orr's shader roots, with orr's Slang structs mapped to
-//! the Rust types orr publishes, and orr's kernels six times: with the planet's sky and medium
-//! linked, with the clouds' in their place, and beside the planet's orr_terrain's grass on the
-//! examples' meadow (`grass/`), its ground and ocean about the ocean example's islet (`ocean/`),
-//! and its grass and ground over the lands of the terrain example (`terrain/`) and of the
-//! nvidia-forest one (`nvidia-forest/land/`).
+//! the Rust types orr publishes, and orr's kernels with the planet's sky and medium linked
+//! over the original surfaces or clay, or with the clouds' sky and medium. Other sets link
+//! orr_terrain's grass on the meadow (`grass/`), its ground and ocean around the islet (`ocean/`),
+//! and its grass and ground over the lands in `terrain/` and `nvidia-forest/land/`.
 
 use orr_shaders::build::{Build, Error, LinkPoint};
 
@@ -17,6 +16,10 @@ fn build() -> Result<(), Error> {
         .dep("orr_terrain")
         .compile()?;
     with_sky().out_dir("linked").compile()?;
+    with_sky()
+        .wrap_surfaces("orr_scene.clay", "ClaySurface")
+        .out_dir("linked_clay")
+        .compile()?;
     with_clouds().out_dir("linked_clouds").compile()?;
     with_grass("grass", "MeadowSite")
         .link(LinkPoint::Surface, "ground", "ground", "GroundSurface")
