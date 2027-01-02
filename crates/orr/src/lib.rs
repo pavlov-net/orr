@@ -297,10 +297,10 @@ pub struct LitView<'a> {
     pub camera_cut: bool,
     /// Menus and loading screens: frame generation is told the frame shows no scene.
     pub not_rendering_scene: bool,
-    /// A capture of this render, read back through [`Renderer::screenshots`], which holds its
-    /// memory until then: set it only on the renders to capture. A display capture needs an
-    /// image, so a [`ViewTarget::Radiance`] view takes none, and it holds the UI only on
-    /// [`ViewTarget::Display`]. While the path tracing kernels compile it captures black.
+    /// A capture of this render, read back through [`Renderer::screenshots`], which holds the
+    /// memory of a view's newest eight until then: set it only on the renders to capture. A display
+    /// capture needs an image, so a [`ViewTarget::Radiance`] view takes none, and it holds the UI
+    /// only on [`ViewTarget::Display`]. While the path tracing kernels compile it captures black.
     pub screenshot: Option<ScreenshotRequest>,
     /// How the view filters material textures.
     pub texture_filter: TextureFilter,
@@ -1067,7 +1067,8 @@ impl Renderer {
     }
 
     /// Takes the view's screenshots of frames at or before `completed`, a frame whose work
-    /// has completed ([`FrameStats::frame`]), oldest first.
+    /// has completed ([`FrameStats::frame`]), oldest first. The view holds the newest eight that
+    /// have not been taken: one more drops the oldest, with a warning in the log.
     pub fn screenshots(&mut self, history: ViewHistoryId, completed: u64) -> Vec<Screenshot> {
         self.output
             .views
