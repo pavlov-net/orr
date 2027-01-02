@@ -232,7 +232,6 @@ pub(crate) fn run(options: &Options) -> Option<Srgb8Image> {
     drop(display);
     drop(renderer);
     drop(window);
-    gpu.collect_garbage();
     captured
 }
 

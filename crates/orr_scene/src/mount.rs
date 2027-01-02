@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use orr_gpu::{
-    Allocation, ComputePipeline, Device, GpuPtr, Hazards, MemoryKind, MemoryPriority, QueueKind,
-    SamplerIndex, SparseBinds, Stages, Texture, TextureDesc, TextureIndex, TextureKind,
-    TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc, Workspace,
+    Allocation, ComputePipeline, Device, GpuPtr, Hazards, ImageSlot, MemoryKind, MemoryPriority,
+    QueueKind, SamplerIndex, SparseBinds, Stages, Texture, TextureDesc, TextureIndex, TextureKind,
+    TextureMemory, TextureRegion, TextureUsage, TimelinePoint,
 };
 use orr_io::{AlignedBuf, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
@@ -122,29 +122,6 @@ pub struct MountId(pub(crate) u32);
 pub struct PageId {
     pub(crate) slot: u32,
     pub(crate) generation: u32,
-}
-
-/// A heap image slot, sampling a texture, that returns to the device once the work submitted
-/// before it drops has completed: the device can outlive the scenes that placed it.
-struct ImageSlot {
-    device: Device,
-    index: TextureIndex,
-}
-
-impl ImageSlot {
-    fn sampling(device: &Device, texture: &Texture) -> Result<Self> {
-        let slot = device.alloc_image_slot()?;
-        Ok(Self {
-            device: device.clone(),
-            index: device.write_sampled(slot, texture, &ViewDesc::default()),
-        })
-    }
-}
-
-impl Drop for ImageSlot {
-    fn drop(&mut self) {
-        self.device.free_image_slot_after_submitted(self.index.0);
-    }
 }
 
 /// Heap image slots and their textures.
@@ -329,45 +306,11 @@ pub(crate) struct PagePrototype {
     pub(crate) flags: u32,
 }
 
-/// Bytes of a block that small [`Staged`] pieces share, at most.
+/// Bytes of a block that small pieces of staging share, at most.
 const STAGING_BLOCK: u64 = 4 << 20;
 
-/// Every [`Staged`] piece starts at a multiple of this many bytes.
+/// Every piece of staging starts at a multiple of this many bytes.
 const PIECE_ALIGN: u64 = 256;
-
-/// Bytes that a batch of copies reads or works in, in memory that others can share.
-pub(crate) struct Staged {
-    block: Block,
-    memory: Arc<Workspace>,
-}
-
-impl Staged {
-    /// `bytes` bytes of `kind` memory that no other piece shares a block with.
-    pub(crate) fn new(device: &Device, kind: MemoryKind, bytes: u64) -> Result<Self> {
-        let mut memory = device.workspace();
-        let block = Block::of(memory.block(kind, bytes)?).sub(0, bytes);
-        let memory = Arc::new(memory);
-        Ok(Self { block, memory })
-    }
-
-    /// Writes `bytes` from its byte `at` on, in upload memory.
-    pub(crate) fn write(&self, at: u64, bytes: &[u8]) {
-        assert!(self.block.write_mapped(at, bytes), "upload is mapped");
-    }
-
-    /// Gives its memory back once `after` has completed, if no other piece shares it still: to
-    /// another piece until the next garbage collection.
-    fn free_soon(self, after: TimelinePoint) {
-        if let Some(memory) = Arc::into_inner(self.memory) {
-            memory.free_soon(after);
-        }
-    }
-
-    fn gpu(&self) -> GpuPtr<u8> {
-        // SAFETY: `block` lies in `memory`.
-        unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(self.block.gpu())) }
-    }
-}
 
 pub(crate) enum StagedCopy {
     /// A texture's first use, ahead of its copies: the mip tails of its stream bound, then its
@@ -377,11 +320,11 @@ pub(crate) enum StagedCopy {
         stream: Option<Arc<TexStream>>,
     },
     Buffer {
-        src: Staged,
+        src: Block,
         dst: u64,
     },
     Texture {
-        src: Staged,
+        src: Block,
         texture: Arc<Texture>,
         region: TextureRegion,
     },
@@ -389,8 +332,8 @@ pub(crate) enum StagedCopy {
     /// upload memory, what decompresses them, and the scratch the decompression, the undo of
     /// its filter or [`StagedCopy::Decompressed`] copies read.
     Decompress {
-        stored: Staged,
-        scratch: Vec<Staged>,
+        stored: Block,
+        scratch: Vec<Block>,
         work: Decompressions,
     },
     /// Texels that a [`StagedCopy::Decompress`] of the same batch writes at `src`, whose rows
@@ -423,10 +366,10 @@ impl StagedCopy {
     fn bytes(&self) -> u64 {
         match self {
             Self::Discard { .. } | Self::Decompressed { .. } => 0,
-            Self::Buffer { src, .. } | Self::Texture { src, .. } => src.block.size(),
+            Self::Buffer { src, .. } | Self::Texture { src, .. } => src.size(),
             Self::Decompress {
                 stored, scratch, ..
-            } => stored.block.size() + scratch.iter().map(|s| s.block.size()).sum::<u64>(),
+            } => stored.size() + scratch.iter().map(Block::size).sum::<u64>(),
         }
     }
 }
@@ -436,7 +379,7 @@ impl StagedCopy {
 struct Staging {
     copies: Vec<StagedCopy>,
     /// The upload and the scratch block that the next small pieces go to, and what is used of each.
-    blocks: [Option<(Staged, u64)>; 2],
+    blocks: [Option<(Block, u64)>; 2],
     ticket: Ticket,
     /// The latest batch, whose completion follows the earlier ones on its queue.
     last: Option<TimelinePoint>,
@@ -464,7 +407,7 @@ struct PlacedGroom {
 /// What the jobs of one mount have placed so far.
 #[derive(Default)]
 struct Placed {
-    blocks: Vec<Allocation<u8>>,
+    blocks: Vec<Arc<Allocation<u8>>>,
     textures: Vec<PlacedTexture>,
     materials: Vec<(AssetId, Material)>,
     meshes: Vec<PlacedMesh>,
@@ -660,12 +603,13 @@ impl MountTask {
             self.device
                 .gpu_malloc::<u8>(MemoryKind::Upload, bytes, name)?
         };
+        let a = Arc::new(a);
         let b = Block::of(&a);
         self.placed.lock().unwrap().blocks.push(a);
         Ok(b)
     }
 
-    fn write(&self, block: Block, at: u64, bytes: &[u8]) -> Result<()> {
+    fn write(&self, block: &Block, at: u64, bytes: &[u8]) -> Result<()> {
         if !bytes.is_empty() && !block.write_mapped(at, bytes) {
             self.stage(StagedCopy::Buffer {
                 src: self.staged(bytes)?,
@@ -677,31 +621,28 @@ impl MountTask {
 
     /// Room for `bytes` bytes at a multiple of `align`, for a batch of copies to read from upload
     /// memory or to work in.
-    fn piece(&self, kind: MemoryKind, bytes: u64, align: u64) -> Result<Staged> {
+    fn piece(&self, kind: MemoryKind, bytes: u64, align: u64) -> Result<Block> {
         // A block holds no more than a batch, so that the in-flight limit bounds the blocks too.
         let shared = STAGING_BLOCK.min(self.batch);
         if bytes > shared / 4 {
-            return Staged::new(&self.device, kind, bytes);
+            return Block::work(&self.device, kind, bytes);
         }
         let mut s = self.staging.lock().unwrap();
         let open = &mut s.blocks[usize::from(kind == MemoryKind::DeviceLocal)];
         let at = |used: &u64| used.next_multiple_of(align);
-        if !(open.as_ref()).is_some_and(|(b, used)| at(used) + bytes <= b.block.size()) {
-            *open = Some((Staged::new(&self.device, kind, shared)?, 0));
+        if !(open.as_ref()).is_some_and(|(b, used)| at(used) + bytes <= b.size()) {
+            *open = Some((Block::work(&self.device, kind, shared)?, 0));
         }
         let (from, used) = open.as_mut().expect("an open block");
         let at = at(used);
         *used = at + bytes;
-        Ok(Staged {
-            block: from.block.sub(at, bytes),
-            memory: Arc::clone(&from.memory),
-        })
+        Ok(from.sub(at, bytes))
     }
 
     /// A copy of `bytes` to stage.
-    fn staged(&self, bytes: &[u8]) -> Result<Staged> {
+    fn staged(&self, bytes: &[u8]) -> Result<Block> {
         let to = self.piece(MemoryKind::Upload, bytes.len() as u64, PIECE_ALIGN)?;
-        to.write(0, bytes);
+        assert!(to.write_mapped(0, bytes), "upload is mapped");
         Ok(to)
     }
 
@@ -1068,23 +1009,22 @@ fn fetch_gpu(
                 return;
             }
         };
-        let first = scratch.first().map(|s| s.gpu().address().0);
+        let first = scratch.first().map(Block::gpu);
         let to = dst.or(first).expect("scratch without a destination");
-        let decompressed = scratch.last().map_or(to, |s| s.gpu().address().0);
-        let block = stored.block;
+        let decompressed = scratch.last().map_or(to, Block::gpu);
         let t2 = Arc::clone(&t);
         read_stored_into(
             &source,
             b,
             None,
-            block,
+            stored.clone(),
             Queue::Mount,
             Box::new(move |read| {
                 let t = t2;
                 t.step(|| {
                     let (at, _) = read?;
                     let mut work = Decompressions::default();
-                    work.add(t.archive(), &b, None, block.gpu() + at, decompressed, to);
+                    work.add(t.archive(), &b, None, stored.gpu() + at, decompressed, to);
                     let copies = then(&t, to)?;
                     let decompress = StagedCopy::Decompress {
                         stored,
@@ -1202,7 +1142,7 @@ fn fetch_into(
         if b.len() != len {
             return Err(orr_pack::Error::Malformed(what).into());
         }
-        t.write(block, at, b)?;
+        t.write(&block, at, b)?;
         then(t)
     });
 }
@@ -1423,14 +1363,13 @@ fn place_neural(t: &Arc<MountTask>, s: &DecodedSet, blob: &[u8]) -> Result<()> {
         "neural weights at {:#x}",
         block.gpu()
     );
-    t.write(block, 0, w.bytes())?;
+    t.write(&block, 0, w.bytes())?;
     w.record.weights = block.gpu();
     w.record.sampler = t.sampler;
     t.placed.lock().unwrap().neural.push(PlacedNeural {
         id: s.id,
         latents: s.info.header.latents,
-        // SAFETY: the record's bytes in the set's block.
-        record: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu() + record_at)) },
+        record: block.ptr(record_at),
         gpu: w.record,
     });
     Ok(())
@@ -1443,10 +1382,9 @@ fn place_volume(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
     let info = VolumeInfo::parse(blob0)?;
     let layout = info.resident_layout();
     let block = t.block(layout.size, "volume")?;
-    t.write(block, 0, &info.resident_head(&layout, block.gpu()))?;
+    t.write(&block, 0, &info.resident_head(&layout, block.gpu()))?;
     let r = VolumeRef {
-        // SAFETY: the record is resident at the start of the mount's block.
-        volume: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) },
+        volume: block.ptr(0),
         bounds: info.header.bounds(),
         grids: info.names.clone().into(),
     };
@@ -1454,7 +1392,7 @@ fn place_volume(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
     let cells = info.header.majorant_cells.iter().product::<u32>() as usize;
     let majorant_bytes = 4 * cells * info.grids.len();
     let at = layout.majorants;
-    let majorants = (block, at, majorant_bytes);
+    let majorants = (block.clone(), at, majorant_bytes);
     let mut fetches = Vec::new();
     fetch_into(
         t,
@@ -1477,7 +1415,7 @@ fn place_volume(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
                 &mut fetches,
                 entry,
                 blob,
-                (block, at, bytes),
+                (block.clone(), at, bytes),
                 "volume page",
                 |_| Ok(()),
             );
@@ -1523,13 +1461,9 @@ fn place_subd(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
                 let pages: Vec<SubdPage> = p.pages.drain(..).flatten().collect();
                 let tables = CageTables::new(&p.info, &pages)?;
                 drop(p);
-                let a = t
-                    .device
-                    .gpu_malloc::<u8>(t.memory(), tables.len(), "subd cage")?;
-                let base = a.gpu();
-                let block = Block::of(&a);
-                t.placed.lock().unwrap().blocks.push(a);
-                t.write(block, 0, &tables.bytes(base))?;
+                let block = t.block(tables.len(), "subd cage")?;
+                let base = block.ptr(0);
+                t.write(&block, 0, &tables.bytes(base))?;
                 t.placed.lock().unwrap().cages.push(PlacedCage {
                     id,
                     cage: base.cast(),
@@ -1551,9 +1485,8 @@ fn place_groom(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> R
     fetch(t, &mut fetches, entry, 1, t.staged, move |t, b| {
         Strands::check(&info, b)?;
         let block = t.block(b.len() as u64, "groom")?;
-        t.write(block, 0, b)?;
-        // SAFETY: the strands are resident in the mount's block.
-        let strands = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) };
+        t.write(&block, 0, b)?;
+        let strands = block.ptr(0);
         let groom = Groom::new(info, strands);
         let placed = PlacedGroom { id, groom };
         t.placed.lock().unwrap().grooms.push(placed);
@@ -1575,7 +1508,7 @@ fn place_splats(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
         if let Some(blob) = header.harmonics_blob(p) {
             let each = 4 * header.harmonic_words();
             let room = (
-                blocks.harmonics,
+                blocks.harmonics.clone(),
                 (splats.start * each) as u64,
                 splats.len() * each,
             );
@@ -1589,6 +1522,7 @@ fn place_splats(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
                 |_| Ok(()),
             );
         }
+        let blocks = blocks.clone();
         fetch(
             t,
             &mut fetches,
@@ -1602,7 +1536,7 @@ fn place_splats(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
                     .ok_or(orr_pack::Error::Malformed("splats"))?;
                 blocks.write_boxes(splats.start, page);
                 t.write(
-                    blocks.splats,
+                    &blocks.splats,
                     (splats.start * size_of::<SplatGpu>()) as u64,
                     b,
                 )
@@ -1617,10 +1551,9 @@ fn place_splats(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
 fn place_skeleton(t: &Arc<MountTask>, id: AssetId, blob: &[u8]) -> Result<()> {
     let info = SkeletonInfo::parse(blob)?;
     let block = t.block(blob.len() as u64, "skeleton")?;
-    t.write(block, 0, blob)?;
+    t.write(&block, 0, blob)?;
     let resident = SkeletonRef {
-        // SAFETY: the blob is resident in the mount's block.
-        blob: unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) },
+        blob: block.ptr(0),
         joint_count: info.joint_count() as u32,
         origin: info.origin,
     };
@@ -1639,9 +1572,8 @@ fn place_clip(t: &Arc<MountTask>, entry: usize, id: AssetId, head: &[u8]) -> Res
     let header = bytemuck::bytes_of(&h);
     let at = (header.len() as u64).next_multiple_of(256);
     let block = t.block(at + samples.max(16), "clip")?;
-    t.write(block, 0, header)?;
-    // SAFETY: the blobs are resident in the mount's block.
-    let ptr = |o: u64| unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu() + o)) };
+    t.write(&block, 0, header)?;
+    let ptr = |o: u64| block.ptr(o);
     let r = ClipRef {
         header: ptr(0),
         samples: ptr(at),
@@ -1657,7 +1589,7 @@ fn place_clip(t: &Arc<MountTask>, entry: usize, id: AssetId, head: &[u8]) -> Res
     let mut fetches = Vec::new();
     fetch(t, &mut fetches, entry, 1, t.staged, move |t, bytes| {
         Clip::parse(&head, bytes)?;
-        t.write(block, at, bytes)
+        t.write(&block, at, bytes)
     });
     fetch_all(t, fetches);
     Ok(())
@@ -1668,7 +1600,7 @@ fn place_cards(t: &Arc<MountTask>, id: AssetId, blob0: &[u8]) -> Result<()> {
     let set = CardSet::parse(blob0)?;
     let region = set.region();
     let block = t.block(region.len() as u64, "card set")?;
-    t.write(block, 0, region)?;
+    t.write(&block, 0, region)?;
     t.placed.lock().unwrap().card_sets.push(PlacedCards {
         id,
         region: block.gpu(),
@@ -1742,7 +1674,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
         .map(|p| (p.blob, node_bytes(p), p.parent_page))
         .collect();
     let block = t.block(size, "mesh")?;
-    t.write(block, 0, blob0)?;
+    t.write(&block, 0, blob0)?;
     let depth = info
         .node_pages
         .is_empty()
@@ -1760,7 +1692,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
     let mut page_clusters = firsts.clone();
     page_clusters.push(first);
     t.write(
-        block,
+        &block,
         page_clusters_at,
         bytemuck::cast_slice(&page_clusters),
     )?;
@@ -1831,7 +1763,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
     let mut fetches = Vec::new();
     for (p, page) in info.pages[..pinned].iter().enumerate() {
         let (at, first, len) = (page_at[p], firsts[p], page.resident_len as usize);
-        let groups = Arc::clone(&groups);
+        let (groups, block) = (Arc::clone(&groups), block.clone());
         fetch(
             t,
             &mut fetches,
@@ -1842,7 +1774,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
                 PAGE.with_borrow_mut(|resident| {
                     resident.resize(len, 0);
                     orr_pack::mesh::decode_page(stored, resident)?;
-                    t.write(block, at, resident)?;
+                    t.write(&block, at, resident)?;
                     let view = PageView::new(resident, &header)?;
                     let h: PageHeader =
                         bytemuck::pod_read_unaligned(&resident[..size_of::<PageHeader>()]);
@@ -1868,15 +1800,16 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
         let Some(at) = node_at[n] else { continue };
         let len = node_page.node_count as usize * size_of::<orr_pack::mesh::Node>();
         let blob = node_page.blob as usize;
+        let gpu = block.gpu() + at;
         fetch_into(
             t,
             &mut fetches,
             entry,
             blob,
-            (block, at, len),
+            (block.clone(), at, len),
             "node page length",
             move |t| {
-                t.placed.lock().unwrap().meshes[mesh].node_pages[n] = block.gpu() + at;
+                t.placed.lock().unwrap().meshes[mesh].node_pages[n] = gpu;
                 Ok(())
             },
         );
@@ -2020,7 +1953,7 @@ fn place_texture(
         TextureMemory::Dedicated,
         "cooked texture",
     )?);
-    let slot = ImageSlot::sampling(&t.device, &texture)?;
+    let slot = ImageSlot::new(&t.device, &texture)?;
     t.placed.lock().unwrap().textures.push(PlacedTexture {
         id,
         texture: Arc::clone(&texture),
@@ -2073,8 +2006,7 @@ fn place_texture(
 /// A tile set's table, filled once its tiles have heap indices.
 fn place_tiles(t: &Arc<MountTask>, id: AssetId, set: TextureTiles) -> Result<()> {
     let block = t.block(4 * set.words() as u64, "texture tiles")?;
-    // SAFETY: the block holds the table.
-    let table = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) };
+    let table = block.ptr(0);
     let tiles = PlacedTiles { id, set, table };
     t.placed.lock().unwrap().tiles.push(tiles);
     Ok(())
@@ -2088,13 +2020,7 @@ fn neural_link(t: &Arc<MountTask>, (set, tex): (AssetId, NeuralTexture)) -> Resu
         record_bytes + size_of::<TextureStreamGpu>() as u64,
         "neural texture record",
     )?;
-    // SAFETY: both records are the block's bytes.
-    let (record, own) = unsafe {
-        (
-            GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())),
-            GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu() + record_bytes)),
-        )
-    };
+    let (record, own) = (block.ptr(0), block.ptr(record_bytes));
     Ok(NeuralLink {
         set,
         record,
@@ -2174,9 +2100,8 @@ fn place_streamed(
     let record_bytes = size_of::<TextureStreamGpu>() as u64;
     let block = t.block(record_bytes + 4 * u64::from(cells), "texture stream")?;
     let map = vec![tail; cells as usize];
-    t.write(block, record_bytes, bytemuck::cast_slice(&map))?;
-    // SAFETY: the block starts with the record.
-    let record = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) };
+    t.write(&block, record_bytes, bytemuck::cast_slice(&map))?;
+    let record = block.ptr(0);
     let tails = match tail_bytes {
         0 => None,
         bytes => Some((
@@ -2184,10 +2109,10 @@ fn place_streamed(
             scene_malloc::<u8>(&t.device, MemoryPriority::High, bytes, "texture mip tails")?,
         )),
     };
-    let slot = ImageSlot::sampling(&t.device, &texture)?;
+    let slot = ImageSlot::new(&t.device, &texture)?;
     let stream = Arc::new(TexStream {
         texture: Arc::clone(&texture),
-        index: slot.index,
+        index: slot.index(),
         layout,
         grid,
         entry: entry as u32,
@@ -2492,7 +2417,7 @@ fn element_level(error: f32, levels: &[(f32, u32, u32)], scale: f32) -> usize {
 /// A mount's assets with every reference between them resolved inside the pack.
 struct Resolved {
     source: Arc<BlobSource>,
-    blocks: Vec<Allocation<u8>>,
+    blocks: Vec<Arc<Allocation<u8>>>,
     textures: Vec<PlacedTexture>,
     materials: Vec<ResolvedMaterial>,
     meshes: Vec<ResolvedMesh>,
@@ -2523,7 +2448,7 @@ fn resolve(source: BlobSource, p: Placed, device: &Device) -> Result<Resolved> {
         .iter()
         .map(|t| {
             let b = BoundTexture {
-                index: t.slot.index,
+                index: t.slot.index(),
                 primaries: t.primaries,
                 ..BoundTexture::NONE
             };
@@ -2910,7 +2835,7 @@ fn link_neural(r: &mut Resolved) -> Result<()> {
         if d.format != orr_gpu::Format::A4r4g4b4Unorm || d.layers != n.gpu.latent_layers {
             return Err(orr_pack::Error::Malformed("neural set latents").into());
         }
-        n.gpu.latents = latents.slot.index;
+        n.gpu.latents = latents.slot.index();
     }
     let streams: HashMap<AssetId, Option<Arc<TexStream>>> = r
         .textures
@@ -3103,13 +3028,13 @@ pub(crate) fn submit_copies(
             StagedCopy::Buffer { src, dst } => {
                 // SAFETY: `dst` lies inside one of the mount's blocks.
                 let dst = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(*dst)) };
-                list.copy(dst, src.gpu(), src.block.size());
+                list.copy(dst, src.ptr(0), src.size());
             }
             StagedCopy::Texture {
                 src,
                 texture,
                 region,
-            } => list.copy_to_texture(texture, region, src.gpu()),
+            } => list.copy_to_texture(texture, region, src.ptr(0)),
         }
     }
     Ok(Some(queue.submit(vec![list], wait)?))
@@ -3171,7 +3096,7 @@ pub(crate) fn submit_staged<'a>(
             task.fail(e);
         }
         // The next batch can have the memory at once, so that loading doesn't allocate anew for
-        // each batch while a frame, which collects what is freed, takes long.
+        // each.
         if let Some((tables, _)) = decompressed {
             tables.free_soon(point);
         }
@@ -3189,7 +3114,7 @@ fn decompress(
     device: &Device,
     unfilter: &ComputePipeline,
     copies: &mut [StagedCopy],
-) -> Result<Option<(Workspace, TimelinePoint)>> {
+) -> Result<Option<(Block, TimelinePoint)>> {
     let mut all = Decompressions::default();
     for c in copies {
         if let StagedCopy::Decompress { work, .. } = c {
@@ -3199,8 +3124,7 @@ fn decompress(
     if all.is_empty() {
         return Ok(None);
     }
-    let mut memory = device.workspace();
-    let tables = Block::of(memory.block(MemoryKind::Upload, all.bytes(device))?);
+    let tables = Block::work(device, MemoryKind::Upload, all.bytes(device))?;
     let queue = [QueueKind::Loading, QueueKind::Render]
         .into_iter()
         .find_map(|k| device.queue(k))
@@ -3208,7 +3132,7 @@ fn decompress(
     let mut list = queue.command_list()?;
     all.record(device, &mut list, unfilter, &tables);
     let point = queue.submit(vec![list], &[])?;
-    Ok(Some((memory, point)))
+    Ok(Some((tables, point)))
 }
 
 /// Binds the mip tails of the streamed textures `copies` discards; none when they have none.
@@ -3388,10 +3312,43 @@ pub(crate) struct Resident {
     card_set_ranges: Vec<(u32, u32)>,
     /// The bytes of each card set's region, pinned with the mount.
     card_set_bytes: Vec<u64>,
-    _cluster_ids: Vec<ClusterIds>,
-    _blocks: Vec<Allocation<u8>>,
-    _accel: MountAccel,
+    cluster_ids: Vec<ClusterIds>,
+    _blocks: Vec<Arc<Allocation<u8>>>,
+    accel: Arc<MountAccel>,
     placed_textures: Vec<PlacedTexture>,
+}
+
+/// The ids and table ranges of a mount, which another mount may take once no frame reads what they
+/// hold.
+struct TableIds {
+    models: Vec<ModelId>,
+    materials: Vec<MaterialId>,
+    meshes: Vec<u32>,
+    page_ranges: Vec<(u32, u32)>,
+    material_ranges: Vec<(u32, u32)>,
+    element_ranges: Vec<(u32, u32)>,
+    card_set_ranges: Vec<(u32, u32)>,
+    _clusters: Vec<ClusterIds>,
+    /// Its textures' slots, which the texture stream table is indexed by.
+    _slots: Vec<ImageSlot>,
+}
+
+impl Resident {
+    /// Drops all but the ids: the mount's memory and textures go once the GPU is done with the
+    /// work submitted so far.
+    fn into_ids(self) -> TableIds {
+        TableIds {
+            models: self.models.into_values().collect(),
+            materials: self.materials.into_values().collect(),
+            meshes: self.meshes,
+            page_ranges: self.page_ranges,
+            material_ranges: self.material_ranges,
+            element_ranges: self.element_ranges,
+            card_set_ranges: self.card_set_ranges,
+            _clusters: self.cluster_ids,
+            _slots: self.placed_textures.into_iter().map(|t| t.slot).collect(),
+        }
+    }
 }
 
 /// A mesh's record, resident page addresses and the source of its edits.
@@ -3719,7 +3676,7 @@ pub(crate) struct Mounts {
     page_keys: Vec<Option<Key>>,
     /// Per slot of `pages`, the generation of the page it holds or holds next.
     page_generations: Vec<u32>,
-    retired: Vec<(u64, Resident)>,
+    retired: Vec<(u64, TableIds)>,
     pub(crate) streaming: Streaming,
     /// The mount and mesh of each resident model.
     owners: FxHashMap<ModelId, (MountId, u32)>,
@@ -3958,6 +3915,7 @@ fn units(
     textures: &[PlacedTexture],
     card_sets: &[u64],
     pages: &[(PageId, &PlacedPage)],
+    accel: &Arc<MountAccel>,
 ) -> Result<MountUnits> {
     let malformed = |what| Error::Pack(orr_pack::Error::Malformed(what));
     let mut units = Vec::new();
@@ -4018,6 +3976,7 @@ fn units(
                 merge: m.header.merge_error,
                 animated: m.animated,
                 resident,
+                accel: Arc::clone(accel),
             });
         }
         let stream_index = mesh_streams.len() as u32;
@@ -5557,8 +5516,8 @@ impl Mounts {
             })
     }
 
-    /// Unmounts `m`: a pending mount is canceled, a ready one is freed once `frame` has
-    /// completed.
+    /// Unmounts `m`: a pending mount is canceled. A ready one's own memory goes once the work
+    /// submitted so far has completed, its ids and what it streamed in go back after `frame`.
     pub(crate) fn unmount(&mut self, m: MountId, frame: u64, forms: &mut [ModelForms]) {
         self.destroy_edits_of(m, frame, forms);
         let Some(slot) = self.entries.get_mut(m.0 as usize) else {
@@ -5571,15 +5530,14 @@ impl Mounts {
                 *slot = Some(Entry::Unmounted);
             }
             Some(Entry::Ready(r)) => {
-                let mut r = *r;
-                self.free_pages(&mut r);
-                for id in r.models.values() {
+                let ids = self.end(*r);
+                for id in &ids.models {
                     if let Some(f) = forms.get_mut(id.0 as usize) {
                         *f = ModelForms::default();
                     }
                 }
                 self.streaming.unregister(m, frame);
-                self.retired.push((frame, r));
+                self.retired.push((frame, ids));
             }
             Some(Entry::Unmounted) => *slot = Some(Entry::Unmounted),
             Some(Entry::Failed(_)) | None => {}
@@ -5603,14 +5561,14 @@ impl Mounts {
         Ok(())
     }
 
-    /// Frees the mounts unmounted at or before `completed`.
+    /// Frees the ids of the mounts unmounted at or before `completed`.
     pub(crate) fn retire(&mut self, completed: u64, materials: &MaterialTable) {
         let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired)
             .into_iter()
             .partition(|(f, _)| *f <= completed);
         self.retired = keep;
-        for (_, r) in done {
-            self.release(r, materials);
+        for (_, ids) in done {
+            self.release(&ids, materials);
         }
         self.retired_masks.retain(|(f, _)| *f > completed);
         let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired_edits)
@@ -5627,47 +5585,47 @@ impl Mounts {
         }
     }
 
-    /// Ends the pages of `r` at once: nothing on the GPU follows a slot, and what a frame in
-    /// flight reads of them lives in the stream pool.
-    fn free_pages(&mut self, r: &mut Resident) {
-        r.sources.clear();
-        for id in std::mem::take(&mut r.pages).into_values() {
+    /// Ends `r`, whose ids stay taken until [`Self::release`]. Its instance pages end at once:
+    /// nothing on the GPU follows a slot, and what a frame in flight reads of them lives in the
+    /// stream pool.
+    fn end(&mut self, r: Resident) -> TableIds {
+        for id in r.pages.values() {
             let slot = id.slot as usize;
             self.pages[slot] = None;
             self.page_keys[slot] = None;
             self.page_generations[slot] += 1;
         }
+        r.into_ids()
     }
 
-    fn release(&mut self, mut r: Resident, materials: &MaterialTable) {
-        for id in r.models.values() {
-            self.owners.remove(id);
-            self.drop_row(*id);
+    fn release(&mut self, ids: &TableIds, materials: &MaterialTable) {
+        for &id in &ids.models {
+            self.owners.remove(&id);
+            self.drop_row(id);
             self.models.free(id.0, 1);
         }
-        for &id in &r.meshes {
+        for &id in &ids.meshes {
             self.meshes.free(id, 1);
             self.masks.remove(&id);
             self.mask_work.tables.remove(&id);
             self.mesh_features.remove(&id);
         }
-        for &(s, n) in &r.page_ranges {
+        for &(s, n) in &ids.page_ranges {
             self.entry_owners.remove(&s);
             self.mesh_pages.free(s, n);
         }
-        for &(s, n) in &r.material_ranges {
+        for &(s, n) in &ids.material_ranges {
             self.model_materials.free(s, n);
         }
-        for &(s, n) in &r.element_ranges {
+        for &(s, n) in &ids.element_ranges {
             self.elements.free(s, n);
         }
-        for &(s, n) in &r.card_set_ranges {
+        for &(s, n) in &ids.card_set_ranges {
             self.card_sets.free(s, n);
         }
-        for id in r.materials.values() {
-            materials.free(*id);
+        for &id in &ids.materials {
+            materials.free(id);
         }
-        self.free_pages(&mut r);
     }
 
     /// Applies a batch the loading side finished: allocates its ids and table ranges and
@@ -5697,7 +5655,7 @@ impl Mounts {
     fn place(&mut self, mount: MountId, r: Resolved, w: &mut Apply<'_>) -> Result<Resident> {
         let mut res = Resident {
             models: BTreeMap::new(),
-            textures: r.textures.iter().map(|t| (t.id, t.slot.index)).collect(),
+            textures: r.textures.iter().map(|t| (t.id, t.slot.index())).collect(),
             texture_primaries: r.textures.iter().map(|t| (t.id, t.primaries)).collect(),
             materials: BTreeMap::new(),
             pages: BTreeMap::new(),
@@ -5720,25 +5678,15 @@ impl Mounts {
             element_ranges: Vec::new(),
             card_set_ranges: Vec::new(),
             card_set_bytes: r.card_sets.iter().map(|s| s.bytes).collect(),
-            _cluster_ids: r.cluster_ids,
+            cluster_ids: r.cluster_ids,
             _blocks: r.blocks,
-            _accel: r.accel,
+            accel: Arc::new(r.accel),
             placed_textures: r.textures,
         };
         let resolved = (r.materials, r.meshes, r.models, r.pages, r.cages, r.grooms);
-        for n in &r.neural {
-            if let Err(e) = w.put(n.record, &[n.gpu]) {
-                self.release(res, w.materials);
-                return Err(e);
-            }
-        }
-        for (table, words) in &r.tiles {
-            if let Err(e) = w.put(*table, words) {
-                self.release(res, w.materials);
-                return Err(e);
-            }
-        }
-        let result = self.fill(mount, &r.source, &mut res, resolved, w);
+        let result = (r.neural.iter().try_for_each(|n| w.put(n.record, &[n.gpu])))
+            .and_then(|()| (r.tiles.iter()).try_for_each(|(table, words)| w.put(*table, words)))
+            .and_then(|()| self.fill(mount, &r.source, &mut res, resolved, w));
         match result {
             Ok(()) => Ok(res),
             Err(e) => {
@@ -5748,7 +5696,8 @@ impl Mounts {
                     }
                 }
                 self.streaming.unregister(mount, 0);
-                self.release(res, w.materials);
+                let ids = self.end(res);
+                self.release(&ids, w.materials);
                 Err(e)
             }
         }
@@ -6027,6 +5976,7 @@ impl Mounts {
             &res.placed_textures,
             &res.card_set_bytes,
             &page_entries,
+            &res.accel,
         )?;
         for (&(id, _), &unit) in page_entries.iter().zip(&units.page_units) {
             self.page_keys[id.slot as usize] = Some(Key { mount, unit });
@@ -6034,7 +5984,7 @@ impl Mounts {
         let neural: Vec<(u32, &NeuralLink)> = res
             .placed_textures
             .iter()
-            .filter_map(|t| Some((t.slot.index.0, t.neural.as_ref()?)))
+            .filter_map(|t| Some((t.slot.index().0, t.neural.as_ref()?)))
             .collect();
         self.streaming
             .register(mount, Arc::clone(source), units, &neural, w)?;
@@ -6369,11 +6319,12 @@ impl Mounts {
     pub(crate) fn clear(&mut self, materials: &MaterialTable) {
         for e in std::mem::take(&mut self.entries).into_iter().flatten() {
             if let Entry::Ready(r) = e {
-                self.release(*r, materials);
+                let ids = self.end(*r);
+                self.release(&ids, materials);
             }
         }
-        for (_, r) in std::mem::take(&mut self.retired) {
-            self.release(r, materials);
+        for (_, ids) in std::mem::take(&mut self.retired) {
+            self.release(&ids, materials);
         }
         self.mask_work = MaskWork::default();
         self.retired_masks.clear();

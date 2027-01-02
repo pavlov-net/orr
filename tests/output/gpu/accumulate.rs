@@ -4,8 +4,8 @@
 use std::collections::VecDeque;
 
 use orr_gpu::{
-    Format, Hazards, MemoryKind, QueueKind, Stages, StorageImageIndex, TextureDesc, TextureIndex,
-    TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+    Format, Hazards, ImageSlots, MemoryKind, QueueKind, Stages, StorageImageIndex, TextureDesc,
+    TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
 use orr_output::{Accumulated, Accumulator, HookPass, Primaries};
 use orr_scene::{ExposureState, ViewConstants};
@@ -89,13 +89,9 @@ fn accumulator_mean_matches_f64_mean() {
     let image = gpu
         .create_texture(&desc, TextureMemory::Dedicated, "accumulated image")
         .unwrap();
-    let store = gpu.write_storage(
-        gpu.alloc_image_slot().unwrap(),
-        &image,
-        &ViewDesc::default(),
-    );
-    let slot = gpu.alloc_image_slot().unwrap();
-    let sampled = gpu.write_sampled(slot, &image, &ViewDesc::default());
+    let mut slots = ImageSlots::new(gpu);
+    let store = slots.storage(&image, &ViewDesc::default()).unwrap();
+    let sampled = slots.sampled(&image, &ViewDesc::default()).unwrap();
 
     let frame_bytes = PIXELS * 16;
     let mut upload = gpu

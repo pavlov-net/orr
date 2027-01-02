@@ -529,22 +529,24 @@ impl Device {
         let (image, own) = if let TextureMemory::Dedicated = memory {
             let bytes = self.texture_requirements(desc).0;
             let (pool, flags) = shared.pools.image(host, is_target(desc, bytes), bytes);
-            // SAFETY: valid create info for this device.
-            let made = unsafe {
-                shared
-                    .pools
-                    .allocator
-                    .create_image(pool, &info, flags, name)
-            };
-            let (image, allocation) = made.map_err(|e| match e {
-                orr_memory::Error::Vulkan {
-                    result: vk::Result::ERROR_FEATURE_NOT_PRESENT,
-                    ..
-                } => Error::Invalid(format!(
-                    "{name}: memory type {} cannot hold this texture",
-                    pool.memory_type()
-                )),
-                e => memory_error(e),
+            let (image, allocation) = shared.with_reclaim(|| {
+                // SAFETY: valid create info for this device.
+                let made = unsafe {
+                    shared
+                        .pools
+                        .allocator
+                        .create_image(pool, &info, flags, name)
+                };
+                made.map_err(|e| match e {
+                    orr_memory::Error::Vulkan {
+                        result: vk::Result::ERROR_FEATURE_NOT_PRESENT,
+                        ..
+                    } => Error::Invalid(format!(
+                        "{name}: memory type {} cannot hold this texture",
+                        pool.memory_type()
+                    )),
+                    e => memory_error(e),
+                })
             })?;
             // Host-copy textures take Upload memory, the rest DeviceLocal.
             let kind = if host {

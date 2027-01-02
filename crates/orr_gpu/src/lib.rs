@@ -21,7 +21,7 @@
 //!
 //! [`Device::gpu_malloc`] (backed by [`orr_memory`]) returns an [`Allocation`] of one
 //! [`MemoryKind`], reached by GPU address ([`Allocation::gpu`] gives its [`GpuPtr`]); there are
-//! no buffer objects. [`HostArenas`] and [`DeviceArenas`] hand out short-lived ranges per frame.
+//! no buffer objects. [`Device::workspace`] hands out memory that GPU work needs only while it runs.
 //! Shaders read everything through a root: [`CommandList::dispatch`], [`CommandList::draw`] and
 //! [`CommandList::draw_mesh_tasks`] push the [`GpuPtr`] of a root struct in GPU memory, and
 //! [`CommandList::trace_rays`] and [`CommandList::dispatch_inline`] push the struct itself, for
@@ -31,10 +31,9 @@
 //! # Textures and the heap
 //!
 //! [`Device::create_texture`] makes a [`Texture`] from a [`TextureDesc`]. Shaders reach textures
-//! and samplers through heap slots: [`Device::write_sampled`] and [`Device::write_storage`] put a
-//! view in a slot from [`Device::alloc_image_slot`] and return its [`TextureIndex`] or
-//! [`StorageImageIndex`], [`ImageSlots`] holds such slots and frees them, and
-//! [`Device::sampler`] returns a [`SamplerIndex`]. Textures stay in one
+//! and samplers through heap slots: [`ImageSlots::sampled`] and [`ImageSlots::storage`] put a view
+//! in a slot and return its [`TextureIndex`] or [`StorageImageIndex`], which name it until the
+//! [`ImageSlots`] drops, and [`Device::sampler`] returns a [`SamplerIndex`]. Textures stay in one
 //! layout for their whole life; [`CommandList::discard`] starts one. A [`Swapchain`] presents
 //! frames to a window.
 //!
@@ -61,6 +60,11 @@
 //! a lost device was doing ([`DiagnosticsReport`]), and [`DeviceDesc::from_env`] takes both from
 //! the environment. [`Device::memory_report`] tells where memory goes, and [`profile`] marks spans
 //! for a profiler. [`interop`] gives the raw backend objects to SDKs that need them.
+//!
+//! On Vulkan, memory still allocated as a device ends is reported to [`log`] at error level, with
+//! the target [`LEAK_LOG_TARGET`]. Records of that target can come from inside the allocator, with
+//! its locks held, so a logger that takes them must neither make nor free a GPU resource as it does,
+//! and a panic in it aborts the process.
 //!
 //! # Feature flags
 //!
@@ -92,8 +96,10 @@ pub mod profile;
 mod queue;
 mod raster;
 mod ray;
+mod reclaim;
 pub mod rtas;
 mod rtas_ops;
+mod slots;
 mod specialize;
 mod steps;
 mod sync;
@@ -166,6 +172,7 @@ pub use memory::{
     HeapReport, LabelUsage, MemoryBreakdown, MemoryKind, MemoryPriority, MemoryReport, MemoryUsage,
     PoolUsage,
 };
+pub use orr_memory::LOG_TARGET as LEAK_LOG_TARGET;
 pub use orr_shaders::abi::{
     FIRST_FREE_IMAGE_SLOT, GpuAddress, GpuPtr, LIGHTING_TABLE_SLOT, LIGHTING_TABLE_SLOTS,
     MAX_INLINE_ROOT_BYTES, SamplerIndex, SpecData, SpecEntry, StorageImageIndex, TextureIndex,
@@ -198,19 +205,19 @@ pub use rtas_ops::{
 pub use specialize::{called_records, handed_instructions};
 pub use sync::{Hazards, Stages, TimelinePoint};
 pub use texture::{
-    AddressMode, CompareOp, Filter, ImageSlots, PageBind, SamplerDesc, SparseLayout, TextureDesc,
-    TextureKind, TextureLayers, TextureMemory, TextureRegion, TextureUsage, TileBind, ViewDesc,
-    ViewKind,
+    AddressMode, CompareOp, Filter, ImageSlot, ImageSlots, PageBind, SamplerDesc, SparseLayout,
+    TextureDesc, TextureKind, TextureLayers, TextureMemory, TextureRegion, TextureUsage, TileBind,
+    ViewDesc, ViewKind,
 };
 #[cfg(all(feature = "nsight-perf", not(target_vendor = "apple")))]
 pub use vulkan::CounterSession;
 pub use workspace::Workspace;
 
 pub use backend::{
-    Allocation, ClassicAs, CommandList, ComputePipeline, Device, DeviceArenas, DeviceHooks,
-    Diagnostics, ExecutionSet, HostArenas, HostTimeline, ImportedMemory, LowLatency, MeshPipeline,
-    Micromap, Queue, RayPipeline, ShaderStage, SparseAllocation, SparseBinds, Swapchain,
-    SwapchainFrame, Texture, VertexPipeline, WindowExtent,
+    Allocation, ClassicAs, CommandList, ComputePipeline, Device, DeviceHooks, Diagnostics,
+    ExecutionSet, HostTimeline, ImportedMemory, LowLatency, MeshPipeline, Micromap, Queue,
+    RayPipeline, ShaderStage, SparseAllocation, SparseBinds, Swapchain, SwapchainFrame, Texture,
+    VertexPipeline, WindowExtent,
 };
 
 mod shaders {

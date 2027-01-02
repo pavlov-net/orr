@@ -626,6 +626,6 @@ fn example() {
         images.display()
     );
     drop(bench);
-    device().collect_garbage();
+    device().wait_submitted(Duration::from_secs(10)).unwrap();
     assert_clean();
 }

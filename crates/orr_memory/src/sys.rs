@@ -23,7 +23,6 @@ mod vulkan {
 
     const _: () = assert!(same_layout::<vk::BufferCreateInfo<'_>, VkBufferCreateInfo>());
     const _: () = assert!(same_layout::<vk::ImageCreateInfo<'_>, VkImageCreateInfo>());
-    const _: () = assert!(same_layout::<vk::MemoryRequirements, VkMemoryRequirements>());
 
     /// A lye handle and what the matching C handle points to, so one kind of handle can't be passed
     /// as another.
@@ -64,10 +63,6 @@ mod vulkan {
 
     pub(crate) fn image_info(info: &vk::ImageCreateInfo<'_>) -> *const VkImageCreateInfo {
         ptr::from_ref(info).cast()
-    }
-
-    pub(crate) fn memory_requirements(r: &vk::MemoryRequirements) -> *const VkMemoryRequirements {
-        ptr::from_ref(r).cast()
     }
 
     pub(crate) fn instance_proc_addr(

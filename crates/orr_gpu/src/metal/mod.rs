@@ -28,6 +28,7 @@ mod micromap;
 mod pipeline;
 mod queue;
 mod ray;
+mod reclaim;
 mod sparse;
 mod store;
 mod swapchain;
@@ -53,7 +54,7 @@ pub use command::CommandList;
 pub(crate) use device::Shared;
 pub use device::{Device, DeviceHooks};
 pub use interop::{RawDevice, defer_after_submitted, raw_device, texture_handle};
-pub use memory::{Allocation, DeviceArenas, HostArenas};
+pub use memory::Allocation;
 pub use mesh::{MeshPipeline, VertexPipeline};
 pub use micromap::Micromap;
 pub use pipeline::{ComputePipeline, ShaderStage};
@@ -171,40 +172,8 @@ impl Timeline {
 /// Work to run once the GPU has finished with something.
 type Release = Box<dyn FnOnce(&Shared) + Send>;
 
-/// Releases waiting on timeline values and command lists: each entry runs once every timeline
-/// has reached the value it had been submitted to when the entry was queued, and every list
-/// open then has resolved (see [`crate::queue::OpenLists`]).
-#[derive(Default)]
-pub(super) struct Garbage {
-    /// Each release's values, the first list sequence number it does not wait for and the
-    /// release.
-    pending: Vec<([u64; MAX_TIMELINES], u64, Release)>,
-}
-
-impl Garbage {
-    fn push(&mut self, after: [u64; MAX_TIMELINES], lists: u64, release: Release) {
-        self.pending.push((after, lists, release));
-    }
-
-    /// Takes every release whose values `completed` has reached and whose lists have all
-    /// resolved, `first_unresolved` being the smallest sequence number of a list that has not.
-    /// The caller runs them after unlocking the list, since a release may defer releases of
-    /// its own.
-    #[must_use]
-    fn take_done(
-        &mut self,
-        completed: &[u64; MAX_TIMELINES],
-        first_unresolved: u64,
-    ) -> Vec<Release> {
-        let (done, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
-            .into_iter()
-            .partition(|(after, lists, _)| {
-                *lists <= first_unresolved && after.iter().zip(completed).all(|(a, c)| c >= a)
-            });
-        self.pending = keep;
-        done.into_iter().map(|(_, _, release)| release).collect()
-    }
-}
+/// Releases that wait for the GPU.
+pub(super) type Garbage = crate::reclaim::Waiting<Release>;
 
 /// The live buffers by GPU address, for the Metal calls that take a buffer and an offset.
 #[derive(Default)]

@@ -16,7 +16,6 @@ use super::swapchain::SwapchainFrame;
 use crate::clusters::Clusters;
 use crate::steps::{Backlog, Issued};
 use crate::sync::latest;
-use crate::workspace::Progress;
 use crate::{Error, PassResult, PipelineStats, QueueKind, TimelinePoint};
 
 /// The queries of one query pool; a list that needs more takes another pool.
@@ -322,6 +321,12 @@ impl Queue {
             pools.free.push(p.res);
         }
         pools
+    }
+
+    /// Frees the lists of completed submits, so that a queue that records nothing new still delivers
+    /// its passes to the profiler. Returns whether others have yet to complete.
+    pub(super) fn retire_completed(&self) -> bool {
+        !self.retire(self.completed()).pending.is_empty()
     }
 
     fn destroy_resources(&self, r: ListResources) {
@@ -649,6 +654,7 @@ impl Queue {
             .lock()
             .unwrap()
             .submitted(finished.iter().map(|f| f.seq), point);
+        let timed = finished.iter().any(|f| !f.passes.is_empty());
         let mut pools = self.pools.lock().unwrap();
         for f in finished {
             pools.pending.push_back(Pending {
@@ -658,6 +664,10 @@ impl Queue {
             });
         }
         drop(pools);
+        // The thread hands over the timings where the queue records nothing new.
+        if timed {
+            self.shared.reclaim_later();
+        }
         timeline.issued.issue(point.value);
         Ok(())
     }
@@ -970,7 +980,7 @@ impl Shared {
         }
     }
 
-    fn completed_value(&self, index: u32) -> u64 {
+    pub(super) fn completed_value(&self, index: u32) -> u64 {
         // SAFETY: the semaphore is live.
         unsafe {
             self.device
@@ -996,10 +1006,6 @@ impl Shared {
                 0
             }
         })
-    }
-
-    pub(super) fn after_point(&self, p: TimelinePoint) -> After {
-        Progress::at(p).queues
     }
 
     /// Whether the signal of `point` is with the driver, or a host timeline's, the CPU's to give.
@@ -1143,19 +1149,20 @@ impl HostTimeline {
     }
 }
 
+/// A new timeline semaphore at 0.
+pub(super) fn timeline_semaphore(device: &lye::Device) -> Result<vk::Semaphore, Error> {
+    let mut ty = vk::SemaphoreTypeCreateInfo::default()
+        .semaphore_type(vk::SemaphoreType::TIMELINE)
+        .initial_value(0);
+    let info = vk::SemaphoreCreateInfo::default().push(&mut ty);
+    // SAFETY: valid create info.
+    unsafe { device.create_semaphore(&info, None) }.map_err(Error::vk("vkCreateSemaphore"))
+}
+
 impl Device {
     /// A host timeline at 0.
     pub fn create_host_timeline(&self, name: &str) -> Result<HostTimeline, Error> {
-        let mut ty = vk::SemaphoreTypeCreateInfo::default()
-            .semaphore_type(vk::SemaphoreType::TIMELINE)
-            .initial_value(0);
-        // SAFETY: valid create info.
-        let semaphore = unsafe {
-            self.shared
-                .device
-                .create_semaphore(&vk::SemaphoreCreateInfo::default().push(&mut ty), None)
-        }
-        .map_err(Error::vk("vkCreateSemaphore"))?;
+        let semaphore = timeline_semaphore(&self.shared.device)?;
         name_object(&self.shared.debug_fn, semaphore, name);
         let mut hosts = self.shared.host_timelines.lock().unwrap();
         hosts.push(semaphore);
@@ -1195,17 +1202,5 @@ impl Device {
         let store = self.shared.results.lock().unwrap();
         let found = store.iter().find(|(p, _)| *p == point);
         Some(found.map_or_default(|(_, r)| r.clone()))
-    }
-
-    /// Destroys objects whose deferred-free points have completed and frees every queue's lists
-    /// of completed submits, so a queue that records nothing new still delivers its passes'
-    /// results. Call once a frame.
-    pub fn collect_garbage(&self) {
-        let _zone = crate::zone!("collect garbage");
-        self.clusters.blocks.age();
-        self.shared.collect();
-        for queue in QueueKind::ALL.iter().filter_map(|&k| self.queue(k)) {
-            drop(queue.retire(queue.completed()));
-        }
     }
 }

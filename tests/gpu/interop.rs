@@ -4,8 +4,8 @@
 use lye::vk;
 use orr_gpu::interop;
 use orr_gpu::{
-    Filter, Format, Hazards, SamplerDesc, SamplerIndex, Stages, TextureDesc, TextureMemory,
-    TextureUsage, ViewDesc,
+    Filter, Format, Hazards, ImageSlots, SamplerDesc, SamplerIndex, Stages, TextureDesc,
+    TextureMemory, TextureUsage, ViewDesc,
 };
 use tests::gpu::shaders::heap_views;
 use tests::gpu::{assert_clean, device, pipeline, readback, render, run, upload};
@@ -25,9 +25,9 @@ fn heap_commands_after_raw_commands() {
     let tex = d
         .create_texture(&desc, TextureMemory::Dedicated, "raw clear")
         .unwrap();
-    let slots = d.alloc_image_slots(2).unwrap();
-    let target = d.write_storage(slots, &tex, &ViewDesc::default());
-    let source = d.write_sampled(slots + 1, &tex, &ViewDesc::default());
+    let mut slots = ImageSlots::new(d);
+    let target = slots.storage(&tex, &ViewDesc::default()).unwrap();
+    let source = slots.sampled(&tex, &ViewDesc::default()).unwrap();
     let nearest = SamplerIndex(3);
     d.write_sampler(
         nearest,
@@ -81,7 +81,7 @@ fn heap_commands_after_raw_commands() {
     list.barrier(Stages::TRANSFER, Stages::COMPUTE, Hazards::empty());
     list.dispatch(&sample, roots[1].gpu(), groups);
     list.barrier(Stages::COMPUTE, Stages::HOST, Hazards::empty());
-    let point = run(list);
+    run(list);
 
     let wrong = outs[1]
         .as_slice()
@@ -90,7 +90,5 @@ fn heap_commands_after_raw_commands() {
         .filter(|&&t| t != value)
         .count();
     assert_eq!(wrong, 0, "texels sampled after the raw clear");
-    d.free_image_slot(slots, point);
-    d.free_image_slot(slots + 1, point);
     assert_clean();
 }

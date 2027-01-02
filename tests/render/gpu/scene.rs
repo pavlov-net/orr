@@ -799,7 +799,7 @@ impl Stage {
             self.empty_frame(&[])?;
         }
         self.wait(Duration::from_secs(30))?;
-        self.gpu.collect_garbage();
+        self.gpu.wait_submitted(tests::gpu::patience()).unwrap();
         Ok(())
     }
 }

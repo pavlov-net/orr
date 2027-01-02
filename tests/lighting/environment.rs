@@ -253,7 +253,7 @@ fn hdr_map_sampling_matches_its_density() {
     let r = Mat3::from_rotation_y(0.5);
     let data = upload(
         &[DomeGpu {
-            map: map.index,
+            map: map.slot.index(),
             sampler: linear_clamp(),
             color: [2.0; 3],
             primaries: orr_color::Primaries::Rec709.id().into(),
@@ -295,7 +295,7 @@ fn scene_domes_add_to_the_environment_and_sample_as_their_sum() {
     let rec2020 = orr_color::Primaries::Rec2020.id();
     let data = upload(
         &[DomeGpu {
-            map: map.index,
+            map: map.slot.index(),
             sampler: linear_clamp(),
             color: tint,
             primaries: rec2020.into(),
@@ -305,7 +305,7 @@ fn scene_domes_add_to_the_environment_and_sample_as_their_sum() {
         "turned map",
     );
     let textured = Dome {
-        map: map.index,
+        map: map.slot.index(),
         primaries: rec2020,
         rotation: turn,
         color: Vec3::from_array(tint),
@@ -568,7 +568,7 @@ fn disc_integrals_equal_illuminance_times_transmittance() {
             disc: DiscProfile::LimbDarkened,
             ..uniform_sun(Vec3::new(-0.5, 0.6, 0.1), Vec3::new(5.0e4, 5.0e4, 4.0e4))
         },
-        textured(moon, Vec3::new(0.3, 0.25, 0.2), 0.02, albedo.index),
+        textured(moon, Vec3::new(0.3, 0.25, 0.2), 0.02, albedo.slot.index()),
     ];
     let focus = [0.0, 100.0, 0.0];
     let d = discs(&table, focus);
@@ -646,7 +646,7 @@ fn glint_converges_to_the_same_value_from_nee_and_bsdf_sampling() {
             Vec3::new(0.1, 0.9, -0.3),
             Vec3::splat(0.3),
             0.03,
-            albedo.index,
+            albedo.slot.index(),
         ),
     ];
     let scene = scene_with(&KernelSet::NONE, &table, |_| {});

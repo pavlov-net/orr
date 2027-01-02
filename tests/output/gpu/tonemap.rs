@@ -4,8 +4,8 @@
 use half::f16;
 use orr_color::{Primaries, pq_decode, pq_encode, srgb_decode};
 use orr_gpu::{
-    Format, Hazards, MemoryKind, OutputFormat, QueueKind, Stages, TextureDesc, TextureMemory,
-    TextureRegion, TextureUsage, ViewDesc,
+    Format, Hazards, ImageSlots, MemoryKind, OutputFormat, QueueKind, Stages, TextureDesc,
+    TextureMemory, TextureRegion, TextureUsage, ViewDesc,
 };
 use orr_output::window::{DisplayHeadroom, DisplayInfo};
 use orr_output::{
@@ -76,12 +76,12 @@ fn run(display: &ResolvedDisplay, format: Format) -> Vec<u8> {
         "display linear",
     );
     let backbuffer = texture(format, TextureUsage::STORAGE, "backbuffer");
-    let slots: Vec<u32> = Vec::from_fn(4, |_| gpu.alloc_image_slot().unwrap());
+    let mut slots = ImageSlots::new(gpu);
     let view = ViewDesc::default();
-    let source_index = gpu.write_sampled(slots[0], &source, &view);
-    let linear_store = gpu.write_storage(slots[1], &linear, &view);
-    let linear_index = gpu.write_sampled(slots[2], &linear, &view);
-    let backbuffer_store = gpu.write_storage(slots[3], &backbuffer, &view);
+    let source_index = slots.sampled(&source, &view).unwrap();
+    let linear_store = slots.storage(&linear, &view).unwrap();
+    let linear_index = slots.sampled(&linear, &view).unwrap();
+    let backbuffer_store = slots.storage(&backbuffer, &view).unwrap();
 
     let mut upload = gpu
         .gpu_malloc::<[f32; 4]>(MemoryKind::Upload, radiance.len() as u64, "radiance upload")
@@ -153,11 +153,7 @@ fn run(display: &ResolvedDisplay, format: Format) -> Vec<u8> {
             display,
         },
     );
-    let point = queue.submit(vec![list], &[]).unwrap();
-    wait(point);
-    for slot in slots {
-        gpu.free_image_slot(slot, point);
-    }
+    wait(queue.submit(vec![list], &[]).unwrap());
     read_texture(&backbuffer, &whole)
 }
 
@@ -383,13 +379,10 @@ fn bt2111_pq_bars_compose_to_their_code_values() {
         for (t, b) in upload.as_mut_slice().unwrap().iter_mut().zip(&bars) {
             *t = [b.1[0], b.1[1], b.1[2], 1.0];
         }
-        let slots = [
-            gpu.alloc_image_slot().unwrap(),
-            gpu.alloc_image_slot().unwrap(),
-        ];
+        let mut slots = ImageSlots::new(gpu);
         let view = ViewDesc::default();
-        let source_index = gpu.write_sampled(slots[0], &source, &view);
-        let target = gpu.write_storage(slots[1], &backbuffer, &view);
+        let source_index = slots.sampled(&source, &view).unwrap();
+        let target = slots.storage(&backbuffer, &view).unwrap();
         let queue = gpu.queue(QueueKind::Render).unwrap();
         let mut list = queue.command_list().unwrap();
         list.discard(&source);
@@ -409,11 +402,7 @@ fn bt2111_pq_bars_compose_to_their_code_values() {
                 display: &display,
             },
         );
-        let point = queue.submit(vec![list], &[]).unwrap();
-        wait(point);
-        for slot in slots {
-            gpu.free_image_slot(slot, point);
-        }
+        wait(queue.submit(vec![list], &[]).unwrap());
         let texels = read_texture(&backbuffer, &whole);
         for (t, b) in texels.as_chunks::<4>().0.iter().zip(&bars) {
             let v = u32::from_le_bytes(*t);

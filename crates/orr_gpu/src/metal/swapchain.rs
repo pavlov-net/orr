@@ -26,9 +26,9 @@ use super::device::Device;
 use super::texture::{Texture, pixel_format};
 use super::{Obj, lock};
 use crate::{
-    Error, Format, HdrMetadata, LatencyMarker, LatencyTimings, OutputFormat, PresentMode,
-    QueueKind, Refresh, StorageImageIndex, SwapchainDesc, TextureDesc, TextureUsage, TimelinePoint,
-    ViewDesc,
+    Error, Format, HdrMetadata, ImageSlots, LatencyMarker, LatencyTimings, OutputFormat,
+    PresentMode, QueueKind, Refresh, StorageImageIndex, SwapchainDesc, TextureDesc, TextureUsage,
+    TimelinePoint, ViewDesc,
 };
 
 /// The most drawables a `CAMetalLayer` holds.
@@ -105,6 +105,8 @@ impl LowLatency {
 pub struct SwapchainFrame {
     texture: Texture,
     storage: StorageImageIndex,
+    /// Holds the slot of `storage`.
+    _slots: ImageSlots,
     format: OutputFormat,
     pub(super) drawable: Obj<ProtocolObject<dyn CAMetalDrawable>>,
     /// The point of the submit that writes it.
@@ -487,9 +489,6 @@ impl Swapchain {
     /// covered or the layer has no drawable to give; the caller skips this frame's work and
     /// present. Applies a new size, encoding or present mode to the layer first.
     pub fn acquire(&mut self) -> Result<Option<SwapchainFrame>, Error> {
-        // Each present frees a slot and a texture, and a loop with only a display collects
-        // nothing else.
-        self.device.shared.collect();
         autoreleasepool(|_| self.next_frame())
     }
 
@@ -522,13 +521,12 @@ impl Swapchain {
             TextureUsage::STORAGE | TextureUsage::COLOR,
         );
         let texture = Texture::drawable(&self.device.shared, raw, desc);
-        let slot = self.device.alloc_image_slot()?;
-        let storage = self
-            .device
-            .write_storage(slot, &texture, &ViewDesc::default());
+        let mut slots = ImageSlots::new(&self.device);
+        let storage = slots.storage(&texture, &ViewDesc::default())?;
         Ok(Some(SwapchainFrame {
             texture,
             storage,
+            _slots: slots,
             format: self.format,
             drawable: Obj(drawable),
             submitted: Cell::new(None),
@@ -589,10 +587,10 @@ impl Swapchain {
             (None, None) => None,
         };
         let first = batch.is_some();
-        let point = frame
-            .submitted
-            .get()
-            .expect("a swapchain frame is presented after Queue::submit_present");
+        assert!(
+            frame.submitted.get().is_some(),
+            "a swapchain frame is presented after Queue::submit_present"
+        );
         let id = self.next_present_id;
         self.next_present_id += 1;
         let presented = Arc::clone(&self.presented);
@@ -616,7 +614,6 @@ impl Swapchain {
                 None => drawable.present(),
             }
         });
-        self.device.free_image_slot(frame.storage.0, point);
         Ok(id)
     }
 
@@ -626,7 +623,6 @@ impl Swapchain {
         if frame.submitted.get().is_some() {
             return self.present(frame, None).map(drop);
         }
-        self.device.free_image_slot_after_submitted(frame.storage.0);
         Ok(())
     }
 
@@ -643,7 +639,7 @@ impl Drop for Swapchain {
         let queue = self.queue().raw.clone();
         let added = self.added;
         // The layer's drawables stay resident until the GPU is done with them. The release
-        // runs on whichever thread collects garbage, and the view's layers change on the main
+        // runs on whichever thread frees memory, and the view's layers change on the main
         // thread only.
         self.device.shared.defer(Box::new(move |_| {
             queue.removeResidencySet(&layer.residencySet());

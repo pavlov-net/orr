@@ -3,16 +3,16 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orr_gpu::{
     Allocation, ClassicAs, ClassicBuild, ClassicDesc, ClassicGeometry, ClassicInstance,
     ClassicKind, CommandList, CompileThreads, ComputePipeline, Device, DeviceDesc, DeviceHooks,
-    Diagnostics, Format, GpuPtr, Hazards, InstanceFlags, LatencyMarker, LatencyTimings, LowLatency,
-    MemoryKind, OutputFormat, PipelineJobs, Queue, QueueKind, QueueRequest, RayPipeline,
-    RayPipelineDesc, RayPipelineFlags, RtasFlags, ShaderModule, ShaderRecord, ShaderStage,
-    SpecData, Stages, SwapchainFrame, Texture, TextureDesc, TextureKind, TextureMemory,
-    TextureRegion, TextureUsage, TimelinePoint,
+    Diagnostics, Format, GpuPtr, Hazards, ImageSlot, InstanceFlags, LatencyMarker, LatencyTimings,
+    LowLatency, MemoryKind, OutputFormat, PipelineJobs, Queue, QueueKind, QueueRequest,
+    RayPipeline, RayPipelineDesc, RayPipelineFlags, RtasFlags, ShaderModule, ShaderRecord,
+    ShaderStage, SpecData, Stages, SwapchainFrame, Texture, TextureDesc, TextureKind,
+    TextureMemory, TextureRegion, TextureUsage, TimelinePoint,
 };
 use orr_shaders::bytemuck::Pod;
 
@@ -536,5 +536,42 @@ pub fn check_latency_reports(reports: &BTreeMap<u64, LatencyTimings>, frames: u6
             ),
             "frame {id}: markers out of order"
         );
+    }
+}
+
+/// Waits until `done`; fails with `what` where that takes too long.
+pub fn eventually(done: impl Fn() -> bool, what: &str) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < load_patience(), "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// An RGBA32F texture and a sampled view of it.
+pub struct TestTexture {
+    pub slot: ImageSlot,
+    _texture: Texture,
+}
+
+/// A `width` x `height` texture holding `texels`, row-major.
+pub fn texture(width: u32, height: u32, texels: &[[f32; 4]], name: &str) -> TestTexture {
+    let desc = TextureDesc::d2(Format::Rgba32Float, width, height, TextureUsage::SAMPLED);
+    let texture = device()
+        .create_texture(&desc, TextureMemory::Dedicated, name)
+        .unwrap();
+    let staging = upload(texels, name);
+    let mut list = render().command_list().unwrap();
+    list.discard(&texture);
+    list.copy_to_texture(
+        &texture,
+        &TextureRegion::whole_mip(&desc, 0),
+        staging.gpu().cast(),
+    );
+    list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
+    run(list);
+    TestTexture {
+        slot: ImageSlot::new(device(), &texture).unwrap(),
+        _texture: texture,
     }
 }

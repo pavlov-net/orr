@@ -35,9 +35,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use orr::gpu::{
-    Device, Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint,
-};
+use orr::gpu::{Format, QueueKind, TextureDesc, TextureMemory, TextureUsage, TimelinePoint};
 use orr::lighting::{SceneLightingSettings, ViewLighting};
 use orr::math::{DMat3, DQuat, DVec3, Mat3, Quat, Vec3};
 use orr::output::{
@@ -970,7 +968,7 @@ fn run(options: &Options) -> Option<Screenshot> {
     while matches!(renderer.mount_state(mount), LoadState::Pending) {
         frame += 1;
         if window.as_mut().is_some_and(|w| !w.pump()) {
-            end(gpu, display, renderer, window, workers, temp);
+            end(display, renderer, window, workers, temp);
             return None;
         }
         renderer
@@ -1343,13 +1341,12 @@ fn run(options: &Options) -> Option<Screenshot> {
     drop(headless_target);
     drop(held);
     drop(sky);
-    end(gpu, display, renderer, window, workers, temp);
+    end(display, renderer, window, workers, temp);
     captured
 }
 
 /// Drops what every run holds, however it ends.
 fn end(
-    gpu: &Device,
     display: Option<Display>,
     renderer: Renderer,
     window: Option<Window>,
@@ -1359,7 +1356,6 @@ fn end(
     drop(display);
     drop(renderer);
     drop(window);
-    gpu.collect_garbage();
     // Jobs left on the workers' queue can hold the archive open.
     drop(workers);
     drop(temp);

@@ -46,7 +46,7 @@ impl ExecutionSet {
     }
 
     /// Preprocess memory for up to `max` sequences of this set, explicit or not: allocate it
-    /// from [`crate::DeviceArenas`], the only memory with the preprocess usage.
+    /// from a [`crate::Workspace`], the only memory with the preprocess usage.
     pub fn preprocess_layout(&self, max: u32) -> Result<Layout, Error> {
         let made = self.made.get()?;
         let (size, align) = [made.explicit, made.implicit]

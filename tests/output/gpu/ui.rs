@@ -16,8 +16,9 @@ use orr_color::{
 };
 use orr_egui::Painter;
 use orr_gpu::{
-    Allocation, Format, Hazards, MemoryKind, OutputFormat, QueueKind, Stages, StorageImageIndex,
-    Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+    Allocation, Format, Hazards, ImageSlots, MemoryKind, OutputFormat, QueueKind, Stages,
+    StorageImageIndex, Texture, TextureDesc, TextureIndex, TextureMemory, TextureRegion,
+    TextureUsage, ViewDesc,
 };
 use orr_math::{DMat3, DVec3};
 use orr_output::{
@@ -59,6 +60,7 @@ struct Target {
     texture: Texture,
     store: StorageImageIndex,
     sampled: TextureIndex,
+    _slots: ImageSlots,
 }
 
 impl Target {
@@ -74,8 +76,9 @@ impl Target {
             .create_texture(&desc, TextureMemory::Dedicated, name)
             .unwrap();
         let view = ViewDesc::default();
-        let store = gpu.write_storage(gpu.alloc_image_slot().unwrap(), &texture, &view);
-        let sampled = gpu.write_sampled(gpu.alloc_image_slot().unwrap(), &texture, &view);
+        let mut slots = ImageSlots::new(gpu);
+        let store = slots.storage(&texture, &view).unwrap();
+        let sampled = slots.sampled(&texture, &view).unwrap();
         let queue = gpu.queue(QueueKind::Render).unwrap();
         let mut list = queue.command_list().unwrap();
         list.discard(&texture);
@@ -84,6 +87,7 @@ impl Target {
             texture,
             store,
             sampled,
+            _slots: slots,
         }
     }
 
@@ -92,13 +96,6 @@ impl Target {
             &self.texture,
             &TextureRegion::whole_mip(self.texture.desc(), 0),
         )
-    }
-}
-
-impl Drop for Target {
-    fn drop(&mut self) {
-        device().free_image_slot_after_submitted(self.store.0);
-        device().free_image_slot_after_submitted(self.sampled.0);
     }
 }
 
@@ -543,8 +540,8 @@ fn painter_draws_textures_clips_clears_and_split_meshes() {
             "user texture",
         )
         .unwrap();
-    let user_slot = gpu.alloc_image_slot().unwrap();
-    gpu.write_sampled(user_slot, &user, &ViewDesc::default());
+    let mut user_slots = ImageSlots::new(gpu);
+    let user_index = user_slots.sampled(&user, &ViewDesc::default()).unwrap();
     let user_texels: [u8; 16] = [
         255, 0, 0, 255, 0, 128, 0, 255, 0, 0, 64, 255, 200, 200, 200, 255,
     ];
@@ -571,7 +568,7 @@ fn painter_draws_textures_clips_clears_and_split_meshes() {
             pos2(x0 + 4.0, 4.0),
             Color32::WHITE,
         );
-        let mut user_mesh = Mesh::with_texture(TextureId::User(u64::from(user_slot)));
+        let mut user_mesh = Mesh::with_texture(TextureId::User(u64::from(user_index.0)));
         quad(
             &mut user_mesh,
             pos2(x0 + 10.0, 0.0),

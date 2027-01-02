@@ -8,6 +8,7 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::SECTOR;
 use crate::buffers::{Arena, MAX_PIECE};
@@ -182,11 +183,14 @@ impl Drop for Event {
     }
 }
 
-/// Blocks until any of `events` is set.
-pub(crate) fn wait_any(events: &[&Event]) {
+/// Blocks until any of `events` is set or `timeout` passes.
+pub(crate) fn wait_any(events: &[&Event], timeout: Option<Duration>) {
+    let ms = timeout.map_or(INFINITE, |t| {
+        t.as_micros().div_ceil(1000).min(u128::from(INFINITE - 1)) as u32
+    });
     let handles: Vec<HANDLE> = events.iter().map(|e| e.0).collect();
     // SAFETY: every handle is a live event.
-    let r = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE) };
+    let r = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, ms) };
     assert_ne!(r, WAIT_FAILED, "wait for events");
 }
 

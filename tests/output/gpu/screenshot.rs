@@ -97,5 +97,13 @@ fn captures_carry_their_frames() {
     // Each display capture is its own frame's image.
     let mean = |s: &orr_output::Screenshot| s.rgba.iter().map(|&v| f64::from(v)).sum::<f64>();
     assert!(mean(&shots[3]) > mean(&shots[2]));
+
+    // Of those nothing takes, the newest eight stay.
+    for _ in 0..10 {
+        h.screenshot_next(ScreenshotRequest::SceneReferred { rec709: false });
+        h.frame(1.0, &plain, Some(&display));
+    }
+    let frames: Vec<u64> = h.screenshots().iter().map(|s| s.frame).collect();
+    assert_eq!(frames, (first + 6..first + 14).collect::<Vec<_>>());
     assert_clean();
 }

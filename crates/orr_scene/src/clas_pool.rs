@@ -759,7 +759,7 @@ impl ClasPool {
         order: &ClasOrder,
         built: Built,
         up: &mut Carve,
-        results: Block,
+        results: &Block,
         moves: Moves,
     ) {
         let n = self.page_units;
@@ -778,7 +778,7 @@ impl ClasPool {
         let order_at = up.put(order.order());
         let groups_at = up.put(order.groups());
         let root_at = up.take(size_of::<PoolRoot>() as u64);
-        let mut down = Carve::new(results);
+        let mut down = Carve::new(results.clone());
         let _sizes = down.take(4 * u64::from(built.count));
         let units = down.put(&vec![NOT_RUN; built.count as usize]);
         let taken = down.put(&vec![NOT_RUN; ops.takes.len()]);
@@ -827,29 +827,22 @@ impl ClasPool {
         );
     }
 
-    /// Replays a landed batch on the reference: its frees, takes and allocations, given
-    /// each CLAS's built size and the unit the kernel gave it, and each take's outcome, and
-    /// ends its reservation. Takes back a batch whose submit `failed` before the kernel ran, as
-    /// one never submitted. Returns each CLAS's first unit (or [`NO_UNIT`]) and unit count,
-    /// and the staging slots the batch held.
-    pub(crate) fn replay(
-        &self,
-        batch: PoolBatch,
-        failed: bool,
-    ) -> (Vec<(u32, u32)>, [PoolSlot; 2]) {
+    /// Replays a landed batch on the reference: its frees, takes and allocations, given its
+    /// outcome, and ends its reservation. Takes back a batch whose submit `failed` before the
+    /// kernel ran, as one never submitted. Returns each CLAS's first unit (or [`NO_UNIT`]) and unit
+    /// count.
+    pub(crate) fn replay(&self, batch: PoolBatch, failed: bool) -> Vec<(u32, u32)> {
         let PoolBatch {
             ops,
             order,
             count,
             largest,
-            upload,
-            results: (results_slot, results),
+            outcome: [sizes, placed, taken],
+            ..
         } = batch;
-        let slots = [upload, results_slot];
-        let [sizes, placed, taken] = read_results(&results, count, ops.takes.len());
         if failed && placed.iter().chain(&taken).all(|&r| r == NOT_RUN) {
             self.abandon(&mut self.side(), ops, Vec::new(), Vec::new());
-            return (vec![(NO_UNIT, 0); count as usize], slots);
+            return vec![(NO_UNIT, 0); count as usize];
         }
         debug_assert!(
             sizes.iter().all(|&b| u64::from(units(b)) <= largest),
@@ -858,12 +851,11 @@ impl ClasPool {
         let mut s = self.state.lock().unwrap();
         s.apply(self.page_units, ops, &order, &sizes, &placed, &taken);
         drop(s);
-        let placed = placed
+        placed
             .iter()
             .zip(&sizes)
             .map(|(&u, &b)| (u, units(b)))
-            .collect();
-        (placed, slots)
+            .collect()
     }
 }
 
@@ -1288,11 +1280,24 @@ pub(crate) struct PoolBatch {
     count: u32,
     /// The most units the device says one of its CLAS takes.
     largest: u64,
-    upload: PoolSlot,
-    results: (PoolSlot, Block),
+    /// The staging slot of its op lists, and that of its results with the block, until
+    /// [`PoolBatch::take_outcome`].
+    staging: Option<(PoolSlot, PoolSlot, Block)>,
+    /// Each CLAS's built size and the unit the kernel gave it, and each take's outcome.
+    outcome: [Vec<u32>; 3],
 }
 
 impl PoolBatch {
+    /// Takes the kernel's outcome out of the results, the batch's work having completed, and
+    /// returns the staging slots the batch held.
+    pub(crate) fn take_outcome(&mut self) -> impl Iterator<Item = PoolSlot> + use<> {
+        let held = self.staging.take().map(|(upload, slot, results)| {
+            self.outcome = read_results(&results, self.count, self.ops.takes.len());
+            [upload, slot]
+        });
+        held.into_iter().flatten()
+    }
+
     /// Takes why the pool held fewer wholly free pages than the batch's reservation needs, if
     /// it did.
     pub(crate) fn take_shortfall(&mut self) -> Option<Shortfall> {
@@ -1316,13 +1321,16 @@ impl BuildOut {
     /// and its micromaps and staging return.
     pub(crate) fn abandon(self, pool: &ClasPool, side: &mut LoadingSide, staging: &Mutex<Pool>) {
         let PoolBatch {
-            ops,
-            upload,
-            results,
-            ..
+            ops, staging: held, ..
         } = self.batch;
         pool.abandon(side, ops, self.binds, Vec::new());
-        give_back(side, self.micromaps, staging, &[upload, results.0]);
+        let held = held.map(|(upload, results, _)| [upload, results]);
+        give_back(
+            side,
+            self.micromaps,
+            staging,
+            held.as_slice().as_flattened(),
+        );
     }
 }
 
@@ -1605,7 +1613,7 @@ pub(crate) fn build_pages(
             bytes: implicit_bytes,
         },
         &mut up,
-        results.1,
+        &results.1,
         Moves {
             records: ptr(base + move_records),
             destinations: ptr(base + destinations),
@@ -1625,8 +1633,8 @@ pub(crate) fn build_pages(
             order,
             count: n as u32,
             largest,
-            upload: upload.0,
-            results,
+            staging: Some((upload.0, results.0, results.1)),
+            outcome: Default::default(),
         },
         micromaps,
         slots,

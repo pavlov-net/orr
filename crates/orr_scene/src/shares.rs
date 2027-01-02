@@ -105,13 +105,16 @@ pub(crate) fn scene_malloc<T>(
         let fits = |spare| bytes <= room(&report.heaps[heap], live, spare);
         fits(0) || fits(spare(device, heap))
     };
-    if !fits() && !(device.reclaim_workspaces() && fits()) {
-        return Err(orr_gpu::Error::no_memory(
-            "memory budget",
-            name,
-            bytes,
-            kind,
-        ));
+    if !fits() {
+        device.reclaim_workspaces();
+        if !fits() {
+            return Err(orr_gpu::Error::no_memory(
+                "memory budget",
+                name,
+                bytes,
+                kind,
+            ));
+        }
     }
     device.gpu_malloc_with_priority(kind, priority, count, name)
 }

@@ -479,7 +479,6 @@ fn run(options: &Options) -> Option<Screenshot> {
     drop(display);
     drop(renderer);
     drop(window);
-    gpu.collect_garbage();
     // Jobs left on the workers' queue can hold the archives open.
     drop(workers);
     drop(temp);

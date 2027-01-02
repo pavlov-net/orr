@@ -1,124 +1,81 @@
 //! Sub-allocation: index ranges in fixed tables, the per-frame upload windows, the frames'
 //! preprocess memory and which frame wrote each readback slot.
 
-use std::alloc::Layout;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ptr::NonNull;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use bytemuck::Pod;
 use orr_gpu::{
-    Allocation, Device, DeviceArenas, GpuAddress, GpuPtr, MemoryKind, MemoryPriority, PageBind,
-    ROOT_ALIGN, TimelinePoint,
+    Allocation, Device, GpuAddress, GpuPtr, MemoryKind, MemoryPriority, PageBind, ROOT_ALIGN,
+    TimelinePoint, Workspace,
 };
+
+use orr_io::ReadBuffers;
 
 use crate::{Error, Result, SceneId};
 
 pub use orr_io::RangeAllocator;
 
-/// Ranges of indices handed out best fit: the shortest free run that holds a request, the
-/// lowest of those, so runs freed and taken in any order cost a search of the runs by length.
-pub(crate) struct BestFit {
-    /// Free runs by start: start -> end.
-    free: BTreeMap<u32, u32>,
-    /// The same runs by length, then start.
-    by_len: BTreeSet<(u32, u32)>,
-}
-
-impl BestFit {
-    pub(crate) fn new(capacity: u32) -> Self {
-        let mut s = Self {
-            free: BTreeMap::new(),
-            by_len: BTreeSet::new(),
-        };
-        if capacity > 0 {
-            s.insert(0, capacity);
-        }
-        s
-    }
-
-    fn insert(&mut self, start: u32, end: u32) {
-        self.free.insert(start, end);
-        self.by_len.insert((end - start, start));
-    }
-
-    fn remove(&mut self, start: u32, end: u32) {
-        self.free.remove(&start);
-        self.by_len.remove(&(end - start, start));
-    }
-
-    /// The start of `count` free indices, or `None` when no free run is that long. No indices
-    /// take none, from 0, however full the runs are.
-    pub(crate) fn alloc(&mut self, count: u32) -> Option<u32> {
-        if count == 0 {
-            return Some(0);
-        }
-        let &(len, start) = self.by_len.range((count, 0)..).next()?;
-        self.remove(start, start + len);
-        if len > count {
-            self.insert(start + count, start + len);
-        }
-        Some(start)
-    }
-
-    /// Returns `start..start + count` to the free runs.
-    pub(crate) fn free(&mut self, start: u32, count: u32) {
-        if count == 0 {
-            return;
-        }
-        let (mut s, mut e) = (start, start + count);
-        if let Some((&ps, &pe)) = self.free.range(..s).next_back() {
-            debug_assert!(pe <= s, "range {start}+{count} freed twice");
-            if pe == s {
-                self.remove(ps, pe);
-                s = ps;
-            }
-        }
-        debug_assert!(
-            self.free
-                .range(start..)
-                .next()
-                .is_none_or(|(&ns, _)| ns >= e),
-            "range {start}+{count} freed twice"
-        );
-        if let Some(&ne) = self.free.get(&e) {
-            self.remove(e, ne);
-            e = ne;
-        }
-        self.insert(s, e);
-    }
-}
-
 /// Memory loading jobs write into: mapped Upload or Staging memory, a range of the read arena
 /// the device imports, or DeviceLocal memory (no mapped address) that a copy fills from
-/// staging. Valid while the allocation or range it came from lives.
-#[derive(Clone, Copy, Debug)]
+/// staging. It holds that memory.
+#[derive(Clone)]
 pub(crate) struct Block {
     gpu: u64,
     cpu: Option<usize>,
     size: u64,
-    /// Its mapping is the process's own pages rather than a driver's.
-    own_pages: bool,
+    memory: Memory,
+}
+
+/// What a [`Block`] lies in.
+#[derive(Clone)]
+enum Memory {
+    Allocation { _of: Arc<Allocation<u8>> },
+    Workspace(Arc<Workspace>),
+    Arena { _of: ReadBuffers },
 }
 
 impl Block {
-    pub(crate) fn of(a: &Allocation<u8>) -> Self {
+    pub(crate) fn of(a: &Arc<Allocation<u8>>) -> Self {
         Self {
             gpu: a.gpu().address().0,
             cpu: a.mapped_ptr().map(|p| p.as_ptr() as usize),
             size: a.size(),
-            own_pages: false,
+            memory: Memory::Allocation { _of: Arc::clone(a) },
         }
     }
 
-    /// The `size` bytes at `cpu` of the read arena, which the device reads at `gpu`.
-    pub(crate) fn arena(gpu: u64, cpu: usize, size: u64) -> Self {
+    /// `bytes` bytes of `kind` memory in a workspace of their own.
+    pub(crate) fn work(device: &Device, kind: MemoryKind, bytes: u64) -> Result<Self> {
+        let mut memory = device.workspace();
+        let a = memory.block(kind, bytes)?;
+        Ok(Self {
+            gpu: a.gpu().address().0,
+            cpu: a.mapped_ptr().map(|p| p.as_ptr() as usize),
+            size: bytes,
+            memory: Memory::Workspace(Arc::new(memory)),
+        })
+    }
+
+    /// The `size` bytes at `cpu` of the read arena `of`, which the device reads at `gpu`.
+    pub(crate) fn arena(of: &ReadBuffers, gpu: u64, cpu: usize, size: u64) -> Self {
         Self {
             gpu,
             cpu: Some(cpu),
             size,
-            own_pages: true,
+            memory: Memory::Arena { _of: of.clone() },
+        }
+    }
+
+    /// Gives the memory of a [`Self::work`] block back once `after` has completed, if no other
+    /// block lies in it still: to the next workspace, or else soon to the system.
+    pub(crate) fn free_soon(self, after: TimelinePoint) {
+        if let Memory::Workspace(w) = self.memory
+            && let Some(w) = Arc::into_inner(w)
+        {
+            w.free_soon(after);
         }
     }
 
@@ -129,14 +86,14 @@ impl Block {
             gpu: self.gpu + at,
             cpu: self.cpu.map(|p| p + at as usize),
             size,
-            own_pages: self.own_pages,
+            memory: self.memory.clone(),
         }
     }
 
     /// Whether its mapping is the process's own pages, as the read arena's are, which every
     /// read can go straight into, rather than a GPU driver's mapping.
     pub(crate) fn own_pages(&self) -> bool {
-        self.own_pages
+        matches!(self.memory, Memory::Arena { .. })
     }
 
     pub(crate) fn size(&self) -> u64 {
@@ -146,6 +103,13 @@ impl Block {
     /// Device address of the first byte.
     pub(crate) fn gpu(&self) -> u64 {
         self.gpu
+    }
+
+    /// Its memory from byte `at` on, of any type.
+    pub(crate) fn ptr<T>(&self, at: u64) -> GpuPtr<T> {
+        assert!(at <= self.size, "pointer outside its block");
+        // SAFETY: the address lies in the block's memory.
+        unsafe { GpuPtr::from_address(GpuAddress(self.gpu + at)) }
     }
 
     /// Mapped address of the first byte, for host-visible blocks.
@@ -160,8 +124,8 @@ impl Block {
             "write outside its block"
         );
         let Some(p) = self.cpu else { return false };
-        // SAFETY: the assert above keeps the write inside the block's mapping, which outlives
-        // the jobs writing it; every write covers its own range.
+        // SAFETY: the assert above keeps the write inside the block's mapping, which `self` holds;
+        // every write covers its own range.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 bytes.as_ptr(),
@@ -177,8 +141,8 @@ impl Block {
     pub(crate) fn read_mapped(&self, at: u64, out: &mut [u8]) -> bool {
         assert!(at + out.len() as u64 <= self.size, "read outside its block");
         let Some(p) = self.cpu else { return false };
-        // SAFETY: the assert above keeps the read inside the block's mapping, which outlives
-        // its readers; the GPU work that wrote it has completed.
+        // SAFETY: the assert above keeps the read inside the block's mapping, which `self` holds;
+        // the GPU work that wrote it has completed.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 (p as *const u8).add(at as usize),
@@ -284,10 +248,10 @@ pub(crate) struct Pool {
     name: &'static str,
     priority: MemoryPriority,
     places: Placement,
-    memory: Vec<Option<Allocation<u8>>>,
+    memory: Vec<Option<Arc<Allocation<u8>>>>,
     /// With `keep_spare`, the last block of the standard size that emptied, which the next
     /// block takes, until `release_spare`.
-    spare: Option<Allocation<u8>>,
+    spare: Option<Arc<Allocation<u8>>>,
     keep_spare: bool,
     /// Device memory blocks allocated so far.
     made: u64,
@@ -621,7 +585,7 @@ impl Pool {
             retired: self.places.retired * unit,
             draining: self.draining_bytes(),
             made: self.made,
-            spare: self.spare.as_ref().map_or_default(Allocation::size),
+            spare: self.spare.as_ref().map_or_default(|s| s.size()),
         }
     }
 
@@ -676,7 +640,7 @@ impl Pool {
                         let (kind, priority) = (self.kind, self.priority);
                         let m = device.gpu_malloc_block::<u8>(kind, priority, size, self.name)?;
                         self.made += 1;
-                        m
+                        Arc::new(m)
                     }
                 };
                 let slot = self.places.add(block_units, units, align);
@@ -1011,59 +975,6 @@ impl UploadWindow {
     }
 }
 
-/// Preprocess memory of the frames' device-generated commands: one arena per frame in flight
-/// and one more, each closed at its frame's end, so the arena a frame moves to was last used
-/// by a frame that had completed when it began. The ring is made at the first allocation; a
-/// frame that finds no room moves to a ring of twice the size.
-pub(crate) struct PreprocessArenas {
-    arenas: Option<DeviceArenas>,
-    count: u32,
-    bytes: u64,
-    /// Rings outgrown this frame, dropped once its work is submitted.
-    outgrown: Vec<DeviceArenas>,
-}
-
-impl PreprocessArenas {
-    /// Bytes of the first ring's arenas.
-    const FIRST_BYTES: u64 = 1 << 16;
-
-    pub(crate) fn new(frames_in_flight: u32) -> Self {
-        Self {
-            arenas: None,
-            count: frames_in_flight + 1,
-            bytes: Self::FIRST_BYTES / 2,
-            outgrown: Vec::new(),
-        }
-    }
-
-    /// Memory for `layout` in the current frame's arena.
-    pub(crate) fn allocate(&mut self, device: &Device, layout: Layout) -> Result<GpuPtr<u8>> {
-        if let Some(Ok(p)) = self.arenas.as_ref().map(|a| a.allocate(layout)) {
-            return Ok(p);
-        }
-        let need = (layout.size() + layout.align()) as u64;
-        let bytes = (2 * self.bytes).max(need.next_power_of_two());
-        let grown = device.create_device_arenas(self.count, bytes, "preprocess")?;
-        self.bytes = bytes;
-        self.outgrown.extend(self.arenas.replace(grown));
-        Ok(self
-            .arenas
-            .as_ref()
-            .and_then(|a| a.allocate(layout).ok())
-            .expect("a new preprocess arena holds the layout"))
-    }
-
-    /// Closes the current frame's arena: the work signaling `after`, already submitted, is
-    /// the last to use it.
-    pub(crate) fn end_frame(&mut self, after: TimelinePoint) -> Result<()> {
-        if let Some(a) = &mut self.arenas {
-            a.reset(after)?;
-        }
-        self.outgrown.clear();
-        Ok(())
-    }
-}
-
 /// Per readback slot, one per frame in flight, the frame that wrote it last. Frame N writes
 /// slot N mod slots; readback memory holds whatever it held until a frame writes it, so a
 /// frame's results are read only from a slot it wrote.
@@ -1094,7 +1005,7 @@ impl SlotFrames {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{BestFit, Placement, PoolSlot};
+    use super::{Placement, PoolSlot};
 
     /// Numbers below what each call asks, the same for the same `seed`, which isn't 0.
     pub(crate) fn random(mut seed: u64) -> impl FnMut(u32) -> u32 {
@@ -1103,48 +1014,6 @@ pub(crate) mod tests {
             seed ^= seed >> 7;
             seed ^= seed << 17;
             (seed % u64::from(below)) as u32
-        }
-    }
-
-    /// Runs of random lengths, none among them, taken and freed at random against a map of the
-    /// taken units: each is the start of the shortest free run that holds it, and none is refused
-    /// that one would hold.
-    #[test]
-    fn best_fit_takes_the_shortest_run_that_holds_a_request_and_frees_merge() {
-        const UNITS: u32 = 64;
-        let mut rng = random(0x9e37_79b9_7f4a_7c15);
-        let mut a = BestFit::new(UNITS);
-        let mut taken = 0_u64;
-        let mut live = Vec::new();
-        let units = |start: u32, count: u32| (((1_u128 << count) - 1) << start) as u64;
-        for step in 0..8_000 {
-            if !live.is_empty() && rng(2) == 0 {
-                let (start, count) = live.swap_remove(rng(live.len() as u32) as usize);
-                a.free(start, count);
-                taken &= !units(start, count);
-                continue;
-            }
-            let count = rng(12);
-            // The start and the length of each free run.
-            let mut runs = Vec::new();
-            let mut at = 0;
-            while at < UNITS {
-                let len = (taken >> at).trailing_zeros().min(UNITS - at);
-                runs.push((len, at));
-                at += len;
-                at += (!(taken.checked_shr(at).unwrap_or(0))).trailing_zeros();
-            }
-            let best = runs.into_iter().filter(|r| r.0 >= count).min();
-            let start = a.alloc(count);
-            if count == 0 {
-                assert!(start.is_some(), "step {step}: no room for nothing");
-            } else {
-                assert_eq!(start, best.map(|r| r.1), "step {step}: {count} units");
-            }
-            if let Some(start) = start {
-                taken |= units(start, count);
-                live.push((start, count));
-            }
         }
     }
 

@@ -7,9 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::renderer::{Workers, mounted, renderer_desc};
 use orr_gpu::{
-    AddressMode, Allocation, DEFAULT_MEDIUM, Filter, Format, GpuPtr, Hazards, KernelSet,
-    SamplerDesc, SamplerIndex, ShaderModule, Stages, Texture, TextureDesc, TextureIndex,
-    TextureMemory, TextureRegion, TextureUsage, ViewDesc,
+    AddressMode, Allocation, DEFAULT_MEDIUM, Filter, GpuPtr, Hazards, KernelSet, SamplerDesc,
+    SamplerIndex, ShaderModule, Stages,
 };
 use orr_lighting::{SceneKernels, SceneLighting, SceneLightingSettings, ScenePass};
 use orr_scene::{
@@ -20,8 +19,8 @@ use orr_scene::{
 
 use crate::gpu::at_first_use;
 pub use crate::gpu::{
-    assert_clean, device, patience, pipeline, read_buffer, readback, render, require, run, upload,
-    wait,
+    TestTexture, assert_clean, device, patience, pipeline, read_buffer, readback, render, require,
+    run, texture, upload, wait,
 };
 
 pub mod bed;
@@ -95,36 +94,6 @@ pub fn linear_clamp() -> SamplerIndex {
     })
 }
 
-/// An RGBA32F texture behind a sampled slot.
-pub struct TestTexture {
-    pub index: TextureIndex,
-    _texture: Texture,
-}
-
-/// A `width` x `height` texture holding `texels`, row-major.
-pub fn texture(width: u32, height: u32, texels: &[[f32; 4]], name: &str) -> TestTexture {
-    let d = device();
-    let desc = TextureDesc::d2(Format::Rgba32Float, width, height, TextureUsage::SAMPLED);
-    let texture = d
-        .create_texture(&desc, TextureMemory::Dedicated, name)
-        .unwrap();
-    let staging = upload(texels, name);
-    let mut list = render().command_list().unwrap();
-    list.discard(&texture);
-    list.copy_to_texture(
-        &texture,
-        &TextureRegion::whole_mip(&desc, 0),
-        staging.gpu().cast(),
-    );
-    list.barrier(Stages::TRANSFER, Stages::ALL, Hazards::empty());
-    run(list);
-    let slot = d.alloc_image_slot().unwrap();
-    TestTexture {
-        index: d.write_sampled(slot, &texture, &ViewDesc::default()),
-        _texture: texture,
-    }
-}
-
 /// Orders `list`'s compute work before its later compute work.
 pub fn compute_barrier(list: &mut orr_gpu::CommandList<'_>) {
     list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
@@ -175,7 +144,6 @@ fn wait_for_frees() {
             .sum::<u64>()
     };
     while freeing() > FREEING_BYTES {
-        device().collect_garbage();
         assert!(
             start.elapsed() < Duration::from_secs(3600),
             "{} freed bytes still wait for command lists",
