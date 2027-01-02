@@ -21,9 +21,9 @@ use orr_gpu::{
 };
 use orr_lighting::path_may::{MAY_BACKGROUND, MAY_PHOTON, MAY_UPDATE, MAY_VIEW};
 use orr_lighting::{
-    BsdfTables, CausticSettings, DofBackgroundPass, ExtraGuides, LightingKernels, LightingView,
-    ParticleDraw, PathNeeds, ReferenceSettings, SceneKernels, SceneLighting, SceneLightingSettings,
-    ScenePass, ViewLighting, ViewPass,
+    BsdfTables, CausticSettings, DofBackgroundPass, ExtraGuides, LightingKernels, LightingScratch,
+    LightingView, ParticleDraw, PathNeeds, ReferenceSettings, SceneKernels, SceneLighting,
+    SceneLightingSettings, ScenePass, ViewLighting, ViewPass,
 };
 use orr_math::{Affine3, DAffine3, DVec3, Mat3, Quat, UVec2, Vec2, Vec3};
 use orr_pack::AffineRows;
@@ -2465,6 +2465,34 @@ pub struct GuideImages {
     pub motion: Vec<[f32; 4]>,
 }
 
+impl GuideImages {
+    /// Checks that `what`'s two views left the same guides, bit for bit.
+    pub fn assert_same(&self, other: &Self, what: &str) {
+        for (name, x, y) in [
+            (
+                "diffuse albedo",
+                &self.diffuse_albedo,
+                &other.diffuse_albedo,
+            ),
+            (
+                "specular albedo",
+                &self.specular_albedo,
+                &other.specular_albedo,
+            ),
+            ("normal", &self.normal_roughness, &other.normal_roughness),
+            (
+                "specular motion",
+                &self.specular_motion,
+                &other.specular_motion,
+            ),
+            ("depth", &self.depth, &other.depth),
+            ("motion", &self.motion, &other.motion),
+        ] {
+            assert!(x == y, "{what}: {name} guide differs");
+        }
+    }
+}
+
 /// A bed view's radiance and guide targets read at one point of a frame's list.
 pub struct Capture {
     /// Each recording's image slots and root, held until the capture drops.
@@ -2854,7 +2882,7 @@ impl Bed {
             history,
             mount,
             _environment: environment,
-            target: LightingView::new(d, &arena, true).unwrap(),
+            target: LightingView::new(d, &arena, &LightingScratch::new(true)).unwrap(),
             arena,
             sum: buffer(MemoryKind::DeviceLocal, "bed sum"),
             out: buffer(MemoryKind::Readback, "bed readback"),
@@ -4838,6 +4866,11 @@ pub struct SpareView {
 
 impl SpareView {
     pub fn new() -> Self {
+        Self::over(&LightingScratch::new(true))
+    }
+
+    /// One whose passes take `scratch` in turn with the other views made over it.
+    pub fn over(scratch: &LightingScratch) -> Self {
         let d = device();
         let mut arena = ViewArena::new(d, false);
         let mut list = render().command_list().unwrap();
@@ -4851,7 +4884,7 @@ impl SpareView {
         let point = render().submit(vec![list], &[]).unwrap();
         wait(point);
         Self {
-            view: LightingView::new(d, &arena, true).unwrap(),
+            view: LightingView::new(d, &arena, scratch).unwrap(),
             arena,
         }
     }

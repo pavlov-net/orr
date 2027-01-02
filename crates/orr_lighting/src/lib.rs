@@ -127,6 +127,7 @@ pub use scene::{
     LIGHT_TILE_SIZE, LIGHT_TILES, LightingStats, SceneKernels, SceneLighting,
     SceneLightingSettings, ScenePass, WorldCacheSettings,
 };
+pub use scratch::LightingScratch;
 pub use shaders::probe::OriginProbeGpu;
 pub use shaders::types::*;
 pub use subsurface::{SubsurfaceDepth, SubsurfaceTable, subsurface_albedo};

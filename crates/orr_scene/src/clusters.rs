@@ -6,10 +6,9 @@
 //! pool's bytes. Taking ids takes memory for the range's pages they lie in, and a page none of whose
 //! ids is taken gives its memory back once it has stayed so for as many render steps as the CLAS
 //! pool keeps its reservations. The loading thread binds and unbinds the pages, and what it loads
-//! for the ids lands after their bind, so that no frame waits for one: a driver may run the binds
-//! of every queue in one order, behind the decompression that an earlier one waits for.
+//! for the ids lands after their bind, so that no frame waits for one.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use orr_gpu::{Device, GpuPtr, MemoryKind, SparseAllocation, SparseBinds, TimelinePoint};
@@ -63,7 +62,8 @@ impl ClusterEntries {
     }
 }
 
-/// The ids an edit's clusters take, which return when it drops: once no frame reads their entries.
+/// Ids taken for the clusters of a mesh or an edit, which return when it drops: once no frame reads
+/// their entries.
 pub(crate) struct ClusterIds {
     accel: Arc<AccelShared>,
     pub(crate) first: u32,
@@ -71,11 +71,16 @@ pub(crate) struct ClusterIds {
 }
 
 impl ClusterIds {
-    /// Takes `count` ids, as [`ClusterTable::take`].
+    /// Takes `count` ids, as [`ClusterTable::alloc`], failing when no free run is that long.
     pub(crate) fn take(accel: &Arc<AccelShared>, device: &Device, count: u32) -> Result<Self> {
+        let table = &accel.clusters;
+        let first = table.alloc(device, count)?.ok_or(Error::Capacity {
+            what: "resident cluster ids",
+            capacity: table.ids,
+        })?;
         Ok(Self {
             accel: Arc::clone(accel),
-            first: accel.clusters.take(device, count)?,
+            first,
             count,
         })
     }
@@ -94,13 +99,13 @@ struct State {
     /// By page, the memory taken for it while it holds an id, or held one a few steps ago.
     pages: FxHashMap<u32, Page>,
     /// Pages whose memory is taken and not yet bound.
-    unbound: Vec<u32>,
+    unbound: BTreeSet<u32>,
     /// Pages by the step from which they held no id, in step order; some may have taken ids
     /// again since.
     idle: VecDeque<(u64, u32)>,
     /// Pages that gave up their memory, which returns once their unbind is queued.
     unbinds: Vec<(u32, PoolSlot)>,
-    /// What the last bind signals.
+    /// What the last bind of a page signals.
     bound: Option<TimelinePoint>,
     backing: Pool,
     step: u64,
@@ -128,7 +133,7 @@ impl ClusterTable {
                 ids: BestFit::new(ids),
                 live: FxHashMap::default(),
                 pages: FxHashMap::default(),
-                unbound: Vec::new(),
+                unbound: BTreeSet::new(),
                 idle: VecDeque::new(),
                 unbinds: Vec::new(),
                 bound: None,
@@ -221,28 +226,13 @@ impl ClusterTable {
         for (p, slot) in taken {
             let page = Page { slot, idle: None };
             s.pages.insert(p, page);
-            s.unbound.push(p);
+            s.unbound.insert(p);
         }
         for (p, n) in self.pages(first, count) {
             *s.live.entry(p).or_insert(0) += n;
             s.pages.get_mut(&p).expect("memory for a taken page").idle = None;
         }
         Ok(Some(first))
-    }
-
-    /// As [`Self::alloc`], failing when no free run is that long.
-    pub(crate) fn take(&self, device: &Device, count: u32) -> Result<u32> {
-        self.alloc(device, count)?.ok_or(Error::Capacity {
-            what: "resident cluster ids",
-            capacity: self.ids,
-        })
-    }
-
-    /// [`Self::free`] of each `(first, count)` of `ranges`.
-    pub(crate) fn free_all(&self, ranges: &[(u32, u32)]) {
-        for &(first, count) in ranges {
-            self.free(first, count);
-        }
     }
 
     /// Returns ids `first..first + count`; call only once no frame reads their entries.
@@ -281,12 +271,10 @@ impl ClusterTable {
                 continue;
             }
             let slot = s.pages.remove(&p).expect("an idle page").slot;
-            match s.unbound.iter().position(|&q| q == p) {
-                Some(i) => {
-                    s.unbound.swap_remove(i);
-                    s.backing.free(slot);
-                }
-                None => s.unbinds.push((p, slot)),
+            if s.unbound.remove(&p) {
+                s.backing.free(slot);
+            } else {
+                s.unbinds.push((p, slot));
             }
         }
         !s.unbinds.is_empty()
@@ -294,7 +282,7 @@ impl ClusterTable {
 
     /// Binds the pages whose memory ids took and unbinds those that gave theirs up, on the loading
     /// thread. What loads for ids taken before it lands after the returned point, that of the last
-    /// bind, as another load's may have bound a page they share.
+    /// bind of a page, as another load's may have bound one they share.
     pub(crate) fn bind(&self, device: &Device) -> Result<Option<TimelinePoint>> {
         let mut state = self.state.lock().unwrap();
         let s = &mut *state;
@@ -302,12 +290,11 @@ impl ClusterTable {
             return Ok(s.bound);
         }
         let mut wanted = std::mem::take(&mut s.unbound);
-        wanted.sort_unstable();
         let gone = std::mem::take(&mut s.unbinds);
         let mut unbinds: Vec<u32> = gone.iter().map(|&(p, _)| p).collect();
         unbinds.sort_unstable();
         // A page that took ids again binds over the memory it gave up.
-        unbinds.retain(|p| wanted.binary_search(p).is_err());
+        unbinds.retain(|p| !wanted.contains(p));
         let slots: Vec<(u32, PoolSlot)> = wanted.iter().map(|&p| (p, s.pages[&p].slot)).collect();
         let runs = s.backing.page_runs(self.range.page_size, &unbinds, &slots);
         let mut binds = SparseBinds::new();
@@ -322,11 +309,13 @@ impl ClusterTable {
                 for (_, slot) in gone {
                     s.backing.free(slot);
                 }
-                s.bound = Some(point);
+                if !wanted.is_empty() {
+                    s.bound = Some(point);
+                }
                 Ok(s.bound)
             }
             Err(e) => {
-                wanted.retain(|p| s.pages.contains_key(p) && !s.unbound.contains(p));
+                wanted.retain(|p| s.pages.contains_key(p));
                 s.unbound.append(&mut wanted);
                 s.unbinds.extend(gone);
                 Err(e.into())

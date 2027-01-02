@@ -3,6 +3,7 @@
 //! program names one, else compiled from the module's sources (with the `build` feature) into
 //! that store, or only into memory where there is none.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::CStr;
 use std::fmt;
@@ -207,7 +208,7 @@ impl fmt::Display for Variant {
 /// What a ray tracing entry runs of its pipeline's other stages, as the compute form of its code
 /// says (`orr_shaders.pipeline` on Metal): every call, trace and invoke the code holds, also one
 /// no launch reaches. An any-hit or intersection entry runs none.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageCalls {
     /// The callable records it calls, by index and in order; `None` where the code writes an
     /// index as no literal, so it may call any.
@@ -220,11 +221,13 @@ pub struct StageCalls {
 }
 
 /// One variant of a module's code.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Code {
-    /// The SPIR-V words.
+    /// The SPIR-V words. Empty in [`ShaderModule::code`] on Apple targets, where pipelines take
+    /// the Metal libraries, if a kernel store holds them: [`ShaderModule::whole_code`] has them.
     pub spirv: Box<[u32]>,
-    /// The separated debug info of [`Self::spirv`] ([`DebugInfo::Separate`]); empty otherwise.
+    /// The separated debug info of [`Self::spirv`] ([`DebugInfo::Separate`]); empty otherwise, and
+    /// where that is.
     pub debug: Box<[u32]>,
     /// The Metal library of the compute, task and mesh entries; empty unless the module's build
     /// makes Metal libraries (for Apple targets with the MSL check on).
@@ -265,6 +268,28 @@ impl Code {
         self.metal_names
             .get(entry.to_str().ok()?)
             .map(String::as_str)
+    }
+
+    /// Whether pipelines take the Metal libraries and nothing else of the code.
+    pub(crate) fn runs_libraries(&self) -> bool {
+        let libraries = [
+            &self.metallib,
+            &self.metallib_fragment,
+            &self.metallib_stages,
+        ];
+        cfg!(target_vendor = "apple") && libraries.iter().any(|l| !l.is_empty())
+    }
+
+    /// The code as a process keeps it where a kernel store holds all of it: what pipelines take.
+    pub(crate) fn kept(self) -> Self {
+        if !self.runs_libraries() {
+            return self;
+        }
+        Self {
+            spirv: Box::new([]),
+            debug: Box::new([]),
+            ..self
+        }
     }
 }
 
@@ -385,6 +410,18 @@ impl ShaderModule {
         self.code_of(variant, &self.variant_key(variant)?)
     }
 
+    /// [`Self::code`] with its [`Code::spirv`], which is read again from the kernel store where
+    /// the process keeps none.
+    pub fn whole_code(&'static self, variant: Variant) -> Result<Cow<'static, Code>, KernelError> {
+        let code = self.code(variant)?;
+        if code.spirv.is_empty() {
+            let (whole, _) = find(self, variant, &self.variant_key(variant)?)?;
+            Ok(Cow::Owned(whole))
+        } else {
+            Ok(Cow::Borrowed(code))
+        }
+    }
+
     /// [`Self::code`] where it takes no compile: this process has it, or a store does.
     pub fn stored_code(
         &'static self,
@@ -400,7 +437,7 @@ impl ShaderModule {
             let Some(code) = code else {
                 return Ok(None);
             };
-            slot.get_or_init(|| Ok(Box::leak(Box::new(code))));
+            slot.get_or_init(|| Ok(Box::leak(Box::new(code.kept()))));
         }
         slot.get().expect("set above").clone().map(Some)
     }
@@ -421,7 +458,12 @@ impl ShaderModule {
         key: &Key,
     ) -> Result<&'static Code, KernelError> {
         slot(key)
-            .get_or_init(|| find(self, variant, key).map(|code| &*Box::leak(Box::new(code))))
+            .get_or_init(|| {
+                let (whole, stored) = find(self, variant, key)?;
+                // Without a store its SPIR-V would take another compile.
+                let code = if stored { whole.kept() } else { whole };
+                Ok(&*Box::leak(Box::new(code)))
+            })
             .clone()
     }
 }
@@ -486,9 +528,15 @@ fn edited_in_store(
     }
 }
 
-fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Code, KernelError> {
+/// The whole code of `module` in `variant`, whose variant key is `key`, and whether a store holds
+/// it.
+fn find(
+    module: &'static ShaderModule,
+    variant: Variant,
+    key: &Key,
+) -> Result<(Code, bool), KernelError> {
     if let Some(code) = in_stores(key)? {
-        return Ok(code);
+        return Ok((code, true));
     }
     #[cfg(feature = "build")]
     {
@@ -502,7 +550,8 @@ fn find(module: &'static ShaderModule, variant: Variant, key: &Key) -> Result<Co
                 );
             });
         }
-        crate::build::compile_variant(dir.as_deref(), module, variant)
+        let code = crate::build::compile_variant(dir.as_deref(), module, variant)?;
+        Ok((code, dir.is_some()))
     }
     #[cfg(not(feature = "build"))]
     Err(KernelError::Missing {

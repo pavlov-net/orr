@@ -1,6 +1,7 @@
 //! The pipeline of the path tracer: its stage table for what its paths may meet, each stage
 //! folded with that and measured by what it hands the driver, its hit groups, and its creation.
 
+use std::borrow::Cow;
 use std::ffi::CString;
 use std::sync::Arc;
 use std::time::Instant;
@@ -1208,7 +1209,13 @@ impl Folded {
                 unique.push(m);
             }
         }
-        let codes = threads.map(unique.len(), |i| unique[i].code(variant));
+        let codes = threads.map(unique.len(), |i| {
+            if compare {
+                unique[i].whole_code(variant)
+            } else {
+                unique[i].code(variant).map(Cow::Borrowed)
+            }
+        });
         // Metal specializes its libraries with function constants. Only the instruction
         // diagnostics need the SPIR-V of each stage.
         if cfg!(target_vendor = "apple") && !compare {
@@ -1318,10 +1325,15 @@ pub fn first_launch_calls(
         };
         let launched = table.first_launch(source);
         for stage in launched.calls.iter().map(|c| c.runs).chain([raygen]) {
-            let module = kernels.module(table.specs[stage as usize].kernel.own())?;
-            let whole = module.code(variant).map_err(orr_gpu::Error::from)?;
-            let spirv = code[stage as usize].as_deref().unwrap_or(&whole.spirv);
-            for callee in called_records(spirv)
+            let spirv = match &code[stage as usize] {
+                Some(folded) => Cow::Borrowed(&**folded),
+                None => {
+                    let module = kernels.module(table.specs[stage as usize].kernel.own())?;
+                    let whole = module.whole_code(variant).map_err(orr_gpu::Error::from)?;
+                    Cow::Owned(whole.spirv.to_vec())
+                }
+            };
+            for callee in called_records(&spirv)
                 .into_iter()
                 .filter_map(|i| callables[i as usize])
             {

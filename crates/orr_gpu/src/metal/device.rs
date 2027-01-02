@@ -328,7 +328,14 @@ impl Device {
         let clusters = Arc::new(Clusters::default());
         let _ = shared.clusters.set(Arc::downgrade(&clusters));
         let q = desc.queues;
-        let wanted = [true, q.render_compute, q.async_compute, q.copy, q.present];
+        let wanted = [
+            true,
+            q.render_compute,
+            q.async_compute,
+            q.copy,
+            q.present,
+            q.async_compute,
+        ];
         let mut queues: [Option<Queue>; MAX_TIMELINES] = Default::default();
         for (kind, slot) in QueueKind::ALL.into_iter().zip(&mut queues) {
             if wanted[kind as usize] {

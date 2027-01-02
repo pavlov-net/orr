@@ -7,8 +7,8 @@ mod record;
 mod stages;
 
 pub(crate) use memory::{
-    LaunchMemory, ListedLaunches, SlotLayout, SlotParts, SourceMemory, full_paths, path_block,
-    view_slot_bytes,
+    LaunchMemory, ListedLaunches, SlotLayout, SlotParts, SourceMemory, full_paths, full_slot_bytes,
+    path_block, range_bytes, view_slot_bytes,
 };
 pub(crate) use stages::ready_common_code;
 pub(crate) use stages::{PathPipeline, PathPipelines};

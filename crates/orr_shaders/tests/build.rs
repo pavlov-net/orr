@@ -3,12 +3,46 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
 use orr_shaders::build::{Build, Error, LinkPoint, Lint, LintError, Manifest, Output};
 use orr_shaders::{Code, DebugInfo, KernelError, StageCalls, Variant};
 
-/// Writes `files` under a fresh directory named for the test and returns it.
+/// Writes `files` under a fresh directory named for the test and returns it. Its build finds
+/// `orr_shaders.abi` saved, since Slang takes longer to parse that than a test's own kernels.
 fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    // With `orr_shaders.math`, which leaves less to parse for the first test of a ray tracing kernel.
+    static COMMON: LazyLock<PathBuf> = LazyLock::new(|| {
+        let imports = "import orr_shaders.abi;\nimport orr_shaders.math;\n";
+        let kernel = format!("{imports}{}", kernel("root.out[id.x] = 1;"));
+        built(write("common", &[("src/k.slang", &kernel)]))
+    });
+    let dir = write(name, files);
+    copy_interfaces(&COMMON, &dir);
+    dir
+}
+
+/// [`fixture`] with every module saved that the portable form of a ray tracing kernel imports.
+fn ray_tracing_fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    static PIPELINE: LazyLock<PathBuf> = LazyLock::new(|| {
+        let kernel = "#include \"orr_root.h\"\nstruct Root { float* out; uint64_t pad; }\n\
+            ORR_ROOT_INLINE(Root);\n\
+            [shader(\"raygeneration\")] void main() { root.out[0] = 1; }\n";
+        built(fixture("pipeline", &[("src/k.slang", kernel)]))
+    });
+    let dir = write(name, files);
+    copy_interfaces(&PIPELINE, &dir);
+    dir
+}
+
+/// The fixture `dir` after its build.
+fn built(dir: PathBuf) -> PathBuf {
+    build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
+    dir
+}
+
+/// Writes `files` under a fresh directory named `name` and returns it.
+fn write(name: &str, files: &[(&str, &str)]) -> PathBuf {
     // Bazel's directory for the test, or else Cargo's.
     let dir = std::env::var_os("TEST_TMPDIR");
     let dir = dir.or_else(|| option_env!("CARGO_TARGET_TMPDIR").map(Into::into));
@@ -20,6 +54,15 @@ fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
         fs::write(path, src).unwrap();
     }
     dir
+}
+
+/// Gives the build of the fixture `to` what the one of `from` saved.
+fn copy_interfaces(from: &Path, to: &Path) {
+    for path in entries(&from.join("out/interfaces")) {
+        let to = to.join(path.strip_prefix(from).unwrap());
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(path, to).unwrap();
+    }
 }
 
 fn build(dir: &Path) -> Build {
@@ -39,6 +82,19 @@ fn code(out: &Output, name: &str, variant: Variant) -> Code {
 
 /// [`code`], of the module compiled with the build's linked types where `linked`.
 fn code_of(out: &Output, name: &str, linked: bool, variant: Variant) -> Code {
+    try_code(out, name, linked, variant).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Why compiling the build's own module `name` with `variant` fails.
+fn code_error(out: &Output, name: &str, variant: Variant) -> String {
+    match try_code(out, name, false, variant) {
+        Err(KernelError::Compile { message, .. }) => message,
+        Err(e) => panic!("{name}: {e}"),
+        Ok(_) => panic!("{name} compiled"),
+    }
+}
+
+fn try_code(out: &Output, name: &str, linked: bool, variant: Variant) -> Result<Code, KernelError> {
     let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
     let module = manifest
         .modules()
@@ -46,24 +102,7 @@ fn code_of(out: &Output, name: &str, linked: bool, variant: Variant) -> Code {
         .find(|m| m.name() == name && m.linked() == linked)
         .unwrap_or_else(|| panic!("no module {name}"));
     let store = out.manifest.with_file_name("interfaces");
-    manifest
-        .code(&store, module, variant)
-        .unwrap_or_else(|e| panic!("{e}"))
-}
-
-/// Why compiling the build's own module `name` with `variant` fails.
-fn code_error(out: &Output, name: &str, variant: Variant) -> String {
-    let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
-    let module = manifest
-        .modules()
-        .iter()
-        .find(|m| m.name() == name && !m.linked())
-        .unwrap_or_else(|| panic!("no module {name}"));
-    match manifest.compile(module, variant) {
-        Err(KernelError::Compile { message, .. }) => message,
-        Err(e) => panic!("{name}: {e}"),
-        Ok(_) => panic!("{name} compiled"),
-    }
+    manifest.code(&store, module, variant)
 }
 
 fn lints(result: Result<Output, Error>) -> Vec<Lint> {
@@ -171,7 +210,7 @@ fn every_lint_of_the_build_has_a_failing_fixture() {
     let files: Vec<(&str, &str)> = (paths.iter().zip(&cases))
         .map(|(path, (.., src))| (&**path, &**src))
         .collect();
-    let dir = fixture("lints", &files);
+    let dir = ray_tracing_fixture("lints", &files);
     let found = match build(&dir).compile() {
         Err(Error::Lints(found)) => found,
         other => panic!("expected lint failures, got {other:?}"),
@@ -369,23 +408,16 @@ fn saved_interfaces_give_another_checkout_the_same_types() {
     assert!(types.contains("How wide it is."));
     assert!(types.contains("LIMIT"));
 
-    let copy = |dir: &Path| {
-        for from in entries(&first.join("out/interfaces")) {
-            let to = dir.join(from.strip_prefix(&first).unwrap());
-            fs::create_dir_all(to.parent().unwrap()).unwrap();
-            fs::copy(from, to).unwrap();
-        }
-    };
-    let second = fixture("saved/two", &files);
-    copy(&second);
+    let second = write("saved/two", &files);
+    copy_interfaces(&first, &second);
     assert_eq!(generated(&second), (vec![], types));
 
     // An edit to the kernels alone reads the module they import from its entry.
     let (a, b) = (kernel("LIMIT + 1"), kernel("3"));
     let mut edited = files;
     (edited[0].1, edited[1].1) = (&a, &b);
-    let third = fixture("saved/three", &edited);
-    copy(&third);
+    let third = write("saved/three", &edited);
+    copy_interfaces(&first, &third);
     assert_eq!(generated(&third).0, ["a", "b"]);
     let fresh = fixture("saved/four", &edited);
     assert_eq!(generated(&third).1, generated(&fresh).1);
@@ -412,9 +444,8 @@ fn a_stored_module_gives_a_kernel_the_code_and_errors_its_source_does() {
 
     // The error names the line of the import that declares what the call doesn't match.
     fs::write(dir.join("src/k.slang"), source("root.out[id.x] = scale();")).unwrap();
-    let store = out.manifest.with_file_name("interfaces");
-    let error = manifest.code(&store, module, PLAIN).unwrap_err();
-    assert!(error.to_string().contains("/common.slang:1:"), "{error}");
+    let error = code_error(&out, "k", PLAIN);
+    assert!(error.contains("/common.slang:1:"), "{error}");
 }
 
 #[test]
@@ -476,7 +507,7 @@ fn a_ray_tracing_kernel_is_kept_until_its_portable_form_changes() {
         ("src/shared/common.slang", common),
         ("src/shared/common.portable.slang", common),
     ];
-    let dir = fixture("saved-portable", &files);
+    let dir = ray_tracing_fixture("saved-portable", &files);
     let compiled = || {
         build(&dir)
             .compile()
@@ -508,7 +539,7 @@ fn a_ray_tracing_kernels_code_has_the_builds_key() {
         ("src/common.slang", common),
         ("src/common.portable.slang", common),
     ];
-    let dir = fixture("portable-key", &files);
+    let dir = ray_tracing_fixture("portable-key", &files);
     let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
     let manifest = Manifest::read(&out.manifest).unwrap_or_else(|e| panic!("{e}"));
     let module = &manifest.modules()[0];
@@ -841,16 +872,16 @@ fn omm_builds_declare_the_mode_on_the_entries_that_reach_a_ray_query() {
     const OMM: u32 = 5381;
     const OMM_MODE: u32 = 6032;
     const OMM_MODE_ID: u32 = 6031;
-    let src = "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.pipeline;\nimport orr_shaders.trace;\n\
+    let src = "#include \"orr_root.h\"\nimport orr_shaders.abi;\nimport orr_shaders.trace;\n\
             struct Root { uint* out; Tlas scene; }\nORR_ROOT_INLINE(Root);\n\
             void body(uint2 i) {\n\
             RayDesc r; r.Origin = float3(i, 0); r.Direction = float3(0, 0, 1); r.TMin = 0; r.TMax = 1;\n\
             Hit h = trace_closest(opaque_clusters(root.scene), r, MASK_OPAQUE, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, AcceptAll());\n\
             root.out[i.x] = h.hit ? h.instance_index : 0; }\n\
-            [shader(\"raygeneration\")] void main_rays() { body(launch_index().xy); }\n\
+            [shader(\"raygeneration\")] void main_rays() { body(0); }\n\
             [shader(\"compute\")] [numthreads(8, 4, 1)] void main_compute(uint3 id: SV_DispatchThreadID) { body(id.xy); }\n\
             [shader(\"compute\")] [numthreads(8, 4, 1)] void main_clear(uint3 id: SV_DispatchThreadID) { root.out[id.x] = 0; }\n";
-    let dir = fixture("omm", &[("src/k.slang", src)]);
+    let dir = ray_tracing_fixture("omm", &[("src/k.slang", src)]);
     let out = build(&dir).compile().unwrap_or_else(|e| panic!("{e}"));
     // Compiles the module with or without micromaps and keeps it as `k.<on>.spv`.
     let omm_build = |on: bool| {

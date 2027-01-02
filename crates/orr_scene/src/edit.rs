@@ -453,10 +453,9 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<EditTask>) {
                 dst: block.gpu().address().0,
             }];
             let accel = &task.accel;
-            let ids = ClusterIds::take(accel, device, task.clusters)
-                .and_then(|ids| Ok((ids, accel.clusters.bind(device)?)));
-            let built = ids.and_then(|(ids, bound)| {
+            let built = ClusterIds::take(accel, device, task.clusters).and_then(|ids| {
                 let copied = submit_copies(device, &copies, &[])?;
+                let bound = accel.clusters.bind(device)?;
                 let pages: Vec<(u64, Option<PageMicromap>)> =
                     addresses.iter().copied().zip(regions).collect();
                 let most = accel.limits.micromaps;

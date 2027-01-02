@@ -65,7 +65,7 @@ pub use texture::Texture;
 pub use unsupported::{Diagnostics, ExecutionSet, ImportedMemory};
 
 /// The most queues a device has, one per [`crate::QueueKind`].
-const MAX_TIMELINES: usize = 5;
+const MAX_TIMELINES: usize = crate::QueueKind::ALL.len();
 
 /// A Metal object shared between threads. Metal's devices, resources (buffers, heaps,
 /// textures), events, libraries and pipeline states are safe to use from any thread, as are
