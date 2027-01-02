@@ -146,8 +146,8 @@ fn bind_all(t: &Texture, block: &Allocation<u8>, slots: &[u64]) -> TimelinePoint
 
 /// Copies the cooked layout of `data` into `t` on the loading queue: one 64 KiB staging
 /// tile per bound tile, rows at the full tile width and padded edge tiles, then tight tail
-/// mips.
-fn staged_tile_upload(t: &Texture, data: &[Vec<Vec<u8>>]) -> TimelinePoint {
+/// mips. The copies wait for `bound`.
+fn staged_tile_upload(t: &Texture, data: &[Vec<Vec<u8>>], bound: TimelinePoint) -> TimelinePoint {
     let desc = *t.desc();
     let layout = *t.sparse_layout().unwrap();
     let format = desc.format;
@@ -199,7 +199,7 @@ fn staged_tile_upload(t: &Texture, data: &[Vec<Vec<u8>>]) -> TimelinePoint {
         }
     }
     let loading = queue(QueueKind::Loading);
-    let point = loading.submit(vec![list], &[]).unwrap();
+    let point = loading.submit(vec![list], &[bound]).unwrap();
     device().gpu_free(staging, point);
     point
 }
@@ -260,8 +260,8 @@ fn tiles_round_trip(desc: &TextureDesc, seed: u64) {
         .into_iter()
         .enumerate()
     {
-        bind_all(&t, block, slots);
-        let copied = staged_tile_upload(&t, &data);
+        let bound = bind_all(&t, block, slots);
+        let copied = staged_tile_upload(&t, &data, bound);
         let got = read_mips(&t, &[copied]);
         for layer in 0..desc.layers as usize {
             for mip in 0..desc.mips as usize {
@@ -351,14 +351,14 @@ fn compressed_tails_sample_as_copied() {
             .gpu_malloc::<u8>(MemoryKind::DeviceLocal, sparse_bytes(&t), "tile block")
             .unwrap();
         let slots: Vec<u64> = (0..tiles_of(&t).len() as u64).collect();
-        bind_all(&t, &block, &slots);
+        let bound = bind_all(&t, &block, &slots);
         // Two equal endpoints and zero indices: every texel of a block is its first byte.
         let mut data = texels(&desc, &mut Rng::new(9));
         for b in (data.iter_mut().flatten()).flat_map(|m| m.as_chunks_mut::<8>().0) {
             b[1] = b[0];
             b[2..].fill(0);
         }
-        let copied = staged_tile_upload(&t, &data);
+        let copied = staged_tile_upload(&t, &data, bound);
         let got = read_mips(&t, &[copied]);
         let bytes = format.block_bytes() as usize;
         for (layer, mips) in (0..layers).zip(&data) {
@@ -423,14 +423,16 @@ fn tile_sampled_after_loading_wait() {
             }],
         )
         .unwrap();
-    d.bind_sparse(&batch).unwrap();
+    let bound = d.bind_sparse(&batch).unwrap();
     let region = layout.tile_region(&desc, 0, 0, tile);
     let texels = random_bytes(&mut Rng::new(5), region.bytes(desc.format) as usize);
     let staging = upload(&texels, "tile texels");
     let mut list = queue(QueueKind::Loading).command_list().unwrap();
     list.discard(&t);
     list.copy_to_texture(&t, &region, staging.gpu());
-    let loaded = queue(QueueKind::Loading).submit(vec![list], &[]).unwrap();
+    let loaded = queue(QueueKind::Loading)
+        .submit(vec![list], &[bound])
+        .unwrap();
 
     let slot = d.alloc_image_slot().unwrap();
     let source = d.write_sampled(slot, &t, &ViewDesc::default());
@@ -456,6 +458,43 @@ fn tile_sampled_after_loading_wait() {
     batch.tiles(&t, &unbind).unwrap();
     let unbound = d.bind_sparse(&batch).unwrap();
     queue(QueueKind::Loading).wait(unbound, WAIT).unwrap();
+    assert_clean();
+}
+
+/// A bind takes effect while work submitted to the loading queue before it still waits.
+#[test]
+fn binds_do_not_wait_for_loading_work() {
+    let d = device();
+    let Some(binds) = d.queue(QueueKind::Bind) else {
+        return;
+    };
+    if !tests::gpu::can_hold_work() {
+        return;
+    }
+    let range = d.gpu_malloc_sparse::<u8>(1, "one page").unwrap();
+    let block = d
+        .gpu_malloc::<u8>(MemoryKind::DeviceLocal, range.page_size, "its memory")
+        .unwrap();
+    let gate = d.create_host_timeline("gate").unwrap();
+    let loading = queue(QueueKind::Loading);
+    let held = loading
+        .submit(vec![loading.command_list().unwrap()], &[gate.point(1)])
+        .unwrap();
+    let page = |memory| PageBind {
+        first_page: 0,
+        count: 1,
+        memory,
+    };
+    let bound = d
+        .bind_sparse_pages(&range, &[page(Some((&block, 0)))])
+        .and_then(|p| binds.wait(p, WAIT));
+    let waited = d.is_complete(held);
+    gate.signal(1);
+    bound.unwrap();
+    assert!(!waited, "the gate held nothing back");
+    loading.wait(held, WAIT).unwrap();
+    let unbound = d.bind_sparse_pages(&range, &[page(None)]).unwrap();
+    binds.wait(unbound, WAIT).unwrap();
     assert_clean();
 }
 

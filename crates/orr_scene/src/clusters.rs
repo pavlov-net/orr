@@ -6,8 +6,7 @@
 //! pool's bytes. Taking ids takes memory for the range's pages they lie in, and a page none of whose
 //! ids is taken gives its memory back once it has stayed so for as many render steps as the CLAS
 //! pool keeps its reservations. The loading thread binds and unbinds the pages, and what it loads
-//! for the ids lands after their bind, so that no frame waits for one: a driver may run the binds
-//! of every queue in one order, behind the decompression that an earlier one waits for.
+//! for the ids lands after their bind, so that no frame waits for one.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
