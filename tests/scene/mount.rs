@@ -1787,6 +1787,112 @@ fn an_unmount_takes_copies_and_pages_of_its_models_from_a_scene_that_keeps_rende
     assert_clean();
 }
 
+/// Transform groups and placed pages make no buffers of their own: groups lie in a few that they
+/// share, each in its own part, which another takes after it goes, and the last of them takes the
+/// buffers with it.
+#[test]
+fn groups_and_pages_share_buffers_that_go_with_the_last() {
+    const EACH: u32 = 300;
+    let _serial = serial();
+    let (models, pages) = split_packs();
+    let scatter = Archive::from_memory(Arc::clone(&pages)).unwrap();
+    let mut entries = scatter.entries().iter();
+    let page = entries.find(|e| e.class == Class::InstancePage as u16);
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
+    let _workers = Workers::start(&scenes, 2);
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let m = scenes.mount(PackSource::Memory(models));
+    ready(&mut scenes, m);
+    let p = scenes.mount(PackSource::Memory(pages));
+    ready(&mut scenes, p);
+    let page = scenes.instance_page(p, page.unwrap().id).unwrap();
+
+    // The buffers of transforms, and all.
+    let buffers = || {
+        device().wait_submitted(tests::gpu::patience()).unwrap();
+        let labels = device().memory_breakdown().labels;
+        let transforms = labels.iter().filter(|l| &*l.label == "transforms");
+        let transforms: u64 = transforms.map(|l| l.allocations).sum();
+        (
+            transforms,
+            labels.iter().map(|l| l.allocations).sum::<u64>(),
+        )
+    };
+    let before = buffers();
+    assert_eq!(before.0, 0);
+    let count = |i: u32| i % 40 + 1;
+    let row = |mark: u32, i: u32, k: u32| {
+        let at = DVec3::new(f64::from(mark), f64::from(i), f64::from(k));
+        orr_pack::AffineRows::from(Affine3::from_translation(at.as_vec3()))
+    };
+    let make = |w: &mut SceneWriter<'_>, mark: u32, i: u32| {
+        let group = w
+            .create_transform_group(&TransformGroupDesc {
+                count: count(i),
+                writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
+                anchor: DVec3::ZERO,
+            })
+            .unwrap();
+        let rows = w.transforms(group, 0, count(i)).unwrap();
+        for (k, r) in (0..).zip(rows) {
+            *r = row(mark, i, k);
+        }
+        (group, mark)
+    };
+    let mut placed = Vec::new();
+    let mut groups = Vec::new();
+    frame_with(&mut scenes, s, |w| {
+        for i in 0..EACH {
+            groups.push(make(w, 0, i));
+            let range = w.add_instance_page(&orr_scene::InstancePageRef {
+                page,
+                frame: None,
+                poses: &[],
+                material_sets: &[],
+                flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+                rt_range: 100.0,
+                animation_range: 0.0,
+                user_tag: 0,
+            });
+            placed.push(range.unwrap());
+        }
+    });
+    let most = buffers();
+    assert!(most.0 > 0 && most.0 <= 4, "{most:?}");
+    let more = most.1 - before.1;
+    assert!(more < u64::from(EACH / 4), "{more} more buffers");
+    let mut root = GpuPtr::NULL;
+    for mark in 1..8 {
+        root = frame_with(&mut scenes, s, |w| {
+            for i in (mark % 3..EACH).step_by(3) {
+                w.remove_transform_group(groups[i as usize].0);
+                groups[i as usize] = make(w, mark, i);
+            }
+        });
+    }
+    let gpu = Gpu(device());
+    let root: SceneRoot = gpu.value(root);
+    for (i, &(group, mark)) in (0..).zip(&groups) {
+        let held = gpu.value(root.groups.offset(u64::from(group.0)));
+        let rows: Vec<orr_pack::AffineRows> = gpu.values(held.current.cast(), count(i));
+        let whole = (0..).zip(&rows).all(|(k, r)| *r == row(mark, i, k));
+        assert!(whole, "group {i} of frame {mark} holds {rows:?}");
+    }
+    let most = buffers().0;
+    assert!(most <= 6, "{most} after groups came and went");
+
+    frame_with(&mut scenes, s, |w| {
+        placed.iter().for_each(|&range| w.remove(range));
+        groups.iter().for_each(|g| w.remove_transform_group(g.0));
+    });
+    for _ in 0..4 {
+        frame_with(&mut scenes, s, |_| {});
+    }
+    assert_eq!(buffers().0, 0, "buffers that nothing lies in");
+    assert_clean();
+}
+
 /// More copies at one position than a PTLAS partition holds cook into runs of records in
 /// order, no run past a partition, and a scene traces every copy from a partition per run. The flags
 /// a copy is given before the records land stay.

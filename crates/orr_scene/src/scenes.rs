@@ -2951,7 +2951,7 @@ impl<'a> Frame<'a> {
                 let mut changes = written;
                 if written && !g.has_previous() {
                     changes = self.id >= g.motion_retry
-                        && match g.make_previous(device) {
+                        && match g.make_previous(&scene.transforms) {
                             Err(e) if e.is_out_of_memory() => {
                                 short.push(e);
                                 g.motion_retry = self.id + period;
@@ -2963,7 +2963,7 @@ impl<'a> Frame<'a> {
                 // Without the memory it shows no motion this frame.
                 g.anew = written && !changes;
                 if cpu.keeps_before && changes {
-                    match g.keep_before(device) {
+                    match g.keep_before(&scene.transforms) {
                         Ok(Some((at, words))) => {
                             records.push(Record::fill(core.next_seq(), at.address().0, words, 0));
                         }
@@ -3341,10 +3341,10 @@ impl<'a> Frame<'a> {
                     // SAFETY: the records stay resident through this frame: their eviction is
                     // written at step 1 before the event that hides them.
                     records: unsafe { GpuPtr::from_address(GpuAddress(records)) },
-                    prototypes: p.prototypes.gpu().cast(),
+                    prototypes: window.put_slice(device, &p.prototypes)?,
                     first_slot: p.range.first,
                     count: p.range.count,
-                    prototype_count: p.prototype_count,
+                    prototype_count: p.prototypes.len() as u32,
                     exact_rows: p.exact_rows,
                     _pad: 0,
                 });

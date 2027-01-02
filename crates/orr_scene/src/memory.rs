@@ -257,9 +257,12 @@ pub(crate) struct Pool {
     made: u64,
 }
 
-/// Where a [`Pool`]'s ranges go, apart from the memory of its blocks.
+/// Where the ranges of a [`Pool`] or of [`Pieces`](crate::pieces::Pieces) go, apart from the
+/// memory of its blocks.
 pub(crate) struct Placement {
     unit: u64,
+    /// The ranges of a new block of this many units.
+    ranges: fn(u32) -> RangeAllocator,
     /// Units of a block made for ranges no longer than it.
     block_units: u32,
     blocks: Vec<Option<PlacedBlock>>,
@@ -309,6 +312,7 @@ impl Placement {
     pub(crate) fn new(unit: u64, block_bytes: u64) -> Self {
         Self {
             unit,
+            ranges: RangeAllocator::new,
             block_units: block_bytes.div_ceil(unit) as u32,
             blocks: Vec::new(),
             by_fill: BTreeSet::new(),
@@ -322,6 +326,14 @@ impl Placement {
         }
     }
 
+    /// For many small ranges of any length, which it finds room for by length.
+    pub(crate) fn best_fit(unit: u64, block_bytes: u64) -> Self {
+        Self {
+            ranges: RangeAllocator::best_fit,
+            ..Self::new(unit, block_bytes)
+        }
+    }
+
     /// Units of a block made for a range of `units`.
     fn block_for(&self, units: u32) -> u32 {
         self.block_units.max(units)
@@ -330,7 +342,12 @@ impl Placement {
     /// A range of `units` units at a multiple of `align` units, right after `after` when those
     /// units are free, else in the fullest block with room, so that blocks with few units in
     /// use drain and go. Blocks chosen to empty take none. `None` when no block has room.
-    fn find(&mut self, units: u32, align: u32, after: Option<PoolSlot>) -> Option<PoolSlot> {
+    pub(crate) fn find(
+        &mut self,
+        units: u32,
+        align: u32,
+        after: Option<PoolSlot>,
+    ) -> Option<PoolSlot> {
         let next = after.and_then(|a| {
             let first = a.first + a.units;
             let b = self.blocks.get_mut(a.block as usize)?.as_mut()?;
@@ -363,8 +380,8 @@ impl Placement {
 
     /// Adds an empty block of `units` units and places `units` units at a multiple of `align`
     /// in it.
-    fn add(&mut self, block_units: u32, units: u32, align: u32) -> PoolSlot {
-        let mut ranges = RangeAllocator::new(block_units);
+    pub(crate) fn add(&mut self, block_units: u32, units: u32, align: u32) -> PoolSlot {
+        let mut ranges = (self.ranges)(block_units);
         let first = ranges
             .alloc_aligned(units, align)
             .expect("a new block fits");
@@ -417,7 +434,7 @@ impl Placement {
     }
 
     /// Returns `slot`, which was retired when `retired`; true when its block is empty and gone.
-    fn free(&mut self, slot: PoolSlot, retired: bool) -> bool {
+    pub(crate) fn free(&mut self, slot: PoolSlot, retired: bool) -> bool {
         let entry = &mut self.blocks[slot.block as usize];
         let b = entry.as_mut().expect("slot of a live block");
         b.ranges.free(slot.first, slot.units);
@@ -540,7 +557,7 @@ impl Placement {
     }
 
     /// Live blocks, their units, units in use and blocks at most half in use.
-    fn fill(&self) -> (u32, u64, u64, u32) {
+    pub(crate) fn fill(&self) -> (u32, u64, u64, u32) {
         let live = self.blocks.iter().flatten();
         let (mut blocks, mut units, mut half) = (0, 0, 0);
         for b in live {

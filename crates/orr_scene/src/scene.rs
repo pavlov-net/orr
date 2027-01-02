@@ -25,6 +25,7 @@ use crate::material::{MaterialId, MaterialTable};
 use crate::medium_proxy::{MediumProxy, MediumProxyId, proxy_gpu};
 use crate::memory::{RangeAllocator, TableFill, UploadWindow};
 use crate::mount::{InstancePage, ModelRow, MountId, Mounts, PageId, PagePrototype, RowRun};
+use crate::pieces::{Piece, Pieces};
 use crate::producer::{
     self, CopyForm, ModelCopy, ModelForms, Opacity, Palette, Producer, ProducerDesc, ProducerId,
     ProducerUpdate,
@@ -608,10 +609,10 @@ pub(crate) struct Group {
     /// The buffers of this frame's and last frame's transforms, and while a view of the scene has
     /// motion blur a third of the frame before's; each updated frame they change places. A
     /// CPU-written group has the second from its first write or move after the frame that made it.
-    pub(crate) buffers: Vec<Allocation<u8>>,
+    pub(crate) buffers: Vec<Piece>,
     pub(crate) order: BufferOrder,
     /// Its [`GroupGpu::spins`], from the first [`SceneWriter::spins`].
-    pub(crate) spins: Option<Allocation<SpinGpu>>,
+    pub(crate) spins: Option<Piece>,
     /// The frame wrote it without memory for last frame's transforms.
     pub(crate) anew: bool,
     /// [`Groups::listed`] holds its id, as it does while an update has anything to do for it.
@@ -713,16 +714,6 @@ pub(crate) struct PageGroup {
     aggregate_start: f32,
 }
 
-/// `bytes` of transforms of a group.
-fn transform_buffer(device: &Device, bytes: u64) -> Result<Allocation<u8>> {
-    Ok(scene_malloc(
-        device,
-        MemoryPriority::Normal,
-        bytes,
-        "transforms",
-    )?)
-}
-
 impl Group {
     /// Lists it, which is group `id`, among the `listed` unless it is there.
     fn list(&mut self, id: u32, listed: &mut Vec<u32>) {
@@ -776,12 +767,12 @@ impl Group {
     }
 
     /// The buffer last frame's transforms are in.
-    pub(crate) fn previous(&self) -> &Allocation<u8> {
+    pub(crate) fn previous(&self) -> &Piece {
         &self.buffers[self.order.previous]
     }
 
     /// The buffer of the transforms of the frame before last, where it is neither of the others.
-    pub(crate) fn before(&self) -> Option<&Allocation<u8>> {
+    pub(crate) fn before(&self) -> Option<&Piece> {
         let BufferOrder {
             current,
             previous,
@@ -794,12 +785,12 @@ impl Group {
 
     /// Makes room for the transforms of the frame before last, which it keeps from then on; the words
     /// to zero before kernels write them, if any.
-    pub(crate) fn keep_before(&mut self, device: &Device) -> Result<Option<(GpuPtr<u8>, u32)>> {
+    pub(crate) fn keep_before(&mut self, transforms: &Pieces) -> Result<Option<(GpuPtr<u8>, u32)>> {
         if self.buffers.len() != 2 {
             return Ok(None);
         }
         let bytes = self.buffers[0].size();
-        let buffer = transform_buffer(device, bytes)?;
+        let buffer = transforms.take(bytes)?;
         let at = buffer.gpu();
         self.buffers.push(buffer);
         // A CPU group's buffers are copied whole before anything reads them.
@@ -855,9 +846,9 @@ impl Group {
 
     /// Makes the buffer for last frame's transforms of a CPU-written group that has none. Fails
     /// without device memory, leaving the group as it was.
-    pub(crate) fn make_previous(&mut self, device: &Device) -> Result<()> {
+    pub(crate) fn make_previous(&mut self, transforms: &Pieces) -> Result<()> {
         let bytes = self.buffers[0].size();
-        self.buffers.push(transform_buffer(device, bytes)?);
+        self.buffers.push(transforms.take(bytes)?);
         Ok(())
     }
 
@@ -962,7 +953,7 @@ impl Group {
                 .order
                 .before
                 .map_or(GpuPtr::NULL, |b| self.buffers[b].gpu()),
-            spins: self.spins.as_ref().map_or(GpuPtr::NULL, Allocation::gpu),
+            spins: (self.spins.as_ref()).map_or(GpuPtr::NULL, |s| s.gpu().cast()),
             count: self.count,
             format: 0,
             anew: self.anew.into(),
@@ -1061,8 +1052,7 @@ pub(crate) struct PagePlacement {
     pub(crate) range: InstanceRange,
     pub(crate) group: TransformGroupId,
     pub(crate) page: PageId,
-    pub(crate) prototypes: Allocation<u8>,
-    pub(crate) prototype_count: u32,
+    pub(crate) prototypes: Vec<PagePrototypeGpu>,
     pub(crate) first_entry: u32,
     pub(crate) exact_rows: u32,
     pub(crate) entries: Vec<PrototypeEntries>,
@@ -1787,7 +1777,9 @@ impl SceneCpu {
         }
         self.groups.submitted();
         for page in update.pages {
-            self.pages[page as usize].expanded = true;
+            let p = &mut self.pages[page as usize];
+            p.expanded = true;
+            p.prototypes = Vec::new();
         }
         self.air_shown = Some(self.air);
         self.decals_changed = false;
@@ -1878,6 +1870,8 @@ pub(crate) struct Scene {
     pub(crate) desc: SceneDesc,
     pub(crate) tables: Tables,
     pub(crate) cpu: Mutex<SceneCpu>,
+    /// The memory of its groups' transforms and spins.
+    pub(crate) transforms: Pieces,
     /// Set while a writer for this scene is alive.
     pub(crate) writing: AtomicBool,
 }
@@ -3493,6 +3487,7 @@ impl Scene {
                 groups_removed: Vec::new(),
                 skinned_sets_removed: Vec::new(),
             }),
+            transforms: Pieces::new(device, "transforms"),
             writing: AtomicBool::new(false),
         })
     }
@@ -3601,7 +3596,7 @@ impl<'f> SceneWriter<'f> {
             GroupWriter::Gpu | GroupWriter::Page => 2,
         };
         let buffers = (0..count)
-            .map(|_| transform_buffer(self.device, bytes))
+            .map(|_| self.scene.transforms.take(bytes))
             .collect::<Result<Vec<_>>>()?;
         let group = Group {
             writer: desc.writer,
@@ -3845,14 +3840,11 @@ impl<'f> SceneWriter<'f> {
             g.count
         );
         let (at, fresh) = match &g.spins {
-            Some(spins) => (spins.gpu(), false),
+            Some(spins) => (spins.gpu().cast::<SpinGpu>(), false),
             None => {
-                let n = u64::from(g.count.max(1));
-                let spins =
-                    scene_malloc(self.device, MemoryPriority::Normal, n, "transform spins")?;
-                let at = spins.gpu();
-                g.spins = Some(spins);
-                (at, true)
+                let bytes = u64::from(g.count) * size_of::<SpinGpu>() as u64;
+                let spins = g.spins.insert(self.scene.transforms.take(bytes)?);
+                (spins.gpu().cast(), true)
             }
         };
         let words = words(g.count.max(1) as usize * size_of::<SpinGpu>());
@@ -4134,12 +4126,6 @@ impl<'f> SceneWriter<'f> {
         let (sets_src, sets_out) = self.window.slice::<u32>(self.device, set_entries)?;
         let (slots_src, slots_out) = self.window.slice::<u32>(self.device, count)?;
         let (group_src, group_out) = self.window.slice::<GroupGpu>(self.device, 1)?;
-        let copy_bytes = (protos.len() * size_of::<PagePrototypeGpu>()) as u64;
-        let mut table = self.device.gpu_malloc::<u8>(
-            MemoryKind::Upload,
-            copy_bytes.max(16),
-            "page prototypes",
-        )?;
 
         let cpu = &mut *self.scene.cpu.lock().unwrap();
         let cell = IVec3::from_array(header.cell);
@@ -4294,8 +4280,6 @@ impl<'f> SceneWriter<'f> {
                 set_entries,
             ));
         }
-        let out = table.as_mut_slice().expect("upload is mapped");
-        out[..copy_bytes as usize].copy_from_slice(bytemuck::cast_slice(&copies));
         let origin = Vec3::from_array(header.origin);
         let bounds = (origin, origin + Vec3::from_array(header.extent));
         cpu.ptlas.place_runs(first, &runs, cell, bounds, zone);
@@ -4331,8 +4315,7 @@ impl<'f> SceneWriter<'f> {
             range,
             group: TransformGroupId(group_id),
             page: r.page,
-            prototypes: table,
-            prototype_count: copies.len() as u32,
+            prototypes: copies,
             first_entry: entry,
             exact_rows,
             entries,

@@ -98,6 +98,7 @@ mod neural;
 mod order;
 mod partition;
 mod pattern;
+mod pieces;
 mod pipelines;
 mod probe;
 mod producer;
