@@ -2722,15 +2722,18 @@ fn streamed_texture_tiles_load_exact_and_evict_after_their_hold() {
             assert_tiled(&scenes, dev, m, t, 2..9);
         }
 
-        // What the loads are staged in comes back without a further frame.
-        scenes.prefetch_texture(m, index(&scenes, 1), 0);
-        empty_frame(&mut scenes);
-        let staging_is_free = || {
-            let pools = scenes.memory().pools;
-            let staging = pools.iter().find(|p| p.name == "stream staging").unwrap();
-            staging.bytes > 0 && staging.used == 0
-        };
-        eventually(staging_is_free, "staging stays taken");
+        // What the loads are staged in comes back without a further frame. Only tiles to decode are
+        // staged on every device: some copy the others from where the read put them.
+        if path == &gdeflate {
+            scenes.prefetch_texture(m, index(&scenes, 1), 0);
+            empty_frame(&mut scenes);
+            let staging_is_free = || {
+                let pools = scenes.memory().pools;
+                let staging = pools.iter().find(|p| p.name == "stream staging").unwrap();
+                staging.made > 0 && staging.used == 0
+            };
+            eventually(staging_is_free, "staging stays taken");
+        }
         stream_tiles(&mut scenes, m, &[1], budget);
         assert_tiled(&scenes, dev, m, 1, 0..2);
 
