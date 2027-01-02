@@ -3,6 +3,7 @@
 // is more than one, each with its label below and the caption under them all.
 import { Image } from "astro:assets";
 import type { ImageMetadata } from "astro";
+import RenderCaption from "./RenderCaption.astro";
 
 interface Props {
   shots: { name: string; label?: string; alt: string }[];
@@ -28,12 +29,20 @@ const image = (name: string) => {
       shots.map((s) => (
         <div>
           <Image src={image(s.name)} alt={s.alt} widths={[800, 1600]} sizes={sizes} />
-          {s.label && <span class="label">{s.label}</span>}
+          {s.label && (
+            <span class="label">
+              <RenderCaption text={s.label} />
+            </span>
+          )}
         </div>
       ))
     }
   </div>
-  {caption && <figcaption>{caption}</figcaption>}
+  {caption && (
+    <figcaption>
+      <RenderCaption text={caption} />
+    </figcaption>
+  )}
 </figure>
 
 <style>
