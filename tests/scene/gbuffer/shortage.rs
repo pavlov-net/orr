@@ -1,6 +1,6 @@
 //! Memory that runs out where a test asks, in every allocation a call makes.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use libloading::{Library, Symbol};
 use orr::Renderer;
@@ -82,8 +82,7 @@ pub(super) fn with_shortages<R, E: std::fmt::Display>(
 struct Taken {
     /// Bytes of each kind of memory but the upload windows'.
     memory: [u64; 3],
-    /// The image slot after the last of a few that are free: later, the more are taken.
-    image_slot: u32,
+    image_slots: u32,
     threads: usize,
 }
 
@@ -92,7 +91,7 @@ impl Taken {
         // One block of staging stays to spare, whether or not it did before.
         let spare = [0, 0, renderer_desc().budgets.stream_block];
         (0..3).any(|i| self.memory[i] > before.memory[i].max(spare[i]))
-            || self.image_slot > before.image_slot
+            || self.image_slots > before.image_slots
             || self.threads > before.threads
     }
 }
@@ -114,19 +113,24 @@ fn assert_nothing_left(before: &Taken) {
 
 fn taken() -> Taken {
     static TEXTURE: OnceLock<Texture> = OnceLock::new();
+    static HIGHEST_SLOT: Mutex<u32> = Mutex::new(0);
     let d = device();
     let texture = TEXTURE.get_or_init(|| {
         let desc = TextureDesc::d2(Format::R8Unorm, 1, 1, TextureUsage::SAMPLED);
         (d.create_texture(&desc, TextureMemory::Dedicated, "slot probe")).unwrap()
     });
     d.wait_submitted(tests::gpu::patience()).unwrap();
+    // Free slots that something has held come before those nothing has. The first time takes more
+    // than the tests ever hold, so that from then on only this takes one nothing has held.
     let mut slots = ImageSlots::new(d);
-    let free = [(); 256].map(|()| {
-        slots
-            .sampled(texture, &orr_gpu::ViewDesc::default())
-            .unwrap()
-            .0
-    });
+    let mut highest = HIGHEST_SLOT.lock().unwrap();
+    let (least, before) = (if *highest == 0 { 1024 } else { 1 }, *highest);
+    let mut free = 0;
+    while free < least || *highest == before {
+        let view = slots.sampled(texture, &orr_gpu::ViewDesc::default());
+        *highest = (*highest).max(view.unwrap().0);
+        free += 1;
+    }
     drop(slots);
     d.wait_submitted(tests::gpu::patience()).unwrap();
     let report = d.memory_report();
@@ -137,7 +141,7 @@ fn taken() -> Taken {
             MemoryKind::Staging,
         ]
         .map(|k| report.kind(k).bytes),
-        image_slot: free.into_iter().max().unwrap_or(0) + 1,
+        image_slots: *highest + 1 - free,
         threads: threads(),
     }
 }
@@ -323,7 +327,15 @@ fn a_scene_table_past_the_memory_budget_is_refused_by_name() {
         .map(|h| h.block_bytes)
         .sum();
     let count = u32::try_from(blocks / size_of::<Affine3>() as u64).unwrap();
-    budget(1);
+    // The device asks for the budgets again only once its answer has some age.
+    let set_budget = |bytes: u64| {
+        budget(bytes);
+        let limited = |h: &orr_gpu::HeapReport| h.budget == 1;
+        while (device().memory_report().heaps.iter()).any(limited) != (bytes == 1) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    set_budget(1);
     let f = w.scenes.begin_frame(&desc).unwrap();
     let grown = f
         .scene(scene)
@@ -334,7 +346,7 @@ fn a_scene_table_past_the_memory_budget_is_refused_by_name() {
             kind: GroupKind::Placements,
             anchor: DVec3::ZERO,
         });
-    budget(u64::MAX);
+    set_budget(u64::MAX);
     let why = grown.expect_err("a table past the budget").to_string();
     let named = "memory budget: out of device memory for \"transforms\", ";
     assert!(why.starts_with(named), "{why}");
