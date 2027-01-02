@@ -1980,6 +1980,10 @@ public bool photon_caster(PathRoot r, uint index, inout Sampler rng, out PhotonC
     return true;
 }
 
+// The lights a photon draws but directional ones, of which it draws one more, to keep one of them all
+// by the light each sends its caster's point.
+public static const uint PHOTON_LIGHT_DRAWS = 8;
+
 // How the photon from `k` starts where light `c`, a light but the environment, was drawn from its
 // point: its flux, the light's radiance x the point's cosine to it over both densities and the
 // frame's photon count; the interiors that hold the light; its first vertex as a ray from the

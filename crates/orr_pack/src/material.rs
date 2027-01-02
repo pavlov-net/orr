@@ -10,7 +10,7 @@ use crate::{AssetId, Error, Result};
 pub const SCHEMA: u16 = 3;
 
 /// Roughness below which a lobe carries light on as a caustic instead of scattering it.
-pub const CHAIN_ROUGHNESS: f32 = 0.1;
+pub const CHAIN_ROUGHNESS: f32 = 0.25;
 
 /// A texture bound to a material slot.
 #[repr(C)]

@@ -113,15 +113,16 @@ void photons()
 [shader("callable")]
 void caster_photon(inout Payload p)
 {
-    float reach;
-    p.words.x = path_photon_start<Medium>(root, launch_index().x, reach) ? 1 : 0;
+    float reach, started;
+    p.words.x = path_photon_start<Medium>(root, launch_index().x, reach, started) ? 1 : 0;
     p.words.y = asuint(reach);
+    p.words.z = asuint(started);
 }
 
 [shader("callable")]
 void deposit(inout Payload p)
 {
-    path_deposit(root, launch_index().x, may2(MAY2_MANIFOLDS) && p.words.x != 0);
+    p.words.x = asuint(path_deposit(root, launch_index().x, may2(MAY2_MANIFOLDS) && p.words.x != 0));
 }
 
 [shader("callable")]

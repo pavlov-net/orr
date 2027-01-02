@@ -14,10 +14,10 @@ use tests::lighting::assert_clean;
 use tests::lighting::bed::{
     Accumulated, BLACK_SPHERE, Bed, CLEAR_POOL, DISPERSIVE_SPHERE, EMITTER, FINE_GLASS_SPHERE,
     FROSTED_POOL, FloorDecal, GLASS_PANE, GLASS_SPHERE, HALF_DISPERSIVE_SLAB, Item, MIRROR,
-    MIRROR_FIELD, MIRROR_FIELD_FACING, MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL, SKY,
-    SLAB_THICKNESS, SUN, Spec, StrandRow, TINTED_SLAB, TRANSLUCENT_SHEET, WATER_BOX, WATER_SIGMA,
-    WHITE_FLOOR, WHITE_FLOOR_ALBEDO, WIDE_SLAB, assert_close, fresnel, image_mean, pixel_of,
-    reference,
+    MIRROR_FIELD, MIRROR_FIELD_FACING, MIRROR_SPHERE, POOL_IOR, Particle, Paths, ROUGH_POOL,
+    SATIN_MIRROR, SKY, SLAB_THICKNESS, SUN, Spec, StrandRow, TINTED_SLAB, TRANSLUCENT_SHEET,
+    WATER_BOX, WATER_SIGMA, WHITE_FLOOR, WHITE_FLOOR_ALBEDO, WIDE_SLAB, assert_close, fresnel,
+    image_mean, pixel_of, reference,
 };
 use tests::lighting::welch::{assert_mean, assert_same_mean};
 
@@ -1244,6 +1244,19 @@ fn assert_photons_match_bsdf_rays(bed: &mut Bed, at: Vec2, what: &str) {
     assert_same_mean(&format!("{what}: full against BSDF"), &full, &bsdf);
 }
 
+/// The real-time grid gives the view, in each channel, the light of the reference's map within 10 %,
+/// over `frames` frames of each.
+fn assert_grid_matches_map(bed: &mut Bed, frames: u32) {
+    let grid = image_mean(&render_paths(bed, &paths(gathered()), frames, 1));
+    let map = paths(ViewLighting {
+        debug_view: LightingDebugView::Caustics,
+        ..reference(2)
+    });
+    let map = image_mean(&render_paths(bed, &map, frames, 2));
+    assert!(map[1] > 0.0, "the map holds no caustic");
+    assert_close("the grid's caustic against the map's", grid, map, 0.1);
+}
+
 /// A mirror ball on the white floor, which lies at height 0 on a voxel boundary of every grid
 /// level, under a sun behind it, seen from low over the floor: what the grid gives the floor where
 /// the ball throws the sun onto it, over the view, within 10 % of the reference map's. Photons and
@@ -1272,17 +1285,57 @@ fn a_floor_on_the_grids_voxel_boundaries_takes_its_whole_caustic() {
         focus: None,
     };
     let mut bed = Bed::with(spec);
-    let total = |a: &Accumulated| a.mean.iter().map(|p| f64::from(p[1])).sum::<f64>();
-    let grid = total(&render_paths(&mut bed, &paths(gathered()), 32, 1));
-    let map = paths(ViewLighting {
-        debug_view: LightingDebugView::Caustics,
-        ..reference(2)
-    });
-    let map = total(&render_paths(&mut bed, &map, 32, 2));
-    assert!(
-        (grid / map - 1.0).abs() < 0.1,
-        "the grid's caustic {grid:.1}, the map's {map:.1}"
-    );
+    assert_grid_matches_map(&mut bed, 32);
+    assert_clean();
+}
+
+/// A slightly rough mirror throws the light of three lamps, one much brighter than the others, and
+/// of a wide sun onto a wall that faces away from them all. The reference's photons bring the wall
+/// what BSDF rays alone do, so a photon that keeps one of the lights it draws weighs it right, and
+/// the real-time grid gives it the reference map's light over the view within 10 %.
+#[test]
+fn a_slightly_rough_mirror_throws_every_light_as_a_caustic() {
+    let lamp = |z: f64, intensity: f32| Light::Sphere {
+        position: DVec3::new(-0.4, 1.5, z),
+        radius: 0.15,
+        intensity: Vec3::splat(intensity),
+        shaping: None,
+        shadows: true,
+    };
+    let spec = Spec {
+        copies: vec![
+            Item {
+                model: WHITE_FLOOR,
+                linear: Mat3::from_rotation_z(-90.0f32.to_radians())
+                    * Mat3::from_diagonal(Vec3::splat(0.2)),
+                at: Vec3::ZERO,
+            },
+            Item {
+                model: SATIN_MIRROR,
+                ..mirror(Vec3::new(1.5, 0.7, 0.0), Vec3::NEG_X, 2.4)
+            },
+        ],
+        lights: vec![
+            lamp(-0.6, 2.0),
+            lamp(0.0, 40.0),
+            lamp(0.6, 5.0),
+            Light::Directional(DirectionalLight {
+                direction_to_light: Vec3::new(-1.0, 0.7, 0.0).normalize(),
+                illuminance: Vec3::splat(10.0),
+                angular_radius: 0.1,
+                ..SUN
+            }),
+        ],
+        environment: None,
+        eye: Vec3::new(0.9, -0.6, 2.2),
+        target: Vec3::ZERO,
+        fov_y: 0.3,
+        focus: None,
+    };
+    let middle = pixel_of(&spec, Vec3::ZERO);
+    let mut bed = Bed::with(spec);
+    assert_photons_match_bsdf_rays(&mut bed, middle, "a wall by a slightly rough mirror");
+    assert_grid_matches_map(&mut bed, 64);
     assert_clean();
 }
 
@@ -1311,28 +1364,13 @@ fn a_dispersive_sphere_s_caustic_reaches_the_grid_in_every_channel() {
     let mut bed = Bed::with(spec);
     // Under the HDR ceiling where the sphere focuses the sun.
     bed.set_pre_exposure(1.0 / 64.0);
-    let total = |a: &Accumulated| {
-        a.mean.iter().fold(DVec3::ZERO, |sum, p| {
-            sum + DVec3::new(p[0].into(), p[1].into(), p[2].into())
-        })
-    };
-    let grid = total(&render_paths(&mut bed, &paths(gathered()), 64, 1));
-    let map = paths(ViewLighting {
-        debug_view: LightingDebugView::Caustics,
-        ..reference(2)
-    });
-    let map = total(&render_paths(&mut bed, &map, 64, 2));
-    for c in 0..3 {
-        assert!(
-            map[c] > 0.0 && (grid[c] / map[c] - 1.0).abs() < 0.1,
-            "channel {c}: the grid's caustic {grid}, the map's {map}"
-        );
-    }
+    assert_grid_matches_map(&mut bed, 64);
     assert_clean();
 }
 
 /// A lamp in a box of water lights the floor below alike without and with strands above it, more
-/// than the ray that finds the interiors around the lamp crosses surfaces.
+/// than the ray that finds the interiors around the lamp crosses surfaces. The strands themselves
+/// shade it by about 2 %.
 #[test]
 fn strands_over_a_lamp_hide_no_interior_around_it() {
     let lamp = Vec3::new(0.0, 2.0, 0.0);
@@ -1357,7 +1395,7 @@ fn strands_over_a_lamp_hide_no_interior_around_it() {
         debug_view: LightingDebugView::Caustics,
         ..reference(2)
     });
-    let without = image_mean(&render_paths(&mut bed, &map, 8, 1))[1];
+    let without = image_mean(&render_paths(&mut bed, &map, 32, 1))[1];
     bed.set_strands(StrandRow {
         count: 12,
         first: lamp + Vec3::new(-0.02, 0.1, 0.0),
@@ -1366,10 +1404,10 @@ fn strands_over_a_lamp_hide_no_interior_around_it() {
         radius: 0.005,
         albedo: [0.05; 3],
     });
-    let with = image_mean(&render_paths(&mut bed, &map, 8, 1))[1];
+    let with = image_mean(&render_paths(&mut bed, &map, 32, 1))[1];
     assert!(without > 0.0, "no photon reached the floor");
     assert!(
-        (with / without - 1.0).abs() < 0.03,
+        (with / without - 1.0).abs() < 0.05,
         "the floor's light: {with} with the strands, {without} without"
     );
     assert_clean();

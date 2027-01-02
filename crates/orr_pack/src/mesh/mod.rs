@@ -315,7 +315,7 @@ impl Section {
     /// On the mesh grid, its triangles use each edge as often in one direction as in the
     /// other.
     pub const CLOSED: u8 = 8;
-    /// In [`MeshHeader::casters`]: a smooth dielectric or metal.
+    /// In [`MeshHeader::casters`]: a smooth or slightly rough dielectric or metal.
     pub const CASTER: u8 = 16;
     /// A dielectric with an interior, not thin-walled: rays stop at it, and its clusters trace
     /// their triangles before [`alpha_first`](Cluster::alpha_first) as opaque. The same bit as on
