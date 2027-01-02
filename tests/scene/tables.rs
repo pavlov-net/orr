@@ -9,7 +9,8 @@ use orr_scene::{
     CopyVariant, DebugLod, FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags,
     InstanceGpu, InstanceRange, InstancesDesc, Lens, Light, LightGpu, MaterialGpu, MaterialId,
     Pose, Projection, SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu,
-    TextureFilter, TransformGroupDesc, TransformGroupId, ViewConstants, ViewDesc, WorldPos,
+    TextureFilter, TransformGroupDesc, TransformGroupId, ViewConstants, ViewDesc, ViewHistoryId,
+    WorldPos,
 };
 use tests::gpu::{assert_clean, device, dispatch, read_buffer, wait};
 use tests::renderer::renderer_desc;
@@ -762,6 +763,120 @@ fn a_moved_gpu_group_finds_last_frames_transforms_relative_to_its_new_anchor() {
     assert_clean();
 }
 
+/// A view of `scene` of 64 by 64 pixels from `position`.
+fn view(scene: SceneId, history: ViewHistoryId, position: DVec3) -> ViewDesc {
+    ViewDesc {
+        scene,
+        history,
+        position,
+        rotation: Quat::IDENTITY,
+        projection: Projection::Centered {
+            fov_y: 1.0,
+            near: 0.1,
+        },
+        lens: Lens::default(),
+        render_extent: UVec2::splat(64),
+        output_extent: UVec2::splat(64),
+        jitter: Vec2::ZERO,
+        camera_cut: false,
+        mip_bias: 0.0,
+        texture_filter: TextureFilter::Hardware,
+        sample_index: 0,
+        seed: 0,
+    }
+}
+
+/// Each frame gives a group that kernels write another buffer, and keeps last frame's transforms and,
+/// once a view has motion blur, those of the frame before: for groups made, moved and removed on the
+/// way, and past frames that were lost. A frame that does no more for its groups writes no record of
+/// one.
+#[test]
+fn gpu_written_groups_keep_the_transforms_of_the_frames_before() {
+    const FRAMES: u32 = 48;
+    /// From this frame on a view has motion blur.
+    const BLURRED: u32 = 20;
+    /// Each does something to the groups, in turn, and the third of them is lost.
+    const EVERY: u32 = 5;
+    /// Frames after the change until nothing of it is left to do.
+    const SETTLED: u32 = 3;
+    let d = device();
+    let mut scenes = Scenes::new(d, &renderer_desc()).unwrap();
+    let s = scenes.create_scene(&SceneDesc::default()).unwrap();
+    let history = scenes.create_view_history().unwrap();
+    let desc = |count| TransformGroupDesc {
+        count,
+        writer: GroupWriter::Gpu,
+        kind: GroupKind::Placements,
+        anchor: DVec3::ZERO,
+    };
+    // Each group and where the last frames' transforms are, this frame's last.
+    let mut groups: Vec<(TransformGroupId, Vec<GpuPtr<u8>>)> = Vec::new();
+    // The records of an idle frame without a view and with one.
+    let mut idle = [None; 2];
+    let list = [s];
+    for i in 0..FRAMES {
+        let change = (i % EVERY == 0).then_some(i / EVERY);
+        // Whether the frame is lost, and then run again without the change, which stays.
+        let lost = change.is_some_and(|c| c % 3 == 2);
+        for run in 0..1 + u32::from(lost) {
+            let mut f = scenes.begin_frame(&frame(&list)).unwrap();
+            let mut w = f.scene(s).unwrap();
+            if let Some(c) = change.filter(|_| run == 0) {
+                if c % 2 == 1 {
+                    w.remove_transform_group(groups.swap_remove(0).0);
+                }
+                let k = c as usize % groups.len().max(1);
+                if let Some(&(g, _)) = groups.get(k) {
+                    w.move_transform_group(g, DVec3::new(f64::from(i), 0.0, 0.0))
+                        .unwrap();
+                }
+                if let Some(&(g, _)) = groups.get(k + 1) {
+                    w.spins(g, 0, 1).unwrap();
+                }
+                for _ in 0..2 {
+                    groups.push((w.create_transform_group(&desc(2)).unwrap(), Vec::new()));
+                }
+            }
+            drop(w);
+            let mut root = GpuPtr::NULL;
+            f.update_scenes(&mut |c| root = c.root).unwrap();
+            if lost && run == 0 {
+                continue;
+            }
+            if i >= BLURRED {
+                f.raster_view_with(
+                    &view(s, history, DVec3::ZERO),
+                    &orr_scene::turn_requests([64; 2]),
+                    None,
+                )
+                .unwrap();
+            }
+            wait(f.end(&[]).unwrap());
+            let root: SceneRoot = read_buffer(root, 1)[0];
+            for (g, held) in &mut groups {
+                let r = read_buffer(root.groups.offset(u64::from(g.0)), 1)[0];
+                let what = format!("frame {i}, {g:?}");
+                // What it had in its first frame is the last one's too.
+                let last = held.last().copied().unwrap_or(r.current);
+                assert_eq!(r.previous, last, "{what}");
+                assert!(held.is_empty() || r.current != last, "{what}");
+                // A view has motion blur first after its frame's update.
+                if i > BLURRED && held.len() > 1 {
+                    assert_eq!(r.before, held[held.len() - 2], "{what}");
+                }
+                held.push(r.current);
+            }
+            // Kernels turn the buffers of all of them by now.
+            if i % EVERY > SETTLED {
+                let records = scenes.stats().scatter_records;
+                let idle = &mut idle[usize::from(i > BLURRED)];
+                assert_eq!(records, *idle.get_or_insert(records), "frame {i}");
+            }
+        }
+    }
+    assert_clean();
+}
+
 #[test]
 fn a_removed_group_gives_its_id_to_the_next_and_one_in_use_stays() {
     let d = device();
@@ -1037,27 +1152,7 @@ fn exposure_slots_advance_per_render_of_a_view() {
     for frame_id in 1..=4 {
         let mut f = scenes.begin_frame(&frame(&list)).unwrap();
         if frame_id != 3 {
-            let view = f
-                .raster_view(&ViewDesc {
-                    scene: s,
-                    history,
-                    position: DVec3::ZERO,
-                    rotation: Quat::IDENTITY,
-                    projection: Projection::Centered {
-                        fov_y: 1.0,
-                        near: 0.1,
-                    },
-                    lens: Lens::default(),
-                    render_extent: UVec2::new(64, 64),
-                    output_extent: UVec2::new(64, 64),
-                    jitter: Vec2::ZERO,
-                    camera_cut: false,
-                    mip_bias: 0.0,
-                    texture_filter: TextureFilter::Hardware,
-                    sample_index: 0,
-                    seed: 0,
-                })
-                .unwrap();
+            let view = f.raster_view(&view(s, history, DVec3::ZERO)).unwrap();
             wait(f.end(&[]).unwrap());
             let vc: ViewConstants = read_buffer(view.view, 1)[0];
             slots.push([vc.exposure_slot, vc.exposure_newest, vc.exposure_next]);
@@ -1114,27 +1209,7 @@ fn copies_are_placed_relative_to_the_eye_from_cells() {
         f.add_focus(s, focus(camera)).unwrap();
     }
     f.update_scenes(&mut |_| {}).unwrap();
-    let view = f
-        .raster_view(&ViewDesc {
-            scene: s,
-            history,
-            position: camera,
-            rotation: Quat::IDENTITY,
-            projection: Projection::Centered {
-                fov_y: 1.0,
-                near: 0.1,
-            },
-            lens: Lens::default(),
-            render_extent: UVec2::new(64, 64),
-            output_extent: UVec2::new(64, 64),
-            jitter: Vec2::ZERO,
-            camera_cut: false,
-            mip_bias: 0.0,
-            texture_filter: TextureFilter::Hardware,
-            sample_index: 0,
-            seed: 0,
-        })
-        .unwrap();
+    let view = f.raster_view(&view(s, history, camera)).unwrap();
     wait(f.end(&[]).unwrap());
 
     let out = d

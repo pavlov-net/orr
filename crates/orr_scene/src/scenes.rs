@@ -65,7 +65,7 @@ use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED, SLOT_BLOCK};
 use crate::shaders::transparency::CompositeRoot;
 use crate::shaders::{
-    animation, emissive, group_shift, instance_page, page_motion, world as world_kernel,
+    animation, emissive, group_shift, group_turn, instance_page, page_motion, world as world_kernel,
 };
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
 use crate::sound::{Listener, SoundKernels};
@@ -2784,6 +2784,8 @@ impl<'a> Frame<'a> {
         let mut records = core.global.lock().unwrap().clone();
         let mut copies = Vec::new();
         let mut shifts = Vec::new();
+        // The scenes whose groups kernels turn the buffers of.
+        let mut turned = Vec::new();
         // Each scene's air now, and how its wind field's cells are filled.
         let mut airs = Vec::new();
         // Entries written without motion: their final transforms, copied to the previous
@@ -2917,13 +2919,26 @@ impl<'a> Frame<'a> {
             }
             let skin_work = cpu.skin_frame.as_ref().map(|f| f.work);
             records.append(&mut cpu.ptlas.partition_records(device, window, &core.seq)?);
+            if cpu.keeps_before {
+                cpu.groups.keep_before();
+            }
+            let seq = core.next_seq();
+            records.extend(cpu.groups.turn(device, window, &scene.tables.turned, seq)?);
+            if cpu.groups.turned() > 0 {
+                turned.push(group_turn::Root {
+                    groups: scene.tables.groups.gpu(),
+                    turned: scene.tables.turned.gpu(),
+                    count: cpu.groups.turned(),
+                    _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
+                });
+            }
             for (index, g) in cpu.groups.turning() {
                 let before = g.record(index);
                 let update = cpu.update.as_mut().expect("begun above");
                 update.groups.push(g.before_turn(index));
                 let fresh = g.fresh;
-                // `before` already holds a move's new anchor: a moved group's record goes up
-                // whatever the comparison below finds.
                 let moved_from = g.moved_from;
                 // Last frame's transforms, relative to the anchor before a move this frame; a
                 // group made this frame has none.
@@ -2996,7 +3011,7 @@ impl<'a> Frame<'a> {
                 }
                 let after = g.record(index);
                 let changed = bytemuck::bytes_of(&before) != bytemuck::bytes_of(&after);
-                if g.page_changed() || moved_from.is_some() || changed {
+                if g.rewrite || changed {
                     let src = window.put(device, &after)?;
                     let dst = scene.tables.groups.entry(index);
                     records.push(Record::values(core.next_seq(), dst, src, 1));
@@ -3265,6 +3280,16 @@ impl<'a> Frame<'a> {
             Stages::ALL,
             Hazards::empty(),
         );
+        // Nothing these three write is what another reads.
+        if !turned.is_empty() {
+            list.begin_pass("turn groups", false);
+            for r in &turned {
+                let ptr = window.put_root(device, r)?;
+                let p = self.pipelines.get(own.turn_groups);
+                list.dispatch(p, ptr, thread_grid(r.count));
+            }
+            list.end_pass();
+        }
         if !rebased.is_empty() {
             list.begin_pass("rebase", false);
             // A scene without lights has none to move.
@@ -3279,9 +3304,9 @@ impl<'a> Frame<'a> {
                 list.dispatch(p, ptr, [lights.div_ceil(64), 1, 1]);
             }
             list.end_pass();
-            list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
-        if airs.iter().any(|(air, _)| air.cell_count() > 0) {
+        let gusts = airs.iter().any(|(air, _)| air.cell_count() > 0);
+        if gusts {
             list.begin_pass("gusts", false);
             for (air, r) in airs.iter().filter(|(air, _)| air.cell_count() > 0) {
                 let ptr = window.put_root(device, r)?;
@@ -3289,6 +3314,8 @@ impl<'a> Frame<'a> {
                 list.dispatch(p, ptr, thread_grid(air.cell_count()));
             }
             list.end_pass();
+        }
+        if gusts || !turned.is_empty() || !rebased.is_empty() {
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
         let pages = orr_gpu::zone!("instance pages");

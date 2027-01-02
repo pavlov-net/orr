@@ -12,8 +12,8 @@ use orr_gpu::{
 
 use crate::features::SURFACE_MAY;
 use crate::shaders::{
-    animation, emissive, group_shift, gusts, instance_page, page_motion, sbt, transparency, upload,
-    wind, world,
+    animation, emissive, group_shift, group_turn, gusts, instance_page, page_motion, sbt,
+    transparency, upload, wind, world,
 };
 use crate::{Loading, Result, SceneFeatures, Urgency};
 
@@ -248,6 +248,8 @@ pub(crate) struct Own {
     pub(crate) rebase: PipelineId,
     /// Moves a moved group's previous transforms to its new anchor.
     pub(crate) shift_group: PipelineId,
+    /// Turns the buffers of the groups of [`Tables::turned`](crate::scene::Tables::turned).
+    pub(crate) turn_groups: PipelineId,
     /// Carries the gusts over a wind field.
     pub(crate) carry_gusts: PipelineId,
     pub(crate) sway: PipelineId,
@@ -302,6 +304,7 @@ impl Pipelines {
                 scatter: PipelineId(0),
                 rebase: PipelineId(0),
                 shift_group: PipelineId(0),
+                turn_groups: PipelineId(0),
                 carry_gusts: PipelineId(0),
                 sway: PipelineId(0),
                 exceed: PipelineId(0),
@@ -329,6 +332,7 @@ impl Pipelines {
             scatter: p.create(device, kernels, &upload::MODULE, "scatter", none)?,
             rebase: p.create(device, kernels, &world::MODULE, "rebase_lights", none)?,
             shift_group: p.create(device, kernels, &group_shift::MODULE, "shift", none)?,
+            turn_groups: p.create(device, kernels, &group_turn::MODULE, "turn", none)?,
             carry_gusts: p.create(device, kernels, &gusts::MODULE, "carry", none)?,
             sway: p.create(device, kernels, &wind::MODULE, "sway", none)?,
             exceed: p.create(device, kernels, &wind::MODULE, "exceed", none)?,
