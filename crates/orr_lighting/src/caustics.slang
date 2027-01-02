@@ -54,7 +54,8 @@ public static const float CAUSTIC_STORE_SCALE = 1.0 / 2048.0;
 
 // A grid cell's luminance delta is a running mean, at this rate, of each frame's change of
 // luminance over the resolved luminance, clamped to [-1, `CAUSTIC_CHANGE_MAX`]; a cell whose
-// delta exceeds `CAUSTIC_RESPONSIVE_DELTA` either way keeps `CAUSTIC_RESPONSIVE_SAMPLES` of history.
+// delta exceeds `CAUSTIC_RESPONSIVE_DELTA` either way keeps at most `CAUSTIC_RESPONSIVE_SAMPLES` of
+// history.
 // Both take the luminance of the channels' magnitudes: a cell lit by a narrow band of wavelengths
 // can have its own near 0 or below.
 public static const float CAUSTIC_DELTA_RATE = 0.25;
@@ -77,6 +78,10 @@ public float caustic_delta(uint2 r)
 // A mean photon's flux in fixed-point quanta: the resolve sets the next frame's quantum from
 // this frame's deposits.
 public static const float CAUSTIC_QUANTA = 65536.0;
+// The square of a mean photon's flux in the fixed point that a cell sums squares in, and the most
+// that one photon adds.
+public static const float CAUSTIC_SQUARES = 1024.0;
+static const float SQUARE_MAX = 1048576.0;
 
 // Photons a level's cell takes per frame, as its running mean, before a read prefers it over
 // the next coarser level, which takes about four times its photons and decides it.
@@ -294,6 +299,10 @@ public struct CausticsGpu
     // Grid: per cell, x: a mean of its last CAUSTIC_RESPONSIVE_SAMPLES frames, as `resolved`'s x. y: the
     // mean square of how far a frame's luminance lies from `resolved`'s (f32 bits).
     uint2* recent;
+    // Grid: per cell, x: this frame's sum of the squares of its deposits' luminance, in
+    // CAUSTIC_SQUARES of the square of a mean photon's. y: that sum's running mean as the square of
+    // the irradiance's luminance, which is how far chance alone spreads the frames (f32 bits).
+    uint2* noise;
     // Grid: per cell, the `frame` + 1 of the last frame a read of the view found it, and of the
     // first since the cell was made; 0 for none.
     uint* reads;
@@ -433,6 +442,8 @@ public bool grid_deposit(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float
             continue;
         uint bucket = 1 + axis * 2 + (n[axis] < 0.0 ? 1 : 0);
         float3 v = per_cosine * a[axis];
+        float share = luminance_rec2020(abs(v)) * (1.0 / CAUSTIC_QUANTA);
+        uint square = uint(min(CAUSTIC_SQUARES * share * share, SQUARE_MAX) + u.x);
         for (uint l = level > g.source.finest ? level - 1 : level; l <= min(level + 2, top); l++)
         {
             int e = g.base_cell_log2 + int(l);
@@ -450,6 +461,7 @@ public bool grid_deposit(CausticsGpu* g, SceneRoot* s, float3 p, float3 n, float
             add_wide(low + 2, high + 2, v.b, u.w);
             InterlockedAdd(low[3], 1u);
             InterlockedOr(high[3], l + 1);
+            InterlockedAdd(g.noise[slot].x, square);
             stored++;
             uint read = g.reads[slot];
             seen = seen || (read != 0 && g.frame + 1 - read <= CAUSTIC_READ_FRAMES);

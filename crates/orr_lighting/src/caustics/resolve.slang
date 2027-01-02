@@ -18,6 +18,11 @@
 // once its last frames leave it by more than chance (`CHANGE_SIGMAS`), as under a producer's surface.
 // Cells of long histories stay in the grid for longer, so the histories shorten as it fills.
 //
+// Where light moves, as under water, a cell keeps the history that a Kalman filter of its light would:
+// how far frames leave the mean is the noise of their photons, which the sum of their squared fluxes
+// gives, and the light's own change, and the more of it is change, the fewer frames tell of the light
+// now. A few photons always count (`MOVING_PHOTONS`), so that cells of little light don't flicker.
+//
 // While nothing changes at all photons run in some frames only (`casters`' `choose_shot`), and the grid
 // stays as it is in the others: a frame here is one whose photons ran. The view then sees the same
 // noise for frames on end, which its denoiser takes for detail, so every cell keeps a long history.
@@ -58,10 +63,17 @@ static const float SETTLED_SAMPLES = 64.0;
 // Histories a cell outlives its last deposit by, so that nearly all of its light has shown.
 static const float RARE_LIVES = 4.0;
 
+// The photons at least that the history of a cell holds whose light moves, and the noise up to which
+// a cell's spread is chance, which neither of the two measures exactly.
+static const float MOVING_PHOTONS = 4.0;
+static const float CHANCE = 1.5;
+
 // How far the mean of a cell's last frames leaves its long one before it takes over, in standard
-// deviations, and the frames over which a cell measures how far its frames spread.
+// deviations, and the frames over which a cell measures how far its frames spread, at least and at
+// most.
 static const float CHANGE_SIGMAS = 4.0;
-static const float SPREAD_SAMPLES = 32.0;
+static const float SPREAD_SAMPLES_MIN = 16.0;
+static const float SPREAD_SAMPLES_MAX = 32.0;
 
 static const uint RESOLVE_GROUP = 256;
 static const uint RESOLVE_ROW = 4096;   // workgroups per row of the dispatch
@@ -98,6 +110,7 @@ void clear(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
     g.photons[i] = 0.0;
     g.history[i] = 0.0;
     g.recent[i] = uint2(0);
+    g.noise[i] = uint2(0);
     g.reads[i] = 0;
     g.first_reads[i] = 0;
 }
@@ -147,11 +160,17 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         uint deposits = low.w;
         uint level = high.w;
         float3 frame = float3(0.0);
+        float frame_noise = 0.0;
         if (deposits > 0)
         {
             float size = exp2(float(g.base_cell_log2 + int(level) - 1));
             float quantum = asfloat(g.counters[CAUSTIC_QUANTUM]);
             frame = wide_sum(low.xyz, high.xyz) * (quantum / (size * size));
+            float photon = quantum * CAUSTIC_QUANTA / (size * size);
+            // At least that of photons of one flux each: the sum holds less where the frame's quantum is
+            // far too small for its photons.
+            float mean = luminance_rec2020(abs(frame));
+            frame_noise = max(float(g.noise[i].x) / CAUSTIC_SQUARES * photon * photon, mean * mean / float(deposits));
         }
         uint2 r = g.resolved[i];
         uint life = r.y & 0xFF;
@@ -204,12 +223,21 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
         float3 recent = unpack_signed9e5(kept.x) * (1.0 / CAUSTIC_STORE_SCALE);
         recent = lerp(recent, frame, 1.0 / min(history + 1.0, CAUSTIC_RESPONSIVE_SAMPLES));
         // `recent` still holds frames of the photons before, so more of them narrow the spread only as
-        // it measures them.
+        // it measures them, and so does the noise, which the spread is held against.
         float spread = asfloat(kept.y) * max(thinner, 1.0);
+        float noise = asfloat(g.noise[i].y) * max(thinner, 1.0);
+        if (!steady && !fresh)
+        {
+            float moved = spread - CHANCE * noise;
+            if (moved > 0.0)
+                limit = min(limit, max(max(noise / moved, MOVING_PHOTONS / max(photons, 1e-3)), 1.0));
+        }
         if (history == 0.0)
         {
             irradiance = frame;
             delta = 0.0;
+            spread = frame_noise;
+            noise = frame_noise;
         }
         else
         {
@@ -220,7 +248,9 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             history = min(history, limit);
             irradiance = (irradiance * history + frame) / (history + 1.0);
             float off = now - before;
-            spread = lerp(spread, off * off, 1.0 / min(history + 1.0, SPREAD_SAMPLES));
+            float rate = 1.0 / clamp(history + 1.0, fresh ? 1.0 : SPREAD_SAMPLES_MIN, SPREAD_SAMPLES_MAX);
+            spread = lerp(spread, off * off, rate);
+            noise = lerp(noise, frame_noise, rate);
             // A running mean of n frames varies as one of 2 n - 1 frames that weigh alike, each by
             // the spread measured, and at least by that of photons of the cell's mean flux.
             if (settled && history >= 2.0 * CAUSTIC_RESPONSIVE_SAMPLES)
@@ -250,6 +280,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             g.photons[i] = 0.0;
             g.history[i] = 0.0;
             g.recent[i] = uint2(0);
+            g.noise[i] = uint2(0);
             g.reads[i] = 0;
             g.first_reads[i] = 0;
         }
@@ -262,6 +293,7 @@ void resolve(uint lane: SV_GroupIndex, uint3 group: SV_GroupID)
             g.photons[i] = photons;
             g.history[i] = history;
             g.recent[i] = uint2(pack_signed9e5(recent * CAUSTIC_STORE_SCALE, u), asuint(spread));
+            g.noise[i] = uint2(0, asuint(noise));
             occupied = true;
             uint stamp = g.reads[i];
             read = stamp != 0 && g.frame + 1 - stamp <= CAUSTIC_READ_FRAMES;

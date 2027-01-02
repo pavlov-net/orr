@@ -1930,6 +1930,70 @@ fn photons_find_the_one_lit_mirror_of_a_producer() {
     assert_clean();
 }
 
+/// The patch of sun that a producer's mirror throws on the floor leaves little of a trail as the
+/// mirror swings from side to side: where it passes twice in 24 frames, the floor is nearly dark by
+/// the time the mirror is a meter on, a few frames after the patch left. The patch of a mirror behind
+/// it that stands still stays as smooth as the photons of 16 frames make it.
+#[test]
+fn a_swinging_mirror_s_patch_leaves_little_of_a_trail() {
+    let spec = Spec {
+        copies: vec![at(WHITE_FLOOR, Vec3::ZERO)],
+        lights: vec![Light::Directional(SUN)],
+        environment: None,
+        eye: Vec3::new(0.0, 3.0, 4.0),
+        target: Vec3::new(0.0, 0.0, -0.5),
+        fov_y: 0.9,
+        focus: None,
+    };
+    let center = Vec3::new(0.0, 0.5, -1.0);
+    let normal = (spec.eye - center).normalize();
+    let sun = -SUN.direction_to_light.normalize();
+    let off = sun - 2.0 * sun.dot(normal) * normal;
+    let crossed = pixel_of(&spec, center - off * (center.y / off.y));
+    let back = Particle {
+        center: center - 0.9 * Vec3::Z,
+        size: 0.3,
+    };
+    let still = pixel_of(&spec, back.center - off * (center.y / off.y));
+    let mut bed = Bed::with(spec);
+    bed.set_caustics(|c| c.photons = MANY_PHOTONS);
+    bed.set_pre_exposure(1.0 / 64.0);
+    let gathered = paths(gathered());
+    let (mut lit, mut dark, mut steady) = (Vec::new(), Vec::new(), Vec::new());
+    for frame in 0..72 {
+        let x = 0.2 * ((frame % 24) as f32 - 12.0).abs() - 1.2;
+        let mirror = Particle {
+            center: center + x * Vec3::X,
+            size: 0.3,
+        };
+        bed.set_mirror_quads(&[mirror, back], Affine3::IDENTITY);
+        let image = bed.accumulate_on(frame, 1, 1, &mut |list, f| gathered.record(list, f));
+        let shown = image.around(crossed, 2)[1];
+        if frame >= 24 {
+            steady.push(image.around(still, 2)[1]);
+        }
+        if frame >= 24 && x.abs() < 0.05 {
+            lit.push(shown);
+        } else if frame >= 24 && x.abs() > 0.9 {
+            dark.push(shown);
+        }
+    }
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+    let (lit, dark) = (mean(&lit), mean(&dark));
+    assert!(
+        dark < 0.3 * lit,
+        "the floor shows {dark} where the patch was, {lit} while it is there"
+    );
+    let steady_mean = mean(&steady);
+    let spread = steady
+        .iter()
+        .map(|v| (v / steady_mean - 1.0).powi(2))
+        .collect::<Vec<_>>();
+    let spread = mean(&spread).sqrt();
+    assert!(spread < 0.02, "the still patch varies by {spread}");
+    assert_clean();
+}
+
 /// A copy's photons find the one mirror of its caster section that the sun reaches: the section
 /// is a cooked mesh, a 1,008 m^2 sheet under a floor scaled to cover it, in its shadow, and a
 /// 0.36 m^2 square above the floor, which its cooked set gives 0.036% of the photons by area.
