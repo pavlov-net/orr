@@ -12,6 +12,7 @@ use crate::scene::FRAME_SLOTS;
 use crate::scratch::Range;
 use crate::shaders::types::{CompanionList, LaunchHeader, RayList, ReplayList};
 use crate::shaders::{
+    learned_light::LEARNED_BLOCK,
     path::state::{
         PATH_CHAIN_WORDS, PATH_FULL_RECORD_WORDS, PATH_HOT_WORDS, PATH_PHOTON_RECORD_WORDS,
         PATH_SPARSE_VIEW_RECORD_WORDS, PATH_SPECTRAL_WORDS, PATH_UPDATE_RECORD_WORDS,
@@ -38,9 +39,15 @@ const PATH_BLOCK: u32 = 4;
 const PATH_BLOCK_APART: u32 = 2;
 
 /// The side in pixels of the blocks of a view that each run one full path, which takes the light
-/// through solid glass for them where `apart`.
-pub(crate) fn path_block(apart: bool) -> u32 {
-    if apart { PATH_BLOCK_APART } else { PATH_BLOCK }
+/// through solid glass for them where `apart`; those of learned light where the view is `learned`.
+pub(crate) fn path_block(apart: bool, learned: bool) -> u32 {
+    if learned {
+        LEARNED_BLOCK
+    } else if apart {
+        PATH_BLOCK_APART
+    } else {
+        PATH_BLOCK
+    }
 }
 
 /// How a source's slots are laid out beside what [`SlotParts`] says: the words of a slot's record,
@@ -50,6 +57,8 @@ pub(crate) fn path_block(apart: bool) -> u32 {
 pub(crate) struct SlotLayout {
     record_words: u32,
     blocks: u32,
+    /// The paths of a block's pixels but its full one.
+    others: u32,
     replays: GpuPtr<ReplayList>,
 }
 
@@ -68,8 +77,8 @@ impl SlotLayout {
     }
 
     /// The slots of a view's full paths, which keep the cells they feed where their pipeline may
-    /// run `sparse` paths, and the light of `blocks` blocks.
-    pub(crate) fn full(sparse: bool, blocks: u32) -> Self {
+    /// run `sparse` paths, and the light of `blocks` blocks of `block` pixels a side.
+    pub(crate) fn full(sparse: bool, blocks: u32, block: u32) -> Self {
         let feeds = if sparse {
             SPARSE_FEEDS * SPARSE_FEED_WORDS
         } else {
@@ -77,6 +86,7 @@ impl SlotLayout {
         };
         Self {
             blocks,
+            others: block * block - 1,
             ..Self::of(PATH_FULL_RECORD_WORDS + feeds)
         }
     }
@@ -95,6 +105,7 @@ impl SlotLayout {
         Self {
             record_words,
             blocks: 0,
+            others: 0,
             replays: GpuPtr::NULL,
         }
     }
@@ -194,10 +205,7 @@ impl SourceMemory {
             .transpose()?;
         // Every path of a block but its full one may run again.
         let replays = (layout.blocks != 0)
-            .then(|| {
-                let others = PATH_BLOCK_APART * PATH_BLOCK_APART - 1;
-                Replays::new(device, others * layout.blocks, slots, name)
-            })
+            .then(|| Replays::new(device, layout.others * layout.blocks, slots, name))
             .transpose()?;
         let companions = parts
             .companions
@@ -381,12 +389,12 @@ pub(crate) fn view_slot_bytes(extent: [u32; 2], parts: SlotParts, sparse: bool) 
 /// [`range_bytes`] of the slots [`LaunchMemory::full`] makes.
 pub(crate) fn full_slot_bytes(
     extent: [u32; 2],
-    apart: bool,
+    block: u32,
     parts: SlotParts,
     sparse: bool,
 ) -> [u64; 8] {
-    let paths = full_paths(extent, path_block(apart));
-    range_bytes(paths, SlotLayout::full(sparse, 0), parts)
+    let paths = full_paths(extent, block);
+    range_bytes(paths, SlotLayout::full(sparse, 0, block), parts)
 }
 
 /// `header` over the slots whose words lie in `words`, a range of each of [`slot_words`].
@@ -704,27 +712,29 @@ impl LaunchMemory {
         )
     }
 
-    /// As [`Self::view`], for its full paths, one of each block ([`path_block`]), in ranges of
+    /// As [`Self::view`], for its full paths, one of each `block` x `block` pixels, in ranges of
     /// [`full_slot_bytes`]. They keep the light through solid glass for their blocks where they take
     /// it `apart`. Those of a view's background layer, a path a pixel, take the same slots after
     /// them.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn full(
         &mut self,
         device: &Device,
         words: &Arc<[Range]>,
         extent: [u32; 2],
+        block: u32,
         apart: bool,
         parts: SlotParts,
         sparse: bool,
     ) -> Result<&mut SourceMemory, Error> {
-        let paths = full_paths(extent, path_block(apart));
+        let paths = full_paths(extent, block);
         let blocks = if apart { paths } else { 0 };
         fitted(
             &mut self.full,
             device,
             words,
             paths,
-            SlotLayout::full(sparse, blocks),
+            SlotLayout::full(sparse, blocks, block),
             parts,
             "launched full",
         )

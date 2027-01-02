@@ -20,6 +20,7 @@ use crate::launch::{
     LaunchMemory, ListedLaunches, PathPipeline, PathPipelines, SlotLayout, SlotParts, SourceMemory,
     full_paths, full_slot_bytes, path_block, range_bytes, view_slot_bytes,
 };
+use crate::learned_light::LearnedLight;
 use crate::mask_sets::{MaskSet, MaskSets};
 use crate::media::{
     FroxelWalks, MediaKernels, MediaSettings, MediaStats, MediaView, fogged, links_medium, readers,
@@ -53,13 +54,13 @@ use crate::shaders::{
 use crate::specialize::{
     MAY_ALL, MAY_ANISOTROPY, MAY_BACKGROUND, MAY_CACHE, MAY_CAUSTICS, MAY_COAT, MAY_COVERAGE,
     MAY_DEBUG, MAY_DIRECTIONAL, MAY_DISPERSION, MAY_EMISSIVE, MAY_FILM, MAY_FIRST_LIGHTS,
-    MAY_FROST, MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LOCAL, MAY_LOCAL_LIGHTS,
-    MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE, MAY_SCATTERING, MAY_SMOKE,
-    MAY_SPARSE_PATHS, MAY_STAGES, MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW, MAY_WALK, may_manifolds,
-    packs_paths, scene_bit, scene_words, splits_bounce,
+    MAY_FROST, MAY_FROXELS, MAY_FUZZ, MAY_INTERIORS, MAY_LAYERS, MAY_LEARNED_LIGHT, MAY_LOCAL,
+    MAY_LOCAL_LIGHTS, MAY_MEDIUM, MAY_PARTICLES, MAY_PHOTON, MAY_PROXIES, MAY_REFERENCE,
+    MAY_SCATTERING, MAY_SMOKE, MAY_SPARSE_PATHS, MAY_STAGES, MAY_SUBSURFACE, MAY_UPDATE, MAY_VIEW,
+    MAY_WALK, may_manifolds, packs_paths, scene_bit, scene_words, splits_bounce,
 };
 use crate::subsurface::{SubsurfaceDepth, SubsurfaceTable};
-use crate::support::{Masked, MaskedFrame, MaskedSupport, Runs};
+use crate::support::{LEARNED_LIGHT, Masked, MaskedFrame, MaskedSupport, Runs};
 use crate::{BsdfTables, CompilePipeline, Error, KernelSet, SceneLighting, pipeline};
 
 /// Lighting settings of one view, passed with every render of it.
@@ -133,6 +134,21 @@ pub struct ViewLighting {
     /// by albedo beside its own. It does from the scene pass after a view first asks for it, for
     /// the scene's life: 24 B more a cell, in a cache made anew, empty.
     pub sparse_paths: bool,
+    /// Real time only: a small network that learns while the view renders gives most of its pixels
+    /// the light their first surfaces take from others. One pixel of each 4 x 4 block, in an order
+    /// drawn anew once each has had its turn, runs its whole path and teaches it; the paths of the
+    /// others end past the shadow rays of their first surface. Shadows, emitters and light through
+    /// the surfaces of solid glass onto what the camera sees stay the paths' own, as do the
+    /// reflections of surfaces under a roughness of 0.3. Metals, hair, what light scatters under
+    /// (subsurface) and what the camera sees through a layer run whole paths in every pixel.
+    ///
+    /// It pays where paths are dear, as among foliage: elsewhere its passes can take longer than the
+    /// paths they save. Bounced light then lags a change by some frames, so caustics and soft shadows
+    /// of light past the first surface blur where what casts them moves. In the first 64 frames and
+    /// after a camera cut every path runs whole while the network learns the view, whose memory takes
+    /// about 100 MB and 48 B a pixel. A view that sets it runs without [`Self::sparse_paths`], and
+    /// without it under a debug view of the paths.
+    pub learned_light: bool,
     /// The dielectric whose interior holds the eye; each pixel flips it at every dielectric
     /// surface between the eye and its near-plane point, so a near plane straddling the
     /// surface works. The froxels then hold its absorption and scattering in place of the
@@ -273,6 +289,7 @@ impl Default for ViewLighting {
             sss_depth: SubsurfaceDepth::Every,
             pixel_fraction: 1.0,
             sparse_paths: false,
+            learned_light: false,
             camera_medium: None,
             media: MediaSettings::default(),
             guides: GuideSettings::default(),
@@ -793,6 +810,10 @@ pub struct LightingView {
     froxels_walked: Option<Arc<MaskSet<PathPipeline>>>,
     /// What the view's light reuse keeps, while it runs ([`reuses_lights`]).
     reuse: Option<ReuseMemory>,
+    /// What the view's learned light keeps, while it runs ([`learned_light`]).
+    learned: Option<LearnedLight>,
+    /// The view's history started over at the last [`Self::begin`], but for a camera cut alone.
+    started_over: bool,
 }
 
 /// What a view's light reuse ([`LightReuse`]) keeps per pixel: the reservoirs each frame leaves
@@ -970,6 +991,8 @@ impl LightingView {
             launched_ran: LaunchedRan::default(),
             froxels_walked: None,
             reuse: None,
+            learned: None,
+            started_over: true,
             media: MediaView::new(device)?,
             dof: None,
             overlay_front: None,
@@ -1003,7 +1026,8 @@ impl LightingView {
             .previous
             .is_some_and(|p| p.scene == desc.scene && p.output_extent == desc.output_extent);
         let scene_resets = scene.resets();
-        self.history_reset = !continues || desc.camera_cut || scene_resets != self.scene_resets;
+        self.started_over = !continues || scene_resets != self.scene_resets;
+        self.history_reset = self.started_over || desc.camera_cut;
         self.camera_moved = self.previous.is_some_and(|p| {
             p.position != desc.position
                 || p.rotation != desc.rotation
@@ -1711,7 +1735,7 @@ fn froxel_walk_root(
         caustics: GpuPtr::NULL,
         slice_base: 0,
         slice_count: 0,
-        froxel: GpuPtr::NULL,
+        source_data: GpuPtr::NULL,
         launch: GpuPtr::NULL,
         width: extent[0],
         width_multiplier: pixel_divisor(extent[0]),
@@ -1727,6 +1751,7 @@ fn update_root(root: &PathRoot, block: u32) -> PathRoot {
         mode: 0,
         local: GpuPtr::NULL,
         first_lights: GpuPtr::NULL,
+        source_data: GpuPtr::NULL,
         light_flags: 0,
         dof_background: StorageImageIndex::NONE,
         dielectric_flags: root.dielectric_flags & DIELECTRIC_DISPERSION,
@@ -1741,7 +1766,8 @@ fn update_root(root: &PathRoot, block: u32) -> PathRoot {
 fn scene_may(features: SceneFeatures) -> u128 {
     // No path or support kernel decodes neural textures, so their masks keep that bit set rather
     // than make new pipelines of the same code when a scene gains one.
-    (scene_words(features | SceneFeatures::NEURAL_TEXTURES) & !MAY_SPARSE_PATHS)
+    (scene_words(features | SceneFeatures::NEURAL_TEXTURES)
+        & !(MAY_SPARSE_PATHS | MAY_LEARNED_LIGHT))
         | bit(features.contains(SceneFeatures::COAT), MAY_COAT)
         | bit(features.contains(SceneFeatures::FUZZ), MAY_FUZZ)
         | bit(features.contains(SceneFeatures::THIN_FILM), MAY_FILM)
@@ -1782,6 +1808,7 @@ fn root_may(root: &PathRoot) -> u128 {
         | bit(root.froxels != GpuPtr::NULL, MAY_FROXELS)
         | bit(root.cache_flags & CACHE_TERMINATE != 0, MAY_CACHE)
         | bit(root.cache_flags & CACHE_SPARSE != 0, MAY_SPARSE_PATHS)
+        | bit(root.source_data != GpuPtr::NULL, MAY_LEARNED_LIGHT)
 }
 
 /// Whether a view's paths under `lighting` in a scene that may hold `features` run sparse paths
@@ -1790,6 +1817,7 @@ fn root_may(root: &PathRoot) -> u128 {
 /// the paths show all of the light.
 fn sparse_paths(scene: &SceneLighting, features: SceneFeatures, lighting: &ViewLighting) -> bool {
     let sparse = lighting.sparse_paths
+        && !learned_light(lighting)
         && lighting.reference.is_none()
         && path_mode(lighting) == 0
         && !features.contains(SceneFeatures::EMISSIVE_DECALS);
@@ -1797,6 +1825,12 @@ fn sparse_paths(scene: &SceneLighting, features: SceneFeatures, lighting: &ViewL
         scene.ask_premultiplied_cache();
     }
     sparse
+}
+
+/// Whether a view's paths under `lighting` leave light to a network
+/// ([`ViewLighting::learned_light`]): in real time, where the paths show all of the light.
+fn learned_light(lighting: &ViewLighting) -> bool {
+    lighting.learned_light && lighting.reference.is_none() && path_mode(lighting) == 0
 }
 
 /// Whether a frame traces [`sparse_paths`]: once the cache is one they read.
@@ -1974,6 +2008,7 @@ fn support_runs(
         media_reference: shows && reference,
         companions: disperses(features, lighting) && !reference,
         light_reuse: reuses_lights(lighting).is_some(),
+        learned_light: learned_light(lighting),
     }
 }
 
@@ -2039,6 +2074,7 @@ fn predict(
         view: background
             | bit(path_mode(lighting) != 0, MAY_DEBUG)
             | bit(reuses_lights(lighting).is_some(), MAY_FIRST_LIGHTS)
+            | bit(learned_light(lighting), MAY_LEARNED_LIGHT)
             | sparse,
         background,
         // Update paths run outside the reference, end in the cache and neither walk nor split
@@ -2241,7 +2277,8 @@ fn path_ranges(
     let parts = slot_parts(set.may());
     let sparse = traces_sparse_paths(scene, features, lighting);
     let full = if apart || sparse {
-        full_slot_bytes(extent, apart, parts, runs_sparse(set)).to_vec()
+        let block = path_block(apart, learned_light(lighting));
+        full_slot_bytes(extent, block, parts, runs_sparse(set)).to_vec()
     } else {
         Vec::new()
     };
@@ -2727,10 +2764,17 @@ impl LightingKernels {
                 let (pipeline, groups) = launch.hit_pipeline();
                 let table = hits.table(list, pipeline, groups)?;
                 let (parts, sparse) = (slot_parts(set.may()), runs_sparse(set));
+                let block = path_block(true, learned_light(lighting));
                 let words = view.scratch.placed(Tenant::FullPaths)?;
-                let memory =
-                    view.launched
-                        .full(&view.device, &words, view.extent, true, parts, sparse)?;
+                let memory = view.launched.full(
+                    &view.device,
+                    &words,
+                    view.extent,
+                    block,
+                    true,
+                    parts,
+                    sparse,
+                )?;
                 Some(FroxelWalks {
                     pipeline: launch,
                     table,
@@ -3099,7 +3143,7 @@ impl LightingKernels {
             caustics: GpuPtr::NULL,
             slice_base: 0,
             slice_count: 0,
-            froxel: GpuPtr::NULL,
+            source_data: GpuPtr::NULL,
             launch: GpuPtr::NULL,
             width: view.extent[0],
             width_multiplier: pixel_divisor(view.extent[0]),
@@ -3204,6 +3248,28 @@ impl LightingKernels {
             // The paths write the words the overlay front's clear wrote.
             list.barrier(Stages::COMPUTE, Stages::RAY, Hazards::empty());
         }
+        // Learned light's memory, made where it starts and dropped where it stops or the scene starts
+        // over.
+        if !learned_light(lighting) || view.started_over {
+            view.learned = None;
+        }
+        let learned = if learned_light(lighting) {
+            let set = self.masked_frame(pass, lighting).take_all(LEARNED_LIGHT)?;
+            if view.learned.is_none() {
+                view.learned = Some(LearnedLight::new(&view.device, list, scene, view.extent)?);
+            }
+            let light = view.learned.as_mut().expect("made above");
+            let gpu = light.begin(
+                list,
+                &set,
+                (scene, path_root.scene),
+                pass.frame,
+                view.history_reset,
+            );
+            Some((gpu, set))
+        } else {
+            None
+        };
         let pixels = view.extent[0] * view.extent[1];
         let update = if updates {
             full_paths(view.extent, update_block)
@@ -3212,7 +3278,10 @@ impl LightingKernels {
         };
         let root = PathRoot {
             caustics,
-            block: path_block(apart),
+            block: path_block(apart, learned.is_some()),
+            source_data: learned
+                .as_ref()
+                .map_or(GpuPtr::NULL, |(light, _)| light.cast()),
             ..path_root
         };
         let background = pass.dof_background.is_some();
@@ -3259,6 +3328,7 @@ impl LightingKernels {
                 &view.device,
                 &full_words,
                 view.extent,
+                root.block,
                 apart,
                 full_parts,
                 runs_sparse(&set),
@@ -3339,7 +3409,7 @@ impl LightingKernels {
             }
             view.launched.read_back_companions(list, slot);
         }
-        if let Some(replays) = replays {
+        if let Some(replays) = &replays {
             // The paths that left a light run again in the slots of the full paths, which are done
             // with them.
             if lighting.stage_passes {
@@ -3355,8 +3425,27 @@ impl LightingKernels {
                 light_flags: view_root.light_flags | LIGHT_REPLAYS,
                 ..view_root
             };
-            paths.record_listed(list, hits, ran, features, &root, may, &set, &replays)?;
-            list.barrier(Stages::RAY, Stages::COMPUTE, Hazards::empty());
+            paths.record_listed(list, hits, ran, features, &root, may, &set, replays)?;
+        }
+        if learned.is_some() || replays.is_some() {
+            if learned.is_some() && lighting.stage_passes {
+                list.end_pass();
+                list.begin_pass("learned light", false);
+            }
+            list.barrier(
+                Stages::RAY | Stages::COMPUTE,
+                Stages::COMPUTE,
+                Hazards::empty(),
+            );
+        }
+        let light = view.learned.as_mut().zip(learned.as_ref());
+        if let Some((light, (_, kernels))) = &light {
+            light.answer(list, kernels, &view_root);
+        }
+        if let Some(replays) = &replays {
+            if learned.is_some() {
+                list.barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
+            }
             let block_root = PathRoot {
                 launch: replays.header,
                 ..view_root
@@ -3365,6 +3454,9 @@ impl LightingKernels {
             let [gx, gy, _] = kernel.workgroup();
             let [x, y] = view.extent.map(|e| e.div_ceil(root.block));
             list.dispatch_inline(kernel, &block_root, [x.div_ceil(gx), y.div_ceil(gy), 1]);
+        }
+        if let Some((light, (gpu, kernels))) = light {
+            light.learn(list, kernels, *gpu, pass.frame);
         }
         list.end_pass();
         if background {
@@ -3379,6 +3471,7 @@ impl LightingKernels {
                 mode: 0,
                 first_lights: GpuPtr::NULL,
                 pixel_fraction: 1.0,
+                source_data: GpuPtr::NULL,
                 cache_flags: root.cache_flags & !CACHE_SPARSE,
                 ..root
             };
@@ -3387,6 +3480,7 @@ impl LightingKernels {
                     &view.device,
                     &full_words,
                     view.extent,
+                    root.block,
                     apart,
                     parts,
                     runs_sparse(&set),

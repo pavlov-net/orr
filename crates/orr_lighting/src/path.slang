@@ -338,8 +338,9 @@ public struct PathRoot
     // The share of the source's paths a launch runs: `slice_count` from `slice_base` on.
     uint slice_base;
     uint slice_count;
-    // The froxels whose jobs the froxel source walks (`froxel_walks`); null for other sources.
-    FroxelRoot* froxel;
+    // What the launch's source keeps for it: the `FroxelRoot` whose jobs the froxel source walks
+    // (`froxel_walks`), or the `LearnedLightGpu` a view's paths leave light to; null for none.
+    uint8_t* source_data;
     // The launch's slots and records.
     LaunchHeader* launch;
     // The G-buffer's width, and 2^(30 plus the width's bit length) / width rounded up: with it a
@@ -1747,7 +1748,7 @@ public uint2 block_pixel(PathRoot r, uint2 block, uint stream = 0u)
 }
 
 // Whether `pixel` runs its block's full path.
-bool full_at(PathRoot r, uint2 pixel)
+public bool full_at(PathRoot r, uint2 pixel)
 {
     return all(block_pixel(r, pixel >> firstbitlow(r.block)) == pixel);
 }

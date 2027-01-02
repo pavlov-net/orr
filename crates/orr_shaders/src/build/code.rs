@@ -327,8 +327,8 @@ pub(super) fn compile_kernel(
 }
 
 /// The modules composed with a kernel besides its own: `ASSERTS = true` with asserts; for
-/// `spirv`, `MICROMAPS = true`, `COOPERATIVE_VECTORS = true`, `CLUSTER_STRUCTURES = true` and
-/// `FLOAT_ATOMIC_ADD = true` with the features of those names, which Metal code never reads; and
+/// `spirv`, `MICROMAPS = true`, `COOPERATIVE_VECTORS = true`, `COOPERATIVE_VECTOR_TRAINING = true`,
+/// `CLUSTER_STRUCTURES = true` and `FLOAT_ATOMIC_ADD = true` with the features of those names, which Metal code never reads; and
 /// the job's link modules.
 fn link_modules(
     session: &Session,
@@ -343,6 +343,11 @@ fn link_modules(
             "orr_cooperative_vectors",
             "COOPERATIVE_VECTORS",
             spirv && variant.cooperative_vectors,
+        ),
+        (
+            "orr_cooperative_vector_training",
+            "COOPERATIVE_VECTOR_TRAINING",
+            spirv && variant.cooperative_vector_training,
         ),
         (
             "orr_cluster_structures",

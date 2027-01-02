@@ -2,6 +2,7 @@
 //! (`specialize.slang`) when a view first needs it. A view renders lit once the kernels
 //! its frame runs are ready.
 
+use std::array::from_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -12,10 +13,13 @@ use orr_shaders::abi::SpecEntry;
 
 use crate::mask_sets::{Late, driver_cost};
 use crate::media::links_medium;
+use crate::nn::MATRIX_UNIT;
 use crate::shaders::dielectric::layer_guides;
 use crate::shaders::guides::resolve;
+use crate::shaders::learned_light::train;
 use crate::shaders::media::{apply, apply_reference, far_shadow, froxel_light, smoke};
-use crate::shaders::path::{resolve_companions, restir_initial, restir_spatial};
+use crate::shaders::nn::step;
+use crate::shaders::path::{first_surfaces, resolve_companions, restir_initial, restir_spatial};
 use crate::shaders::rays::shadow;
 use crate::specialize::{MAY_ALL, PATH_MAY_ID};
 use crate::{Error, KernelSet};
@@ -38,9 +42,21 @@ pub(crate) enum Masked {
     Companions,
     ReuseInitial,
     ReuseSpatial,
+    LearnedAnswer,
+    LearnedReset,
+    LearnedClear,
+    LearnedMeasure,
+    LearnedBegin,
+    LearnedFold,
+    LearnedGradients,
+    LearnedStepFeatures,
+    LearnedNextStep,
+    LearnStep,
+    LearnRowGradient,
+    LearnPublish,
 }
 
-const MASKED: [Masked; 15] = [
+const MASKED: [Masked; 27] = [
     Masked::Guides,
     Masked::LayerGuides,
     Masked::FroxelSmoke,
@@ -56,7 +72,34 @@ const MASKED: [Masked; 15] = [
     Masked::Companions,
     Masked::ReuseInitial,
     Masked::ReuseSpatial,
+    Masked::LearnedAnswer,
+    Masked::LearnedReset,
+    Masked::LearnedClear,
+    Masked::LearnedMeasure,
+    Masked::LearnedBegin,
+    Masked::LearnedFold,
+    Masked::LearnedGradients,
+    Masked::LearnedStepFeatures,
+    Masked::LearnedNextStep,
+    Masked::LearnStep,
+    Masked::LearnRowGradient,
+    Masked::LearnPublish,
 ];
+
+/// How many of [`MASKED`] test the mask. The rest do not, and all sets share their pipelines.
+const TESTS_MASK: usize = Masked::LearnedAnswer as usize;
+
+type Maskless = [Late<ComputePipeline>; MASKED.len() - TESTS_MASK];
+
+/// The kernels of a view's learned light, of which the last two are for Metal's matrix unit.
+pub(crate) const LEARNED_LIGHT: &[Masked] = {
+    let (_, kernels) = MASKED.split_at(TESTS_MASK);
+    if MATRIX_UNIT {
+        kernels
+    } else {
+        kernels.split_at(kernels.len() - 2).0
+    }
+};
 
 /// The froxels' light pass, which runs from one set.
 pub(crate) const FROXEL_LIGHT: [Masked; 6] = [
@@ -89,7 +132,27 @@ impl Masked {
                 name,
             )
         };
+        let learned = |entry, name| (&train::MODULE, &[][..], Vec::new(), entry, name);
+        let learn = |entry, name| (&step::MODULE, &[][..], Vec::new(), entry, name);
         match self {
+            Self::LearnedAnswer => (
+                &first_surfaces::MODULE,
+                &[],
+                Vec::new(),
+                "main",
+                "learned light answer",
+            ),
+            Self::LearnedReset => learned("reset", "learned light reset"),
+            Self::LearnedClear => learned("clear", "learned light clear"),
+            Self::LearnedMeasure => learned("measure", "learned light measure"),
+            Self::LearnedBegin => learned("begin", "learned light begin"),
+            Self::LearnedFold => learned("fold", "learned light fold"),
+            Self::LearnedGradients => learned("gradients", "learned light gradients"),
+            Self::LearnedStepFeatures => learned("step_features", "learned light features"),
+            Self::LearnedNextStep => learned("next_step", "learned light next step"),
+            Self::LearnStep => learn("learn_step", "network step"),
+            Self::LearnRowGradient => learn("row_gradient", "network row gradient"),
+            Self::LearnPublish => learn("publish", "network publish"),
             Self::Guides => (
                 &resolve::MODULE,
                 resolve::Spec::ENTRIES,
@@ -177,13 +240,12 @@ fn compile(
     may: u128,
 ) -> Result<ComputePipeline, Error> {
     let (own, entries, mut bytes, entry, name) = kernel.source();
-    // The mask's low word is `path_may`, which every masked kernel takes, and the next two
-    // `path_may2` and `path_may3`, which a kernel takes where it evaluates surfaces or resolves
+    // The mask's low word is `path_may`, which every kernel that tests the mask takes, and the next
+    // two `path_may2` and `path_may3`, which a kernel takes where it evaluates surfaces or resolves
     // hits.
     let word = |id| entries.iter().find(|e| e.constant_id == id);
-    let at = word(PATH_MAY_ID).expect("a masked support kernel takes the mask");
-    bytes[at.offset as usize..][..4].copy_from_slice(&(may as u32).to_le_bytes());
-    for (id, shift) in SceneFeatures::SURFACE_MAY_IDS.into_iter().zip([32, 64]) {
+    let [may2, may3] = SceneFeatures::SURFACE_MAY_IDS;
+    for (id, shift) in [(PATH_MAY_ID, 0), (may2, 32), (may3, 64)] {
         if let Some(at) = word(id) {
             bytes[at.offset as usize..][..4]
                 .copy_from_slice(&((may >> shift) as u32).to_le_bytes());
@@ -217,10 +279,11 @@ pub(crate) struct Runs {
     pub(crate) media_reference: bool,
     pub(crate) companions: bool,
     pub(crate) light_reuse: bool,
+    pub(crate) learned_light: bool,
 }
 
 impl Runs {
-    /// What a real-time view may come to run.
+    /// What a real-time view may come to run, but learned light, which few take.
     const REAL_TIME: Self = Self {
         layer_guides: true,
         froxel_smoke: true,
@@ -230,6 +293,7 @@ impl Runs {
         media_reference: false,
         companions: true,
         light_reuse: true,
+        learned_light: false,
     };
 
     fn kernels(self) -> impl Iterator<Item = Masked> {
@@ -248,6 +312,7 @@ impl Runs {
             Masked::MediaReference => self.media_reference,
             Masked::Companions => self.companions,
             Masked::ReuseInitial | Masked::ReuseSpatial => self.light_reuse,
+            k => self.learned_light && LEARNED_LIGHT.contains(k),
         })
     }
 }
@@ -272,22 +337,27 @@ impl MaskedFrame<'_> {
     }
 }
 
-/// The masked kernels' pipelines for one mask, each made when a view first runs it.
+/// The support kernels' pipelines for one mask, each made when a view first runs it.
 pub(crate) struct SupportSet {
     may: u128,
-    pipelines: [Late<ComputePipeline>; MASKED.len()],
+    pipelines: [Late<ComputePipeline>; TESTS_MASK],
+    maskless: Arc<Maskless>,
 }
 
 impl SupportSet {
-    fn new(may: u128) -> Self {
+    fn new(may: u128, maskless: Arc<Maskless>) -> Self {
         Self {
             may,
-            pipelines: MASKED.map(|k| Late::new(k.source().4)),
+            pipelines: from_fn(|i| Late::new(MASKED[i].source().4)),
+            maskless,
         }
     }
 
     fn late(&self, kernel: Masked) -> &Late<ComputePipeline> {
-        &self.pipelines[kernel as usize]
+        let i = kernel as usize;
+        self.pipelines
+            .get(i)
+            .unwrap_or_else(|| &self.maskless[i - TESTS_MASK])
     }
 
     /// `kernel`'s pipeline once it has compiled.
@@ -311,6 +381,7 @@ pub(crate) struct MaskedSupport {
     /// `device` and the calling thread before that.
     compiler: OnceLock<(Device, Arc<Loading>)>,
     sets: Mutex<Vec<Arc<SupportSet>>>,
+    maskless: Arc<Maskless>,
     /// A view's pass has declared [`crate::ViewPass::particle_lighting`], which a view's
     /// request ahead of its pass cannot know.
     particle_lighting: AtomicBool,
@@ -324,6 +395,7 @@ impl MaskedSupport {
             linked_medium: links_medium(kernels),
             compiler: OnceLock::new(),
             sets: Mutex::new(Vec::new()),
+            maskless: Arc::new(from_fn(|i| Late::new(MASKED[TESTS_MASK + i].source().4))),
             particle_lighting: AtomicBool::new(false),
         }
     }
@@ -353,7 +425,7 @@ impl MaskedSupport {
         if let Some(set) = sets.iter().find(|s| s.may == may) {
             return Arc::clone(set);
         }
-        let set = Arc::new(SupportSet::new(may));
+        let set = Arc::new(SupportSet::new(may, Arc::clone(&self.maskless)));
         sets.push(Arc::clone(&set));
         set
     }

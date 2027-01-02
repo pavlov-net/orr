@@ -709,6 +709,13 @@ impl SceneLighting {
         self.cache.as_ref().is_some_and(WorldCache::premultiplied)
     }
 
+    /// [`LightTables::brightness_changes`] at the last scene pass.
+    pub(crate) fn brightness_changes(&self) -> u32 {
+        self.cache
+            .as_ref()
+            .map_or(0, WorldCache::brightness_changes)
+    }
+
     /// Has the next scene pass make a world cache that keeps light premultiplied by albedo, where
     /// the scene's does not.
     pub(crate) fn ask_premultiplied_cache(&self) {

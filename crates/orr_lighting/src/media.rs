@@ -1245,7 +1245,7 @@ impl MediaKernels {
                         Hazards::DRAW_ARGUMENTS,
                     );
                     let walk_root = PathRoot {
-                        froxel: root,
+                        source_data: root.cast(),
                         ..w.root
                     };
                     w.pipeline.record_indirect(

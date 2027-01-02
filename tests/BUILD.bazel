@@ -339,6 +339,10 @@ LIGHTING_MODULES = {
         "local_lights_over_glass_light_the_floor_by_its_apparent_depth",
     ],
     "dielectric": [],
+    "learned_light": [
+        # Takes an hour or more there.
+        "learned_light_leaves_reflections_the_light_through_glass",
+    ],
     "linked": [],
     "media": [],
     "path": [],

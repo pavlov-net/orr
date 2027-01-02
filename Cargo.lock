@@ -3698,6 +3698,7 @@ name = "orr_lighting"
 version = "0.0.4"
 dependencies = [
  "bytemuck",
+ "half",
  "log",
  "openpbr-bsdf-src",
  "orr_color",

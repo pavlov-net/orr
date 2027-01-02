@@ -86,6 +86,7 @@ pub(super) struct Optional {
     pub(super) pageable_memory: bool,
     pub(super) shader_abort: bool,
     pub(super) cooperative_vector: bool,
+    pub(super) cooperative_vector_training: bool,
     pub(super) cooperative_matrix: bool,
     pub(super) shader_float8: bool,
     pub(super) memory_decompression: bool,
@@ -455,6 +456,7 @@ pub(super) fn select(
             && present(lye::khr::shader_constant_data::NAME),
         cooperative_vector: present(lye::nv::cooperative_vector::NAME)
             && present(lye::ext::shader_replicated_composites::NAME),
+        cooperative_vector_training: false,
         cooperative_matrix: present(lye::khr::cooperative_matrix::NAME),
         shader_float8: present(lye::ext::shader_float8::NAME),
         memory_decompression: present(lye::ext::memory_decompression::NAME),
@@ -684,6 +686,8 @@ pub(super) fn select(
     opt.shader_abort &= q.abort.shader_abort != 0 && q.constant_data.shader_constant_data != 0;
     opt.cooperative_vector &=
         q.coop.cooperative_vector != 0 && q.replicated.shader_replicated_composites != 0;
+    opt.cooperative_vector_training =
+        opt.cooperative_vector && q.coop.cooperative_vector_training != 0;
     opt.cooperative_matrix &= q.matrix.cooperative_matrix != 0;
     opt.shader_float8 &= q.float8.shader_float8 != 0;
     opt.memory_decompression &= q.decompression.memory_decompression != 0;
@@ -829,6 +833,7 @@ pub(super) fn select(
     e.abort.shader_abort = 1;
     e.constant_data.shader_constant_data = 1;
     e.coop.cooperative_vector = 1;
+    e.coop.cooperative_vector_training = opt.cooperative_vector_training.into();
     e.replicated.shader_replicated_composites = 1;
     e.matrix.cooperative_matrix = 1;
     e.float8.shader_float8 = 1;

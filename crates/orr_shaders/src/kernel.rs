@@ -72,6 +72,10 @@ pub struct Variant {
     /// materials decode neural texture sets with cooperative vectors, which pipelines from them
     /// need. Metal code has none.
     pub cooperative_vectors: bool,
+    /// Links `orr_shaders.features`' `COOPERATIVE_VECTOR_TRAINING = true`, so networks that learn
+    /// while frames render run and learn with cooperative vectors, which pipelines from them need
+    /// `cooperativeVectorTraining` for. Without, they run on plain math, or on Metal's matrix unit.
+    pub cooperative_vector_training: bool,
     /// Links `orr_shaders.features`' `CLUSTER_STRUCTURES = true`, so traces read the clusters of
     /// the device's own cluster acceleration structures, which pipelines from them need. Without,
     /// they find them through the tables orr_gpu keeps beside plain structures, and ray tracing
@@ -97,6 +101,7 @@ impl Variant {
     pub const PLAIN: Self = Self {
         micromaps: false,
         cooperative_vectors: false,
+        cooperative_vector_training: false,
         cluster_structures: false,
         float_atomic_add: false,
         asserts: false,
@@ -121,9 +126,11 @@ impl Variant {
         };
         let debug_var = std::env::var("ORR_SHADER_DEBUG_INFO").ok();
         let debug = debug_var.as_deref().unwrap_or(DEFAULT_DEBUG);
+        let neural = flag("ORR_SHADER_NEURAL", true)?;
         Ok(Self {
             micromaps: flag("ORR_SHADER_OMM", true)?,
-            cooperative_vectors: flag("ORR_SHADER_NEURAL", true)?,
+            cooperative_vectors: neural,
+            cooperative_vector_training: neural,
             cluster_structures: flag("ORR_SHADER_CLUSTERS", true)?,
             float_atomic_add: flag("ORR_SHADER_FLOAT_ADD", true)?,
             asserts: flag("ORR_SHADER_ASSERTS", DEFAULT_ASSERTS)?,
@@ -140,6 +147,8 @@ impl Variant {
         Self {
             micromaps: self.micromaps && device.micromaps,
             cooperative_vectors: self.cooperative_vectors && device.cooperative_vectors,
+            cooperative_vector_training: self.cooperative_vector_training
+                && device.cooperative_vector_training,
             cluster_structures: self.cluster_structures && device.cluster_structures,
             float_atomic_add: self.float_atomic_add && device.float_atomic_add,
             asserts: self.asserts && device.asserts,
@@ -157,10 +166,11 @@ impl Variant {
     }
 
     /// The variant's part of a variant key.
-    pub(crate) fn tag(self) -> [u8; 6] {
+    pub(crate) fn tag(self) -> [u8; 7] {
         [
             u8::from(self.micromaps),
             u8::from(self.cooperative_vectors),
+            u8::from(self.cooperative_vector_training),
             u8::from(self.cluster_structures),
             u8::from(self.float_atomic_add),
             u8::from(self.asserts),
@@ -183,9 +193,10 @@ impl fmt::Display for Variant {
         let on = |b: bool| if b { "on" } else { "off" };
         write!(
             f,
-            "micromaps {}, cooperative vectors {}, cluster structures {}, atomic float adds {}, asserts {}, debug info {}",
+            "micromaps {}, cooperative vectors {}, training them {}, cluster structures {}, atomic float adds {}, asserts {}, debug info {}",
             on(self.micromaps),
             on(self.cooperative_vectors),
+            on(self.cooperative_vector_training),
             on(self.cluster_structures),
             on(self.float_atomic_add),
             on(self.asserts),
