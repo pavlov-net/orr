@@ -9,9 +9,9 @@ use lye::vk;
 use super::device::{Device, Shared};
 use super::garbage::{Item, RawBuffer};
 use super::texture::{Texture, vk_address_mode, vk_compare, vk_filter, vk_mipmap_mode};
+use crate::slots::SlotList;
 use crate::{
-    Error, FIRST_FREE_IMAGE_SLOT, MemoryKind, SamplerDesc, SamplerIndex, StorageImageIndex,
-    TextureIndex, ViewDesc,
+    Error, MemoryKind, SamplerDesc, SamplerIndex, StorageImageIndex, TextureIndex, ViewDesc,
 };
 
 /// Descriptor sizes and limits of one heap.
@@ -106,51 +106,10 @@ impl HeapBuffer {
     }
 }
 
-/// Free slots below a capacity: never-used slots count up from `next`; freed ones are reused
-/// first.
-#[derive(Default)]
-pub(super) struct SlotAllocator {
-    next: u32,
-    free: Vec<u32>,
-}
-
-impl SlotAllocator {
-    /// Image slots, which never include slot 0, [`TextureIndex::NONE`], or the slots reserved for
-    /// the OpenPBR tables.
-    fn images() -> Self {
-        Self {
-            next: FIRST_FREE_IMAGE_SLOT,
-            free: Vec::new(),
-        }
-    }
-
-    pub(super) fn take(&mut self, capacity: u32) -> Option<u32> {
-        if let Some(slot) = self.free.pop() {
-            return Some(slot);
-        }
-        (self.next < capacity).then(|| {
-            self.next += 1;
-            self.next - 1
-        })
-    }
-
-    pub(super) fn release(&mut self, slot: u32) {
-        self.free.push(slot);
-    }
-}
-
-/// Panics unless the heap could have handed out `slot`.
-fn assert_freeable(slot: u32) {
-    assert!(
-        slot >= FIRST_FREE_IMAGE_SLOT,
-        "freeing the empty or a reserved image slot: {slot}"
-    );
-}
-
 pub(super) struct Heaps {
     pub(crate) resource: HeapBuffer,
     pub(crate) sampler: HeapBuffer,
-    slots: Mutex<SlotAllocator>,
+    slots: Mutex<SlotList>,
     /// Samplers [`Device::sampler`] has written, from the top slot down.
     shared_samplers: Mutex<Vec<SamplerDesc>>,
 }
@@ -195,7 +154,7 @@ impl Heaps {
         Ok(Heaps {
             resource: DropGuard::dismiss(resource),
             sampler,
-            slots: Mutex::new(SlotAllocator::images()),
+            slots: Mutex::new(SlotList::new(image_slots)),
             shared_samplers: Mutex::default(),
         })
     }
@@ -222,19 +181,12 @@ impl Device {
     /// Takes a free image slot, never [`TextureIndex::NONE`]. Sampled and storage views
     /// share the slot space.
     pub(crate) fn alloc_image_slot(&self) -> Result<u32, Error> {
-        let heaps = self.shared.heaps();
-        heaps
-            .slots
-            .lock()
-            .unwrap()
-            .take(heaps.resource.slots)
-            .ok_or(Error::HeapFull("image"))
+        self.shared.heaps().slots.lock().unwrap().take()
     }
 
     /// Returns `slot` to the free list once the GPU is done with the work submitted so far
     /// and with the command lists open now, as dropping a [`Texture`] does.
     pub(crate) fn free_image_slot_after_submitted(&self, slot: u32) {
-        assert_freeable(slot);
         self.shared.defer_after_submitted(Item::ImageSlot(slot));
     }
 
@@ -312,22 +264,5 @@ impl Device {
         // SAFETY: the destination is one descriptor's bytes inside the mapped heap.
         unsafe { self.shared.heap_fn.write_sampler_descriptors(&info, &dst) }
             .expect("vkWriteSamplerDescriptorsEXT");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use bytemuck::Zeroable;
-
-    use super::SlotAllocator;
-    use crate::{FIRST_FREE_IMAGE_SLOT, StorageImageIndex, TextureIndex};
-
-    #[test]
-    fn zeroed_image_indices_name_a_slot_the_heap_never_hands_out() {
-        assert_eq!(TextureIndex::zeroed(), TextureIndex::NONE);
-        assert_eq!(StorageImageIndex::zeroed(), StorageImageIndex::NONE);
-        let mut a = SlotAllocator::images();
-        let all: Vec<u32> = std::iter::from_fn(|| a.take(16)).collect();
-        assert_eq!(all, (FIRST_FREE_IMAGE_SLOT..16).collect::<Vec<_>>());
     }
 }

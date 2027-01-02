@@ -99,6 +99,7 @@ mod sync;
 mod texture;
 mod workspace;
 
+mod slots;
 #[cfg(all(feature = "nsight-perf", target_vendor = "apple"))]
 compile_error!("the nsight-perf feature needs the Vulkan backend; Apple targets have none");
 

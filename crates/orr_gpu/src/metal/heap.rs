@@ -16,9 +16,10 @@ use objc2_metal::{
 use super::device::{Device, metal_error};
 use super::texture::{Texture, pixel_format};
 use super::{Buffer, Obj, lock};
+use crate::slots::SlotList;
 use crate::{
-    AddressMode, CompareOp, DeviceDesc, Error, FIRST_FREE_IMAGE_SLOT, Filter, SamplerDesc,
-    SamplerIndex, StorageImageIndex, TextureIndex, TextureKind, ViewDesc, ViewKind,
+    AddressMode, CompareOp, DeviceDesc, Error, Filter, SamplerDesc, SamplerIndex,
+    StorageImageIndex, TextureIndex, TextureKind, ViewDesc, ViewKind,
 };
 
 /// The view pool, the buffers argument-table slots 1 and 2 point at, and the free slots.
@@ -32,16 +33,8 @@ pub(super) struct Bindings {
     pub(super) pool_base_id: u64,
     /// The address of `samplers`.
     pub(super) samplers_address: u64,
-    slots: Mutex<Slots>,
+    slots: Mutex<SlotList>,
     sampler_states: Mutex<Samplers>,
-}
-
-struct Slots {
-    capacity: u32,
-    /// Slots never handed out start here: past the empty slot 0 and the OpenPBR tables'
-    /// reserved slots, which `orr_lighting` writes itself.
-    next: u32,
-    free: Vec<u32>,
 }
 
 struct Samplers {
@@ -85,11 +78,7 @@ impl Bindings {
             pool: Obj(pool),
             pool_base,
             samplers,
-            slots: Mutex::new(Slots {
-                capacity: desc.image_heap_slots,
-                next: FIRST_FREE_IMAGE_SLOT,
-                free: Vec::new(),
-            }),
+            slots: Mutex::new(SlotList::new(desc.image_heap_slots)),
             sampler_states: Mutex::new(Samplers {
                 states: vec![None; sampler_slots],
                 shared: Vec::new(),
@@ -130,28 +119,19 @@ fn write_id(buffer: &Buffer, index: usize, id: MTLResourceID) {
 impl Device {
     /// The number of image slots, slot 0 included.
     pub fn image_slots(&self) -> u32 {
-        lock(&self.shared.bindings.slots).capacity
+        self.shared.caps.limits.max_image_slots
     }
 
     /// A free image slot.
     pub(crate) fn alloc_image_slot(&self) -> Result<u32, Error> {
-        let mut s = lock(&self.shared.bindings.slots);
-        if let Some(slot) = s.free.pop() {
-            return Ok(slot);
-        }
-        if s.next >= s.capacity {
-            return Err(Error::HeapFull("image"));
-        }
-        s.next += 1;
-        Ok(s.next - 1)
+        lock(&self.shared.bindings.slots).take()
     }
 
     /// Returns `slot` once the GPU is done with the work submitted so far and with the
     /// command lists open now.
     pub(crate) fn free_image_slot_after_submitted(&self, slot: u32) {
-        assert_freeable(slot);
         self.shared.defer(Box::new(move |shared| {
-            lock(&shared.bindings.slots).free.push(slot);
+            lock(&shared.bindings.slots).release(slot);
         }));
     }
 
@@ -169,10 +149,7 @@ impl Device {
 
     fn write_view(&self, slot: u32, tex: &Texture, view: &ViewDesc) {
         let b = &self.shared.bindings;
-        assert!(
-            slot < lock(&b.slots).capacity,
-            "image slot {slot} out of range"
-        );
+        assert!(slot < self.image_slots(), "image slot {slot} out of range");
         let id = if *view == ViewDesc::default() {
             // SAFETY: the slot is within the pool (checked above).
             unsafe { b.pool.setTextureView_atIndex(&tex.raw, slot as usize) }
@@ -306,11 +283,4 @@ fn view_descriptor(
         d.setSliceRange(NSRange::new(view.base_layer as usize, layers as usize));
     }
     d
-}
-
-fn assert_freeable(slot: u32) {
-    assert!(
-        slot >= FIRST_FREE_IMAGE_SLOT,
-        "freeing the empty or a reserved image slot: {slot}"
-    );
 }
