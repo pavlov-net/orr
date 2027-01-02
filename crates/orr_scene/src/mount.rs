@@ -5,6 +5,7 @@
 //! finished batch at step 1 and applies its tables with the frame's scatter.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -14,7 +15,7 @@ use orr_gpu::{
     QueueKind, SamplerIndex, SparseBinds, Stages, Texture, TextureDesc, TextureIndex, TextureKind,
     TextureMemory, TextureRegion, TextureUsage, TimelinePoint, ViewDesc, Workspace,
 };
-use orr_io::{AlignedBuf, Read, SECTOR};
+use orr_io::{AlignedBuf, SECTOR};
 use orr_math::{DVec3, IVec3, Vec3};
 use orr_pack::cards::CardSet;
 use orr_pack::clip::{self, Clip, ClipEvent};
@@ -34,7 +35,7 @@ use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_pack::texture::{TextureHeader, TextureInfo};
 use orr_pack::tiles::TextureTiles;
 use orr_pack::volume::VolumeInfo;
-use orr_pack::{Aabb, Archive, AssetId, Blob, Class, Codec, Filter};
+use orr_pack::{Aabb, Archive, AssetId, Blob, Class, Codec, Filter, MetalIoMethod};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{
@@ -51,7 +52,8 @@ use crate::groom::{Groom, ModelGroom};
 use crate::lights::GATHERED_CLUSTERS;
 use crate::loading::{
     ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Ticket, completion,
-    decodes_on_gpu, failure, landed, read_decoded, read_stored_into, stored_room,
+    decoded, decodes_on_gpu, failure, landed, part_read, read_decoded, read_range,
+    read_stored_into, stored_room,
 };
 use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
@@ -554,6 +556,7 @@ pub(crate) struct MountTask {
     /// The device's handle of the archive's Metal IO file, when it has one.
     io: OnceLock<Arc<IoFile>>,
     placed: Mutex<Placed>,
+    reads: Mutex<Reads>,
     staging: Mutex<Staging>,
     /// Staged bytes at which the loading thread submits a batch while the mount places: a
     /// quarter of the in-flight limit, so batches copy while the reads after them run.
@@ -592,6 +595,7 @@ impl MountTask {
             ring: OnceLock::new(),
             io: OnceLock::new(),
             placed: Mutex::new(Placed::default()),
+            reads: Mutex::default(),
             staging: Mutex::new(Staging {
                 copies: Vec::new(),
                 blocks: [None, None],
@@ -808,50 +812,289 @@ impl MountRead {
     }
 }
 
-/// Reads and decodes blob `blob` of entry `entry`, then runs `then` on a worker with its
-/// decoded bytes. A read from the file, or one whose placement `stages` copies, waits for room
-/// in the in-flight limit, which its stored bytes read from the file and, when it stages, its
-/// decoded bytes take until `then` has run; the decoded bytes stand in for those it stages,
-/// which then take their own until their batch completes.
+/// Bytes of the longest read that several fetches share.
+const SHARED_READ: u64 = 1 << 20;
+
+/// Where a fetched blob's bytes are.
+#[derive(Clone, Copy)]
+enum Fetched<'a> {
+    /// In an archive in memory.
+    Memory,
+    /// In a piece of the file.
+    Piece(&'a Piece),
+    /// Decoded, from the archive's Metal IO file.
+    Decoded(&'a [u8]),
+}
+
+/// Places what a mount fetched.
+type Place = Box<dyn FnOnce(&Arc<MountTask>, Fetched<'_>) -> Result<()> + Send>;
+
+/// Blobs for a mount to read and place.
+struct Fetch {
+    /// Where their stored bytes lie in the file.
+    range: Range<u64>,
+    /// The one blob, where it loads from the archive's Metal IO file instead.
+    metal_io: Option<Blob>,
+    /// Their decoded bytes, of which copies may be staged.
+    staged: u64,
+    place: Place,
+}
+
+impl Fetch {
+    /// Reads and decodes `blob`, then places it with `then`, which may also fetch those of
+    /// `next`, the blobs after it, that touch it in the file and fit in [`SHARED_READ`] with it,
+    /// without a read of their own. Their placements `stage` copies or not.
+    fn new(
+        (blob, next): (Blob, &[Blob]),
+        stage: bool,
+        then: impl FnOnce(&Arc<MountTask>, &[u8]) -> Result<()> + Send + 'static,
+    ) -> Self {
+        let place = move |t: &Arc<MountTask>, from: Fetched<'_>| {
+            let stored = match from {
+                Fetched::Piece(p) => p.stored(&blob)?,
+                Fetched::Memory => (t.archive().stored(&blob, None)).expect("an archive in memory"),
+                Fetched::Decoded(bytes) => return then(t, bytes),
+            };
+            decoded(t.archive(), &blob, None, stored, |bytes| then(t, bytes?))
+        };
+        Self::of(blob, next, stage, Box::new(place))
+    }
+
+    /// Reads `first` and what touches it of `next`, for `place` to fetch them.
+    fn of(first: Blob, next: &[Blob], stage: bool, place: Place) -> Self {
+        let mut range = first.offset..end_of(&first);
+        let mut raw = u64::from(first.raw_len);
+        let metal_io = first.codec() == Codec::MetalIo;
+        let in_file = next.iter().filter(|b| b.codec() != Codec::MetalIo);
+        for b in in_file.filter(|_| !metal_io) {
+            let touches = range.end..=range.end.next_multiple_of(SECTOR as u64);
+            if touches.contains(&b.offset) && end_of(b) - range.start <= SHARED_READ {
+                range.end = end_of(b);
+                raw += u64::from(b.raw_len);
+            }
+        }
+        Self {
+            range,
+            staged: if stage { raw } else { 0 },
+            metal_io: metal_io.then_some(first),
+            place,
+        }
+    }
+
+    /// Places the blobs and ends one outstanding step of `t`.
+    fn run(self, t: &Arc<MountTask>, from: Fetched<'_>) {
+        t.step(|| (self.place)(t, from));
+    }
+}
+
+/// What a read took in of a pack's file, which goes back to the read arena, and its room to the
+/// in-flight limit, once its blobs are placed.
+struct Piece {
+    at: u64,
+    bytes: AlignedBuf,
+    _room: Option<Ticket>,
+}
+
+impl Piece {
+    fn holds(&self, range: &Range<u64>) -> bool {
+        self.at <= range.start && range.end <= self.at + self.bytes.len() as u64
+    }
+
+    fn stored(&self, b: &Blob) -> Result<&[u8]> {
+        part_read(self.bytes.as_slice(), self.at, b.offset, b.stored_len)
+    }
+}
+
+/// The reads of a mount's file that more blobs can be placed from.
+#[derive(Default)]
+struct Reads {
+    /// What to place from each read that has yet to end, by its range, besides what it was queued
+    /// for.
+    joined: BTreeMap<(u64, u64), Vec<Fetch>>,
+    /// The pieces that blobs are being placed from.
+    pieces: Vec<Weak<Piece>>,
+}
+
+impl Reads {
+    /// What joined the read of `range`, which took in `piece`.
+    fn ended(&mut self, range: &Range<u64>, piece: &Arc<Piece>) -> Vec<Fetch> {
+        self.pieces.retain(|p| p.strong_count() > 0);
+        self.pieces.push(Arc::downgrade(piece));
+        let joined = self.joined.remove(&(range.start, range.end));
+        joined.unwrap_or_default()
+    }
+
+    /// The fetches that joined the read yet to end that holds `range`.
+    fn joined(&mut self, range: &Range<u64>) -> Option<&mut Vec<Fetch>> {
+        let before = self.joined.range_mut(..=(range.start, u64::MAX));
+        let (&(_, end), joined) = before.last()?;
+        (range.end <= end).then_some(joined)
+    }
+}
+
+/// Where the stored bytes of `b` end in the file.
+fn end_of(b: &Blob) -> u64 {
+    b.offset + u64::from(b.stored_len)
+}
+
+/// Splits `fetches` into reads of whole sectors, in the order of the file: those that touch
+/// share one, up to [`SHARED_READ`]. Those of the same bytes, as entries of the same content have,
+/// share one of any length, unless their placements may stage copies, which would all wait for
+/// room at once.
+fn shared_reads(mut fetches: Vec<Fetch>) -> Vec<(Range<u64>, Vec<Fetch>)> {
+    let sector = SECTOR as u64;
+    fetches.sort_by_key(|f| f.range.start);
+    let mut reads: Vec<(Range<u64>, Vec<Fetch>)> = Vec::new();
+    for f in fetches {
+        let start = f.range.start / sector * sector;
+        let end = f.range.end.next_multiple_of(sector);
+        match reads.last_mut() {
+            Some((read, shared))
+                if (f.staged == 0 && end <= read.end)
+                    || (start <= read.end && end - read.start <= SHARED_READ) =>
+            {
+                read.end = read.end.max(end);
+                shared.push(f);
+            }
+            _ => reads.push((start..end, vec![f])),
+        }
+    }
+    reads
+}
+
+/// Blob `blob` of entry `entry`.
+fn blob_of(archive: &Archive, entry: usize, blob: usize) -> Result<Blob> {
+    let e = &archive.entries()[entry];
+    let b = archive.blobs(e).get(blob).copied();
+    Ok(b.ok_or(orr_pack::Error::Malformed("blob index outside its entry"))?)
+}
+
+/// The blobs of entry `entry`, blob 0 and the others, once it is checked to be of `class` in the
+/// format this crate reads.
+fn blobs_of(archive: &Archive, entry: usize, class: Class) -> Result<(Blob, &[Blob])> {
+    let schema = class.schema().expect("built-in class format");
+    let e = archive.expect(archive.entries()[entry].id, class as u16, schema)?;
+    let others = archive.blobs(e).get(1..).unwrap_or_default();
+    Ok((blob_of(archive, entry, 0)?, others))
+}
+
+/// Adds blob `blob` of entry `entry` to `fetches`, for [`fetch_all`] to run `then` with its decoded
+/// bytes, of which it `stages` copies or not.
 fn fetch(
     task: &Arc<MountTask>,
+    fetches: &mut Vec<Fetch>,
     entry: usize,
     blob: usize,
     stages: bool,
     then: impl FnOnce(&Arc<MountTask>, &[u8]) -> Result<()> + Send + 'static,
 ) {
-    let archive = task.archive();
-    let e = &archive.entries()[entry];
-    let Some(&b) = archive.blobs(e).get(blob) else {
-        task.fail(orr_pack::Error::Malformed("blob index outside its entry").into());
+    match blob_of(task.archive(), entry, blob) {
+        Ok(b) => fetches.push(Fetch::new((b, &[]), stages, then)),
+        Err(e) => task.fail(e),
+    }
+}
+
+/// Reads and decodes the blobs of `fetches` and places each on a worker. Blobs in a piece that
+/// others are being placed from, as those that came with the blob whose placement calls this, need
+/// no read, and neither do those in a read that has yet to end, unless their placement may stage
+/// copies. A read from the file, or a blob in memory of which copies may be staged, waits for room
+/// in the in-flight limit, which the bytes read from the file and the decoded bytes that may be
+/// staged take until the placements have run; the decoded bytes stand in for those a placement
+/// stages, which then take their own until their batch completes.
+fn fetch_all(task: &Arc<MountTask>, fetches: Vec<Fetch>) {
+    let Some(loading) = task.loading.upgrade() else {
         return;
     };
-    task.begin();
-    let t = Arc::clone(task);
-    let source = task.source();
-    let read = move |ticket: Option<Ticket>| {
-        read_decoded(&source, b, None, Queue::Mount, move |bytes| {
-            t.step(|| then(&t, bytes?));
-            drop(ticket);
-        });
+    let queue = |bytes: u64, read: Box<dyn FnOnce(Option<Ticket>) + Send>| {
+        let task = Arc::clone(task);
+        loading.send(Msg::MountRead(bytes, MountRead { task, read }));
     };
-    let in_place = archive.stored(&b, None).is_some();
-    if in_place && !stages {
-        read(None);
-    } else if let Some(loading) = task.loading.upgrade() {
-        let stored = if in_place {
-            0
-        } else if b.codec() == Codec::MetalIo {
-            u64::from(b.raw_len)
+    if task.file.get().is_none() {
+        for f in fetches {
+            task.begin();
+            let t = Arc::clone(task);
+            let staged = f.staged;
+            let place = move |room: Option<Ticket>| {
+                t.spawn(move |t| {
+                    f.run(t, Fetched::Memory);
+                    drop(room);
+                });
+            };
+            if staged > 0 {
+                queue(staged, Box::new(place));
+            } else {
+                place(None);
+            }
+        }
+        return;
+    }
+    let (metal_io, fetches): (Vec<_>, Vec<_>) =
+        fetches.into_iter().partition(|f| f.metal_io.is_some());
+    for f in metal_io {
+        let b = f.metal_io.expect("a Metal IO blob");
+        task.begin();
+        let (source, t) = (task.source(), Arc::clone(task));
+        let bytes = u64::from(b.raw_len) + f.staged;
+        let read = move |room: Option<Ticket>| {
+            read_decoded(&source, b, None, Queue::Mount, move |bytes| {
+                t.step(|| (f.place)(&t, Fetched::Decoded(bytes?)));
+                drop(room);
+            });
+        };
+        queue(bytes, Box::new(read));
+    }
+    let (mut held, mut unread) = (Vec::new(), Vec::new());
+    let mut reads = task.reads.lock().unwrap();
+    let pieces: Vec<_> = reads.pieces.iter().filter_map(Weak::upgrade).collect();
+    for f in fetches {
+        if let Some(piece) = pieces.iter().find(|p| p.holds(&f.range)) {
+            held.push((f, Arc::clone(piece)));
+        } else if let Some(joined) = reads.joined(&f.range).filter(|_| f.staged == 0) {
+            joined.push(f);
         } else {
-            u64::from(archive.stored_range(&b, None).len)
+            unread.push(f);
+        }
+    }
+    let unread = shared_reads(unread);
+    for (range, _) in &unread {
+        reads.joined.entry((range.start, range.end)).or_default();
+    }
+    drop(reads);
+    drop(pieces);
+    let place = |t: &Arc<MountTask>, f: Fetch, piece: Arc<Piece>| {
+        t.begin();
+        t.spawn(move |t| f.run(t, Fetched::Piece(&piece)));
+    };
+    for (f, piece) in held {
+        place(task, f, piece);
+    }
+    for (range, mut shared) in unread {
+        task.begin();
+        let len = range.end - range.start;
+        let staged = shared.iter().map(|f| f.staged).sum::<u64>();
+        let (source, t) = (task.source(), Arc::clone(task));
+        let read = move |room: Option<Ticket>| {
+            read_range(&source, range.start, len as usize, Queue::Mount, move |r| {
+                let piece = match r {
+                    Ok(bytes) => Arc::new(Piece {
+                        at: range.start,
+                        bytes,
+                        _room: room,
+                    }),
+                    Err(e) => {
+                        t.fail(e);
+                        return t.end();
+                    }
+                };
+                let last = shared.pop().expect("a blob to read");
+                let joined = t.reads.lock().unwrap().ended(&range, &piece);
+                for f in shared.into_iter().chain(joined) {
+                    place(&t, f, Arc::clone(&piece));
+                }
+                last.run(&t, Fetched::Piece(&piece));
+            });
         };
-        let bytes = stored + if stages { u64::from(b.raw_len) } else { 0 };
-        let read = MountRead {
-            task: Arc::clone(task),
-            read: Box::new(read),
-        };
-        loading.send(Msg::MountRead(bytes, read));
+        queue(len + staged, Box::new(read));
     }
 }
 
@@ -1035,10 +1278,11 @@ fn load_texture_blob(
 }
 
 /// Fills `len` bytes at `at` of `block` from blob `blob` of entry `entry`: decompressed by the
-/// loading queue where it can (see [`fetch_gpu`]), else decoded on the CPU and written. Runs
-/// `then` once it is placed.
+/// loading queue where it can (see [`fetch_gpu`]), else added to `fetches` and decoded on the CPU.
+/// Runs `then` once it is placed.
 fn fetch_into(
     task: &Arc<MountTask>,
+    fetches: &mut Vec<Fetch>,
     entry: usize,
     blob: usize,
     (block, at, len): (Block, u64, usize),
@@ -1072,7 +1316,7 @@ fn fetch_into(
         });
         return;
     }
-    fetch(task, entry, blob, task.staged, move |t, b| {
+    fetch(task, fetches, entry, blob, task.staged, move |t, b| {
         if b.len() != len {
             return Err(orr_pack::Error::Malformed(what).into());
         }
@@ -1108,155 +1352,60 @@ pub(crate) fn start(loading: &Arc<Loading>, ring: bool, task: Arc<MountTask>, so
                 }
             };
             let _ = task.file.set(Arc::clone(&file));
-            if ring {
-                read_head(loading, task, file, path);
-            } else {
-                let buffers = loading.buffers().clone();
-                task.spawn(move |t| {
-                    t.step(|| {
-                        let mut head = buffers.take(Archive::HEAD_LEN);
-                        file.reads.read(0, &mut head)?;
-                        let range = Archive::index_range(head.as_slice())?;
-                        drop(head);
-                        let mut index = buffers.take(range.len as usize);
-                        file.reads.read(range.offset, &mut index)?;
-                        open_index(t, &file, &path, &index, range.len)
-                    });
+            let buffers = loading.buffers().clone();
+            task.spawn(move |t| {
+                t.step(|| {
+                    let mut head = buffers.take(Archive::HEAD_LEN);
+                    file.reads.read(0, &mut head)?;
+                    let range = Archive::toc_range(head.as_slice())?;
+                    drop(head);
+                    let mut toc = buffers.take(range.len as usize);
+                    file.reads.read(range.offset, &mut toc)?;
+                    let handle = file.archive.lock().unwrap().take().expect("archive handle");
+                    let bytes = toc.as_slice().into();
+                    // Its room in the arena is for the mount's reads.
+                    drop(toc);
+                    let archive = Archive::from_file(handle, &path, bytes)?;
+                    if let Some(method) = archive.header().metal_io() {
+                        open_metal_io(t, &archive, &path, method)?;
+                    }
+                    plan(t, archive)
                 });
-            }
+            });
         }
     }
 }
 
-/// The head read, then the index read, on the ring; the parse runs as a job.
-fn read_head(loading: &Arc<Loading>, task: Arc<MountTask>, file: Arc<ArchiveFile>, path: PathBuf) {
-    let _zone = orr_gpu::zone!("read mount head");
-    let l = Arc::downgrade(loading);
-    let f = Arc::clone(&file);
-    let head = Read {
-        file: Arc::clone(&file.reads),
-        offset: 0,
-        len: Archive::HEAD_LEN,
-        into: None,
-        done: Box::new(move |r| {
-            let range = r
-                .map_err(Error::from)
-                .and_then(|buf| Ok(Archive::index_range(buf.as_slice())?));
-            let range = match (range, l.upgrade()) {
-                (Ok(range), Some(l)) => (range, l),
-                (Err(e), _) => {
-                    task.fail(e);
-                    task.end();
-                    return;
-                }
-                (Ok(_), None) => return,
-            };
-            let (range, l) = range;
-            let index = Read {
-                file: Arc::clone(&f.reads),
-                offset: range.offset,
-                len: (range.len as usize).next_multiple_of(SECTOR),
-                into: None,
-                done: Box::new(move |r| match r {
-                    Ok(buf) => task.spawn(move |t| {
-                        t.step(|| open_index(t, &f, &path, &buf, range.len));
-                    }),
-                    Err(e) => {
-                        task.fail(e.into());
-                        task.end();
-                    }
-                }),
-            };
-            l.send(Msg::Read(index));
-        }),
-    };
-    loading.send(Msg::Read(head));
-}
-
-fn open_index(
-    t: &Arc<MountTask>,
-    file: &ArchiveFile,
+/// Opens the device's handle of the Metal IO file of `archive`, the one at `path`.
+fn open_metal_io(
+    t: &MountTask,
+    archive: &Archive,
     path: &std::path::Path,
-    buf: &AlignedBuf,
-    len: u32,
+    method: MetalIoMethod,
 ) -> Result<()> {
-    let len = len as usize;
-    if buf.len() < len {
-        return Err(orr_pack::Error::Truncated {
-            need: len as u64,
-            have: buf.len() as u64,
-        }
+    if !t.device.caps().file_loads {
+        return Err(orr_pack::Error::MetalIo(
+            "the archive's Metal IO file loads only on a device with file loads".into(),
+        )
         .into());
     }
-    let handle = file.archive.lock().unwrap().take().expect("archive handle");
-    let index = buf.as_slice()[..len].to_vec().into_boxed_slice();
-    let archive = Archive::from_index_file(handle, path, index)?;
-    if let Some(method) = archive.header().metal_io() {
-        if !t.device.caps().file_loads {
-            return Err(orr_pack::Error::MetalIo(
-                "the archive's Metal IO file loads only on a device with file loads".into(),
-            )
-            .into());
-        }
-        let io = t
-            .device
-            .open_io_file(&orr_pack::metal_io_path(path), Some(method))?;
-        // The archive checked the file it opened; loads go through the device's own handle,
-        // which may have opened a file renamed over the path since.
-        let h = archive.header();
-        let mut hash = [0; 32];
-        t.device
-            .read_io_file(&io, h.metal_io_len - hash.len() as u64, &mut hash)?;
-        if hash != h.metal_io_hash.0 {
-            return Err(orr_pack::Error::MetalIo(
-                "the Metal IO file was not written with this archive".into(),
-            )
-            .into());
-        }
-        let _ = t.io.set(Arc::new(io));
+    let io = t
+        .device
+        .open_io_file(&orr_pack::metal_io_path(path), Some(method))?;
+    // The archive checked the file it opened; loads go through the device's own handle,
+    // which may have opened a file renamed over the path since.
+    let h = archive.header();
+    let mut hash = [0; 32];
+    t.device
+        .read_io_file(&io, h.metal_io_len - hash.len() as u64, &mut hash)?;
+    if hash != h.metal_io_hash.0 {
+        return Err(orr_pack::Error::MetalIo(
+            "the Metal IO file was not written with this archive".into(),
+        )
+        .into());
     }
-    plan(t, archive)
-}
-
-/// Entry `e`'s blob 0 when it is resident in the mount section.
-fn mount_blob0(archive: &Archive, e: &orr_pack::Entry) -> Result<Option<Vec<u8>>> {
-    let Some(&b) = archive.blobs(e).first() else {
-        return Ok(None);
-    };
-    let Some(stored) = archive.stored(&b, None) else {
-        return Ok(None);
-    };
-    let mut bytes = vec![0; b.raw_len as usize];
-    archive.decode(&b, None, stored, &mut bytes)?;
-    Ok(Some(bytes))
-}
-
-/// The textures the pack's materials bind, the tiles of their tile sets among them.
-fn material_textures(archive: &Archive) -> Result<HashSet<AssetId>> {
-    let mut bound = HashSet::new();
-    for e in archive
-        .entries()
-        .iter()
-        .filter(|e| e.class == Class::Material as u16)
-    {
-        if let Some(bytes) = mount_blob0(archive, e)? {
-            let m = Material::from_bytes(&bytes)?;
-            bound.extend(m.textures.iter().map(|t| t.texture));
-        }
-    }
-    for e in archive
-        .entries()
-        .iter()
-        .filter(|e| e.class == Class::TextureTiles as u16)
-    {
-        if bound.contains(&e.id)
-            && let Some(bytes) = mount_blob0(archive, e)?
-        {
-            let set = TextureTiles::parse(&bytes)?;
-            bound.extend(set.tiles.iter().map(|t| t.texture));
-        }
-    }
-    Ok(bound)
+    let _ = t.io.set(Arc::new(io));
+    Ok(())
 }
 
 /// A neural texture set the mount decodes.
@@ -1269,46 +1418,91 @@ struct DecodedSet {
     constants: Constants,
 }
 
-/// The pack's neural texture sets: those the mount decodes, none without `decode`, and the
-/// latents of the others, which nothing reads.
-fn neural_sets(archive: &Archive, decode: bool) -> Result<(Vec<DecodedSet>, HashSet<AssetId>)> {
-    let mut sets = Vec::new();
-    let mut unread = HashSet::new();
-    for (entry, e) in archive.entries().iter().enumerate() {
-        if e.class != Class::NeuralTextureSet as u16 {
-            continue;
-        }
-        let e = archive.expect(e.id, e.class, orr_pack::neural::SCHEMA)?;
-        let Some(bytes) = mount_blob0(archive, e)? else {
+/// Entries and their blob 0, decoded, that [`plan`] reads first.
+type Planned = Mutex<Vec<(usize, Vec<u8>)>>;
+
+/// Queues the reads of every asset the mount makes resident: first of blob 0 of the materials, the
+/// texture tile sets and the neural texture sets, which say how textures are placed, and of the
+/// textures, which share it where they are alike. The last of them queues the others.
+fn plan(t: &Arc<MountTask>, archive: Archive) -> Result<()> {
+    let _zone = orr_gpu::zone!("plan mount");
+    let archive = Arc::new(archive);
+    let _ = t.archive.set(Arc::clone(&archive));
+    let planned = Arc::new(Planned::default());
+    let mut fetches = Vec::new();
+    for (i, e) in archive.entries().iter().enumerate() {
+        let Some(
+            class @ (Class::Material
+            | Class::TextureTiles
+            | Class::NeuralTextureSet
+            | Class::Texture),
+        ) = Class::from_u16(e.class)
+        else {
             continue;
         };
-        let info = NeuralInfo::parse(&bytes)?;
-        match neural::readable(&info).filter(|_| decode) {
+        let (blob, _) = blobs_of(&archive, i, class)?;
+        let planned = Arc::clone(&planned);
+        fetches.push(Fetch::new((blob, &[]), false, move |t, b| {
+            planned.lock().unwrap().push((i, b.to_vec()));
+            plan_rest(t, planned)
+        }));
+    }
+    fetch_all(t, fetches);
+    plan_rest(t, planned)
+}
+
+/// The rest of [`plan`], for the last of those who hold `planned`. With neural decoding, the
+/// textures in a readable set's table get a link to the set, which kernels that decode
+/// read in place of the texture, and the set's latents stream like the textures materials
+/// bind. Latents of sets the mount does not decode stay out of it.
+fn plan_rest(t: &Arc<MountTask>, planned: Arc<Planned>) -> Result<()> {
+    let Some(planned) = Arc::into_inner(planned) else {
+        return Ok(());
+    };
+    let _zone = orr_gpu::zone!("plan mount");
+    let archive = t.archive();
+    let mut planned = planned.into_inner().unwrap();
+    planned.sort_unstable_by_key(|p| p.0);
+    // The textures that materials bind, the tiles of their tile sets among them.
+    let mut bound = HashSet::new();
+    let mut materials = Vec::new();
+    let of = |class: Class| {
+        let entries = planned.iter().map(|(i, b)| (*i, &archive.entries()[*i], b));
+        let of_class = entries.filter(move |(_, e, _)| e.class == class as u16);
+        of_class.map(|(i, e, bytes)| (i, e.id, &bytes[..]))
+    };
+    for (_, id, bytes) in of(Class::Material) {
+        let m = Material::from_bytes(bytes)?;
+        bound.extend(m.textures.iter().map(|t| t.texture));
+        materials.push((id, m));
+    }
+    t.placed.lock().unwrap().materials = materials;
+    for (_, id, bytes) in of(Class::TextureTiles) {
+        let set = TextureTiles::parse(bytes)?;
+        if bound.contains(&id) {
+            bound.extend(set.tiles.iter().map(|t| t.texture));
+        }
+        place_tiles(t, id, set)?;
+    }
+    // The neural texture sets the mount decodes, and the latents of the others, which nothing
+    // reads.
+    let mut sets = Vec::new();
+    let mut unread_latents = HashSet::new();
+    for (entry, id, bytes) in of(Class::NeuralTextureSet) {
+        let info = NeuralInfo::parse(bytes)?;
+        match neural::readable(&info).filter(|_| t.neural.is_some()) {
             Some((row, constants)) => sets.push(DecodedSet {
                 entry,
-                id: e.id,
+                id,
                 blob: row.blob,
                 constants,
                 info,
             }),
             None => {
-                unread.insert(info.header.latents);
+                unread_latents.insert(info.header.latents);
             }
         }
     }
-    Ok((sets, unread))
-}
-
-/// Queues the reads of every asset the mount makes resident. With neural decoding, the
-/// textures in a readable set's table get a link to the set, which kernels that decode
-/// read in place of the texture, and the set's latents stream like the textures materials
-/// bind. Latents of sets the mount does not decode stay out of it.
-fn plan(t: &Arc<MountTask>, archive: Archive) -> Result<()> {
-    let _zone = orr_gpu::zone!("plan mount");
-    let archive = Arc::new(archive);
-    let _ = t.archive.set(Arc::clone(&archive));
-    let mut bound = material_textures(&archive)?;
-    let (sets, unread_latents) = neural_sets(&archive, t.neural.is_some())?;
     let mut linked: HashMap<AssetId, (AssetId, NeuralTexture)> = HashMap::new();
     for s in &sets {
         bound.insert(s.info.header.latents);
@@ -1316,76 +1510,61 @@ fn plan(t: &Arc<MountTask>, archive: Archive) -> Result<()> {
             linked.entry(tex.texture).or_insert((s.id, *tex));
         }
     }
+    let mut fetches = Vec::new();
+    for (i, head) in &planned {
+        let (i, e) = (*i, &archive.entries()[*i]);
+        let id = e.id;
+        if e.class != Class::Texture as u16 || unread_latents.contains(&id) {
+            continue;
+        }
+        let stream = bound.contains(&id);
+        let neural = linked.get(&id).copied();
+        let head = head.clone();
+        let place = move |t: &Arc<MountTask>, _: Fetched<'_>| {
+            place_texture(t, i, id, &head, stream, neural)
+        };
+        // Its read takes in the mip tail; blob 0 may be another texture's, far from it.
+        let blobs = archive.blobs(e);
+        let tail = blobs[1..].iter().find(|b| b.is_mount());
+        let first = *tail.unwrap_or(&blobs[0]);
+        fetches.push(Fetch::of(first, &[], true, Box::new(place)));
+    }
     for (i, e) in archive.entries().iter().enumerate() {
         let Some(class) = Class::from_u16(e.class) else {
             continue;
         };
-        if !matches!(
-            class,
-            Class::Mesh
-                | Class::Cards
-                | Class::Texture
-                | Class::Material
-                | Class::Model
-                | Class::InstancePage
-                | Class::Skeleton
-                | Class::Clip
-                | Class::Subd
-                | Class::Groom
-                | Class::Volume
-                | Class::Splats
-                | Class::TextureTiles
-                | Class::Layout
-        ) {
-            continue;
-        }
-        let schema = class.schema().expect("built-in class format");
-        let e = archive.expect(e.id, e.class, schema)?;
         let id = e.id;
-        let staged = t.staged;
-        match class {
-            Class::Mesh => fetch(t, i, 0, staged, move |t, b| place_mesh(t, i, id, b)),
-            Class::Cards => fetch(t, i, 0, staged, move |t, b| place_cards(t, id, b)),
-            Class::Texture => {
-                if unread_latents.contains(&id) {
-                    continue;
-                }
-                let stream = bound.contains(&id);
-                let neural = linked.get(&id).copied();
-                fetch(t, i, 0, staged, move |t, b| {
-                    place_texture(t, i, id, b, stream, neural)
-                });
-            }
-            Class::Material => fetch(t, i, 0, false, move |t, b| {
-                let m = Material::from_bytes(b)?;
-                t.placed.lock().unwrap().materials.push((id, m));
-                Ok(())
-            }),
-            Class::Model => fetch(t, i, 0, false, move |t, b| {
+        type Then = Box<dyn FnOnce(&Arc<MountTask>, &[u8]) -> Result<()> + Send>;
+        let then: Then = match class {
+            Class::Mesh => Box::new(move |t, b| place_mesh(t, i, id, b)),
+            Class::Cards => Box::new(move |t, b| place_cards(t, id, b)),
+            Class::Model => Box::new(move |t, b| {
                 let m = ModelInfo::parse(b)?;
                 t.placed.lock().unwrap().models.push((id, m));
                 Ok(())
             }),
-            Class::Skeleton => fetch(t, i, 0, staged, move |t, b| place_skeleton(t, id, b)),
-            Class::Clip => fetch(t, i, 0, staged, move |t, b| place_clip(t, i, id, b)),
-            Class::Subd => fetch(t, i, 0, false, move |t, b| place_subd(t, i, id, b)),
-            Class::Groom => fetch(t, i, 0, false, move |t, b| place_groom(t, i, id, b)),
-            Class::Volume => fetch(t, i, 0, staged, move |t, b| place_volume(t, i, id, b)),
-            Class::Splats => fetch(t, i, 0, false, move |t, b| place_splats(t, i, id, b)),
-            Class::TextureTiles => fetch(t, i, 0, false, move |t, b| place_tiles(t, id, b)),
-            Class::Layout => fetch(t, i, 0, false, move |t, b| {
+            Class::Skeleton => Box::new(move |t, b| place_skeleton(t, id, b)),
+            Class::Clip => Box::new(move |t, b| place_clip(t, i, id, b)),
+            Class::Subd => Box::new(move |t, b| place_subd(t, i, id, b)),
+            Class::Groom => Box::new(move |t, b| place_groom(t, i, id, b)),
+            Class::Volume => Box::new(move |t, b| place_volume(t, i, id, b)),
+            Class::Splats => Box::new(move |t, b| place_splats(t, i, id, b)),
+            Class::InstancePage => Box::new(move |t, b| place_page(t, i, id, b)),
+            Class::Layout => Box::new(move |t, b| {
                 let layout = Arc::new(LayoutInfo::parse(b)?);
                 t.placed.lock().unwrap().layouts.push((id, layout));
                 Ok(())
             }),
-            _ => fetch(t, i, 0, false, move |t, b| place_page(t, i, id, b)),
-        }
+            _ => continue,
+        };
+        fetches.push(Fetch::new(blobs_of(archive, i, class)?, t.staged, then));
     }
     for s in sets {
-        fetch(t, s.entry, s.blob as usize, t.staged, move |t, b| {
-            place_neural(t, &s, b)
-        });
+        let blob = blob_of(archive, s.entry, s.blob as usize)?;
+        let then = move |t: &Arc<MountTask>, b: &[u8]| place_neural(t, &s, b);
+        fetches.push(Fetch::new((blob, &[]), t.staged, then));
     }
+    fetch_all(t, fetches);
     Ok(())
 }
 
@@ -1436,7 +1615,16 @@ fn place_volume(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
     let majorant_bytes = 4 * cells * info.grids.len();
     let at = layout.majorants;
     let majorants = (block, at, majorant_bytes);
-    fetch_into(t, entry, 1, majorants, "volume majorants", |_| Ok(()));
+    let mut fetches = Vec::new();
+    fetch_into(
+        t,
+        &mut fetches,
+        entry,
+        1,
+        majorants,
+        "volume majorants",
+        |_| Ok(()),
+    );
     for (g, grid) in info.grids.iter().enumerate() {
         let per_page = grid.bricks_per_page();
         let count = grid.bricks.count as usize;
@@ -1446,6 +1634,7 @@ fn place_volume(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
             let blob = grid.pages.first as usize + p;
             fetch_into(
                 t,
+                &mut fetches,
                 entry,
                 blob,
                 (block, at, bytes),
@@ -1454,6 +1643,7 @@ fn place_volume(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
             );
         }
     }
+    fetch_all(t, fetches);
     Ok(())
 }
 
@@ -1473,42 +1663,52 @@ fn place_subd(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
         left: blobs.len(),
         info,
     }));
+    let mut fetches = Vec::new();
     for (k, blob) in blobs.into_iter().enumerate() {
         let pending = Arc::clone(&pending);
-        fetch(t, entry, blob as usize, t.staged, move |t, b| {
-            let page = SubdPage::parse(b)?;
-            let mut p = pending.lock().unwrap();
-            p.pages[k] = Some(page);
-            p.left -= 1;
-            if p.left > 0 {
-                return Ok(());
-            }
-            let pages: Vec<SubdPage> = p.pages.drain(..).flatten().collect();
-            let tables = CageTables::new(&p.info, &pages)?;
-            drop(p);
-            let a = t
-                .device
-                .gpu_malloc::<u8>(t.memory(), tables.len(), "subd cage")?;
-            let base = a.gpu();
-            let block = Block::of(&a);
-            t.placed.lock().unwrap().blocks.push(a);
-            t.write(block, 0, &tables.bytes(base))?;
-            t.placed.lock().unwrap().cages.push(PlacedCage {
-                id,
-                cage: base.cast(),
-                points: tables.rest_points(base),
-                shape: tables.shape,
-            });
-            Ok(())
-        });
+        fetch(
+            t,
+            &mut fetches,
+            entry,
+            blob as usize,
+            t.staged,
+            move |t, b| {
+                let page = SubdPage::parse(b)?;
+                let mut p = pending.lock().unwrap();
+                p.pages[k] = Some(page);
+                p.left -= 1;
+                if p.left > 0 {
+                    return Ok(());
+                }
+                let pages: Vec<SubdPage> = p.pages.drain(..).flatten().collect();
+                let tables = CageTables::new(&p.info, &pages)?;
+                drop(p);
+                let a = t
+                    .device
+                    .gpu_malloc::<u8>(t.memory(), tables.len(), "subd cage")?;
+                let base = a.gpu();
+                let block = Block::of(&a);
+                t.placed.lock().unwrap().blocks.push(a);
+                t.write(block, 0, &tables.bytes(base))?;
+                t.placed.lock().unwrap().cages.push(PlacedCage {
+                    id,
+                    cage: base.cast(),
+                    points: tables.rest_points(base),
+                    shape: tables.shape,
+                });
+                Ok(())
+            },
+        );
     }
+    fetch_all(t, fetches);
     Ok(())
 }
 
 /// A groom's strands into a block of their own.
 fn place_groom(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Result<()> {
     let info = GroomInfo::parse(blob0)?;
-    fetch(t, entry, 1, t.staged, move |t, b| {
+    let mut fetches = Vec::new();
+    fetch(t, &mut fetches, entry, 1, t.staged, move |t, b| {
         Strands::check(&info, b)?;
         let block = t.block(b.len() as u64, "groom")?;
         t.write(block, 0, b)?;
@@ -1519,6 +1719,7 @@ fn place_groom(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> R
         t.placed.lock().unwrap().grooms.push(placed);
         Ok(())
     });
+    fetch_all(t, fetches);
     Ok(())
 }
 
@@ -1528,6 +1729,7 @@ fn place_splats(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
     let field = PlacingSplats::new(&t.device, header, t.memory())?;
     let blocks = field.blocks();
     t.placed.lock().unwrap().splats.push((id, field));
+    let mut fetches = Vec::new();
     for p in 0..header.pages() {
         let splats = header.page(p);
         if let Some(blob) = header.harmonics_blob(p) {
@@ -1537,21 +1739,37 @@ fn place_splats(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> 
                 (splats.start * each) as u64,
                 splats.len() * each,
             );
-            fetch_into(t, entry, blob, room, "splat harmonics", |_| Ok(()));
+            fetch_into(
+                t,
+                &mut fetches,
+                entry,
+                blob,
+                room,
+                "splat harmonics",
+                |_| Ok(()),
+            );
         }
-        fetch(t, entry, header.records_blob(p), t.staged, move |t, b| {
-            let page: &[SplatGpu] = bytemuck::try_cast_slice(b)
-                .ok()
-                .filter(|page: &&[SplatGpu]| page.len() == splats.len())
-                .ok_or(orr_pack::Error::Malformed("splats"))?;
-            blocks.write_boxes(splats.start, page);
-            t.write(
-                blocks.splats,
-                (splats.start * size_of::<SplatGpu>()) as u64,
-                b,
-            )
-        });
+        fetch(
+            t,
+            &mut fetches,
+            entry,
+            header.records_blob(p),
+            t.staged,
+            move |t, b| {
+                let page: &[SplatGpu] = bytemuck::try_cast_slice(b)
+                    .ok()
+                    .filter(|page: &&[SplatGpu]| page.len() == splats.len())
+                    .ok_or(orr_pack::Error::Malformed("splats"))?;
+                blocks.write_boxes(splats.start, page);
+                t.write(
+                    blocks.splats,
+                    (splats.start * size_of::<SplatGpu>()) as u64,
+                    b,
+                )
+            },
+        );
     }
+    fetch_all(t, fetches);
     Ok(())
 }
 
@@ -1596,10 +1814,12 @@ fn place_clip(t: &Arc<MountTask>, entry: usize, id: AssetId, head: &[u8]) -> Res
     };
     t.placed.lock().unwrap().clips.push((id, r));
     let head = head.to_vec();
-    fetch(t, entry, 1, t.staged, move |t, bytes| {
+    let mut fetches = Vec::new();
+    fetch(t, &mut fetches, entry, 1, t.staged, move |t, bytes| {
         Clip::parse(&head, bytes)?;
         t.write(block, at, bytes)
     });
+    fetch_all(t, fetches);
     Ok(())
 }
 
@@ -1768,33 +1988,41 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
         });
         placed.meshes.len() - 1
     };
+    let mut fetches = Vec::new();
     for (p, page) in info.pages[..pinned].iter().enumerate() {
         let (at, first, len) = (page_at[p], firsts[p], page.resident_len as usize);
         let groups = Arc::clone(&groups);
-        fetch(t, entry, page.blob as usize, t.staged, move |t, stored| {
-            PAGE.with_borrow_mut(|resident| {
-                resident.resize(len, 0);
-                orr_pack::mesh::decode_page(stored, resident)?;
-                t.write(block, at, resident)?;
-                let view = PageView::new(resident, &header)?;
-                let h: PageHeader =
-                    bytemuck::pod_read_unaligned(&resident[..size_of::<PageHeader>()]);
-                let records: Vec<Cluster> =
-                    (0..view.cluster_count()).map(|i| view.cluster(i)).collect();
-                let (infos, micromap) = page_infos(&h, &header, &records, p as u32, &groups)?;
-                let reach = view.card_reach(header.card_sets.count as usize)?;
-                let clusters: Vec<(u32, ClusterInfo)> = (first..).zip(infos).collect();
-                let mut placed = t.placed.lock().unwrap();
-                let m = &mut placed.meshes[mesh];
-                for (r, page) in m.card_reach.iter_mut().zip(reach) {
-                    *r = (*r).max(page);
-                }
-                m.pages[p] = block.gpu() + at;
-                m.clusters.extend(clusters);
-                m.micromaps[p] = micromap;
-                Ok(())
-            })
-        });
+        fetch(
+            t,
+            &mut fetches,
+            entry,
+            page.blob as usize,
+            t.staged,
+            move |t, stored| {
+                PAGE.with_borrow_mut(|resident| {
+                    resident.resize(len, 0);
+                    orr_pack::mesh::decode_page(stored, resident)?;
+                    t.write(block, at, resident)?;
+                    let view = PageView::new(resident, &header)?;
+                    let h: PageHeader =
+                        bytemuck::pod_read_unaligned(&resident[..size_of::<PageHeader>()]);
+                    let records: Vec<Cluster> =
+                        (0..view.cluster_count()).map(|i| view.cluster(i)).collect();
+                    let (infos, micromap) = page_infos(&h, &header, &records, p as u32, &groups)?;
+                    let reach = view.card_reach(header.card_sets.count as usize)?;
+                    let clusters: Vec<(u32, ClusterInfo)> = (first..).zip(infos).collect();
+                    let mut placed = t.placed.lock().unwrap();
+                    let m = &mut placed.meshes[mesh];
+                    for (r, page) in m.card_reach.iter_mut().zip(reach) {
+                        *r = (*r).max(page);
+                    }
+                    m.pages[p] = block.gpu() + at;
+                    m.clusters.extend(clusters);
+                    m.micromaps[p] = micromap;
+                    Ok(())
+                })
+            },
+        );
     }
     for (n, node_page) in info.node_pages.iter().enumerate() {
         let Some(at) = node_at[n] else { continue };
@@ -1802,6 +2030,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
         let blob = node_page.blob as usize;
         fetch_into(
             t,
+            &mut fetches,
             entry,
             blob,
             (block, at, len),
@@ -1812,6 +2041,7 @@ fn place_mesh(t: &Arc<MountTask>, entry: usize, id: AssetId, blob0: &[u8]) -> Re
             },
         );
     }
+    fetch_all(t, fetches);
     Ok(())
 }
 
@@ -1970,6 +2200,7 @@ fn place_texture(
             stream: None,
         });
     }
+    let mut fetches = Vec::new();
     for ((blob, gpu), file) in (1..).zip(gpu).zip(file) {
         if let Some(b) = gpu {
             fetch_texture_blob(t, (blob, b), &info, &texture);
@@ -1980,7 +2211,7 @@ fn place_texture(
             continue;
         }
         let (info, texture) = (Arc::clone(&info), Arc::clone(&texture));
-        fetch(t, entry, blob, !host_copy, move |t, bytes| {
+        fetch(t, &mut fetches, entry, blob, !host_copy, move |t, bytes| {
             let h = &info.header;
             for mip in (0..u32::from(h.mip_count)).filter(|&m| h.mip_blob(m) == blob) {
                 let [w, hh] = h.mip_size(mip);
@@ -2003,12 +2234,12 @@ fn place_texture(
             Ok(())
         });
     }
+    fetch_all(t, fetches);
     Ok(())
 }
 
 /// A tile set's table, filled once its tiles have heap indices.
-fn place_tiles(t: &Arc<MountTask>, id: AssetId, blob: &[u8]) -> Result<()> {
-    let set = TextureTiles::parse(blob)?;
+fn place_tiles(t: &Arc<MountTask>, id: AssetId, set: TextureTiles) -> Result<()> {
     let block = t.block(4 * set.words() as u64, "texture tiles")?;
     // SAFETY: the block holds the table.
     let table = unsafe { GpuPtr::from_address(orr_gpu::GpuAddress(block.gpu())) };
@@ -2151,24 +2382,33 @@ fn place_streamed(
     });
     if tail < desc.mips {
         let info = Arc::clone(info);
-        fetch(t, entry, h.mip_blob(tail), true, move |t, bytes| {
-            let h = &info.header;
-            for mip in tail..u32::from(h.mip_count) {
-                let [w, hh] = h.mip_size(mip);
-                for layer in 0..u32::from(h.layers) {
-                    let texels = info.mip_texels(bytes, mip, layer)?;
-                    let region = TextureRegion {
-                        mip,
-                        base_layer: layer,
-                        layers: 1,
-                        offset: [0; 3],
-                        extent: [w, hh, 1],
-                    };
-                    t.stage_texture(&texture, &region, &texels)?;
+        let mut fetches = Vec::new();
+        fetch(
+            t,
+            &mut fetches,
+            entry,
+            h.mip_blob(tail),
+            true,
+            move |t, bytes| {
+                let h = &info.header;
+                for mip in tail..u32::from(h.mip_count) {
+                    let [w, hh] = h.mip_size(mip);
+                    for layer in 0..u32::from(h.layers) {
+                        let texels = info.mip_texels(bytes, mip, layer)?;
+                        let region = TextureRegion {
+                            mip,
+                            base_layer: layer,
+                            layers: 1,
+                            offset: [0; 3],
+                            extent: [w, hh, 1],
+                        };
+                        t.stage_texture(&texture, &region, &texels)?;
+                    }
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            },
+        );
+        fetch_all(t, fetches);
     }
     Ok(true)
 }
@@ -2863,13 +3103,14 @@ fn link_neural(r: &mut Resolved) -> Result<()> {
 }
 
 /// Takes resident cluster ids for every mesh of `r` and builds their acceleration
-/// structures after `wait`. Returns the point the build's last work signals.
+/// structures after `wait`. Returns the points that the bind of the ids' entries and the build's
+/// last work signal.
 async fn build_accel(
     device: &Device,
     shared: &AccelShared,
     r: &mut Resolved,
     wait: Option<TimelinePoint>,
-) -> Result<Option<TimelinePoint>> {
+) -> Result<Vec<TimelinePoint>> {
     // Sections whose linked coverage decides every triangle at run time, and thin dielectric and
     // presence sections, whose every candidate goes to the ray's candidate handler. Solid glass
     // traces opaque (`CLUSTER_SOLID`).
@@ -2903,13 +3144,11 @@ async fn build_accel(
     }
     for m in &mut r.meshes {
         let n = m.clusters.len() as u32;
-        let base = shared
-            .clusters
-            .alloc(device, n)?
-            .ok_or_else(|| capacity("resident cluster ids", shared.clusters.ids()))?;
+        let base = shared.clusters.take(device, n)?;
         r.cluster_ranges.push((base, n));
         m.cluster_base = base;
     }
+    let bound = shared.clusters.bind(device)?;
     let inputs: Vec<MeshInput<'_>> = r
         .meshes
         .iter()
@@ -2995,7 +3234,7 @@ async fn build_accel(
         m.animated = cuts.animated;
         m.rt = cuts.rt;
     }
-    Ok(built.point)
+    Ok(bound.into_iter().chain(built.point).collect())
 }
 
 /// Records staged copies and discards, in their order, in one list on the copy queue, else the
@@ -3396,7 +3635,7 @@ struct PrivateShape {
 
 /// An edit on the render thread.
 enum EditEntry {
-    Pending(EditPending),
+    Pending(Box<EditPending>),
     Live(Box<EditLive>),
     Failed(Arc<Error>),
 }
@@ -3434,13 +3673,10 @@ impl EntryOwner {
     }
 }
 
-/// The table ranges an edit holds: the cluster ids of its own pages' clusters, page after page,
-/// then its private shape meshes', then its placed element clusters; its mesh, mesh page table
-/// range and model; each private shape mesh and its mesh page table range; and its element rows.
+/// The table ranges an edit holds: its mesh, mesh page table range and model; each private shape
+/// mesh and its mesh page table range; and its element rows.
 #[derive(Clone)]
 struct EditIds {
-    cluster_base: u32,
-    clusters: u32,
     mesh: Option<u32>,
     pages_at: Option<u32>,
     page_count: u32,
@@ -3452,10 +3688,8 @@ struct EditIds {
 }
 
 impl EditIds {
-    fn none(cluster_base: u32, clusters: u32, page_count: u32) -> Self {
+    fn none(page_count: u32) -> Self {
         Self {
-            cluster_base,
-            clusters,
             mesh: None,
             pages_at: None,
             page_count,
@@ -3475,6 +3709,7 @@ struct EditPending {
     groups: Vec<EditGroupGpu>,
     /// The shape meshes it copies, whose pages follow its own.
     shapes: Vec<PrivateShape>,
+    elements: EditElements,
     spheres: Option<Vec<[f32; 4]>>,
     /// The box the edit's positions stay inside, mesh space.
     bounds: Aabb,
@@ -4144,10 +4379,6 @@ fn put_rows<T: bytemuck::Pod>(
     Ok(first)
 }
 
-fn capacity(what: &'static str, capacity: u32) -> Error {
-    Error::Capacity { what, capacity }
-}
-
 /// The shape meshes an edit of `m` copies: one per element `expanded` names, then one per shape
 /// mesh an element `shapes` names places, for the elements placing it that no expansion takes.
 fn private_shapes(
@@ -4345,6 +4576,14 @@ impl Mounts {
             max: src_model.bounds_max,
         });
         let shapes = private_shapes(m, &r.edit_sources, desc.shapes, desc.expanded);
+        let elements = EditElements::new(m, &r.edit_sources, &shapes);
+        let copied = |mesh: u32, own: &[u32]| -> u32 {
+            let pages = &r.edit_sources[mesh as usize].source.pages;
+            own.iter().map(|&q| pages[q as usize].clusters).sum()
+        };
+        let clusters = copied(mesh, &own)
+            + shapes.iter().map(|s| copied(s.mesh, &s.own)).sum::<u32>()
+            + elements.placed.len() as u32;
         let meshes = std::iter::once(TaskMesh {
             source: Arc::clone(&m.source),
             own: own.clone(),
@@ -4362,25 +4601,28 @@ impl Mounts {
             loading: Arc::downgrade(loading),
             source: Arc::clone(&r.source),
             meshes,
+            clusters,
             cancel: Arc::clone(&cancel),
-            micromaps_per_submit: self.accel.limits.micromaps,
+            accel: Arc::clone(&self.accel),
             done: Mutex::new(EditDone::default()),
             outstanding: AtomicUsize::new(1),
         };
         let id = task.id;
-        self.edits.push(Some(EditEntry::Pending(EditPending {
-            model,
-            mount,
-            mesh,
-            own,
-            groups,
-            shapes,
-            spheres: spheres.map(<[_]>::to_vec),
-            bounds,
-            cancel,
-            holds,
-            loaded: None,
-        })));
+        self.edits
+            .push(Some(EditEntry::Pending(Box::new(EditPending {
+                model,
+                mount,
+                mesh,
+                own,
+                groups,
+                shapes,
+                elements,
+                spheres: spheres.map(<[_]>::to_vec),
+                bounds,
+                cancel,
+                holds,
+                loaded: None,
+            }))));
         loading.send(Msg::Edit(Arc::new(task)));
         Ok(id)
     }
@@ -4448,7 +4690,7 @@ impl Mounts {
                     };
                     let loaded = *p.loaded.take().expect("landed");
                     let holds = p.holds.clone();
-                    match self.place_edit(p, loaded, w) {
+                    match self.place_edit(*p, loaded, w) {
                         Ok(live) => EditEntry::Live(Box::new(live)),
                         Err(e) => {
                             self.streaming.release(&holds);
@@ -4468,30 +4710,16 @@ impl Mounts {
         w: &mut Apply<'_>,
     ) -> Result<EditLive> {
         let sources = &self.resident(p.mount)?.edit_sources;
-        let source = &sources[p.mesh as usize];
-        let page_count = source.gpu.page_count;
-        let copied = |mesh: u32, own: &[u32]| -> u32 {
-            let pages = &sources[mesh as usize].source.pages;
-            own.iter().map(|&q| pages[q as usize].clusters).sum()
-        };
-        let elements = EditElements::new(source, sources, &p.shapes);
-        let clusters = copied(p.mesh, &p.own)
-            + p.shapes.iter().map(|s| copied(s.mesh, &s.own)).sum::<u32>()
-            + elements.placed.len() as u32;
+        let page_count = sources[p.mesh as usize].gpu.page_count;
         let shape_pages: Vec<u32> = (p.shapes.iter())
             .map(|s| sources[s.mesh as usize].gpu.page_count)
             .collect();
-        let rows = 2 * elements.private.iter().flatten().count() as u32;
-        let cluster_base = self
-            .accel
-            .clusters
-            .alloc(w.device, clusters)?
-            .ok_or_else(|| capacity("resident cluster ids", self.accel.clusters.ids()))?;
-        let mut ids = EditIds::none(cluster_base, clusters, page_count);
+        let rows = 2 * p.elements.private.iter().flatten().count() as u32;
+        let mut ids = EditIds::none(page_count);
         let placed = self
             .take_edit_ids(&mut ids, &shape_pages, rows, w.device)
             .and_then(|(mesh, start, model)| {
-                self.write_edit(&p, loaded, &ids, &elements, (mesh, start, model), w)
+                self.write_edit(&p, loaded, &ids, (mesh, start, model), w)
             });
         if placed.is_err() {
             self.free_edit_ids(&ids);
@@ -4531,7 +4759,6 @@ impl Mounts {
     }
 
     fn free_edit_ids(&mut self, ids: &EditIds) {
-        self.accel.clusters.free(ids.cluster_base, ids.clusters);
         for &(shape, at, pages) in &ids.shapes {
             self.meshes.free(shape, 1);
             self.mesh_features.remove(&shape);
@@ -4559,7 +4786,6 @@ impl Mounts {
         p: &EditPending,
         loaded: EditLoaded,
         ids: &EditIds,
-        elements: &EditElements,
         (mesh, start, model): (u32, u32, u32),
         w: &mut Apply<'_>,
     ) -> Result<EditLive> {
@@ -4571,7 +4797,8 @@ impl Mounts {
         let src_model = r.model_gpus[&p.model];
         let src_skin = source.skin;
         let page_count = ids.page_count;
-        let base = ids.cluster_base;
+        let base = loaded.ids.first;
+        let elements = &p.elements;
         let bounds = p.bounds;
         let parts: Vec<PartGpu> = source
             .joints
@@ -4596,7 +4823,7 @@ impl Mounts {
         );
         let mut page_bases = Vec::with_capacity(loaded.addresses.len());
         let mut page_firsts = Vec::with_capacity(loaded.addresses.len());
-        let mut refs: Vec<ClusterRef> = Vec::with_capacity(ids.clusters as usize);
+        let mut refs: Vec<ClusterRef> = Vec::with_capacity(loaded.ids.count as usize);
         for (own, s) in copied {
             for &q in own {
                 let address = loaded.addresses[page_bases.len()];
@@ -6366,5 +6593,65 @@ impl Mounts {
         self.retired_masks.clear();
         self.edits.clear();
         self.retired_edits.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+
+    fn fetch_at(range: Range<u64>, staged: u64) -> Fetch {
+        Fetch {
+            range,
+            staged,
+            metal_io: None,
+            place: Box::new(|_, _| Ok(())),
+        }
+    }
+
+    /// Small blobs that touch share reads of bounded length, and entries of the same content read
+    /// it once, however long it is.
+    #[test]
+    fn reads_are_shared_by_neighbors_and_by_entries_of_the_same_content() {
+        let reads = |blobs: &[(Range<u64>, u64)]| -> Vec<(Range<u64>, usize)> {
+            let fetches = blobs.iter().map(|(r, staged)| fetch_at(r.clone(), *staged));
+            let reads = shared_reads(fetches.collect()).into_iter();
+            reads.map(|(r, shared)| (r, shared.len())).collect()
+        };
+        let small: Vec<_> = (0..40).map(|i| (i * 50_000..(i + 1) * 50_000, 0)).collect();
+        let shared = reads(&small);
+        assert_eq!(shared.len(), 2, "{shared:?}");
+        assert!(shared.iter().all(|(r, _)| r.end - r.start <= MIB));
+        assert_eq!(shared.iter().map(|(_, n)| n).sum::<usize>(), 40);
+
+        let big = (8 * MIB)..(12 * MIB);
+        assert_eq!(
+            reads(&[(big.clone(), 0), (big.clone(), 0), (16 * MIB..17 * MIB, 0)]),
+            [(big.clone(), 2), (16 * MIB..17 * MIB, 1)]
+        );
+        assert_eq!(reads(&[(big.clone(), 1), (big, 1)]).len(), 2);
+    }
+
+    /// A blob joins a read that is on its way, and the piece it took in once it ended.
+    #[test]
+    fn a_read_yet_to_end_takes_the_blobs_it_holds() {
+        let mut reads = Reads::default();
+        reads.joined.insert((0, MIB), Vec::new());
+        reads.joined.insert((2 * MIB, 3 * MIB), Vec::new());
+        assert!(reads.joined(&(MIB..MIB + 1)).is_none());
+        let inside = 2 * MIB + 10..2 * MIB + 20;
+        let joined = reads.joined(&inside).expect("a read that holds it");
+        joined.push(fetch_at(inside.clone(), 0));
+
+        let piece = Arc::new(Piece {
+            at: 2 * MIB,
+            bytes: AlignedBuf::new(0),
+            _room: None,
+        });
+        assert_eq!(reads.ended(&(2 * MIB..3 * MIB), &piece).len(), 1);
+        assert!(reads.joined(&inside).is_none());
+        assert!(Arc::ptr_eq(&reads.pieces[0].upgrade().unwrap(), &piece));
     }
 }

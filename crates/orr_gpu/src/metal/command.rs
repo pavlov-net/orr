@@ -83,15 +83,35 @@ struct OpenEncoder {
     waits: Vec<(MTLStages, MTLStages)>,
     /// Its acceleration-structure builds.
     builds: usize,
+    /// It writes textures by other addresses than their own, which later work sees only past
+    /// its end: encoder barriers flush without aliases.
+    aliased: bool,
 }
 
 impl Encoding {
     pub(super) fn end_encoder(&mut self) {
-        self.open = OpenEncoder::default();
+        let open = std::mem::take(&mut self.open);
         match std::mem::replace(&mut self.encoder, Encoder::None) {
             Encoder::None => {}
-            Encoder::Compute(e) => e.endEncoding(),
+            Encoder::Compute(e) => {
+                if open.aliased {
+                    e.barrierAfterStages_beforeQueueStages_visibilityOptions(
+                        MTLStages::All,
+                        MTLStages::All,
+                        MTL4VisibilityOptions::Device | MTL4VisibilityOptions::ResourceAlias,
+                    );
+                }
+                e.endEncoding();
+            }
         }
+    }
+
+    /// The compute encoder, for a command that writes a texture by other addresses than its own.
+    /// A barrier after it ends the encoder.
+    pub(super) fn compute_aliased(&mut self) -> Retained<ComputeEncoder> {
+        let e = self.compute();
+        self.open.aliased = true;
+        e
     }
 
     /// Applies the pending queue barrier to a new encoder.
@@ -147,9 +167,12 @@ impl Encoding {
     }
 
     /// Orders work of `before` stages recorded so far before work of `after` stages recorded
-    /// later. The open compute encoder stays open: the barrier applies to its next command,
-    /// and to the encoders that open after it.
+    /// later. The open compute encoder stays open unless it wrote aliased textures: the barrier
+    /// applies to its next command, and to the encoders that open after it.
     fn barrier(&mut self, before: MTLStages, after: MTLStages) {
+        if self.open.aliased {
+            self.end_encoder();
+        }
         join(&mut self.pending, before, after);
         if matches!(self.encoder, Encoder::Compute(_)) {
             join(&mut self.open.held, before, after);
@@ -233,11 +256,6 @@ impl ListResources {
             table,
             encoded: Vec::new(),
         })
-    }
-
-    /// Bytes of memory the allocator has taken, which it keeps when it is reset.
-    pub(super) fn bytes(&self) -> u64 {
-        self.allocator.allocatedSize()
     }
 
     /// Makes them ready for another list, once the GPU has run what they encoded.

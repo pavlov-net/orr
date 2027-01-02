@@ -24,7 +24,7 @@ use orr_gpu::{
     RtasOp, RtasOpDesc, Stages,
 };
 
-use crate::groom::ModelGroom;
+use crate::groom::{ModelGroom, Rest};
 use crate::material::MaterialId;
 use crate::memory::{SlotFrames, UploadWindow};
 use crate::order::{self, Sort, SortKernels};
@@ -476,6 +476,8 @@ pub(crate) struct Producer {
     pub(crate) subd: Option<(GpuPtr<SubdCopyGpu>, CageShape)>,
     /// What fills a groom copy's batch.
     pub(crate) groom: Option<GroomRoot>,
+    /// How a posed groom copy's strands follow its pose.
+    pub(crate) rest: Rest,
     /// The model of a subdivision or groom copy, whose cage or strands it reads.
     pub(crate) model: Option<ModelId>,
     /// Its entry of its scene's emissive list, which the scene gives it.
@@ -495,10 +497,16 @@ pub(crate) struct Producer {
 }
 
 impl Producer {
+    /// Whether it is a groom whose strands something moves.
+    pub(crate) fn posed_groom(&self) -> bool {
+        self.groom.is_some() && self.update == ProducerUpdate::EveryFrame
+    }
+
     /// Whether it builds in a frame its scene is updated. Tessellated entries dice and
     /// build every frame.
     pub(crate) fn due(&self) -> bool {
         self.accel.is_some()
+            && self.rest.now.moves()
             && (self.update == ProducerUpdate::EveryFrame || !self.updated || self.tess.is_some())
     }
 }
@@ -1295,6 +1303,7 @@ pub(crate) fn build(
             }),
             subd: subd.map(|s| (copy_ptr, s.shape)),
             groom,
+            rest: Rest::default(),
             model: copy.map(|c| c.model),
             emissive: 0,
             runs: (0, desc.materials.len() as u32),

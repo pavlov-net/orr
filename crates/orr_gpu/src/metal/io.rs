@@ -11,9 +11,9 @@ use block2::RcBlock;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSString, NSURL};
 use objc2_metal::{
-    MTL4CommandEncoder, MTL4CommandQueue, MTL4VisibilityOptions, MTLDevice, MTLIOCommandBuffer,
-    MTLIOCommandQueue, MTLIOCommandQueueDescriptor, MTLIOCommandQueueType, MTLIOCompressionMethod,
-    MTLIOFileHandle, MTLIOStatus, MTLSharedEvent, MTLStages,
+    MTL4CommandQueue, MTLDevice, MTLIOCommandBuffer, MTLIOCommandQueue,
+    MTLIOCommandQueueDescriptor, MTLIOCommandQueueType, MTLIOCompressionMethod, MTLIOFileHandle,
+    MTLIOStatus, MTLSharedEvent,
 };
 use orr_io::MetalIoMethod;
 
@@ -243,12 +243,8 @@ impl CommandList<'_> {
             // What samples the texture reads the twin's writes by other addresses.
             let scratch = self.scratch();
             self.record(move |e| {
-                e.carrier(&scratch)
-                    .barrierAfterStages_beforeQueueStages_visibilityOptions(
-                        MTLStages::All,
-                        MTLStages::All,
-                        MTL4VisibilityOptions::Device | MTL4VisibilityOptions::ResourceAlias,
-                    );
+                e.carrier(&scratch);
+                e.compute_aliased();
             });
         }
         self.keep.push(Box::new(dst.raw.clone()));

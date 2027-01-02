@@ -161,7 +161,7 @@ impl Blob {
         Filter::from_code(self.codec >> 4).expect("a validated blob record")
     }
 
-    /// Whether the blob sits in the mount section, resident once the archive is open.
+    /// Whether the blob sits in the mount section, with the others that a mount reads first.
     pub fn is_mount(&self) -> bool {
         self.flags & Self::MOUNT != 0
     }
@@ -271,6 +271,7 @@ pub(crate) fn read_header(head: &[u8]) -> Result<Header> {
         || !u64::from(h.index_len).is_multiple_of(PAGE)
         || !h.file_len.is_multiple_of(PAGE)
         || h.file_len < PAGE + u64::from(h.index_len)
+        || h.mount_offset > h.index_len
     {
         return Err(Error::Malformed("index or file length"));
     }
@@ -291,26 +292,26 @@ pub(crate) fn read_header(head: &[u8]) -> Result<Header> {
 /// Bytes of the hash that ends a Metal IO file.
 pub(crate) const METAL_IO_HASH_LEN: u64 = 32;
 
-/// Checks the table of contents of a complete index range against its header and returns
-/// its layout.
-pub(crate) fn validate(h: &Header, index: &[u8]) -> Result<Layout> {
-    if index.len() != h.index_len as usize {
+/// Checks the table of contents against its header and returns its layout. `toc` starts with the
+/// header's copy and may go on past the table.
+pub(crate) fn validate(h: &Header, toc: &[u8]) -> Result<Layout> {
+    let l = Layout::of(h);
+    if l.mount != h.mount_offset as usize || l.index_len != h.index_len as usize {
+        return Err(Error::CorruptToc);
+    }
+    if toc.len() < l.mount {
         return Err(Error::Truncated {
-            need: h.index_len.into(),
-            have: index.len() as u64,
+            need: l.mount as u64,
+            have: toc.len() as u64,
         });
     }
-    let l = Layout::of(h);
-    if l.mount != h.mount_offset as usize || l.index_len != index.len() {
+    if Hash32::of(&toc[HEADER_LEN..l.mount]) != h.toc_hash {
         return Err(Error::CorruptToc);
     }
-    if Hash32::of(&index[HEADER_LEN..l.mount]) != h.toc_hash {
-        return Err(Error::CorruptToc);
-    }
-    let entries: &[Entry] = bytemuck::cast_slice(&index[l.entries..l.blobs]);
-    let blobs: &[Blob] = bytemuck::cast_slice(&index[l.blobs..l.chunks]);
-    let chunks: &[Chunk] = bytemuck::cast_slice(&index[l.chunks..l.names]);
-    let names = std::str::from_utf8(&index[l.names..l.names + h.names_len as usize])
+    let entries: &[Entry] = bytemuck::cast_slice(&toc[l.entries..l.blobs]);
+    let blobs: &[Blob] = bytemuck::cast_slice(&toc[l.blobs..l.chunks]);
+    let chunks: &[Chunk] = bytemuck::cast_slice(&toc[l.chunks..l.names]);
+    let names = std::str::from_utf8(&toc[l.names..l.names + h.names_len as usize])
         .map_err(|_| Error::Malformed("name table is not UTF-8"))?;
 
     if !entries.windows(2).all(|w| w[0].id < w[1].id) {

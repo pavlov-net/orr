@@ -281,6 +281,8 @@ ShadowWalk no_shadow_walk()
 uint trace_visibility(PathRoot r, uint mask, RayDesc ray, inout Payload p)
 {
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, mask, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
+    if (h.hit())
+        mark_met(r.scene, h.instance_index());
     if (h.miss())
         p.words.w |= SHADOW_MISSED;
     return h.hit() ? h.instance_index() : 0xffffffff;
@@ -434,6 +436,7 @@ ShadowWalk trace_shadow(PathRoot r, uint slot, PathWords at, uint flags, float e
             Traced h = trace_hit(r.scene.tlas, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, SHADOW_MASK, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
             if (h.hit())
             {
+                mark_met(r.scene, h.instance_index());
                 // Where something opaque ends the straight way to a point drawn on a light whose
                 // estimate owns every chain to it, the chains through the glass about the vertex
                 // (an interior around it, or ahead of an outside job: `glass_along`) are its seeded
@@ -580,6 +583,8 @@ bool gather_owns(PathRoot r, uint slot, PathWords at, uint flags, float3 from, f
         Payload p;
         p.words = shadow_segment(word | SHADOW_NEAREST).words();
         Traced h = trace_hit(r.scene.tlas, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, SHADOW_MASK, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, path_ray(origin, toward, reach), p);
+        if (h.hit())
+            mark_met(r.scene, h.instance_index());
         if (!h.hit() || h.record<HitData>().class_id() != CLASS_DIELECTRIC || h.hit_kind() == HIT_KIND_TRIANGLE_FRONT_FACE || load_interior(path_cold(r, slot)).count != 1)
             return true;
     }
@@ -597,6 +602,8 @@ bool gather_owns(PathRoot r, uint slot, PathWords at, uint flags, float3 from, f
     Payload p;
     p.words = shadow_segment(word | SHADOW_NEAREST).words();
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, SHADOW_MASK, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, path_ray(from, dir, t_max), p);
+    if (h.hit())
+        mark_met(r.scene, h.instance_index());
     if (!h.hit() || h.record<HitData>().class_id() != CLASS_DIELECTRIC)
         return false;
     glass = from + dir * h.t();
@@ -831,6 +838,8 @@ bool leg_shadow(PathRoot r, uint slot, PathWords at, RayDesc ray, uint word, flo
     Payload p;
     p.words = shadow_segment(word).words();
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, SHADOW_MASK, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, ray, p);
+    if (h.hit())
+        mark_met(r.scene, h.instance_index());
     bool missed = !h.hit();
     if (!weighs || !(missed || blocks))
         return missed;
@@ -869,6 +878,8 @@ uint face_ray(PathRoot r, RayDesc ray, HitContext context, out float t, out uint
     Payload p;
     p.words = path_payload(new_path_cover(MASK_SHADOW | MASK_DIELECTRIC, COVER_STACK, PRESENCE_NONE, 0, context));
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_NONE, MASK_SHADOW | MASK_DIELECTRIC, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, ray, p);
+    if (h.hit())
+        mark_met(r.scene, h.instance_index());
     t = h.t();
     if (!h.hit())
         return MET_NONE;
@@ -902,6 +913,8 @@ void bent_rerun(PathRoot r, uint slot)
         ray.TMin = asfloat(asuint(t) - 4);
         uint mask = input.x & 0xff;
         Traced h = trace_hit(r.scene.tlas, (mask & MASK_CAMERA) != 0 ? RAY_FLAG_NONE : RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, ray, p);
+        if (h.hit())
+            mark_met(r.scene, h.instance_index());
         p.words.xzw = input.xzw;
         if (h.hit())
             invoke_path<false>(h, INVOKE_RERUN, p);
@@ -1552,6 +1565,8 @@ bool check_starts(PathRoot r, uint slot, uint word)
     Payload p;
     p.words = shadow_segment(word | SHADOW_NEAREST).words();
     Traced h = trace_hit(r.scene.tlas, RAY_FLAG_SKIP_CLOSEST_HIT_SHADER, SHADOW_MASK, RAY_TYPE_SHADOW, RAY_TYPES, MISS_SHADOW, path_ray(origin, dir, t_max), p);
+    if (h.hit())
+        mark_met(r.scene, h.instance_index());
     return h.hit() && h.record<HitData>().class_id() == CLASS_DIELECTRIC;
 }
 
@@ -1620,6 +1635,8 @@ float3 cross_walls(PathRoot r, uint slot, PathWords at, uint flags, RayDesc ray,
         Payload w;
         w.words = cover;
         Traced h = trace_hit(r.scene.tlas, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, MASK_DIELECTRIC, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, ray, w);
+        if (h.hit())
+            mark_met(r.scene, h.instance_index());
         if (!h.hit())
             break;
         ray.TMin = past(h.t());
@@ -1839,6 +1856,8 @@ void walk_traced(PathRoot r, uint slot, PathWords at, inout Walk e, float3 clear
         Payload p;
         p.words = cover;
         last = trace_hit(r.scene.tlas, RAY_FLAG_FORCE_OPACITY_MICROMAP_2_STATE, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, path_ray(q.origin, q.dir, q.length), p);
+        if (last.hit())
+            mark_met(r.scene, last.instance_index());
         count_ray(r, trail);
         if (!last.hit())
         {
@@ -2337,6 +2356,8 @@ uint trace_ray<M : IMedium, let VIEW : bool, let PHOTON : bool>(PathRoot r, uint
     {
         p.words = path_payload(cover);
         h = trace_hit(r.scene.tlas, flags | search.flags, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, ray, p);
+        if (h.hit())
+            mark_met(r.scene, h.instance_index());
         count_ray(r, trail);
         p.words.x |= met_front;
         if (!primary)
@@ -3471,6 +3492,8 @@ public void photon_paths(PathRoot r)
             p.words = path_payload(new_path_cover(mask, COVER_ALPHA, PRESENCE_NONE, 0, hit_context(HIT_SECONDARY, 0, cone, 0.0)));
             // What the light sees of an alpha-tested caster is its coverage itself.
             h = trace_hit(r.scene.tlas, RAY_FLAG_NONE, mask, RAY_TYPE_PATH, RAY_TYPES, MISS_SCATTER, path_ray(asfloat(w0.xyz), oct_decode_snorm16(w1.x), asfloat(start.words.y)), p);
+            if (h.hit())
+                mark_met(r.scene, h.instance_index());
             if (!h.hit() || (may2(MAY2_SPLATS) && h.record<HitData>().class_id() == CLASS_SPLAT))
             {
                 if (!UNIFORM_REORDER)

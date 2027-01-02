@@ -950,6 +950,12 @@ public struct SkinnedGpu
     uint joint_count;       ///< joints it takes from the palette
 }
 
+/// Skinned copies and posed grooms that no view sees (`hidden_from_views`) and no ray hit for
+/// REST_AFTER updates rest: they take their pose in one of REST_PERIOD updates only, until
+/// something sees them.
+[Host] public static const uint REST_AFTER = 32;
+[Host] public static const uint REST_PERIOD = 8; ///< as REST_AFTER says
+
 /// `SkinStateGpu.cut` before a copy has taken one.
 public static const uint SKIN_NO_CUT = 0xffffffff;
 
@@ -965,6 +971,10 @@ public struct SkinStateGpu
     uint job;               ///< its BLAS build record
     uint previous;          ///< 1: last frame's palette is written, which its motion takes
     uint bucket;            ///< the distance bucket its skinning was admitted by (`skin.slang`)
+    uint unseen;            ///< updates in a row that nothing saw it
+    uint rests;             ///< 1: it skipped this frame's skinning, and `lo` and `hi` are of its last
+    uint asked;             ///< clusters it asked room for when it last skinned
+    float3 joints;          ///< where its palette had it when it was last placed (`palette_middle`), mesh space
 }
 
 /// A model made resident from a mounted pack: its mesh, the material of each section and its
@@ -1213,7 +1223,9 @@ public struct SceneRoot
     /// where the PTLAS has no zone tree.
     float* zone_frames;
     uint* blocks;             ///< BLOCK_*
-    uint64_t _pad1;           ///< zero
+    /// By PTLAS instance: not 0 where a ray hit it since `take_met` last asked. Null while the views see
+    /// every skinned copy and posed groom, and in a new PTLAS's first frame.
+    uint8_t* met;
 }
 
 /// A focus of the scene's set: a point the scene chooses geometry for, and the detail of the
@@ -1262,6 +1274,28 @@ public MediumProxyGpu scene_proxy(SceneRoot* s, uint instance_index)
 public float3 proxy_render_center(SceneRoot* s, MediumProxyGpu p)
 {
     return float3((p.cell - s.origin_cell.xyz) << uint(s.origin_cell.w)) + p.offset;
+}
+
+/// Notes that a ray hit PTLAS instance `index`, for the skinned copies and grooms that rest while
+/// nothing sees them (`REST_AFTER`). Its size alone costs time in kernels that trace often, so it
+/// marks the instance without asking what it is.
+public void mark_met(SceneRoot* s, uint index)
+{
+    if (!(may2(MAY2_SKINNING) || may2(MAY2_STRANDS)) || s.met == nullptr)
+        return;
+    // The read keeps rays from writing one byte over and over.
+    uint8_t* met = s.met + index;
+    if (*met == 0)
+        *met = 1;
+}
+
+/// Whether a ray hit PTLAS instance `index` since the last call, as far as `mark_met` notes it.
+public bool take_met(SceneRoot* s, uint index)
+{
+    if (s.met == nullptr || index >= s.proxy_base || s.met[index] == 0)
+        return false;
+    s.met[index] = 0;
+    return true;
 }
 
 /// The producer entry of PTLAS instance or visible-cluster index `index`; false for slots

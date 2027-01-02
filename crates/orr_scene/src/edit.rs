@@ -27,8 +27,10 @@ use orr_pack::Aabb;
 use orr_pack::mesh::{Cluster, Group, LOCAL_LOW_MAX, MeshHeader, PageHeader};
 
 use crate::accel::{
-    self, AccelKernels, ClasBatch, ClasSource, ClusterBuild, ClusterInfo, CutSplit, PageMicromap,
+    self, AccelKernels, AccelShared, ClasBatch, ClasSource, ClusterBuild, ClusterInfo, CutSplit,
+    PageMicromap,
 };
+use crate::clusters::ClusterIds;
 use crate::loading::{BlobSource, Loading, Msg, Queue, landed, read_decoded};
 use crate::memory::{Block, UploadWindow};
 use crate::mount::{Staged, StagedCopy, page_infos, submit_copies};
@@ -272,8 +274,10 @@ pub(crate) struct EditTask {
     pub(crate) loading: std::sync::Weak<Loading>,
     pub(crate) source: Arc<BlobSource>,
     pub(crate) meshes: Vec<TaskMesh>,
+    /// Clusters of its own pages and its placed element clusters, which each take an id.
+    pub(crate) clusters: u32,
     pub(crate) cancel: Arc<AtomicBool>,
-    pub(crate) micromaps_per_submit: u32,
+    pub(crate) accel: Arc<AccelShared>,
     pub(crate) done: Mutex<EditDone>,
     pub(crate) outstanding: AtomicUsize,
 }
@@ -292,7 +296,7 @@ pub(crate) struct EditDone {
 /// A finished edit, handed to the render thread once its copies have landed.
 pub(crate) struct EditBatch {
     pub(crate) id: EditId,
-    /// What its copies and its pages' micromaps signal.
+    /// What its copies, its pages' micromaps and the bind of its cluster ids' entries signal.
     pub(crate) points: Vec<TimelinePoint>,
     pub(crate) result: Result<EditLoaded, Arc<Error>>,
 }
@@ -312,6 +316,9 @@ pub(crate) struct EditLoaded {
     pub(crate) addresses: Vec<u64>,
     pub(crate) clusters: Vec<Vec<ClusterInfo>>,
     pub(crate) micromaps: Vec<Option<(Micromap, Allocation<u8>)>>,
+    /// Those of its own pages' clusters, page after page, then of its private shape meshes', then
+    /// of its placed element clusters.
+    pub(crate) ids: ClusterIds,
 }
 
 impl EditTask {
@@ -435,20 +442,27 @@ pub(crate) fn finish(loading: &Loading, device: &Device, task: &Arc<EditTask>) {
                 src: staging,
                 dst: block.gpu().address().0,
             }];
-            let built = submit_copies(device, &copies, &[]).and_then(|copied| {
+            let accel = &task.accel;
+            let ids = ClusterIds::take(accel, device, task.clusters)
+                .and_then(|ids| Ok((ids, accel.clusters.bind(device)?)));
+            let built = ids.and_then(|(ids, bound)| {
+                let copied = submit_copies(device, &copies, &[])?;
                 let pages: Vec<(u64, Option<PageMicromap>)> =
                     addresses.iter().copied().zip(regions).collect();
-                accel::page_micromaps(device, &pages, task.micromaps_per_submit, copied)
-                    .map(|(m, built)| (m, copied.into_iter().chain(built).collect()))
+                let most = accel.limits.micromaps;
+                let (m, built) = accel::page_micromaps(device, &pages, most, copied)?;
+                let points = bound.into_iter().chain(copied).chain(built).collect();
+                Ok((ids, m, points))
             });
             match built {
-                Ok((micromaps, points)) => (
+                Ok((ids, micromaps, points)) => (
                     Ok(EditLoaded {
                         block,
                         pages_bytes,
                         addresses,
                         clusters,
                         micromaps,
+                        ids,
                     }),
                     points,
                 ),

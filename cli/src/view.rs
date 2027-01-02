@@ -11,6 +11,7 @@ use crate::look::{Picture, REFERENCE_SETTLE};
 use crate::panel::{Panel, Playback, Settings};
 use crate::scene::Scene;
 use crate::session::{Session, Shot, gpu, sun_ids};
+use crate::sound::Sound;
 
 /// Opens a window, or says why none opens.
 pub(crate) fn open([w, h]: [u32; 2]) -> Result<Window, String> {
@@ -35,6 +36,11 @@ pub(crate) fn view(args: &View) -> Result<()> {
         .lock_on_click();
     let mut session = Session::new(&scene, look, &picture, true)?;
     session.clock.looping = true;
+    if Sound::any(&scene) {
+        session.sound = Sound::live(&scene, &mut session.renderer)
+            .inspect_err(|e| log::warn!("the scene's sounds don't play: {e}"))
+            .ok();
+    }
     let overlay = Overlay::new(session.frames_in_flight);
     window.attach_egui(overlay.context());
     let available = [session.denoises, session.skies];
@@ -48,6 +54,7 @@ pub(crate) fn view(args: &View) -> Result<()> {
     );
     let mut playback = Playback {
         seconds: 0.0,
+        seeks: 0,
         length: session.clock.length,
         paused: false,
         speed: look.motion.speed,
@@ -113,6 +120,11 @@ pub(crate) fn view(args: &View) -> Result<()> {
         };
         let mut shot = Shot::of(shown, playback.seconds, delta);
         shot.cut = settings.reference != applied.reference;
+        shot.seeks = playback.seeks;
+        shot.speed = match playback.paused {
+            true => 0.0,
+            false => playback.speed,
+        };
         let mut ui = |pass: &mut UiPass<'_, '_>, id| panel.overlay.paint(pass, id);
         shot.ui = Some(&mut ui);
         session.frame_with(Some(&mut display), shot, |w, sky| {

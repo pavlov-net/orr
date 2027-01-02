@@ -2239,7 +2239,8 @@ impl Streaming {
         loads.extend(blob_loads);
         let mut tasks = split_tasks(loads, self.clas.is_some());
         let clas_waits = self.clas.as_ref().is_some_and(|c| c.pending(w.device));
-        if tasks.is_empty() && (!self.unbinds.is_empty() || clas_waits) {
+        let pages_wait = self.accel.clusters.step();
+        if tasks.is_empty() && (!self.unbinds.is_empty() || clas_waits || pages_wait) {
             tasks.push(Vec::new());
         }
         // The first task unbinds, before any later one binds a tile again.
@@ -3952,6 +3953,12 @@ fn submit(
     (points, loaded): (&mut Vec<TimelinePoint>, &mut Vec<TimelinePoint>),
     unbound: &mut bool,
 ) -> Result<()> {
+    let clusters = task.accel.clusters.bind(device)?;
+    // Only mesh pages have cluster ids, and the bind may be behind a long build that the other
+    // loads need not wait for.
+    if (loads.iter()).any(|l| matches!(l.placed, Some(Placed::MeshPage(_)))) {
+        points.extend(clusters);
+    }
     // What the copies and decodes read is decompressed first.
     let decompressed = decompress(device, task, regions, points)?;
     let after: &[TimelinePoint] = decompressed.as_slice();
@@ -3964,8 +3971,8 @@ fn submit(
             _ => None,
         })
         .collect();
-    let mut tiles = task.tiles.lock().unwrap();
     if !bound.is_empty() || !task.unbinds.is_empty() {
+        let tiles = task.tiles.lock().unwrap();
         let mut per_texture: Vec<(&TexStream, Vec<TileBind<'_>>)> = Vec::new();
         let entries = task
             .unbinds
@@ -3993,9 +4000,13 @@ fn submit(
         for (s, list) in &per_texture {
             binds.tiles(&s.texture, list)?;
         }
+        // The bind can take the driver long, and every frame takes this lock. The slots, held
+        // until the unbinds below return theirs, keep the memory they lie in.
+        drop(tiles);
         points.push(device.bind_sparse(&binds)?);
     }
     *unbound = true;
+    let mut tiles = task.tiles.lock().unwrap();
     for u in &task.unbinds {
         tiles.free_retired(u.slot);
     }

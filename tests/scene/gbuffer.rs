@@ -3107,10 +3107,10 @@ fn shoot_probed(
     pixels: &[[u32; 2]],
 ) -> (Frame, Vec<PixelProbe>) {
     let mut f = begin_shot(w, placed, shot, write);
+    let desc = shot_view(placed, shot, placed.history);
+    f.expect_view(&desc, false).unwrap();
     f.update_scenes(&mut compute).unwrap();
-    let view = f
-        .raster_view(&shot_view(placed, shot, placed.history))
-        .unwrap();
+    let view = f.raster_view(&desc).unwrap();
     for &pixel in pixels {
         f.probe(&view, pixel).unwrap();
     }
@@ -13120,6 +13120,58 @@ fn skinned_tables_grow_under_frames_in_flight_and_every_frame_stays_exact() {
     assert_clean();
 }
 
+/// A scene whose skinned copies are all removed records no skinning once the frame that removed them
+/// has completed, and skins and traces a copy placed after that in its first frame.
+#[test]
+fn skinning_stops_with_the_last_skinned_copy_and_starts_with_the_next() {
+    let _serial = serial();
+    let mut w = finest_world();
+    let copies = [-0.4, 0.4].map(|x| (Mat3::IDENTITY, Vec3::new(x, 0.0, 0.0)));
+    let worms = place_worms(&mut w, "worm", &copies, false);
+    let model = w.model("worm");
+    let skins = |w: &World| w.scenes.stats().gpu.iter().any(|p| p.name == "skin");
+    // Its rays are traced before another frame changes what they meet.
+    let covered = |g: &Frame, what: &str| {
+        assert_traced_as_drawn(g, what);
+        g.ids.iter().filter(|&&id| id != 0).count()
+    };
+    // A frame reports the one before it, which has completed.
+    shoot_worms(&mut w, &worms, &worm_shot(1), 0.7, 0.0);
+    let before = shoot_worms(&mut w, &worms, &worm_shot(2), 0.7, 0.0);
+    assert!(skins(&w), "no skinning to stop");
+    let (.., clusters) = skinned_entry(&before.view, 0);
+    let shown = covered(&before, "placed");
+    assert!(!clusters.is_empty() && shown > 0);
+
+    shoot_with(&mut w, &worms.placed, &worm_shot(3), |s| {
+        s.remove(worms.placed.ranges[0]);
+    });
+    shoot_worms(&mut w, &worms, &worm_shot(4), 0.7, 0.0);
+    let empty = shoot_worms(&mut w, &worms, &worm_shot(5), 0.7, 0.0);
+    assert!(!skins(&w), "a scene without skinned copies skins");
+    assert_eq!(covered(&empty, "removed"), 0);
+
+    let back = shoot_with(&mut w, &worms.placed, &worm_shot(6), |s| {
+        write_palette(s, &worms, 0.7, 0.0);
+        s.add_skinned(&SkinnedDesc {
+            model,
+            copies: copies.len() as u32,
+            transforms: worms.placed.group,
+            first: 0,
+            palette: worms.palette,
+            palette_first: 0,
+            material_set: None,
+            flags: InstanceFlags::RASTER | InstanceFlags::RAY,
+            rt_range: 100.0,
+            user_tag: 0,
+        })
+        .unwrap();
+    });
+    assert_eq!(skinned_entry(&back.view, 0).2, clusters);
+    assert_eq!(covered(&back, "placed again"), shown);
+    assert_clean();
+}
+
 /// Worms in a row going away from the eye, in a scene whose skinning starts with room for three
 /// and a half of them: the three nearest the focus take it, whatever order the GPU asks in, and
 /// the rest are refused until the frames read back what they all asked for and the room holds
@@ -13219,14 +13271,100 @@ fn a_skinned_copy_no_view_saw_takes_the_culled_threshold() {
     let [seen, behind] = shoot(&mut w, ahead);
     assert_eq!(seen.cut, new.cut, "ahead");
     assert!(seen.cut < behind.cut, "cut {} behind", behind.cut);
-    // The frame that turns goes by what the view before it saw.
-    shoot(&mut w, -ahead);
-    let [behind, turned] = shoot(&mut w, -ahead);
+    // The one that the view turns away from goes by what the view before saw.
+    let turned = shoot(&mut w, -ahead)[1];
     assert_eq!(turned.cut, seen.cut, "turned to");
+    let [behind, turned] = shoot(&mut w, -ahead);
+    assert_eq!(turned.cut, seen.cut, "still turned to");
     assert!(seen.cut < behind.cut, "cut {} turned from", behind.cut);
     let skin = last_stats(&mut w, 5).skin;
     assert_eq!(skin.clusters, seen.clusters + behind.clusters);
     assert_eq!(skin.asked, 2 * seen.clusters);
+    assert_clean();
+}
+
+/// A worm behind the camera leaves the scene in most frames once no view has seen it and no ray has
+/// hit it for 32. A ray that hits it, a view that turns to it, a cut and a palette or transform that
+/// takes it into the view each bring it back in their own frame, or for a ray in the next, to stay.
+#[test]
+fn a_skinned_copy_nothing_sees_or_hits_rests() {
+    let _serial = serial();
+    let mut w = finest_world();
+    let eye = DVec3::new(0.0, 0.8, 0.0);
+    let ahead = DVec3::new(0.0, 0.0, -4.0);
+    let copies = [ahead, -ahead].map(|p| (Mat3::IDENTITY, p.as_vec3()));
+    let worms = place_worms(&mut w, "worm", &copies, false);
+    let mut frame = 0;
+    // `carried`: by its palette; `moved`: by its transform.
+    let mut shoot = |toward: DVec3, cut: bool, carried: DVec3, moved: DVec3| {
+        frame += 1;
+        let mut shot = Shot::at(eye, eye + toward, frame);
+        shot.reset |= cut;
+        let g = shoot_with(&mut w, &worms.placed, &shot, |s| {
+            let pose = worm_palette(0.02 * frame as f32);
+            let by = [DVec3::ZERO, carried].map(|by| Affine3::from_translation(by.as_vec3()));
+            let posed = by
+                .iter()
+                .flat_map(|&by| pose.iter().map(move |&p| (by * p).into()));
+            let palette = s.transforms(worms.palette, 0, 2 * worms.joints).unwrap();
+            for (m, posed) in palette.iter_mut().zip(posed) {
+                *m = posed;
+            }
+            s.transforms(worms.placed.group, 1, 1).unwrap()[0] =
+                Affine3::from_translation((moved - ahead).as_vec3()).into();
+        });
+        let there = [0, 1].map(|e| skinned_entry(&g.view, e).1.clusters != 0);
+        (g, there)
+    };
+    let still = DVec3::ZERO;
+    let hits = |g: &Frame| {
+        let r = rays(&g.view, &trace::MODULE, "pixels", 5);
+        r.traced.iter().filter(|t| t.instance != 0).count()
+    };
+    // The first frame has no last render, and the next is the first that finds it unseen.
+    for i in 0..33 {
+        let (_, now) = shoot(ahead, false, still, still);
+        assert_eq!(now, [true; 2], "frame {i}");
+    }
+    type Shoot<'a> = dyn FnMut(DVec3, bool, DVec3, DVec3) -> (Frame, [bool; 2]) + 'a;
+    let rest = |shoot: &mut Shoot<'_>, why: &str| {
+        let mut there = 0;
+        for i in 0..80 {
+            let (_, now) = shoot(ahead, false, still, still);
+            assert!(now[0], "the one in view rests in frame {i} {why}");
+            there += u32::from(i >= 40 && now[1]);
+        }
+        assert!((1..16).contains(&there), "in {there} of 40 frames {why}");
+    };
+    rest(&mut shoot, "at first");
+    let mut woke = false;
+    for _ in 0..80 {
+        let (g, now) = shoot(ahead, false, still, still);
+        woke = now[1];
+        assert_eq!(hits(&g) > 0, woke, "a ray hit it");
+        if woke {
+            break;
+        }
+    }
+    assert!(woke, "never there for a ray");
+    for i in 0..32 {
+        let (_, now) = shoot(ahead, false, still, still);
+        assert_eq!(now, [true; 2], "{i} frames after a ray hit it");
+    }
+    for (toward, cut, carried, moved, why) in [
+        (ahead, true, still, still, "a cut"),
+        (-ahead, false, still, still, "the turn"),
+        (ahead, false, 2.0 * ahead, still, "its palette moved"),
+        (ahead, false, still, 2.0 * ahead, "its transform moved"),
+    ] {
+        rest(&mut shoot, why);
+        for i in 0..32 {
+            let (_, now) = shoot(toward, cut && i == 0, carried, moved);
+            assert_eq!(now, [true; 2], "{i} frames after {why}");
+        }
+    }
+    let skin = last_stats(&mut w, 1000).skin;
+    assert_eq!(skin.refused, 0);
     assert_clean();
 }
 

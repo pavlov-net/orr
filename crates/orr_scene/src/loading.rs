@@ -1050,27 +1050,47 @@ pub(crate) fn read_stored(
         Some(i) => src.archive.chunks(&b)[i as usize].stored_len,
         None => b.stored_len,
     };
-    let file = Arc::clone(&src.file.as_ref().expect("file archive").reads);
-    let end = range.skip as usize + stored_len as usize;
-    let len = range.len as usize;
-    read_file(
-        &loading,
-        src.ring,
-        file,
+    let at = range.offset + u64::from(range.skip);
+    read_range(
+        src,
         range.offset,
-        len,
-        None,
+        range.len as usize,
         queue,
         move |r| match r {
+            Ok(buf) => then(part_read(buf.as_slice(), range.offset, at, stored_len)),
             Err(e) => then(Err(e)),
-            Ok(buf) if buf.len() < end => then(Err(orr_pack::Error::Truncated {
-                need: range.offset + end as u64,
-                have: range.offset + buf.len() as u64,
-            }
-            .into())),
-            Ok(buf) => then(Ok(&buf.as_slice()[range.skip as usize..end])),
         },
     );
+}
+
+/// The `len` bytes at `offset` in a file in `bytes`, which were read from `from` on.
+pub(crate) fn part_read(bytes: &[u8], from: u64, offset: u64, len: u32) -> Result<&[u8]> {
+    let start = (offset - from) as usize;
+    let end = start + len as usize;
+    bytes.get(start..end).ok_or_else(|| {
+        orr_pack::Error::Truncated {
+            need: from + end as u64,
+            have: from + bytes.len() as u64,
+        }
+        .into()
+    })
+}
+
+/// Reads `len` bytes of the file of `src` from `offset`, both whole sectors, into a read buffer
+/// and hands it to `then` in a job on `queue`. A read error goes to `then` on the thread that saw
+/// it. Without a loading side `then` is not called.
+pub(crate) fn read_range(
+    src: &BlobSource,
+    offset: u64,
+    len: usize,
+    queue: Queue,
+    then: impl FnOnce(Result<AlignedBuf>) + Send + 'static,
+) {
+    let Some(loading) = src.loading.upgrade() else {
+        return;
+    };
+    let file = Arc::clone(&src.file.as_ref().expect("file archive").reads);
+    read_file(&loading, src.ring, file, offset, len, None, queue, then);
 }
 
 /// Reads `len` bytes of `file` from `offset` into `into`, or into a read buffer without one, on
@@ -1113,7 +1133,7 @@ fn read_file(
 
 /// Whether [`read_into`] reads blob `b`, or its chunk `chunk`, straight into a destination at
 /// a sector that holds its decoded length rounded up to a sector, of the process's own pages
-/// ([`Block::own_pages`]) or not: its stored form is its decoded form, read from the file,
+/// ([`Block::own_pages`]) or not: its stored form is its decoded form, at a sector of the file,
 /// and the destination is memory the file's reads can go into. An empty blob covers no
 /// sector, and a ring read fills at least one.
 pub(crate) fn reads_straight(
@@ -1126,7 +1146,7 @@ pub(crate) fn reads_straight(
     b.codec() == Codec::None
         && b.filter() == Filter::None
         && len > 0
-        && src.archive.stored(b, chunk).is_none()
+        && src.archive.stored_range(b, chunk).skip == 0
         && src
             .file
             .as_ref()
@@ -1403,9 +1423,8 @@ pub(crate) fn read_stored_into(
     let stored_len = match chunk {
         Some(i) => src.archive.chunks(&b)[i as usize].stored_len,
         None => b.stored_len,
-    } as usize;
-    let skip = range.skip as usize;
-    let end = skip + stored_len;
+    };
+    let skip = u64::from(range.skip);
     let ptr = NonNull::new(at as *mut u8).expect("a mapping");
     // SAFETY: `at` is at a sector boundary and holds `range.len` bytes, which only this read
     // uses until `then` returns.
@@ -1421,12 +1440,11 @@ pub(crate) fn read_stored_into(
         queue,
         move |r| match r {
             Err(e) => then(Err(e)),
-            Ok(buf) if buf.len() < end => then(Err(orr_pack::Error::Truncated {
-                need: range.offset + end as u64,
-                have: range.offset + buf.len() as u64,
+            Ok(buf) => {
+                let at = range.offset + skip;
+                let stored = part_read(buf.as_slice(), range.offset, at, stored_len);
+                then(stored.map(|s| (skip, s)));
             }
-            .into())),
-            Ok(buf) => then(Ok((skip as u64, &buf.as_slice()[skip..end]))),
         },
     );
 }
@@ -1493,13 +1511,7 @@ pub(crate) fn read_decoded(
             chunk,
             queue,
             Box::new(move |stored| match stored {
-                Ok(s) => SCRATCH.with_borrow_mut(|out| {
-                    out.resize(chunk.map_or(b.raw_len, |i| b.chunk_len(i)) as usize, 0);
-                    match a.decode(&b, chunk, s, out) {
-                        Ok(()) => then(Ok(out)),
-                        Err(e) => then(Err(e.into())),
-                    }
-                }),
+                Ok(s) => decoded(&a, &b, chunk, s, then),
                 Err(e) => then(Err(e)),
             }),
         );
@@ -1543,8 +1555,24 @@ unsafe fn load_metal_io(
 }
 
 thread_local! {
-    /// What [`read_decoded`] decodes into on each worker.
     static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Decodes blob `b`, or its chunk `chunk`, from its stored bytes into the calling worker's
+/// scratch and hands the decoded bytes to `then`, for decoded bytes the CPU reads.
+pub(crate) fn decoded<R>(
+    archive: &Archive,
+    b: &Blob,
+    chunk: Option<u32>,
+    stored: &[u8],
+    then: impl FnOnce(Result<&[u8]>) -> R,
+) -> R {
+    SCRATCH.with_borrow_mut(|s| {
+        let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i));
+        s.resize(len as usize, 0);
+        let r = archive.decode(b, chunk, stored, s);
+        then(r.map(|()| &s[..]).map_err(Error::from))
+    })
 }
 
 /// The watcher threads and the helper thread, stopped and joined when this drops: as the loading

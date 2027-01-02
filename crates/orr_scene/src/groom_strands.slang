@@ -3,9 +3,10 @@
 //
 // `strands` writes what no pose changes, once after the entry is set: uvs, colors and segments.
 // `points` writes positions and radii: once for strands at rest, every frame for others, with last
-// frame's positions. The radii of strands that the consumer moves never change. Strands whose
-// palette isn't written wait at rest, and nothing shows them. The entry's BLAS holds them there,
-// since it is built once and then only updated.
+// frame's positions. While nothing sees them, posed strands move once in several frames
+// (`REST_AFTER`). The radii of strands that the consumer moves never
+// change. Strands whose palette isn't written wait at rest, and nothing shows them. The entry's
+// BLAS holds them there, since it is built once and then only updated.
 #include "orr_root.h"
 import orr_pack.groom;
 import orr_shaders.abi;
@@ -33,10 +34,16 @@ struct GroomRoot
     uint palette_first;
     uint joint_count;       // 0: without a palette
     uint fresh;             // the entry's first fill
-    uint _pad0;
+    uint motion;            // GROOM_*
     uint64_t _pad1;
 }
 ORR_ROOT(GroomRoot);
+
+// `GroomRoot.motion`.
+[Host] public static const uint GROOM_MOVE = 0;   // the strands take their pose
+[Host] public static const uint GROOM_SETTLE = 1; // they moved last frame and stay in this one
+[Host] public static const uint GROOM_STAY = 2;   // they stay
+[Host] public static const uint GROOM_RISE = 3;   // they stayed last frame and take their pose
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -69,22 +76,48 @@ void points(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
     uint k = grid_index(group) * 64 + thread;
     ProducerBatch b = root.scene.batches[root.entry];
     bool shown = palette_shown(root.scene, root.palette_group, root.palette_first, root.joint_count);
+    bool stays = root.motion == GROOM_SETTLE || root.motion == GROOM_STAY;
+    if (stays && k == 0)
+    {
+        // What stays goes with its palette, and is there again with it.
+        ProducerStateGpu* st = root.scene.producer_state + root.entry;
+        if (!shown && st.clusters != 0)
+        {
+            st.withheld = st.clusters;
+            st.clusters = 0;
+        }
+        else if (shown && st.withheld != 0)
+        {
+            st.clusters = st.withheld;
+            st.withheld = 0;
+        }
+    }
     if (k == 0)
     {
         *b.vertex_count = shown ? root.vertex_count : 0;
         *b.segment_count = shown ? root.vertex_count - root.strand_count : 0;
     }
-    if (k >= root.strand_count || (!shown && root.fresh == 0))
+    if (k >= root.strand_count || root.motion == GROOM_STAY || (!shown && root.fresh == 0))
         return;
     uint first = root.strands[0];
     uint start = root.strands[k] - first;
     uint end = root.strands[k + 1] - first;
+    // The last frame drew them where they stayed.
+    bool stood = root.motion != GROOM_MOVE;
+    if (stood)
+    {
+        for (uint i = start; i < end; i++)
+            b.previous[i] = b.positions[i];
+    }
+    if (stays)
+        return;
     if (root.points != nullptr)
     {
         for (uint i = start; i < end; i++)
         {
             b.positions[i] = root.points[i];
-            b.previous[i] = root.previous[i];
+            if (!stood)
+                b.previous[i] = root.previous[i];
             if (root.fresh != 0)
                 b.radii[i] = root.vertices[i].radius;
         }
@@ -124,6 +157,7 @@ void points(uint3 group: SV_GroupID, uint thread: SV_GroupThreadID)
         bool posed = all(isfinite(at)) && isfinite(radius);
         b.positions[i] = posed ? at : v.position;
         b.radii[i] = posed ? radius : 0.0;
-        b.previous[i] = transform_point(before, v.position);
+        if (!stood)
+            b.previous[i] = transform_point(before, v.position);
     }
 }
