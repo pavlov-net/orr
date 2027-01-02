@@ -43,6 +43,7 @@ use crate::film::Record;
 use crate::shaders::types::{ForestLand, Meadow, Mountains};
 
 pub mod creature;
+pub mod environment;
 pub mod fetch;
 pub mod field;
 pub mod film;

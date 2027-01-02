@@ -37,6 +37,7 @@ orr_cook.workspace = true
 orr_color.workspace = true
 orr_shaders.workspace = true
 orr_atmosphere.workspace = true
+orr_liquid.workspace = true
 orr_terrain.workspace = true
 test_util.workspace = true
 bytemuck.workspace = true
@@ -96,6 +97,10 @@ path = "rigid-parts.rs"
 [[example]]
 name = "producer-field"
 path = "producer-field.rs"
+
+[[example]]
+name = "pour"
+path = "pour.rs"
 
 [[example]]
 name = "dielectrics"

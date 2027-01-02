@@ -9,6 +9,7 @@ mod clouds;
 mod gpu;
 mod jolt;
 mod lighting;
+mod liquid;
 mod ocean;
 #[path = "output/gpu/mod.rs"]
 mod output;

@@ -60,6 +60,7 @@ orr_output.workspace = true
 orr_pack.workspace = true
 orr_scene.workspace = true
 orr_shaders.workspace = true
+orr_liquid.workspace = true
 orr_terrain.workspace = true
 png.workspace = true
 raw-window-handle.workspace = true

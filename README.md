@@ -36,6 +36,8 @@ no legacy raster path carried along.
 - **Physics:** Rigid bodies, joints, and collision shapes cooked from USD and simulated with
   [Jolt](https://github.com/jrouwe/JoltPhysics), cloth made in code, and cooked hair simulated on
   the GPU, with blended poses and motion vectors (`orr_jolt`).
+- **Liquids:** Water simulated on the GPU as it pours, splashes, sloshes and fizzes in a glass
+  (`orr_liquid`).
 - **Sound:** Walls that muffle, corners that sound bends around and rooms that echo, traced on the
   GPU through the same geometry as light and played by [FMOD](https://www.fmod.com/) (`orr_fmod`) or
   your own audio engine.

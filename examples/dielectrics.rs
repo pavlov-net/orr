@@ -16,7 +16,6 @@
 //! unless told otherwise. Headless runs keep the camera still, render 480 x 270 for 120 frames
 //! unless told otherwise and write the last frame as a PNG.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -40,6 +39,7 @@ use orr::{FrameDesc, LitView, Renderer, ViewHooks, ViewTarget};
 use orr_cook::{
     ArchiveSpec, AssetSpec, Manifest, MeshInput, MeshSettings, Source, TextureSettings, Usage,
 };
+use orr_examples::environment::write_environment;
 use orr_examples::field::{Slab, patch_triangles};
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::shaders::slab;
@@ -470,7 +470,7 @@ fn cook(reach: f32) -> Arc<[u8]> {
     let dir = std::env::temp_dir().join(format!("orr-dielectrics-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let sky = dir.join("sky.hdr");
-    write_sky(&sky);
+    write_environment(&sky, sky_radiance);
     let [g, pool, glass_name, amber_name, jade_name] = MODELS;
     let manifest = Manifest {
         archives: vec![ArchiveSpec::new(
@@ -505,29 +505,8 @@ fn cook(reach: f32) -> Arc<[u8]> {
     pack
 }
 
-/// Writes a gradient from a bright horizon to a blue zenith with a glow around the sun, over a
-/// dim ground, as a 1024 x 512 equirectangular Radiance HDR file.
-fn write_sky(path: &Path) {
-    let (w, h) = (1024u32, 512u32);
-    let mut bytes = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {h} +X {w}\n").into_bytes();
-    for y in 0..h {
-        for x in 0..w {
-            let (theta, phi) = (
-                (y as f32 + 0.5) / h as f32 * std::f32::consts::PI,
-                (x as f32 + 0.5) / w as f32 * std::f32::consts::TAU - std::f32::consts::PI,
-            );
-            let d = Vec3::new(
-                theta.sin() * phi.sin(),
-                theta.cos(),
-                -theta.sin() * phi.cos(),
-            );
-            bytes.extend(rgbe(sky_radiance(d)));
-        }
-    }
-    std::fs::write(path, bytes).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
-}
-
-/// Sky radiance in nits, linear Rec.709, along unit direction `d`.
+/// The sky's radiance in nits, linear Rec.709, along unit direction `d`: a gradient from a bright
+/// horizon to a blue zenith with a glow around the sun, over a dim ground.
 fn sky_radiance(d: Vec3) -> Vec3 {
     let glow = 6.0 * (60.0 * (d.dot(SUN) - 1.0)).exp();
     if d.y < 0.0 {
@@ -536,16 +515,4 @@ fn sky_radiance(d: Vec3) -> Vec3 {
     let horizon = Vec3::new(0.85, 0.9, 1.0) * 5000.0;
     let zenith = Vec3::new(0.2, 0.38, 1.0) * 4000.0;
     horizon.lerp(zenith, d.y.sqrt()) * (1.0 + glow)
-}
-
-/// Radiance's shared-exponent encoding of `c`.
-fn rgbe(c: Vec3) -> [u8; 4] {
-    let v = c.max_element();
-    if v < 1e-30 {
-        return [0; 4];
-    }
-    let e = v.log2().floor() as i32 + 1;
-    let scale = 256.0 / 2f32.powi(e);
-    let m = |x: f32| (x * scale).clamp(0.0, 255.0) as u8;
-    [m(c.x), m(c.y), m(c.z), (e + 128) as u8]
 }

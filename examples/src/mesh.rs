@@ -326,6 +326,29 @@ impl MeshBuilder {
         }
     }
 
+    /// A surface of revolution about the upright axis through `center`: each of `profile` is a
+    /// distance from the axis and a height, and the normal there along the two. What lies to the
+    /// right of the profile's way is outside.
+    pub fn lathe(&mut self, section: usize, center: Vec3, profile: &[(Vec2, Vec2)], segments: u32) {
+        let first = self.positions.len() as u32;
+        for (j, &(at, normal)) in profile.iter().enumerate() {
+            for i in 0..=segments {
+                let (u, v) = (
+                    i as f32 / segments as f32,
+                    j as f32 / (profile.len() - 1) as f32,
+                );
+                let (sin, cos) = (u * std::f32::consts::TAU).sin_cos();
+                let turned = |p: Vec2| Vec3::new(p.x * cos, p.y, -p.x * sin);
+                self.vertex(center + turned(at), turned(normal), Vec2::new(u, 1.0 - v));
+            }
+        }
+        for j in 0..profile.len() as u32 - 1 {
+            for i in 0..segments {
+                self.cell(section, first + j * (segments + 1) + i, segments + 1);
+            }
+        }
+    }
+
     pub fn finish(self) -> MeshInput {
         let mut m = MeshInput {
             positions: self.positions,

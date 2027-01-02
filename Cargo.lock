@@ -3605,6 +3605,7 @@ dependencies = [
  "orr_egui",
  "orr_gpui",
  "orr_jolt",
+ "orr_liquid",
  "orr_shaders",
  "orr_terrain",
  "png",
@@ -3707,6 +3708,15 @@ dependencies = [
  "orr_scene",
  "orr_shaders",
  "thiserror 2.0.27",
+]
+
+[[package]]
+name = "orr_liquid"
+version = "0.0.5"
+dependencies = [
+ "bytemuck",
+ "orr",
+ "orr_shaders",
 ]
 
 [[package]]
@@ -5070,6 +5080,7 @@ dependencies = [
  "orr_gpui",
  "orr_jolt",
  "orr_lighting",
+ "orr_liquid",
  "orr_math",
  "orr_memory",
  "orr_output",

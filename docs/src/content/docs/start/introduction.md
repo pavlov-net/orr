@@ -78,6 +78,7 @@ apps start with three or four:
 | --- | --- |
 | [`orr_atmosphere`](/rust/orr_atmosphere/) | Spectral sky, sun, moon, aerial perspective, clouds and wind. |
 | [`orr_terrain`](/rust/orr_terrain/) | Your land under your own materials, from stones to mountains, fields of grass that sway in the wind, and a sea whose waves calm toward its shores. See the guides on [terrain](/guides/terrain/) and [oceans](/guides/ocean/). |
+| [`orr_liquid`](/rust/orr_liquid/) | Water simulated on the GPU as it pours into a glass, sloshes and fizzes. |
 | [`orr_shaders`](/rust/orr_shaders/) | Used in `build.rs` to link `orr_atmosphere` or your own Slang shaders into orr's kernels. |
 | [`orr_animation`](/rust/orr_animation/) | Skeletal animation playback, nested crossfades, two-bone IK, and GPU skinning pools. See [Animated characters](/guides/characters/). |
 | [`orr_jolt`](/rust/orr_jolt/) | Physics with [Jolt](https://github.com/jrouwe/JoltPhysics): rigid bodies, joints, and collision shapes cooked from USD, moving orr's models, cloth, and hair. See [Physics, cloth, and hair](/guides/physics/). |

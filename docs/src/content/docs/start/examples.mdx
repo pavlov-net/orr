@@ -119,6 +119,7 @@ Several also record a video with `--record film.mp4`. See
 | `rigid-parts` | Articulated rigid-part animation. |
 | `physics` | A USD stage simulated with Jolt through `orr_jolt`: crates, a lantern on a chain, a motor, a bridge that breaks, a cloth, and a person with hair and loose clothes who falls over when something hits them. Space throws balls, the left mouse button drags things around, and `C` (or `--shapes`) draws the collision shapes. `--setting` picks the air and the light: `yard`, `fog`, `dusk`, or `smoke`. |
 | `nvidia-forest` | The content pack of NVIDIA's forest ray tracing sample, from a copy you download (`--scene DIR`): SpeedTree plants on instance pages across 5 km of `orr_terrain`'s ground and grass, swaying near the camera, with ferns and stones scattered around it. `--stand X,Z,YAW,PITCH,FOV` puts the camera at eye height. |
+| `pour` | Sparkling water poured into a glass and swirled around: `orr_liquid` simulates it on the GPU, and its surface and bubbles are two producers, in a glass whose material has a higher priority, so that the water ends at its wall. |
 | `tree-viewer` | One tree from a glTF file that you pass, swaying in the wind (`--still` holds the camera). |
 | `producer-field` | Ground, grass, and a pond that the example's own GPU code generates. |
 | `zorah` | NVIDIA's Zorah sample scene from its public glTF export, which you download (`--scene DIR`): billions of triangles, streamed as the camera needs them. |
