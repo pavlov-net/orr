@@ -4,8 +4,11 @@
 //! `--clear` leaves the clouds out, `--calm` stops the wind,
 //! `--clock S` starts the clouds S seconds in and `--rate X` runs them X times real time.
 //! `--drift X` moves the camera east X degrees per second, independently of the wind.
-//! `--still` holds the camera and clouds for accumulation. `--reconstruction` selects the denoiser and
-//! render resolution, `--reference` path traces the clouds,
+//! In a window, moving or looking takes over from the drift. WASD flies, Q and E sink and rise,
+//! Shift flies faster and dragging with the right mouse button looks around. On macOS a left
+//! click also locks the pointer until Escape. Keys 1 to 6 restart the views in [`VIEWS`] order.
+//! `--still` stops the drift and wind and averages frames while the camera rests.
+//! `--reconstruction` selects the denoiser and render resolution, `--reference` path traces the clouds,
 //! and `--extent WxH` sizes the window, a headless run's image or a film. `--record FILE` writes a film
 //! instead of opening a window (`orr_examples::film` describes its flags).
 
@@ -33,7 +36,7 @@ use orr_examples::linked_clouds::KERNELS;
 use orr_examples::mesh::MeshBuilder;
 use orr_examples::planet::{self, Geodetic, PlanetCamera};
 use orr_examples::weather;
-use orr_examples::window::Window;
+use orr_examples::window::{KeyCode, Window};
 use orr_examples::{
     LensSwitches, Options, StartingReconstruction, Workers, assert_clean, device, fixed_time,
     mount_at, spawn_cook,
@@ -53,6 +56,7 @@ const EV100: f32 = 15.0;
 /// A camera and the sun over its target.
 struct View {
     name: &'static str,
+    key: KeyCode,
     camera: PlanetCamera,
     /// The sun's elevation over the target, and its azimuth clockwise from north, degrees.
     sun: [f32; 2],
@@ -67,12 +71,14 @@ const fn at(latitude: f64, longitude: f64, height: f64) -> Geodetic {
 const VIEWS: [View; 6] = [
     View {
         name: "orbit",
+        key: KeyCode::Digit1,
         camera: planet::SPACE,
         sun: planet::SUN,
         drift: 0.02,
     },
     View {
         name: "limb",
+        key: KeyCode::Digit2,
         camera: PlanetCamera {
             eye: at(-45.2, 178.2, 400_000.0),
             target: at(-30.0, 160.0, 30_000.0),
@@ -83,6 +89,7 @@ const VIEWS: [View; 6] = [
     },
     View {
         name: "terminator",
+        key: KeyCode::Digit3,
         camera: PlanetCamera {
             eye: at(-45.2, 178.2, 400_000.0),
             target: at(-36.0, 165.0, 0.0),
@@ -93,6 +100,7 @@ const VIEWS: [View; 6] = [
     },
     View {
         name: "globe",
+        key: KeyCode::Digit4,
         camera: PlanetCamera {
             eye: at(-30.0, 178.0, 20_000_000.0),
             // Off the vertical, along which the camera has no up.
@@ -104,6 +112,7 @@ const VIEWS: [View; 6] = [
     },
     View {
         name: "low",
+        key: KeyCode::Digit5,
         camera: PlanetCamera {
             eye: at(-42.0, 174.0, 500.0),
             target: at(-41.8, 174.0, 5_200.0),
@@ -114,6 +123,7 @@ const VIEWS: [View; 6] = [
     },
     View {
         name: "above",
+        key: KeyCode::Digit6,
         camera: PlanetCamera {
             eye: at(-42.0, 174.0, 3_000.0),
             target: at(-41.8, 174.0, 2_600.0),
@@ -162,12 +172,14 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     };
     let starting = (reconstruction != Reconstruction::Off).then(StartingReconstruction::new);
     let name = options.value("--view").unwrap_or("orbit");
-    let shot = VIEWS
+    let mut shot = VIEWS
         .iter()
         .find(|v| v.name == name)
         .unwrap_or_else(|| panic!("no view {name}"));
-    let mut window = (!options.headless)
-        .then(|| Window::for_run(options, "orr clouds", options.extent([1920, 1080])));
+    let title = |view: &View| format!("orr clouds: {}", view.name);
+    let mut window = (!options.headless).then(|| {
+        Window::for_run(options, &title(shot), options.extent([1920, 1080])).lock_on_click()
+    });
     let desc = RendererDesc {
         kernels: &KERNELS,
         ..RendererDesc::default()
@@ -181,8 +193,12 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
 
     let elevation = options
         .value("--sun")
-        .map_or(shot.sun[0], |e| e.parse().expect("--sun takes degrees"));
-    let to_sun = sun_over(shot.camera.target, [elevation, shot.sun[1]]);
+        .map(|e| e.parse().expect("--sun takes degrees"));
+    let sunlight = |view: &View| {
+        let [altitude, azimuth] = view.sun;
+        let angles = [elevation.unwrap_or(altitude), azimuth];
+        Light::Directional(solar_disc(sun_over(view.camera.target, angles)))
+    };
     let extent = options.extent(HEADLESS_EXTENT);
     let atmosphere = planet::atmosphere();
     let mut sky =
@@ -261,10 +277,9 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         user_tag: 0,
     })
     .expect("instances");
-    let sun = w
-        .add_light(&Light::Directional(solar_disc(to_sun)))
-        .expect("sun");
+    let sun = w.add_light(&sunlight(shot)).expect("sun");
     sky.set_lights(&[sun]);
+    sky.skip_fades();
     if let Some(c) = &clouds {
         w.set_environment(c.data());
         w.set_medium(c.data());
@@ -291,13 +306,14 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     });
     let capture = options.headless || options.out.is_some();
     let ev100 = number("--ev", EV100);
-    let [clock, rate, drift] =
-        [("--clock", 0.0), ("--rate", 1.0), ("--drift", shot.drift)].map(|(n, d)| {
-            options.value(n).map_or(d, |v| {
-                v.parse::<f64>()
-                    .unwrap_or_else(|_| panic!("{n} takes a number"))
-            })
-        });
+    let [clock, rate, drift] = ["--clock", "--rate", "--drift"].map(|n| {
+        options.value(n).map(|v| {
+            v.parse::<f64>()
+                .unwrap_or_else(|_| panic!("{n} takes a number"))
+        })
+    });
+    let clock = clock.unwrap_or(0.0);
+    let rate = rate.unwrap_or(1.0);
     let reconstructing = starting.is_some_and(|r| r.enable(&mut renderer));
     let lens = LensSwitches::new(options).lens();
     let mut average =
@@ -312,13 +328,11 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
     let started = Instant::now();
     let mut previous = 0.0;
     let mut last: Option<(u64, TimelinePoint)> = None;
+    let mut flight = None;
+    let mut shot_start = 0.0;
+    let mut camera_cut = false;
     for i in 0.. {
         if frames.is_some_and(|n| i >= n) {
-            break;
-        }
-        if let Some(w) = window.as_mut()
-            && !w.pump_showing_paths(&renderer)
-        {
             break;
         }
         let final_frame = frames.is_some_and(|n| i + 1 == n);
@@ -328,11 +342,37 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
             delta: (t - previous) as f32,
         };
         previous = t;
-        let mut camera = shot.camera;
-        if !still {
-            camera.eye.longitude += t * drift;
-            camera.target.longitude += t * drift;
+        if let Some(w) = window.as_mut() {
+            if !w.pump_showing_paths(&renderer) {
+                break;
+            }
+            for key in w.take_keys() {
+                if let Some(view) = VIEWS.iter().find(|v| v.key == key) {
+                    shot = view;
+                    shot_start = t;
+                    flight = None;
+                    camera_cut = true;
+                    w.set_title(&title(shot));
+                }
+            }
         }
+        let mut preset = shot.camera;
+        if !still && flight.is_none() {
+            let east = (t - shot_start) * drift.unwrap_or(shot.drift);
+            preset.eye.longitude += east;
+            preset.target.longitude += east;
+        }
+        if let Some(w) = window.as_mut().filter(|_| options.record.is_none()) {
+            let mut camera = flight.unwrap_or_else(|| preset.flight(shot.name));
+            let moved = camera.fly(w, time.delta);
+            if moved {
+                flight = Some(camera);
+            }
+            if camera_cut || moved {
+                average.restart(ACCUMULATE_AFTER);
+            }
+        }
+        let camera = flight.map_or_else(|| preset.pose(), |c| c.pose());
         if let Some(clouds) = &mut clouds {
             clouds.set_clock(clock + if still { 0.0 } else { t * rate });
         }
@@ -353,20 +393,24 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
                 continue;
             }
         };
-        if i == 0 {
+        if camera_cut {
+            f.scene(scene)
+                .expect("scene writer")
+                .set_light(sun, &sunlight(shot))
+                .expect("sun");
             sky.skip_fades();
         }
         let view = LitView {
             scene,
             history,
-            position: camera.position(),
-            rotation: camera.rotation(),
+            position: camera.position,
+            rotation: camera.rotation,
             projection: Projection::Centered {
                 fov_y: camera.fov_y,
                 near: 0.05,
             },
             lens,
-            camera_cut: false,
+            camera_cut,
             not_rendering_scene: false,
             screenshot: (capture && final_frame)
                 .then_some(ScreenshotRequest::Display { include_ui: false }),
@@ -399,6 +443,7 @@ pub(crate) fn run(options: &Options) -> Option<Screenshot> {
         };
         f.render_view(&view, &lighting, &output, &mut hooks)
             .expect("render view");
+        camera_cut = false;
         last = Some((id, f.end().expect("end frame")));
     }
 

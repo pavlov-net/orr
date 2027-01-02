@@ -253,9 +253,18 @@ For mountains, pass a square height map to `clouds.set_ground`. The air rises ov
 and dries as it descends. The first frame simulates several hours of airflow. Use
 `clouds.set_air_store` to reuse settled air between runs and `trim_air_store` to limit disk use.
 
-The `low` view of the [example](/start/examples/) holds the camera in place so you can see
-the wind carry the clouds. Use `--rate` to speed up the weather or `--drift` to move the
-camera east in degrees per second. To compare the real-time march with the path-traced
+In the [clouds example](/start/examples/), use **WASD** to fly, **Q** to descend and **E**
+to climb. Hold **Shift** to fly faster. Drag with the right mouse button to look around.
+On macOS you can also click to lock the pointer and press **Esc** to release it.
+Flight speed increases with altitude.
+
+The `low` view starts stationary so you can watch the wind carry the clouds. Other views
+drift east until you move or look around. Press **1–6** to restart a view (`orbit`, `limb`,
+`terminator`, `globe`, `low`, `above`). Use `--drift` to set the drift in degrees per second
+or `--rate` to speed up the weather.
+
+`--still` freezes the weather and stops the drift. You can fly to a new viewpoint and
+let frames accumulate there. To compare the real-time march with the path-traced
 reference, run the same still view with and without `--reference`. The
 [cloud model](/rust/orr_atmosphere/clouds/) describes the lighting approximations.
 

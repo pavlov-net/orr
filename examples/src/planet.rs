@@ -3,8 +3,11 @@
 //! sphere of the atmosphere's radius about [`center`], and heights are above sea level.
 
 use orr::math::camera::rh::view;
-use orr::math::{DVec3, Quat, Vec3};
+use orr::math::{DQuat, DVec3, Quat, Vec3};
 use orr_atmosphere::{Aerosol, Atmosphere};
+
+use crate::fly::Camera;
+use crate::window::Window;
 
 /// The planet's radius, m: [`Atmosphere::earth`]'s.
 pub const RADIUS: f64 = 6_360_000.0;
@@ -146,6 +149,62 @@ impl PlanetCamera {
     pub fn rotation(&self) -> Quat {
         self.pose().rotation
     }
+
+    /// Starts flying from this view with the horizon level.
+    pub fn flight(&self, name: &'static str) -> Flight {
+        let eye = self.position();
+        let up = up(eye);
+        let toward = self.target.position() - eye;
+        let right = toward.cross(up).normalize();
+        let back = right.cross(up);
+        Flight {
+            horizon: DQuat::from_rotation_axes(right, up, back),
+            local: Camera {
+                name,
+                position: DVec3::Y * self.eye.height,
+                yaw: 0.0,
+                pitch: toward.dot(up).atan2(-toward.dot(back)) as f32,
+                roll: 0.0,
+                fov_y: self.fov_y,
+            },
+        }
+    }
+}
+
+/// A fly camera in a tangent frame that follows it around the planet.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Flight {
+    horizon: DQuat,
+    local: Camera,
+}
+
+impl Flight {
+    pub fn pose(&self) -> Pose {
+        Pose {
+            position: center() + self.horizon * (DVec3::Y * (RADIUS + self.local.position.y)),
+            rotation: self.horizon.as_quat() * self.local.rotation(),
+            fov_y: self.local.fov_y,
+        }
+    }
+
+    /// Speed scales with altitude up to the size of the planet, so a sustained climb
+    /// stops accelerating. Returns whether the view changed.
+    pub fn fly(&mut self, window: &mut Window, dt: f32) -> bool {
+        let was = *self;
+        let height = self.local.position.y;
+        let speed = 20.0 + 0.1 * height.min(RADIUS) as f32;
+        self.local.fly(window, speed, dt);
+
+        // Travel the horizontal step along a great circle, carrying the heading with it.
+        let p = self.local.position;
+        if p.x != 0.0 || p.z != 0.0 {
+            let turn = DQuat::from_scaled_axis(DVec3::Y.cross(p) / (RADIUS + height));
+            self.horizon = (self.horizon * turn).normalize();
+        }
+        // The atmosphere needs an eye outside the planet.
+        self.local.position = DVec3::Y * p.y.max(2.0);
+        *self != was
+    }
 }
 
 /// The view from space: 400 km over the Pacific, looking north along the ranges to the anchor's
@@ -159,6 +218,48 @@ pub const SPACE: PlanetCamera = PlanetCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window::KeyCode;
+
+    #[test]
+    fn strafing_along_the_equator_keeps_the_horizon_and_heading() {
+        let view = |longitude| PlanetCamera {
+            eye: Geodetic::new(0.0, longitude, 400_000.0),
+            target: Geodetic::new(4.0, longitude, 0.0),
+            fov_y: 0.6,
+        };
+        let start = view(120.0);
+        let mut flight = start.flight("equator");
+        let check = |actual: Pose, expected: Pose| {
+            assert!(actual.position.distance(expected.position) < 1e-8);
+            for axis in [Vec3::X, Vec3::NEG_Z] {
+                assert!((actual.rotation * axis).distance(expected.rotation * axis) < 1e-6);
+            }
+        };
+        check(flight.pose(), start.pose());
+        let mut right = Window::with_input(&[KeyCode::KeyD, KeyCode::ShiftLeft], [0.0; 2]);
+        assert!(flight.fly(&mut right, 30.0));
+        let longitude = Geodetic::from_position(flight.pose().position).longitude;
+        assert!(longitude > start.eye.longitude);
+        check(flight.pose(), view(longitude).pose());
+    }
+
+    #[test]
+    fn looking_and_climbing_follow_the_local_vertical() {
+        let mut flight = SPACE.flight("orbit");
+        let start = flight.pose();
+        let mut look = Window::with_input(&[], [100.0, -100.0]);
+        assert!(flight.fly(&mut look, 0.1));
+        let turned = flight.pose();
+        let forward = turned.rotation * Vec3::NEG_Z;
+        assert!(forward.dot(start.rotation * Vec3::X) > 0.0);
+        assert!(forward.dot(start.rotation * Vec3::Y) > 0.0);
+        assert!(!flight.fly(&mut look, 0.1));
+
+        let mut rise = Window::with_input(&[KeyCode::KeyE], [0.0; 2]);
+        flight.fly(&mut rise, 1.0);
+        let step = flight.pose().position - start.position;
+        assert!(step.normalize().distance(up(start.position)) < 1e-12);
+    }
 
     #[test]
     fn positions_agree_with_the_sphere_and_return() {

@@ -245,6 +245,14 @@ impl Window {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_input(held: &[KeyCode], look: [f64; 2]) -> Self {
+        let mut window = Self::closed("");
+        window.app.held.extend(held);
+        window.app.look = look;
+        window
+    }
+
     /// Handles pending events without waiting; false once the window was closed.
     pub fn pump(&mut self) -> bool {
         if !self.shown {
