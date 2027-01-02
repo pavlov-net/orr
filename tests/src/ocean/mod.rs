@@ -33,6 +33,8 @@ pub struct Rig {
     pub ocean: OceanState,
     /// Frames begun.
     pub frames: u32,
+    /// The frames that follow are lost: dropped once recorded.
+    pub lose: bool,
     seconds: f64,
 }
 
@@ -55,6 +57,7 @@ impl Rig {
             history,
             ocean: OceanState::new(device(), pipelines, ocean).unwrap(),
             frames: 0,
+            lose: false,
             seconds: 0.0,
         }
     }
@@ -123,7 +126,9 @@ impl Rig {
             })
             .unwrap()
         });
-        wait(f.end().unwrap());
+        if !self.lose {
+            wait(f.end().unwrap());
+        }
         view
     }
 }

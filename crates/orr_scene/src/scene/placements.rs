@@ -9,7 +9,6 @@ use bytemuck::Zeroable;
 use orr_gpu::{Device, GpuPtr};
 use orr_math::Vec3;
 use orr_pack::{Aabb, AffineRows};
-use rustc_hash::FxHashMap;
 
 use super::{InstanceRange, InstancesDesc, ModelId, Scene, TransformGroupId};
 use crate::memory::UploadWindow;
@@ -85,44 +84,53 @@ impl InitialPlacements {
         let cpu = &mut *scene.cpu.lock().unwrap();
         let mut sets = BTreeMap::new();
         for (&id, batch) in &batches {
-            let mut positions = FxHashMap::default();
-            let mut extent = Aabb::EMPTY;
-            for (index, (first, src, rows)) in batch.writes.iter().enumerate() {
+            for (_, src, rows) in &batch.writes {
                 window.write(*src, rows);
-                if device.caps().cluster.max_partitions != 0 && index >= batch.live_start {
-                    for (i, row) in (*first..).zip(rows) {
-                        extent.union(&bounds(row, Vec3::ZERO, None));
-                        if !batch.copies.is_empty() {
-                            positions.insert(i, row);
-                        }
-                    }
+            }
+            let live = &batch.writes[batch.live_start..];
+            if live.is_empty() || device.caps().cluster.max_partitions == 0 {
+                continue;
+            }
+            let group = cpu.groups.get_mut(id).expect("live placement group");
+            let mut extent = Aabb::EMPTY;
+            for (_, _, rows) in live {
+                for row in rows {
+                    extent.extend(row.rows.map(|r| r[3]));
                 }
             }
             if extent == Aabb::EMPTY {
                 continue;
             }
-            let group = cpu.groups.get_mut(id).expect("live placement group");
             group.extent = Some((extent.min.into(), extent.max.into()));
+            if batch.copies.is_empty() {
+                continue;
+            }
+            // Each transform as the last write of it left it.
+            let mut written = vec![None; group.count as usize];
+            for (first, _, rows) in live {
+                for (to, row) in written[*first as usize..].iter_mut().zip(rows) {
+                    *to = Some(row);
+                }
+            }
             let anchor = group.anchor;
+            let placed: &mut Vec<_> = sets.entry(anchor.cell.to_array()).or_default();
             for &(range, first, model, _) in &batch.copies {
                 let mesh = cpu.ptlas.partition_sah.then(|| mounts.source_mesh(model));
                 let mut zoned = Aabb::EMPTY;
-                for i in 0..range.count {
-                    let slot = range.first + i;
-                    let Some(&p) = positions.get(&(first + i)) else {
+                let slots = range.first..range.first + range.count;
+                for (slot, p) in slots.zip(written.iter().skip(first as usize)) {
+                    let Some(p) = *p else {
                         continue;
                     };
                     if cpu.ptlas.placed(slot) {
-                        sets.entry(anchor.cell.to_array())
-                            .or_insert_with(Vec::new)
-                            .push((slot, bounds(p, anchor.offset, mesh)));
+                        placed.push((slot, bounds(p, anchor.offset, mesh)));
                     } else {
-                        zoned.union(&bounds(p, anchor.offset, None));
+                        zoned.extend(p.rows.map(|r| r[3]));
                     }
                 }
                 if zoned != Aabb::EMPTY {
-                    let bounds = (zoned.min.into(), zoned.max.into());
-                    (cpu.ptlas).bound_zone(range.first, range.count, anchor.cell, bounds);
+                    let bounds = [zoned.min, zoned.max].map(|at| Vec3::from(at) + anchor.offset);
+                    (cpu.ptlas).bound_zone(range.first, range.count, anchor.cell, bounds.into());
                 }
             }
         }

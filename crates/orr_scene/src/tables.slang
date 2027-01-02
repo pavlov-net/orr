@@ -403,6 +403,8 @@ public static const uint BLOCK_TAKEN = 3;         ///< blocks with room: those l
 public static const uint BLOCK_HELD = 7;
 public static const uint BLOCK_LONE_COUNT = 8;    ///< lone slots listed so far this frame
 public static const uint BLOCK_LONE_LISTED = 9;   ///< lone slots the frame's kernels walk
+public static const uint BLOCK_LAST = 10;         ///< one past the highest block listed so far this frame, or with a lone slot
+public static const uint BLOCK_END = 11;          ///< BLOCK_LAST of the whole frame
 /// Words per block from BLOCK_FIRST: the BLOCK_* state of block $i$, the $i$th listed block, the
 /// BLOCK_WORK of block $i$, and the $i$th lone slot.
 [Host] public static const uint BLOCK_WORDS = 4;

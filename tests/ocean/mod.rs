@@ -2,6 +2,7 @@
 //! its linked displacement and surfaces.
 
 mod cascades;
+mod lost;
 mod statistics;
 mod surface;
 mod under;

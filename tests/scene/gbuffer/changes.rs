@@ -569,7 +569,7 @@ fn source(w: &mut World, c: &mut Changes, edit: bool) -> Option<Source> {
         expanded: &[],
     };
     let e = with_shortages(c.shortages(), || w.scenes.create_edit(&desc))?;
-    settle_edits(w, &[e]);
+    settle_edits(&mut w.scenes, &[e]);
     let model = w.scenes.edit(e).unwrap().model;
     Some(Source {
         held: Held::Edit(e),
@@ -748,6 +748,122 @@ fn copies_placed_in_a_dropped_frame_stay() {
     for dropped in &shown[1..] {
         assert!(*dropped == shown[0], "the renders differ");
     }
+    assert_clean();
+}
+
+/// A scene that loses most of its copies for a while traces a smaller PTLAS, one that loses them all
+/// traces none, and both show what they hold all along, as does the next copy placed.
+#[test]
+fn the_ptlas_of_removed_copies_goes() {
+    const MANY: u32 = 8192;
+    /// Frames until the CPU has read that the kernels are done with removed copies.
+    const READ: u32 = 8;
+    /// Updates from then on until the PTLAS goes.
+    const HELD: u32 = 128;
+    let _serial = serial();
+    let mut w = finest_world();
+    let held = || {
+        device().wait_submitted(tests::gpu::patience()).unwrap();
+        let labels = device().memory_breakdown().labels;
+        let ptlas = labels.iter().find(|l| &*l.label == "PTLAS");
+        ptlas.map_or(0, |l| l.bytes)
+    };
+    let before = held();
+    let placed = place(&mut w, &crowd());
+    let wait_for = |w: &mut World| {
+        for _ in 0..HELD {
+            let desc = FrameDesc {
+                time: time(0),
+                scenes: &[placed.scene],
+                low_latency: None,
+            };
+            wait(w.scenes.begin_frame(&desc).unwrap().end(&[]).unwrap());
+        }
+    };
+    let ball = w.model("ball");
+    let mut frame = 0;
+    let mut next = |w: &mut World, write: &mut dyn FnMut(&mut SceneWriter<'_>)| {
+        frame += 1;
+        let shot = Shot::at(
+            DVec3::new(-0.5, 2.2, 4.5),
+            DVec3::new(0.0, 0.5, -0.5),
+            frame,
+        );
+        let g = shoot_with(w, &placed, &shot, write);
+        let rays = rays(&g.view, &trace::MODULE, "pixels", 0);
+        // The frame that places so many may trace other cuts than it draws.
+        if frame > 1 {
+            assert_parity(&g, &rays, 0.999, &format!("frame {frame}"));
+        }
+    };
+    let mut more = None;
+    next(&mut w, &mut |s| {
+        let group = s
+            .create_transform_group(&TransformGroupDesc {
+                count: MANY,
+                writer: GroupWriter::Cpu,
+                kind: GroupKind::Placements,
+                anchor: DVec3::ZERO,
+            })
+            .unwrap();
+        let transforms = s.transforms(group, 0, MANY).unwrap();
+        for (i, t) in transforms.iter_mut().enumerate() {
+            let at = Vec3::new((i % 64) as f32, 0.0, 20.0 + (i / 64) as f32);
+            *t = Affine3::from_translation(at).into();
+        }
+        let range = s
+            .add_instances(&InstancesDesc {
+                model: ball,
+                copies: MANY,
+                transforms: group,
+                first: 0,
+                pose: None,
+                material_set: None,
+                flags: InstanceFlags(0),
+                rt_range: 1.0,
+                animation_range: 0.0,
+                user_tag: 0,
+            })
+            .unwrap();
+        more = Some((range, group));
+    });
+    next(&mut w, &mut |_| {});
+    let most = held() - before;
+    next(&mut w, &mut |s| {
+        let (range, group) = more.unwrap();
+        s.remove(range);
+        s.remove_transform_group(group);
+    });
+    for _ in 0..READ {
+        next(&mut w, &mut |_| {});
+    }
+    assert!(held() - before > most / 2, "the copies may come back");
+    wait_for(&mut w);
+    next(&mut w, &mut |_| {});
+    let few = held() - before;
+    assert!(few > 0 && few < most / 2, "{most} bytes became {few}");
+
+    let shot = Shot::at(DVec3::new(0.3, 1.0, 4.0), DVec3::ZERO, 1);
+    shoot_with(&mut w, &placed, &shot, |s| {
+        for &r in &placed.ranges {
+            s.remove(r);
+        }
+    });
+    for _ in 0..READ {
+        shoot(&mut w, &placed, &shot);
+    }
+    wait_for(&mut w);
+    assert_eq!(held(), before, "an empty scene keeps its PTLAS");
+    let g = shoot_with(&mut w, &placed, &shot, |s| {
+        let item = Item {
+            model: "ball",
+            linear: Mat3::IDENTITY,
+            at: Vec3::ZERO,
+        };
+        place_copies(s, &[item], &[ball], DVec3::ZERO, REACH, None, None);
+    });
+    let rays = rays(&g.view, &trace::MODULE, "pixels", 0);
+    assert_parity(&g, &rays, 0.999, "the next copy");
     assert_clean();
 }
 

@@ -1,6 +1,8 @@
 //! Clearings: where the consumer keeps grass off, and the tables the kernels read them from.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use orr::gpu::{Allocation, Device, GpuPtr, MemoryKind};
 use orr::scene::SceneCompute;
@@ -224,6 +226,8 @@ impl Window {
 /// Where [`Clearings::flush`] writes: a slot of the tile table, or `count` floats of the
 /// profile table from float `first`.
 pub(crate) trait Upload {
+    /// Sets `flag` if the writes never run.
+    fn when_lost(&mut self, flag: &Arc<AtomicBool>);
     fn tile(&mut self, slot: u32, record: &gpu::ClearingTile) -> Result<()>;
     fn profiles(&mut self, first: u32, chunk: &[f32; PROFILE_CHUNK], count: usize) -> Result<()>;
 }
@@ -250,6 +254,11 @@ pub(crate) struct Clearings {
     tiles: HashMap<IVec2, Vec<Clearing>>,
     /// The tile each slot names on the GPU, once this frame's writes have run.
     held: Vec<Option<IVec2>>,
+    /// What the last frame wrote: the slots with the tile each named before and names now, and
+    /// whether the profile table; and whether that frame was lost.
+    wrote: Vec<(u32, Option<IVec2>, IVec2)>,
+    wrote_rows: bool,
+    lost: Arc<AtomicBool>,
     /// Tiles whose clearings changed, or that entered the window, since their slot was
     /// written.
     stale: VecDeque<IVec2>,
@@ -274,6 +283,9 @@ impl Clearings {
             side,
             tiles: HashMap::new(),
             held: vec![None; (side * side) as usize],
+            wrote: Vec::new(),
+            wrote_rows: false,
+            lost: Arc::default(),
             stale: VecDeque::new(),
             queued: HashSet::new(),
             window: None,
@@ -287,7 +299,10 @@ impl Clearings {
 
     /// Whether the GPU's tables hold every clearing and profile set so far.
     pub(crate) fn settled(&self) -> bool {
-        self.stale.is_empty() && !self.rows_stale && self.registered.is_none()
+        self.stale.is_empty()
+            && !self.rows_stale
+            && self.registered.is_none()
+            && !self.lost.load(Ordering::Relaxed)
     }
 
     /// Slots per side of the GPU table, a power of two.
@@ -408,6 +423,18 @@ impl Clearings {
     /// to empty such a slot. No slot is written twice: a frame's copies land in any order, and the
     /// tiles in the window, which share none, take theirs before a tile outside it is asked.
     pub(crate) fn flush(&mut self, to: &mut impl Upload) -> Result<()> {
+        if self.lost.swap(false, Ordering::Relaxed) {
+            self.rows_stale |= self.wrote_rows;
+            for (slot, before, tile) in std::mem::take(&mut self.wrote) {
+                self.held[slot as usize] = before;
+                // What the slot still names may have changed since too.
+                before.into_iter().for_each(|b| self.queue(b));
+                self.queue(tile);
+            }
+        }
+        self.wrote.clear();
+        self.wrote_rows = self.rows_stale;
+        to.when_lost(&self.lost);
         if self.rows_stale {
             for (i, chunk) in self.profiles.rows.chunks(PROFILE_CHUNK).enumerate() {
                 let mut block = [0.0; PROFILE_CHUNK];
@@ -443,7 +470,8 @@ impl Clearings {
                     record.count += 1;
                 }
                 to.tile(slot, &record)?;
-                self.held[slot as usize] = Some(tile);
+                let before = self.held[slot as usize].replace(tile);
+                self.wrote.push((slot, before, tile));
                 written += 1;
             }
             self.stale.pop_front();
@@ -502,6 +530,10 @@ impl Upload for FrameUpload<'_, '_, '_> {
         Ok(())
     }
 
+    fn when_lost(&mut self, flag: &Arc<AtomicBool>) {
+        self.cx.cmd.when_lost(flag);
+    }
+
     fn profiles(&mut self, first: u32, chunk: &[f32; PROFILE_CHUNK], count: usize) -> Result<()> {
         let src = self.cx.put(chunk)?;
         let dst = self.profiles.offset(u64::from(first));
@@ -518,10 +550,15 @@ mod tests {
     use super::*;
     use crate::space;
 
+    /// The tiles written, and the flag to set if the writes never run.
     #[derive(Default)]
-    struct Log(Vec<(u32, IVec2, u32)>);
+    struct Log(Vec<(u32, IVec2, u32)>, Arc<AtomicBool>);
 
     impl Upload for Log {
+        fn when_lost(&mut self, flag: &Arc<AtomicBool>) {
+            self.1 = Arc::clone(flag);
+        }
+
         fn tile(&mut self, slot: u32, record: &gpu::ClearingTile) -> Result<()> {
             self.0
                 .push((slot, IVec2::new(record.tile_x, record.tile_z), record.count));
@@ -609,6 +646,36 @@ mod tests {
         let mut log = Log::default();
         c.flush(&mut log).unwrap();
         assert_eq!(log.0, [(0, far, 1)]);
+    }
+
+    /// What a lost frame wrote is written again where it is still due.
+    #[test]
+    fn a_lost_frames_clearings_are_written_again() {
+        let mut c = Clearings::new(4, 64);
+        let disc = Clearing::new(DVec2::new(1.0, 1.0), 0.5, 0.2);
+        let (near, far) = (IVec2::new(0, 0), IVec2::new(4, 0));
+        let flush = |c: &mut Clearings, lost: bool| {
+            c.begin_frame();
+            let mut log = Log::default();
+            c.flush(&mut log).unwrap();
+            log.1.store(lost, Ordering::Relaxed);
+            log.0
+        };
+        c.set(near, &[disc]);
+        c.set(far, &[disc, disc]);
+        c.move_window(window(0, 0));
+        assert_eq!(flush(&mut c, true), [(0, near, 1)]);
+        assert!(!c.settled());
+        assert_eq!(flush(&mut c, false), [(0, near, 1)]);
+        assert!(c.settled());
+
+        // The slot `far` took in the lost frame still holds `near`, which that frame emptied.
+        c.move_window(window(1, 0));
+        c.set(near, &[]);
+        assert_eq!(flush(&mut c, true), [(0, far, 2)]);
+        c.move_window(window(0, 0));
+        assert_eq!(flush(&mut c, false), [(0, near, 0)]);
+        assert!(c.settled());
     }
 
     /// A clearing is handed to every tile its reach touches and to no other, and its

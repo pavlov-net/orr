@@ -1,8 +1,8 @@
 //! The ground: its tables, its frame's settings and the entry whose patches it emits.
 
 use orr::gpu::{
-    Allocation, DEFAULT_LAND, GpuAddress, GpuPtr, Hazards, LinkPoint, MemoryKind, SpecData, Stages,
-    check_data,
+    Allocation, DEFAULT_LAND, GpuAddress, GpuPtr, Hazards, LinkPoint, MemoryKind, Recorded,
+    SpecData, Stages, check_data,
 };
 use orr::pack::material::{Material, slot};
 use orr::scene::{
@@ -360,13 +360,30 @@ pub struct Ground {
     /// The corners of each square's patches (`patches.slang`), rewritten every frame.
     triangles: Allocation<[u8; 3]>,
     raw: Allocation<[u32; 2]>,
-    /// The world's x and z of each ring's corner when it was last measured.
-    measured: Vec<Option<DVec2>>,
-    /// The ring to measure again next though it hasn't moved, as its land may have changed.
-    turn: u32,
+    measured: Recorded<Measured>,
     placed: Option<Placed>,
     /// The frame `write` has prepared that `record` has not recorded yet.
     written: Option<Written>,
+}
+
+/// What the rings were last measured for.
+#[derive(Clone)]
+struct Measured {
+    /// The world's x and z of each ring's corner.
+    corners: Vec<Option<DVec2>>,
+    /// The ring to measure again next though it hasn't moved, as its land may have changed.
+    turn: u32,
+}
+
+impl Measured {
+    /// The rings to measure where their corners lie at `corners`, a bit each: those that moved, and
+    /// one more in turn.
+    fn due(&self, corners: &[Option<DVec2>]) -> u32 {
+        let moved = (0..).zip(corners).zip(&self.corners);
+        moved.fold(1 << self.turn, |out, ((ring, corner), last)| {
+            out | u32::from(corner != last) << ring
+        })
+    }
 }
 
 /// A frame's ground, ready to record.
@@ -408,8 +425,10 @@ impl Ground {
             detail: gpu.gpu_malloc(device, entries, "ground detail")?,
             triangles: gpu.gpu_malloc(device, triangles, "ground patch triangles")?,
             raw: gpu.gpu_malloc(device, raw, "ground detail scratch")?,
-            measured: vec![None; rings as usize],
-            turn: 0,
+            measured: Recorded::new(Measured {
+                corners: vec![None; rings as usize],
+                turn: 0,
+            }),
             placed: None,
             written: None,
         })
@@ -425,7 +444,7 @@ impl Ground {
         }
         self.layers.copy_from_slice(layers);
         self.relaid = true;
-        self.measured.fill(None);
+        self.measured.set(|m| m.corners.fill(None));
         Ok(())
     }
 
@@ -622,15 +641,6 @@ impl Ground {
         Ok(())
     }
 
-    /// The rings to measure where their corners lie at `corners`, a bit each: those that moved, and one
-    /// more in turn.
-    fn unmeasured(&self, corners: &[Option<DVec2>]) -> u32 {
-        let moved = (0..).zip(corners).zip(&self.measured);
-        moved.fold(1 << self.turn, |out, ((ring, corner), last)| {
-            out | u32::from(corner != last) << ring
-        })
-    }
-
     /// The frame's kernels, from the turn of the ground's scene in `update_scenes`: they measure how
     /// finely the ground needs dicing and emit its patches. Does nothing at another scene's turn or
     /// in a frame whose [`write`](Self::write) failed or was not called.
@@ -646,7 +656,8 @@ impl Ground {
         let corners: Vec<_> = (0..self.rings)
             .map(|ring| Some(rings::corner(self.desc.settings.patch, ring, eye)))
             .collect();
-        let rings = self.unmeasured(&corners);
+        let measured = self.measured.record(cx.cmd);
+        let rings = measured.due(&corners);
         let count = rings.count_ones();
         let root = cx.put_root(&measure::Root {
             ground,
@@ -667,8 +678,8 @@ impl Ground {
                 .barrier(Stages::COMPUTE, Stages::COMPUTE, Hazards::empty());
         }
         cx.cmd.end_pass();
-        self.measured = corners;
-        self.turn = (self.turn + 1) % self.rings;
+        measured.corners = corners;
+        measured.turn = (measured.turn + 1) % self.rings;
         let root = cx.put_root(&patches::Root {
             scene: cx.root,
             ground,

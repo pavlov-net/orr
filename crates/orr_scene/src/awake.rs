@@ -20,8 +20,8 @@ use crate::{Error, InstanceRange, Result};
 /// its slot tables double to.
 const FIRST_ROOM: u32 = most_room(1 << 16);
 
-/// Completed frames that wanted less before the tables give memory back.
-const GIVE_BACK_FRAMES: u32 = 120;
+/// Frames that wanted less before the tables, or the PTLAS, give memory back.
+pub(crate) const GIVE_BACK_FRAMES: u32 = 120;
 
 /// The most blocks' room that `slots` slots take: every block awake, and the places of lone slots
 /// whose blocks all woke this frame.
@@ -51,11 +51,26 @@ struct Pending {
     total: u32,
 }
 
+/// What a completed frame's kernels counted of the blocks.
+#[derive(Clone, Copy)]
+pub(crate) struct Woken {
+    /// The blocks awake.
+    pub(crate) awake: u32,
+    /// Those that would have been with room for all.
+    pub(crate) asked: u32,
+    /// One past the highest block awake, or with a lone slot.
+    pub(crate) end: u32,
+}
+
 pub(crate) struct Awake {
     /// The blocks the frames want room for.
     wanted: u32,
     /// The blocks awake in the last frame whose figures were read.
     awake: u32,
+    /// That frame, and one past the highest block it walked.
+    read: (u64, u32),
+    /// The last frame whose removed copies gave their slots back.
+    freed: u64,
     /// The frames since, oldest first.
     pending: VecDeque<Pending>,
     /// The frame of the last write and the last block it woke.
@@ -72,6 +87,8 @@ impl Awake {
         Self {
             wanted: FIRST_ROOM,
             awake: 0,
+            read: (0, 0),
+            freed: 0,
             pending: VecDeque::new(),
             last: None,
             peak: 0,
@@ -198,10 +215,29 @@ impl Awake {
         p.open
     }
 
-    /// `frame` has completed: `awake` blocks were awake in it, of `asked` with room for all.
-    pub(crate) fn read(&mut self, frame: u64, awake: u32, asked: u32) {
+    /// The copies removed in `frame`, which has completed, have given their slots back.
+    pub(crate) fn freed(&mut self, frame: u64) {
+        self.freed = frame;
+    }
+
+    /// The slots the kernels must walk of a scene whose highest copy is in slot `taken` - 1. A
+    /// removed copy's block stays awake for a few frames after the one that removes it, until
+    /// nothing is left to do for it: past the copies, the kernels walk as far as they did in the last
+    /// frame read, and everywhere until that is the one that removed the last of them.
+    pub(crate) fn walked(&self, taken: u32) -> u32 {
+        let (read, end) = self.read;
+        if read < self.freed {
+            return u32::MAX;
+        }
+        taken.max(end.saturating_mul(SLOT_BLOCK))
+    }
+
+    /// `frame` has completed, and its kernels counted the blocks as `woken`.
+    pub(crate) fn read(&mut self, frame: u64, woken: Woken) {
+        let Woken { awake, asked, end } = woken;
         while self.pending.pop_front_if(|p| p.frame <= frame).is_some() {}
         self.awake = awake;
+        self.read = (frame, end);
         self.peak = self.peak.max(asked);
         self.frames += 1;
         let wanted = with_quarter(self.peak).max(FIRST_ROOM);
@@ -264,7 +300,8 @@ mod tests {
             read.push_back((frame, awake, asked));
             if read.len() > 3 {
                 let (frame, awake, asked) = read.pop_front().unwrap();
-                a.read(frame, awake, asked);
+                let end = 0;
+                a.read(frame, Woken { awake, asked, end });
             }
             if frame == 900 {
                 assert!(awake >= pages, "every page's copies came in");
@@ -299,7 +336,15 @@ mod tests {
             assert!(fits, "frame {frame}: no room for a copy");
             a.land(frame, 1);
             awake = (awake + 1).max(a.open(frame, held, total));
-            a.read(frame, awake, 30_000);
+            let asked = 30_000;
+            a.read(
+                frame,
+                Woken {
+                    awake,
+                    asked,
+                    end: 0,
+                },
+            );
         }
         let (held, fits) = fit(&mut a, LIMIT - awake);
         assert!(fits && held == LIMIT, "{held} held, {awake} awake");

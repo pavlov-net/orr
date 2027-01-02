@@ -65,7 +65,7 @@ use crate::shaders::groom_strands::GroomRoot;
 use crate::shaders::tables::{CHAIN_PIXELS, CHAIN_POSED, SLOT_BLOCK};
 use crate::shaders::transparency::CompositeRoot;
 use crate::shaders::{
-    animation, emissive, group_shift, instance_page, page_motion, world as world_kernel,
+    animation, emissive, group_shift, group_turn, instance_page, page_motion, world as world_kernel,
 };
 use crate::skin::{SkinFrame, SkinKernels, SkinStats};
 use crate::sound::{Listener, SoundKernels};
@@ -130,9 +130,11 @@ impl PoolSize {
     }
 }
 
-/// The bytes of the pools [`PoolSize`] gives, on the device.
+/// The bytes of the pools [`PoolSize`] gives, and of the heap they are shares of.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PoolBytes {
+    /// The device-local heap.
+    pub(crate) heap: u64,
     pub(crate) mesh: u64,
     pub(crate) textures: u64,
 }
@@ -141,6 +143,7 @@ impl PoolBytes {
     fn new(device: &Device, b: &Budgets) -> Self {
         let heap = device.memory_report().heap_of(MemoryKind::DeviceLocal).size;
         Self {
+            heap,
             mesh: b.mesh_page_pool.bytes(heap),
             textures: b.texture_pool.bytes(heap),
         }
@@ -215,14 +218,13 @@ pub struct Budgets {
     /// copies crossing their `rt_range`, movers that come to rest, and changes of the cuts copies
     /// trace. Copies are always traced from the frame that places or moves them.
     pub ptlas_rebuilt: u32,
-    /// Resident mesh pages, the CLAS and micromaps streamed pages build, which count at an
-    /// estimate from their triangles until a page's first load has built them, and resident
-    /// hierarchy pages, which a streamed page's groups need beside it. The CLAS pool's address
-    /// range is as large, up to the 512 GiB its 32-bit unit indices name, and bound in pages
-    /// as they need. The resident cluster table names an id for each 156-byte cluster record
-    /// the pool can hold, 24 B each, bound as ids are taken. While the frames want more than
-    /// the pool's budget holds, the error thresholds geometry is chosen by coarsen evenly until
-    /// they want what it holds ([`DetailStats`]).
+    /// Resident mesh pages and the 24 B each of their clusters takes in the resident cluster
+    /// table, the CLAS and micromaps streamed pages build, which count at an estimate from their
+    /// triangles until a page's first load has built them, and resident hierarchy pages, which a
+    /// streamed page's groups need beside it. The CLAS pool's address range is as large, up to the
+    /// 512 GiB its 32-bit unit indices name, and bound in pages as they need. While the frames want
+    /// more than the pool's budget holds, the error thresholds geometry is chosen by coarsen evenly
+    /// until they want what it holds ([`DetailStats`]).
     pub mesh_page_pool: PoolSize,
     /// Resident textures: whole textures, streamed textures' mip tails and tiles.
     pub texture_pool: PoolSize,
@@ -245,10 +247,10 @@ pub struct Budgets {
     /// scratch of up to twice their bytes until they land. Above 0.
     pub in_flight_bytes: u64,
     /// Bytes per block of the streamed pools and the resident cluster table, each block device
-    /// memory of its own that goes back to the system once eviction empties it. Where the pools
-    /// and the table at their full budgets would take more than a quarter of the device's
-    /// `Limits::max_memory_allocations` in blocks this large, they take blocks of the next
-    /// power of two that keeps them within it.
+    /// memory of its own that goes back to the system once eviction empties it. Where the pools at
+    /// their full budgets would take more than a quarter of the device's
+    /// `Limits::max_memory_allocations` in blocks this large, they take blocks of the next power of
+    /// two that keeps them within it.
     pub stream_block: u64,
 }
 
@@ -897,7 +899,7 @@ impl Scenes {
                 micromaps: b.micromap_pages,
             },
             cell_log2: desc.cell_log2,
-            clusters: ClusterTable::new(device, pools.mesh, pool_block(device, b, pools))?,
+            clusters: ClusterTable::new(device, pools.heap, pool_block(device, b, pools))?,
         });
         let materials = MaterialTable::new(device, desc.kernels.surface_declares)?;
         let mounts = Mounts::new(
@@ -1897,8 +1899,8 @@ impl Scenes {
                     *rt = rt.max(scale);
                     // A frame that did not run whole may not have written its count, and the
                     // tables need room for every awake block.
-                    if whole && let Some((awake, asked)) = cuts.awake(f.id) {
-                        cpu.awake.read(f.id, awake, asked);
+                    if whole && let Some(woken) = cuts.awake(f.id) {
+                        cpu.awake.read(f.id, woken);
                     }
                 }
                 if let Some(skin) = cpu.skin_frame.as_mut().and_then(|s| s.figures(f.id)) {
@@ -1963,9 +1965,12 @@ impl Scenes {
                 let done = frame <= completed;
                 if done {
                     cpu.slots.free(range.first, range.count);
+                    cpu.awake.freed(frame);
                 }
                 !done
             });
+            let taken = cpu.slots.end(cpu.slot_capacity());
+            cpu.ptlas.slots_end = cpu.ptlas.slots_end.min(cpu.awake.walked(taken));
             cpu.emissive_removed.retain(|&(frame, first, count)| {
                 let done = frame <= completed;
                 if done {
@@ -2038,7 +2043,7 @@ impl Scenes {
             .flatten()
             .filter_map(|s| {
                 let cpu = s.cpu.lock().unwrap();
-                (cpu.ptlas.high_water > 0).then_some(cpu.last_update)
+                (cpu.ptlas.slots_end > 0).then_some(cpu.last_update)
             })
             .min()
             .unwrap_or(frame);
@@ -2062,26 +2067,25 @@ impl Scenes {
             forms: &mut core.forms,
         };
         let landing = orr_gpu::zone!("land loading batches");
-        for batch in self.loading.take_batches(&self.device) {
-            core.loading.extend(batch.points.iter().copied());
+        for batch in self.loading.take_batches(&self.device, &mut core.loading) {
             core.mounts.apply(batch, &mut apply);
         }
-        for batch in self.loading.take_edits(&self.device) {
-            core.loading.extend(batch.points.iter().copied());
+        for batch in self.loading.take_edits(&self.device, &mut core.loading) {
             core.mounts.land_edit(&self.device, batch);
         }
         core.mounts.step_edits(&mut apply);
         drop(landing);
         let streaming = orr_gpu::zone!("streaming step");
-        core.loading.extend(core.mounts.streaming.step(
+        core.mounts.streaming.step(
             frame,
             settled,
             core.memory.scale() > 1.0,
             pixels,
             core.output,
             &self.loading,
+            &mut core.loading,
             &mut apply,
-        )?);
+        )?;
         drop(streaming);
         core.mounts.begin_edits(core.budgets.edit_triangles);
         let landed = core.mounts.streaming.take_page_events();
@@ -2780,6 +2784,8 @@ impl<'a> Frame<'a> {
         let mut records = core.global.lock().unwrap().clone();
         let mut copies = Vec::new();
         let mut shifts = Vec::new();
+        // The scenes whose groups kernels turn the buffers of.
+        let mut turned = Vec::new();
         // Each scene's air now, and how its wind field's cells are filled.
         let mut airs = Vec::new();
         // Entries written without motion: their final transforms, copied to the previous
@@ -2854,7 +2860,7 @@ impl<'a> Frame<'a> {
                 Err(e) if e.is_out_of_memory() => short.push(e),
                 r => r?,
             }
-            let tlas = cpu.ptlas.tlas(device, core.fif, producers)?;
+            let tlas = (cpu.ptlas).tlas(device, core.fif, producers)?;
             let layout = cpu.ptlas.layout();
             let detail = DetailTarget {
                 sphere_pixels: DetailTarget::spheres(cpu.detail()),
@@ -2913,13 +2919,26 @@ impl<'a> Frame<'a> {
             }
             let skin_work = cpu.skin_frame.as_ref().map(|f| f.work);
             records.append(&mut cpu.ptlas.partition_records(device, window, &core.seq)?);
+            if cpu.keeps_before {
+                cpu.groups.keep_before();
+            }
+            let seq = core.next_seq();
+            records.extend(cpu.groups.turn(device, window, &scene.tables.turned, seq)?);
+            if cpu.groups.turned() > 0 {
+                turned.push(group_turn::Root {
+                    groups: scene.tables.groups.gpu(),
+                    turned: scene.tables.turned.gpu(),
+                    count: cpu.groups.turned(),
+                    _pad0: 0,
+                    _pad1: 0,
+                    _pad2: 0,
+                });
+            }
             for (index, g) in cpu.groups.turning() {
                 let before = g.record(index);
                 let update = cpu.update.as_mut().expect("begun above");
                 update.groups.push(g.before_turn(index));
                 let fresh = g.fresh;
-                // `before` already holds a move's new anchor: a moved group's record goes up
-                // whatever the comparison below finds.
                 let moved_from = g.moved_from;
                 // Last frame's transforms, relative to the anchor before a move this frame; a
                 // group made this frame has none.
@@ -2992,7 +3011,7 @@ impl<'a> Frame<'a> {
                 }
                 let after = g.record(index);
                 let changed = bytemuck::bytes_of(&before) != bytemuck::bytes_of(&after);
-                if g.page_changed() || moved_from.is_some() || changed {
+                if g.rewrite || changed {
                     let src = window.put(device, &after)?;
                     let dst = scene.tables.groups.entry(index);
                     records.push(Record::values(core.next_seq(), dst, src, 1));
@@ -3261,6 +3280,16 @@ impl<'a> Frame<'a> {
             Stages::ALL,
             Hazards::empty(),
         );
+        // Nothing these three write is what another reads.
+        if !turned.is_empty() {
+            list.begin_pass("turn groups", false);
+            for r in &turned {
+                let ptr = window.put_root(device, r)?;
+                let p = self.pipelines.get(own.turn_groups);
+                list.dispatch(p, ptr, thread_grid(r.count));
+            }
+            list.end_pass();
+        }
         if !rebased.is_empty() {
             list.begin_pass("rebase", false);
             // A scene without lights has none to move.
@@ -3275,9 +3304,9 @@ impl<'a> Frame<'a> {
                 list.dispatch(p, ptr, [lights.div_ceil(64), 1, 1]);
             }
             list.end_pass();
-            list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
-        if airs.iter().any(|(air, _)| air.cell_count() > 0) {
+        let gusts = airs.iter().any(|(air, _)| air.cell_count() > 0);
+        if gusts {
             list.begin_pass("gusts", false);
             for (air, r) in airs.iter().filter(|(air, _)| air.cell_count() > 0) {
                 let ptr = window.put_root(device, r)?;
@@ -3285,6 +3314,8 @@ impl<'a> Frame<'a> {
                 list.dispatch(p, ptr, thread_grid(air.cell_count()));
             }
             list.end_pass();
+        }
+        if gusts || !turned.is_empty() || !rebased.is_empty() {
             list.barrier(Stages::COMPUTE, Stages::ALL, Hazards::empty());
         }
         let pages = orr_gpu::zone!("instance pages");
@@ -3449,7 +3480,7 @@ impl<'a> Frame<'a> {
                 let room = cpu.awake.most().min(held);
                 let ptlas = &cpu.ptlas;
                 let (zones, runs) = (ptlas.has_zones(), ptlas.holds_runs());
-                (ptlas.high_water, zones, runs, room, open)
+                (ptlas.slots_end, zones, runs, room, open)
             };
             if slots == 0 {
                 continue;
@@ -3516,7 +3547,7 @@ impl<'a> Frame<'a> {
         for &(id, .., views) in &roots {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
-            let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.high_water, views, self.id);
+            let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.slots_end, views, self.id);
             let all = cpu.expects_all();
             let Some(skin) = cpu.skin_frame.as_mut().filter(|_| cpu.skinned_end > 0) else {
                 continue;
@@ -3537,7 +3568,7 @@ impl<'a> Frame<'a> {
         for &(id, .., views) in &roots {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
-            let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.high_water, views, self.id);
+            let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.slots_end, views, self.id);
             let cuts = cpu.cuts.as_mut().expect("made with the root");
             cuts.record(
                 device,
@@ -3971,7 +4002,7 @@ impl<'a> Frame<'a> {
             &[],
             self.id,
         )?;
-        let slots = cpu.ptlas.high_water;
+        let slots = cpu.ptlas.slots_end;
         let inputs = core.cut_inputs(&scene.tables, slots, views, self.id);
         let list = self.list.as_mut().expect("frame list");
         cuts.draw(device, window, list, self.pipelines, &core.cuts, &inputs)?;
@@ -4065,7 +4096,7 @@ impl<'a> Frame<'a> {
                 }
             }
             (
-                cpu.ptlas.high_water,
+                cpu.ptlas.slots_end,
                 cpu.slot_capacity(),
                 smoke,
                 features,

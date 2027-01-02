@@ -67,7 +67,7 @@ use crate::accel::{
     MountAccel, PageMicromap,
 };
 use crate::clas_pool::{self, ClasPool, NO_UNIT, PageBuild, PoolBatch, PoolMicromap, Shortfall};
-use crate::clusters::{ClusterEntries, ClusterTable};
+use crate::clusters::ClusterEntries;
 use crate::detail::LOW;
 use crate::edit::Mirror;
 use crate::loading::{
@@ -328,7 +328,7 @@ pub(crate) struct CutTask {
 pub(crate) struct CutBatch {
     /// Each one's mount, mesh and slot.
     slots: Vec<(MountId, u32, u32)>,
-    points: Vec<TimelinePoint>,
+    pub(crate) points: Vec<TimelinePoint>,
     /// Their table records and memory.
     cuts: Result<Vec<(RtCutGpu, Box<FineCut>)>>,
 }
@@ -1335,12 +1335,11 @@ impl Streaming {
         settled: u64,
         pressure: bool,
         loading: &Arc<Loading>,
+        points: &mut Vec<TimelinePoint>,
         w: &mut Apply<'_>,
-    ) -> Result<Vec<TimelinePoint>> {
-        let mut points = Vec::new();
-        for batch in loading.take_cuts(w.device) {
+    ) -> Result<()> {
+        for batch in loading.take_cuts(w.device, points) {
             let failure = failure(w.device, &batch.points);
-            points.extend(batch.points);
             let (slots, cuts) = (batch.slots, failure.map_or(batch.cuts, Err));
             let mut failed = false;
             let cuts = cuts.unwrap_or_else(|e| {
@@ -1507,7 +1506,7 @@ impl Streaming {
         for (mount, mesh, k) in admitted_cuts {
             self.build_admitted(mount, mesh, k, budget, frame, loading);
         }
-        Ok(points)
+        Ok(())
     }
 
     /// Sheds built cuts while what the sample's frame wanted, `demand`, does not fit the mesh
@@ -1941,8 +1940,8 @@ impl Streaming {
 
     /// Step 1 of frame `frame`: applies the landed batches, plans this step and sends its
     /// loads. Under `pressure` the detail is coarsened for the mesh page pool. `pixels` are
-    /// the render pixels of the views of the frame before. Returns the points the frame's
-    /// submit waits.
+    /// the render pixels of the views of the frame before. Adds the points the frame's submit
+    /// waits to `points`, before an error returns too: the work they stand for is under way.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn step(
         &mut self,
@@ -1952,11 +1951,11 @@ impl Streaming {
         pixels: u64,
         output: Option<TimelinePoint>,
         loading: &Arc<Loading>,
+        points: &mut Vec<TimelinePoint>,
         w: &mut Apply<'_>,
-    ) -> Result<Vec<TimelinePoint>> {
-        let mut points = self.finish_tile_moves(frame, output, w.device)?;
-        for mut batch in loading.take_streams(w.device) {
-            points.extend(batch.points);
+    ) -> Result<()> {
+        self.finish_tile_moves(frame, output, points, w.device)?;
+        for mut batch in loading.take_streams(w.device, points) {
             self.carried.append(&mut batch.unbinds);
             match batch.error {
                 Some(e) if e.is_out_of_memory() => {
@@ -2010,8 +2009,7 @@ impl Streaming {
             }
         }
         if let Some(c) = &self.clas {
-            let (moved, bound) = c.finish_moves(w.device, output)?;
-            points.extend(bound);
+            let moved = c.finish_moves(w.device, output, points)?;
             self.residency.note_clas_pages_moved(moved);
         }
         // A carried unbind's key left `unbinding` when its failed task was sent, so a later
@@ -2041,7 +2039,7 @@ impl Streaming {
                 &[bytemuck::Zeroable::zeroed()],
             )?;
         }
-        points.extend(self.fine_step(frame, settled, pressure, loading, w)?);
+        self.fine_step(frame, settled, pressure, loading, points, w)?;
         let report = w.device.memory_report();
         // Over its mark a heap's pools empty every block they can; under it they keep a
         // block's room for loads.
@@ -2249,7 +2247,7 @@ impl Streaming {
         }
         // Landings and the plan may have made room for mount reads.
         loading.wake_mounts();
-        failed.map_or(Ok(points), Err)
+        failed.map_or(Ok(()), Err)
     }
 
     /// Gives a stream pool unit's target its address, 0 when the unit leaves.
@@ -2326,17 +2324,17 @@ impl Streaming {
     /// submitted frame whose list copied their texels out and after `output`, the work of
     /// that frame on another queue, and queues the copies of their texels back in. Their old
     /// slots return once this frame has completed. The moves wait for a later step while no
-    /// submitted list has copied them out, or while the loading thread is binding. Returns the
-    /// points this frame's work waits for.
+    /// submitted list has copied them out, or while the loading thread is binding. Adds the
+    /// points this frame's work waits for to `points`.
     fn finish_tile_moves(
         &mut self,
         frame: u64,
         output: Option<TimelinePoint>,
+        points: &mut Vec<TimelinePoint>,
         device: &Device,
-    ) -> Result<Vec<TimelinePoint>> {
-        let mut points = Vec::new();
+    ) -> Result<()> {
         let Some(moves) = self.tile_moves.as_ref().filter(|m| m.copied) else {
-            return Ok(points);
+            return Ok(());
         };
         let mut per_texture: Vec<(Arc<TexStream>, TileSlots)> = Vec::new();
         for t in &moves.tiles {
@@ -2384,7 +2382,7 @@ impl Streaming {
                 points.push(render.submit(vec![render.command_list()?], &[output])?);
             }
             let Some(point) = device.try_bind_sparse_on(QueueKind::Render, &binds)? else {
-                return Ok(points);
+                return Ok(());
             };
             points.push(point);
         }
@@ -2414,7 +2412,7 @@ impl Streaming {
             self.retired_tile_slots.push((frame, from));
         }
         self.moves.push(copies);
-        Ok(points)
+        Ok(())
     }
 
     /// Starts moving resident tiles out of the tile pool's draining blocks, [`DRAIN_TILES`] at
@@ -3135,7 +3133,7 @@ struct MeshLanded {
 
 /// A stream task's loads, handed to the render thread once its GPU work has landed.
 pub(crate) struct StreamBatch {
-    points: Vec<TimelinePoint>,
+    pub(crate) points: Vec<TimelinePoint>,
     loads: Vec<Landed>,
     /// Its CLAS pool batch, whose results its pages' slots index.
     clas: Option<PoolBatch>,
@@ -3808,16 +3806,14 @@ pub(crate) fn pool_block(device: &Device, b: &Budgets, pools: PoolBytes) -> u64 
         + pools.textures
         + b.instance_page_pool
         // Staging, and the scratch decompressions take: up to twice the loads' bytes.
-        + 4 * b.in_flight_bytes
-        + ClusterTable::max_bytes(pools.mesh);
+        + 4 * b.in_flight_bytes;
     let max = device.caps().limits.max_memory_allocations;
     block_bytes(b.stream_block, full, max)
 }
 
 /// Bytes of a block of the streamed pools: `stream_block`, or the next power of two past it
-/// that keeps `full` bytes, the pools at their full budgets with staging and the resident
-/// cluster table, within a quarter of the device's `max_allocations`, as each block is device
-/// memory of its own.
+/// that keeps `full` bytes, the pools at their full budgets with staging, within a quarter of the
+/// device's `max_allocations`, as each block is device memory of its own.
 fn block_bytes(stream_block: u64, full: u64, max_allocations: u32) -> u64 {
     let least = full.div_ceil(u64::from(max_allocations / 4));
     if least <= stream_block {

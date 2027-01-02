@@ -1,9 +1,9 @@
 //! The resident cluster table: by cluster id, what a hit reads of a cluster and, apart from it, the
 //! cluster's CLAS, which only the builds over it read. Both are in an address range reserved once, so
 //! the addresses mounts, stream units, edits and their records hold never move. It names as many
-//! ids as the mesh page pool holds cluster records, each 156 bytes of its resident page: the
-//! most clusters resident pages within the pool's budget hold, as the CLAS pool's range is the
-//! pool's bytes. Taking ids takes memory for the range's pages they lie in, and a page none of whose
+//! ids as the device's memory holds cluster records, each 156 bytes of a page or an edit: so edits,
+//! which no budget counts, run out of memory before ids. Taking ids takes memory for the range's pages
+//! they lie in, which the mesh page pool counts for its pages' clusters, and a page none of whose
 //! ids is taken gives its memory back once it has stayed so for as many render steps as the CLAS
 //! pool keeps its reservations. The loading thread binds and unbinds the pages, and what it loads
 //! for the ids lands after their bind, so that no frame waits for one.
@@ -118,11 +118,20 @@ struct Page {
 }
 
 impl ClusterTable {
-    /// The table for a mesh page pool of `pool` bytes, bound in DeviceLocal blocks of `block`
-    /// bytes. Its ids stop short of `u32::MAX`.
-    pub(crate) fn new(device: &Device, pool: u64, block: u64) -> Result<Self> {
-        let ids = Self::ids_for(pool);
-        let range = device.gpu_malloc_sparse::<u8>(Self::max_bytes(pool), "resident clusters")?;
+    /// Bytes each id takes.
+    pub(crate) const ID_BYTES: u64 = (size_of::<ClusterRef>() + size_of::<u64>()) as u64;
+
+    /// The table on a device whose memory is a heap of `heap` bytes, bound in DeviceLocal blocks of
+    /// `block` bytes. Its ids stop short of `u32::MAX`.
+    pub(crate) fn new(device: &Device, heap: u64, block: u64) -> Result<Self> {
+        let limits = device.caps().limits;
+        // Less than the largest buffer, as the range rounds up to whole pages.
+        let largest = limits.max_buffer_bytes / 4 * 3;
+        let ids = (heap / size_of::<orr_pack::mesh::Cluster>() as u64)
+            .min((limits.sparse_bytes / 4).min(largest) / Self::ID_BYTES)
+            .clamp(1, u64::from(u32::MAX - 1)) as u32;
+        let bytes = u64::from(ids) * Self::ID_BYTES;
+        let range = device.gpu_malloc_sparse::<u8>(bytes, "resident clusters")?;
         let page = range.page_size;
         let backing =
             Pool::new(MemoryKind::DeviceLocal, page, block, "resident clusters").high_priority();
@@ -141,16 +150,6 @@ impl ClusterTable {
                 step: 0,
             }),
         })
-    }
-
-    fn ids_for(pool: u64) -> u32 {
-        let record = size_of::<orr_pack::mesh::Cluster>() as u64;
-        (pool / record).clamp(1, u64::from(u32::MAX - 1)) as u32
-    }
-
-    /// Bytes of memory the table for a mesh page pool of `pool` bytes holds at most.
-    pub(crate) fn max_bytes(pool: u64) -> u64 {
-        u64::from(Self::ids_for(pool)) * (size_of::<ClusterRef>() + size_of::<u64>()) as u64
     }
 
     /// The entries from id 0 on.

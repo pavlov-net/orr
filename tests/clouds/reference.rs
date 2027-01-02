@@ -756,9 +756,10 @@ fn kept_air_goes_on_as_it_was() {
             over(at, f64::from(i % 64) / 64.0 * 12_000.0)
         })
         .collect();
-    let air = |clocks: &[f64]| {
+    let air = |clocks: &[f64], lost: &[usize]| {
         let ground = ground(&heights);
-        let rig = Rig::kept(&airless(), &clouds, DVec3::Y, &ground, Some(&dir), clocks);
+        let (sky, store) = (airless(), Some(&*dir));
+        let rig = Rig::kept(&sky, &clouds, DVec3::Y, &ground, store, clocks, lost);
         rig.probe("relief", &input, Vec3::ZERO, 0.0, 0)
     };
     let files = || {
@@ -769,14 +770,15 @@ fn kept_air_goes_on_as_it_was() {
         files.sort();
         files
     };
-    let made = air(&[5.0, 45.0]);
+    // The steps of lost frames are taken again.
+    let made = air(&[5.0, 5.0, 25.0, 45.0], &[0, 2]);
     let kept = files();
     assert_eq!(kept.len(), 1);
     let long_ago = std::time::SystemTime::UNIX_EPOCH;
     let file = std::fs::File::options().write(true).open(&kept[0]).unwrap();
     file.set_modified(long_ago).unwrap();
     drop(file);
-    let loaded = air(&[45.0]);
+    let loaded = air(&[45.0], &[]);
     assert_eq!(files(), kept);
     let used = std::fs::metadata(&kept[0]).unwrap().modified().unwrap();
     assert!(used > long_ago, "the air ran again");
@@ -790,6 +792,48 @@ fn kept_air_goes_on_as_it_was() {
     orr_atmosphere::trim_air_store(&dir, std::time::Duration::ZERO, 0).unwrap();
     assert_eq!(files(), [unrelated]);
     std::fs::remove_dir_all(&dir).unwrap();
+    assert_clean();
+}
+
+/// The sky and the clouds are after lost frames as if those had never been.
+#[test]
+fn lost_frames_leave_no_trace() {
+    let low = Vec3::new(3.0, 9.0, -6.0);
+    let clouds = Clouds {
+        cover: 1.5,
+        wind: Wind { low, high: low },
+        ..Clouds::default()
+    };
+    let rays: Vec<[f32; 4]> = (0..2_000)
+        .map(|i| {
+            let up = 0.1 + 0.9 * (f64::from(i) + 0.5) / 2_000.0;
+            spiral(i, up).as_vec3().extend(0.0).to_array()
+        })
+        .collect();
+    let run = |clocks: &[f64], lost: &[usize]| {
+        let rig = Rig::with(&Setup {
+            atmosphere: &earth(),
+            lights: &[solar_disc(Vec3::Y)],
+            focus: DVec3::ZERO,
+            ground: None,
+            frames: &clocks.iter().map(|c| (*c, clouds)).collect::<Vec<_>>(),
+            lost,
+        });
+        let eye = rig.render(DVec3::new(0.0, 4000.0, 0.0));
+        [
+            ("sky", rig.probe("seen", &rays, eye, 1e-3, 0)),
+            ("motion", rig.probe("moved", &rays, eye, 1e-3, 0)),
+        ]
+    };
+    let whole = run(&[5.0, 85.0], &[]);
+    let lossy = run(&[5.0, 5.0, 45.0, 85.0], &[0, 2]);
+    for ((what, whole), (_, lossy)) in whole.iter().zip(&lossy) {
+        assert!(
+            whole.iter().any(|v| v[..3].iter().any(|v| *v != 0.0)),
+            "no {what}"
+        );
+        assert!(whole == lossy, "the {what} shows the lost frames");
+    }
     assert_clean();
 }
 
@@ -815,6 +859,7 @@ fn air_flows_on_into_new_weather() {
             focus: DVec3::ZERO,
             ground: Some((&ground, None)),
             frames,
+            lost: &[],
         });
         let out = rig.probe("relief", &input, Vec3::ZERO, 0.0, 0);
         out.iter().map(|o| o[0].into()).collect()
@@ -861,6 +906,7 @@ fn the_brightest_light_has_the_shadow_maps() {
             focus: DVec3::ZERO,
             ground: Some((&ground, None)),
             frames: &[(0.0, Clouds::default())],
+            lost: &[],
         });
         let out = rig.probe("relief", &input, Vec3::ZERO, 0.0, 0);
         out.iter().map(|o| o[2]).collect()

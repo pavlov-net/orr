@@ -462,6 +462,8 @@ pub(crate) struct Tables {
     /// `SceneRoot.blocks`, which grow with them.
     pub(crate) blocks: Column<u32>,
     pub(crate) groups: Column<GroupGpu>,
+    /// [`Groups::turned`].
+    pub(crate) turned: Column<u32>,
     /// The consumer's material sets, which hold every entry a write or a copy has named.
     pub(crate) material_sets: Column<MaterialId>,
     /// The material sets of placed pages' prototypes, below the $2^{31}$ a base names.
@@ -506,7 +508,7 @@ pub(crate) struct Tables {
 
 impl Tables {
     /// What each holds.
-    pub(crate) fn fills(&self, scene: Option<SceneId>) -> [TableFill; 23] {
+    pub(crate) fn fills(&self, scene: Option<SceneId>) -> [TableFill; 24] {
         // Every field by name, so that this names each table.
         let Self {
             root: _,
@@ -516,6 +518,7 @@ impl Tables {
             slot_ptlas,
             blocks,
             groups,
+            turned,
             material_sets,
             page_sets,
             choices,
@@ -543,6 +546,7 @@ impl Tables {
             slot_ptlas.fill(scene),
             blocks.fill(scene),
             groups.fill(scene),
+            turned.fill(scene),
             material_sets.fill(scene),
             page_sets.fill(scene),
             choices.fill(scene),
@@ -612,6 +616,11 @@ pub(crate) struct Group {
     pub(crate) anew: bool,
     /// [`Groups::listed`] holds its id, as it does while an update has anything to do for it.
     listed: bool,
+    /// Its place in [`Groups::turned`], and [`Groups::turns`] when `order` last held, where kernels
+    /// turn its buffers.
+    turned: Option<(u32, u64)>,
+    /// The next update writes its record, whatever else it does for it.
+    pub(crate) rewrite: bool,
     /// The first frame that may try [`Self::make_previous`] again after one found no memory for it.
     pub(crate) motion_retry: u64,
     pub(crate) created_frame: u64,
@@ -697,8 +706,6 @@ pub(crate) struct PageGroup {
     pub(crate) page: PageId,
     /// Where its records are resident; 0: not resident, which hides its copies.
     pub(crate) records: u64,
-    /// `records` changed since the group record was last written.
-    pub(crate) changed: bool,
     origin: [f32; 3],
     step: [f32; 3],
     log2_scale_min: f32,
@@ -728,17 +735,25 @@ impl Group {
     fn turns(&self) -> bool {
         self.fresh
             || self.written
-            || self.moved_from.is_some()
-            || self.page_changed()
+            || self.rewrite
             || match self.writer {
                 GroupWriter::Cpu => self.order.previous != self.order.current || self.anew,
-                GroupWriter::Gpu => true,
+                GroupWriter::Gpu => self.turned.is_none(),
                 GroupWriter::Page => false,
             }
     }
 
-    pub(crate) fn page_changed(&self) -> bool {
-        self.page.is_some_and(|p| p.changed)
+    /// Whether all its record needs from now on is that its buffers turn, as a
+    /// [`GroupWriter::Gpu`] group's do each frame: each holds a frame's transforms, three of them where
+    /// the scene `keeps_before`.
+    fn only_turns(&self, keeps_before: bool) -> bool {
+        let order = self.order;
+        let full = if keeps_before {
+            order.before.is_some()
+        } else {
+            order.previous != order.current
+        };
+        self.writer == GroupWriter::Gpu && !self.rewrite && full
     }
 
     /// What an update of it as group `id` may change.
@@ -754,12 +769,10 @@ impl Group {
     /// Ends what an update did for it, whose list was submitted.
     fn submitted(&mut self) {
         self.moved_from = None;
+        self.rewrite = false;
         self.fresh = false;
         self.written = false;
         self.still.clear();
-        if let Some(p) = &mut self.page {
-            p.changed = false;
-        }
     }
 
     /// The buffer last frame's transforms are in.
@@ -888,6 +901,8 @@ impl Group {
             spins: None,
             anew: false,
             listed: false,
+            turned: None,
+            rewrite: false,
             motion_retry: 0,
             created_frame: frame,
             fresh: true,
@@ -898,7 +913,6 @@ impl Group {
             page: Some(PageGroup {
                 page: id,
                 records: page.records.address().0,
-                changed: false,
                 origin: header.origin,
                 step: header.step,
                 log2_scale_min: header.log2_scale_min,
@@ -1073,7 +1087,19 @@ pub(crate) struct Groups {
     free_from: u32,
     /// The ids of the groups with [`Group::listed`], and of some since taken, in any order.
     listed: Vec<u32>,
+    /// The groups whose buffers `group_turn.slang` turns each update, as [`Group::step_gpu`] would:
+    /// those that need nothing else. An update writes none of their records.
+    turned: Vec<u32>,
+    /// The entries of `turned` the GPU's list may not hold yet: the first, and the end.
+    unsent: (u32, u32),
+    /// The updates submitted.
+    turns: u64,
+    /// The groups keep the transforms of the frame before last ([`SceneCpu::keeps_before`]).
+    keeps_before: bool,
 }
+
+/// No entry of [`Groups::turned`].
+const ALL_SENT: (u32, u32) = (u32::MAX, 0);
 
 impl Groups {
     fn new() -> Self {
@@ -1081,6 +1107,10 @@ impl Groups {
             all: vec![None],
             free_from: 1,
             listed: Vec::new(),
+            turned: Vec::new(),
+            unsent: ALL_SENT,
+            turns: 0,
+            keeps_before: false,
         }
     }
 
@@ -1114,14 +1144,113 @@ impl Groups {
     }
 
     fn take(&mut self, id: TransformGroupId) -> Option<Group> {
+        let group = self.all.get_mut(id.0 as usize)?.take()?;
         self.free_from = self.free_from.min(id.0);
-        self.all[id.0 as usize].take()
+        if let Some((at, _)) = group.turned {
+            self.leave(at);
+        }
+        Some(group)
     }
 
-    /// The groups an update has anything to do for ([`Group::turns`]), by rising id.
-    pub(crate) fn turning(&mut self) -> impl Iterator<Item = (u32, &mut Group)> {
+    /// Takes the group at `at` of [`Self::turned`] off it.
+    fn leave(&mut self, at: u32) {
+        self.turned.swap_remove(at as usize);
+        if let Some(&moved) = self.turned.get(at as usize) {
+            let g = self.all[moved as usize].as_mut().expect("a group turns");
+            g.turned.as_mut().expect("a group of the list").0 = at;
+            self.unsent = (self.unsent.0.min(at), self.unsent.1.max(at + 1));
+        }
+    }
+
+    /// Has the next update write the record of group `id`, whose buffers kernels turn no longer until
+    /// it has.
+    fn rewrite(&mut self, id: TransformGroupId) {
+        let turns = self.turns;
+        let Some(g) = self.get_mut(id) else {
+            return;
+        };
+        g.rewrite = true;
+        let Some((at, held)) = g.turned.take() else {
+            return;
+        };
+        for _ in 0..(turns - held) % g.buffers.len() as u64 {
+            g.step_gpu();
+        }
+        self.leave(at);
+    }
+
+    /// Has the groups keep the transforms of the frame before last from now on.
+    pub(crate) fn keep_before(&mut self) {
+        if !std::mem::replace(&mut self.keeps_before, true) {
+            while let Some(&id) = self.turned.last() {
+                self.rewrite(TransformGroupId(id));
+            }
+        }
+    }
+
+    /// Leaves to kernels, from this update on, the groups that only turn their buffers, as far as
+    /// `list`, the GPU's list of them, takes more; the record that writes its entries not sent yet.
+    pub(crate) fn turn(
+        &mut self,
+        device: &Device,
+        window: &UploadWindow,
+        list: &Column<u32>,
+        seq: u64,
+    ) -> Result<Option<Record>> {
+        let held = self.turned.len() as u32;
         self.listed.sort_unstable();
         self.listed.dedup();
+        let joins = |id: &u32| {
+            let group = self.all[*id as usize].as_ref();
+            group.is_some_and(|g| g.turned.is_none() && g.only_turns(self.keeps_before))
+        };
+        let mut joining: Vec<u32> = self.listed.iter().copied().filter(joins).collect();
+        let more = (held + joining.len() as u32).saturating_sub(list.capacity());
+        if more > 0 {
+            let room = |n| list.room(device, n);
+            match grow("turned groups", list.capacity(), more, list.limit(), room) {
+                Ok((capacity, room)) => list.grow(room, capacity),
+                // The update turns the rest itself.
+                Err(e) if e.is_out_of_memory() => {
+                    joining.truncate((list.capacity() - held) as usize);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        for (at, id) in (held..).zip(joining) {
+            let g = self.all[id as usize].as_mut().expect("a listed group");
+            g.turned = Some((at, self.turns));
+            self.turned.push(id);
+            self.unsent = (self.unsent.0.min(at), at + 1);
+        }
+        let (first, end) = self.unsent;
+        let end = end.min(self.turned.len() as u32);
+        if first >= end {
+            return Ok(None);
+        }
+        let src = window.put_slice(device, &self.turned[first as usize..end as usize])?;
+        Ok(Some(Record::values(
+            seq,
+            list.entry(first),
+            src,
+            end - first,
+        )))
+    }
+
+    /// How many groups kernels turn the buffers of.
+    pub(crate) fn turned(&self) -> u32 {
+        self.turned.len() as u32
+    }
+
+    /// An update was submitted.
+    fn submitted(&mut self) {
+        self.turns += 1;
+        self.unsent = ALL_SENT;
+    }
+
+    /// The groups an update has anything to do for ([`Group::turns`]), by rising id, once
+    /// [`Self::turn`] has left the others to kernels.
+    pub(crate) fn turning(&mut self) -> impl Iterator<Item = (u32, &mut Group)> {
         let all = &mut self.all;
         self.listed.retain(|&id| {
             let group = all[id as usize].as_mut();
@@ -1154,7 +1283,7 @@ impl Groups {
                 && let Some(&records) = at.get(&p.page)
             {
                 p.records = records;
-                p.changed = true;
+                g.rewrite = true;
                 g.list(id, &mut self.listed);
             }
         }
@@ -1656,6 +1785,7 @@ impl SceneCpu {
                 g.submitted();
             }
         }
+        self.groups.submitted();
         for page in update.pages {
             self.pages[page as usize].expanded = true;
         }
@@ -2036,8 +2166,12 @@ impl SceneCpu {
         let held = cuts.blocks();
         let ptlas = &mut self.ptlas;
         self.awake.fit(held, total, more, |blocks| {
-            ptlas.fit_list(device, blocks)?;
-            cuts.fit_blocks(device, blocks)
+            let list = ptlas.list_room(device, blocks)?;
+            cuts.fit_blocks(device, blocks)?;
+            if let Some(room) = list {
+                ptlas.take_list(device, room);
+            }
+            Ok(())
         })
     }
 
@@ -2493,7 +2627,9 @@ impl Scene {
         self.tables.slot_ptlas.land(to)?;
         self.tables.blocks.land(to)?;
         cpu.ptlas.land(to)?;
+        cpu.cuts.as_ref().map_or(Ok(()), |c| c.land(to))?;
         self.tables.groups.land(to)?;
+        self.tables.turned.land(to)?;
         self.tables.material_sets.land(to)?;
         self.tables.page_sets.land(to)?;
         self.tables.choices.land(to)?;
@@ -2523,6 +2659,7 @@ impl Scene {
         self.tables.slot_ptlas.submitted();
         self.tables.blocks.submitted();
         self.tables.groups.submitted();
+        self.tables.turned.submitted();
         self.tables.material_sets.submitted();
         self.tables.page_sets.submitted();
         self.tables.choices.submitted();
@@ -3198,6 +3335,7 @@ impl Scene {
             slot_ptlas: Column::new(device, MemoryPriority::Normal, "slot PTLAS state", true)?,
             blocks,
             groups: Column::new(device, MemoryPriority::Normal, "transform groups", true)?,
+            turned: Column::new(device, MemoryPriority::Normal, "turned groups", false)?,
             material_sets: Column::new(device, MemoryPriority::Normal, "material sets", true)?,
             page_sets: Table::below(
                 device,
@@ -3478,6 +3616,8 @@ impl<'f> SceneWriter<'f> {
             spins: None,
             anew: false,
             listed: false,
+            turned: None,
+            rewrite: false,
             motion_retry: 0,
             created_frame: self.frame,
             fresh: true,
@@ -3590,6 +3730,7 @@ impl<'f> SceneWriter<'f> {
                 ));
             }
         }
+        cpu.groups.rewrite(group);
         let g = cpu.groups.get_mut(group).expect("checked");
         g.moved_from.get_or_insert(from);
         g.anchor = to;
@@ -3715,6 +3856,9 @@ impl<'f> SceneWriter<'f> {
             }
         };
         let words = words(g.count.max(1) as usize * size_of::<SpinGpu>());
+        if fresh {
+            cpu.groups.rewrite(group);
+        }
         drop(cpu);
         if fresh {
             self.push(Record::fill(self.next_seq(), at.address().0, words, 0));

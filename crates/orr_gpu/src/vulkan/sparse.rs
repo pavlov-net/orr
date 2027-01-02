@@ -225,7 +225,7 @@ impl Device {
             )));
         }
         let size = bytes.next_multiple_of(page);
-        if size > shared.max_buffer {
+        if size > shared.caps.limits.max_buffer_bytes {
             let kind = MemoryKind::DeviceLocal;
             return Err(Error::no_memory("maxBufferSize", name, size, kind));
         }

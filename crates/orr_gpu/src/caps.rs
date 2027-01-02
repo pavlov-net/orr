@@ -175,6 +175,9 @@ pub struct Limits {
     /// Bytes all sparse memory may take addresses for at once (`sparseAddressSpaceSize`); Metal
     /// sets no limit and reports `u64::MAX`.
     pub sparse_bytes: u64,
+    /// Bytes of the largest buffer (`maxBufferSize`), a sparse one included; Metal names no limit
+    /// for those and reports `u64::MAX`.
+    pub max_buffer_bytes: u64,
     /// Device memory allocations (`VkDeviceMemory`) that may exist at once
     /// (`maxMemoryAllocationCount`); Metal sets no limit on its heaps and reports `u32::MAX`.
     pub max_memory_allocations: u32,
