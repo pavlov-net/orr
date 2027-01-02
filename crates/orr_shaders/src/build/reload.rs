@@ -139,13 +139,9 @@ impl Reload {
 impl fmt::Debug for Reload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Module { module, code } => write!(
-                f,
-                "Module({}, {} words, {:#018x})",
-                module.name,
-                code.spirv.len(),
-                code.id
-            ),
+            Self::Module { module, code } => {
+                write!(f, "Module({}, {:#018x})", module.name, code.id)
+            }
             Self::Rejected { module, reason } => write!(f, "Rejected({}: {reason})", module.name),
         }
     }
@@ -273,8 +269,10 @@ impl Watcher {
         self.lookups[w.lookups].add(fresh.resolved);
         w.inputs = files(&manifest, module, &fresh.inputs);
         w.stamps = w.inputs.iter().map(|p| now(p)).collect();
+        let mut code = fresh.code;
         if let Some(store) = store {
-            crate::kernel::put(&store, &fresh.key, &fresh.code).map_err(|e| e.to_string())?;
+            crate::kernel::put(&store, &fresh.key, &code).map_err(|e| e.to_string())?;
+            code = code.kept();
         }
         // Pipelines take the build's code from the same place. If none has yet, that is now the
         // code of the sources as they are.
@@ -282,18 +280,19 @@ impl Watcher {
             Some(code) => Some(&**code),
             None => w.module.code_of(variant, &w.built).ok(),
         };
-        if runs.is_some_and(|runs| runs_alike(runs, &fresh.code)) {
+        if runs.is_some_and(|runs| runs_alike(runs, &code)) {
             return Ok(None);
         }
-        let code = Arc::new(fresh.code);
+        let code = Arc::new(code);
         w.reloaded = Some(Arc::clone(&code));
         Ok(Some(code))
     }
 }
 
-/// Whether pipelines from `a` and `b` run the same: their SPIR-V and Metal libraries match.
+/// Whether pipelines from `a` and `b` run the same: their Metal libraries match, and their SPIR-V
+/// where pipelines take it.
 fn runs_alike(a: &Code, b: &Code) -> bool {
-    a.spirv == b.spirv
+    (a.runs_libraries() || a.spirv == b.spirv)
         && a.metallib == b.metallib
         && a.metallib_fragment == b.metallib_fragment
         && a.metallib_stages == b.metallib_stages
