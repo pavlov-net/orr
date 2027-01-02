@@ -72,8 +72,6 @@ pub(crate) struct Shared {
     pub(super) non_coherent_atom: u64,
     /// `maxMemoryAllocationSize`.
     pub(super) max_allocation: u64,
-    /// `maxBufferSize`.
-    pub(super) max_buffer: u64,
     pub(super) mesh_fn: lye::ext::mesh_shader::Device,
     /// Pass statistics count task and mesh shader invocations.
     pub(super) mesh_queries: bool,
@@ -614,6 +612,7 @@ impl Device {
                 max_ray_recursion: rt_props.max_ray_recursion_depth,
                 upload_bytes: memory.heap_size(MemoryKind::Upload),
                 sparse_bytes: props.limits.sparse_address_space_size,
+                max_buffer_bytes: v13_props.max_buffer_size,
                 max_memory_allocations: props.limits.max_memory_allocation_count,
                 host_import_align: if host_memory {
                     host_memory::import_align(
@@ -748,7 +747,6 @@ impl Device {
                 .then(|| lye::ext::external_memory_host::Device::load(&instance, &device)),
             non_coherent_atom: props.limits.non_coherent_atom_size,
             max_allocation: v11_props.max_memory_allocation_size,
-            max_buffer: v13_props.max_buffer_size,
             mesh_fn: lye::ext::mesh_shader::Device::load(&instance, &device),
             mesh_queries: optional.mesh_queries,
             rt_fn: optional

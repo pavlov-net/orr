@@ -60,7 +60,8 @@ use tests::gpu::{
     assert_clean, device, dispatch, pipeline, read_buffer, read_texture, serial, upload, wait,
 };
 use tests::renderer::{
-    Workers, empty_frame, load_meshes, mounted, mounted_with, renderer_desc, settle, time,
+    Workers, empty_frame, load_meshes, mounted, mounted_with, renderer_desc, settle, settle_edits,
+    time,
 };
 use tests::scene::shaders::orr_scene::cut::{CUT_FELL_BACK, RT_CUT_BUILT};
 use tests::scene::shaders::orr_scene::gbuffer::ORIGIN_STRAND;
@@ -6504,7 +6505,7 @@ fn edited_rigs(
             expanded,
         })
         .unwrap();
-    settle_edits(w, &[edit]);
+    settle_edits(&mut w.scenes, &[edit]);
     let r = w.scenes.edit(edit).unwrap();
     let models = [source, w.model("copied rig b"), r.model];
     let desc = SceneDesc {
@@ -14534,29 +14535,6 @@ fn shoot_dirty(
     read_back(&view)
 }
 
-/// Runs frames until every edit of `edits` is ready.
-fn settle_edits(w: &mut World, edits: &[EditId]) {
-    let start = Instant::now();
-    loop {
-        wait(try_empty_frame(&mut w.scenes).unwrap());
-        if edits
-            .iter()
-            .all(|&e| matches!(w.scenes.edit_state(e), LoadState::Ready))
-        {
-            return;
-        }
-        for &e in edits {
-            if let LoadState::Failed(x) = w.scenes.edit_state(e) {
-                panic!("edit failed: {x}");
-            }
-        }
-        assert!(
-            start.elapsed() < tests::gpu::load_patience(),
-            "edit pending"
-        );
-    }
-}
-
 /// A scene of the source model then `models`, in one group whose transforms start hidden.
 fn place_models(w: &mut World, models: &[ModelId]) -> Placed {
     place_models_in(w, &SceneDesc::default(), models)
@@ -14651,7 +14629,7 @@ fn an_edit_moves_vertices_anywhere_in_its_bounds() {
                 expanded: &[],
             })
             .unwrap();
-        settle_edits(&mut w, &[edit]);
+        settle_edits(&mut w.scenes, &[edit]);
         let r = w.scenes.edit(edit).unwrap();
         let placed = place_models(&mut w, &[source, r.model]);
         let slots = u64::from(r.group_count) * u64::from(STRETCH_CLUSTERS) * 256;
@@ -14766,7 +14744,7 @@ fn fracture_model(model: &str) {
                 .unwrap()
         })
         .collect();
-    settle_edits(&mut w, &edits);
+    settle_edits(&mut w.scenes, &edits);
     let mut models = vec![source];
     models.extend(edits.iter().map(|&e| w.scenes.edit(e).unwrap().model));
     let placed = place_models(&mut w, &models);
@@ -14945,7 +14923,7 @@ fn vertices_a_kernel_moves_have_motion_for_the_frame_they_move() {
                 expanded: &[],
             })
             .unwrap();
-        settle_edits(&mut w, &[edit]);
+        settle_edits(&mut w.scenes, &[edit]);
         let model = w.scenes.edit(edit).unwrap().model;
         let placed = place_models(&mut w, &[source, model]);
         let linear = Mat3::from_rotation_x(0.9);
@@ -15107,7 +15085,7 @@ fn posed_edit(w: &mut World, name: &str, touched: Option<&[[f32; 4]]>) {
             expanded: &[],
         })
         .unwrap();
-    settle_edits(w, &[edit]);
+    settle_edits(&mut w.scenes, &[edit]);
     let model = w.scenes.edit(edit).unwrap().model;
     let rigs = place_rigs_of(w, source, COPIES, COPIES, 2.2, 0, 100.0);
     let edited = place_rigs_of(w, model, COPIES, COPIES, 2.2, 0, 100.0);
@@ -15244,7 +15222,7 @@ fn a_skinned_edit_follows_its_palette_and_its_kernel() {
                 expanded: &[],
             })
             .unwrap();
-        settle_edits(&mut w, &[edit]);
+        settle_edits(&mut w.scenes, &[edit]);
         let model = w.scenes.edit(edit).unwrap().model;
         let worms = place_worms(&mut w, name, &[(Mat3::IDENTITY, Vec3::ZERO)], false);
         let edited = place_worms_of(&mut w, model, &[(Mat3::IDENTITY, Vec3::ZERO)], false);
@@ -15388,7 +15366,7 @@ fn a_copy_of_an_edit_ends_with_the_edit() {
                 expanded: &[],
             })
             .unwrap();
-        settle_edits(&mut w, &[edit]);
+        settle_edits(&mut w.scenes, &[edit]);
         let model = w.scenes.edit(edit).unwrap().model;
         let placed = place_models(&mut w, &[model]);
         let (eye, target) = (DVec3::new(0.0, 0.5, 0.0), DVec3::new(0.0, 0.0, -14.0));
@@ -15428,7 +15406,7 @@ fn a_partial_edit_holds_what_it_touches_at_level_0_and_the_rest_keeps_its_detail
             expanded: &[],
         })
         .unwrap();
-    settle_edits(&mut w, &[edit]);
+    settle_edits(&mut w.scenes, &[edit]);
     let model = w.scenes.edit(edit).unwrap().model;
     let placed = place_models(&mut w, &[source, model]);
     let linear = Mat3::from_rotation_x(1.1);

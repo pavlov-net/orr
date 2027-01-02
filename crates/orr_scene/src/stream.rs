@@ -67,7 +67,7 @@ use crate::accel::{
     MountAccel, PageMicromap,
 };
 use crate::clas_pool::{self, ClasPool, NO_UNIT, PageBuild, PoolBatch, PoolMicromap, Shortfall};
-use crate::clusters::{ClusterEntries, ClusterTable};
+use crate::clusters::ClusterEntries;
 use crate::detail::LOW;
 use crate::edit::Mirror;
 use crate::loading::{
@@ -3806,16 +3806,14 @@ pub(crate) fn pool_block(device: &Device, b: &Budgets, pools: PoolBytes) -> u64 
         + pools.textures
         + b.instance_page_pool
         // Staging, and the scratch decompressions take: up to twice the loads' bytes.
-        + 4 * b.in_flight_bytes
-        + ClusterTable::max_bytes(pools.mesh);
+        + 4 * b.in_flight_bytes;
     let max = device.caps().limits.max_memory_allocations;
     block_bytes(b.stream_block, full, max)
 }
 
 /// Bytes of a block of the streamed pools: `stream_block`, or the next power of two past it
-/// that keeps `full` bytes, the pools at their full budgets with staging and the resident
-/// cluster table, within a quarter of the device's `max_allocations`, as each block is device
-/// memory of its own.
+/// that keeps `full` bytes, the pools at their full budgets with staging, within a quarter of the
+/// device's `max_allocations`, as each block is device memory of its own.
 fn block_bytes(stream_block: u64, full: u64, max_allocations: u32) -> u64 {
     let least = full.div_ceil(u64::from(max_allocations / 4));
     if least <= stream_block {

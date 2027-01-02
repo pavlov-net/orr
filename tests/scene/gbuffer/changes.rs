@@ -569,7 +569,7 @@ fn source(w: &mut World, c: &mut Changes, edit: bool) -> Option<Source> {
         expanded: &[],
     };
     let e = with_shortages(c.shortages(), || w.scenes.create_edit(&desc))?;
-    settle_edits(w, &[e]);
+    settle_edits(&mut w.scenes, &[e]);
     let model = w.scenes.edit(e).unwrap().model;
     Some(Source {
         held: Held::Edit(e),

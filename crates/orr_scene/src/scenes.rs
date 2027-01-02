@@ -130,9 +130,11 @@ impl PoolSize {
     }
 }
 
-/// The bytes of the pools [`PoolSize`] gives, on the device.
+/// The bytes of the pools [`PoolSize`] gives, and of the heap they are shares of.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PoolBytes {
+    /// The device-local heap.
+    pub(crate) heap: u64,
     pub(crate) mesh: u64,
     pub(crate) textures: u64,
 }
@@ -141,6 +143,7 @@ impl PoolBytes {
     fn new(device: &Device, b: &Budgets) -> Self {
         let heap = device.memory_report().heap_of(MemoryKind::DeviceLocal).size;
         Self {
+            heap,
             mesh: b.mesh_page_pool.bytes(heap),
             textures: b.texture_pool.bytes(heap),
         }
@@ -215,14 +218,13 @@ pub struct Budgets {
     /// copies crossing their `rt_range`, movers that come to rest, and changes of the cuts copies
     /// trace. Copies are always traced from the frame that places or moves them.
     pub ptlas_rebuilt: u32,
-    /// Resident mesh pages, the CLAS and micromaps streamed pages build, which count at an
-    /// estimate from their triangles until a page's first load has built them, and resident
-    /// hierarchy pages, which a streamed page's groups need beside it. The CLAS pool's address
-    /// range is as large, up to the 512 GiB its 32-bit unit indices name, and bound in pages
-    /// as they need. The resident cluster table names an id for each 156-byte cluster record
-    /// the pool can hold, 24 B each, bound as ids are taken. While the frames want more than
-    /// the pool's budget holds, the error thresholds geometry is chosen by coarsen evenly until
-    /// they want what it holds ([`DetailStats`]).
+    /// Resident mesh pages and the 24 B each of their clusters takes in the resident cluster
+    /// table, the CLAS and micromaps streamed pages build, which count at an estimate from their
+    /// triangles until a page's first load has built them, and resident hierarchy pages, which a
+    /// streamed page's groups need beside it. The CLAS pool's address range is as large, up to the
+    /// 512 GiB its 32-bit unit indices name, and bound in pages as they need. While the frames want
+    /// more than the pool's budget holds, the error thresholds geometry is chosen by coarsen evenly
+    /// until they want what it holds ([`DetailStats`]).
     pub mesh_page_pool: PoolSize,
     /// Resident textures: whole textures, streamed textures' mip tails and tiles.
     pub texture_pool: PoolSize,
@@ -245,10 +247,10 @@ pub struct Budgets {
     /// scratch of up to twice their bytes until they land. Above 0.
     pub in_flight_bytes: u64,
     /// Bytes per block of the streamed pools and the resident cluster table, each block device
-    /// memory of its own that goes back to the system once eviction empties it. Where the pools
-    /// and the table at their full budgets would take more than a quarter of the device's
-    /// `Limits::max_memory_allocations` in blocks this large, they take blocks of the next
-    /// power of two that keeps them within it.
+    /// memory of its own that goes back to the system once eviction empties it. Where the pools at
+    /// their full budgets would take more than a quarter of the device's
+    /// `Limits::max_memory_allocations` in blocks this large, they take blocks of the next power of
+    /// two that keeps them within it.
     pub stream_block: u64,
 }
 
@@ -897,7 +899,7 @@ impl Scenes {
                 micromaps: b.micromap_pages,
             },
             cell_log2: desc.cell_log2,
-            clusters: ClusterTable::new(device, pools.mesh, pool_block(device, b, pools))?,
+            clusters: ClusterTable::new(device, pools.heap, pool_block(device, b, pools))?,
         });
         let materials = MaterialTable::new(device, desc.kernels.surface_declares)?;
         let mounts = Mounts::new(

@@ -42,7 +42,7 @@ use crate::accel::{
     self, AccelShared, CardSetInput, ClusterInfo, CutRow, MaskBlas, MeshInput, MeshRt, MountAccel,
     PageMicromap, Step,
 };
-use crate::clusters::{ClusterEntries, ClusterIds};
+use crate::clusters::{ClusterEntries, ClusterIds, ClusterTable};
 use crate::edit::{
     self, ClasInputs, EDIT_SPHERES, EditBatch, EditClas, EditDesc, EditDone, EditId, EditLoaded,
     EditRecorder, EditRef, EditRest, EditSkin, EditSource, EditTables, EditTablesDesc, EditTask,
@@ -2284,9 +2284,10 @@ impl ResolvedMesh {
         }
     }
 
-    /// The bytes page `p` takes of the budget.
+    /// The bytes page `p` takes of the budget, with its clusters' in the resident cluster table.
     fn page_bytes(&self, p: usize) -> u64 {
         self.page_units[p].0.next_multiple_of(256)
+            + u64::from(self.all_pages[p].clusters) * ClusterTable::ID_BYTES
     }
 
     /// How a node page with parent page `parent` starts.
@@ -5546,7 +5547,7 @@ impl Mounts {
     }
 
     /// The resident cluster table.
-    pub(crate) fn clusters(&self) -> &crate::clusters::ClusterTable {
+    pub(crate) fn clusters(&self) -> &ClusterTable {
         &self.accel.clusters
     }
 

@@ -16,14 +16,14 @@ use orr_pack::{Archive, AssetId, Class, Span, Target};
 use orr_scene::{
     BoundTexture, Budgets, ClusterRef, ClusterTopology, CopyVariant, EditDesc, EmissiveGpu,
     FrameDesc, FrameTime, GroupKind, GroupWriter, InstanceFlags, InstanceGpu, InstancePageRef,
-    InstanceRange, InstancesDesc, LoadState, MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId,
-    MountId, PoolSize, ProducerDesc, ProducerId, ProducerUpdate, RendererDesc, RtCutGpu,
-    SceneCompute, SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu, TransformGroupDesc,
-    TransformGroupId, material_flags,
+    InstanceRange, InstancesDesc, MaterialGpu, MaterialId, MeshGpu, ModelGpu, ModelId, MountId,
+    PoolSize, ProducerDesc, ProducerId, ProducerUpdate, RendererDesc, RtCutGpu, SceneCompute,
+    SceneDesc, SceneId, SceneRoot, Scenes, SlotStateGpu, TransformGroupDesc, TransformGroupId,
+    material_flags,
 };
 use orr_shaders::bytemuck::Zeroable;
 use tests::gpu::{assert_clean, device, pipeline, read_buffer, wait};
-use tests::renderer::{Workers, mounted, renderer_desc};
+use tests::renderer::{Workers, mounted, renderer_desc, settle_edits};
 use tests::scene::shaders::emit;
 use tests::scene::{focus, slot_records, streamed_page_bytes, table_entries};
 
@@ -514,10 +514,7 @@ fn an_edit_of_a_dag_mesh_takes_the_sets_of_level_0() {
             expanded: &[],
         })
         .unwrap();
-    while !matches!(scenes.edit_state(edit), LoadState::Ready) {
-        let f = scenes.begin_frame(&frame(&[])).unwrap();
-        wait(f.end(&[]).unwrap());
-    }
+    settle_edits(&mut scenes, &[edit]);
     let model = scenes.edit(edit).unwrap().model;
 
     let list = [s];

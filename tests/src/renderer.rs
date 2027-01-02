@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use orr_pack::{Archive, Class};
 use orr_scene::{
-    Budgets, FrameDesc, FrameTime, LoadState, Loading, ModelId, MountId, PackSource, PoolSize,
-    RendererDesc, Scenes,
+    Budgets, EditId, FrameDesc, FrameTime, LoadState, Loading, ModelId, MountId, PackSource,
+    PoolSize, RendererDesc, Scenes,
 };
 
 use crate::gpu::load_patience;
@@ -121,6 +121,23 @@ pub fn mounted_with(
     let m = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
     ready_with(scenes, m, frame);
     m
+}
+
+/// Runs empty frames until every edit of `edits` is ready.
+#[track_caller]
+pub fn settle_edits(scenes: &mut Scenes, edits: &[EditId]) {
+    let start = Instant::now();
+    for &e in edits {
+        loop {
+            empty_frame(scenes);
+            match scenes.edit_state(e) {
+                LoadState::Pending => {}
+                LoadState::Ready => break,
+                LoadState::Failed(x) => panic!("{e:?} failed: {x}"),
+            }
+            assert!(start.elapsed() < load_patience(), "{e:?} pending");
+        }
+    }
 }
 
 /// Runs frames with `frame` until every page of the meshes of ready mount `m`, of `pack`, is
