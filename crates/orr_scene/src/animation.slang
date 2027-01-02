@@ -90,6 +90,7 @@ bool keeps_awake(uint flags, uint page_flags)
 // Lists block `b` among those the frame's kernels walk.
 void list_block(SceneRoot* s, uint b)
 {
+    InterlockedMax(s.blocks[BLOCK_LAST], b + 1);
     uint at;
     InterlockedAdd(s.blocks[BLOCK_COUNT], 1, at);
     orr_assert(at < root.room, "block %u is number %u of %u awake", b, at, root.room);
@@ -123,6 +124,7 @@ void awake_blocks(uint3 id: SV_DispatchThreadID)
     }
     if (walk == 1)
     {
+        InterlockedMax(s.blocks[BLOCK_LAST], b + 1);
         uint at;
         InterlockedAdd(s.blocks[BLOCK_LONE_COUNT], 1, at);
         *lone_slot(s, at) = b * SLOT_BLOCK + work % BLOCK_WORK;
@@ -203,6 +205,8 @@ void size_blocks()
     }
     blocks[BLOCK_COUNT] = 0;
     blocks[BLOCK_LONE_COUNT] = 0;
+    blocks[BLOCK_END] = blocks[BLOCK_LAST];
+    blocks[BLOCK_LAST] = 0;
 }
 
 // Whether the `count` copies from slot `first` may come in for their page's aggregate: the blocks of

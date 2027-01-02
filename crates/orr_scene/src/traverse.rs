@@ -37,12 +37,14 @@ use orr_gpu::{
     RtasMode, RtasOp, RtasOpDesc, SpecData, SpecEntry, Stages,
 };
 
+use crate::awake::Woken;
 use crate::capacity::{Capacity, SHRINK_FRAMES};
 use crate::detail::{Detail, Sample};
 use crate::memory::{SlotFrames, UploadWindow};
 use crate::order::{self, Sort, SortKernels};
 use crate::pipelines::{PipelineId, Pipelines};
 use crate::raster::{dispatch_grid, thread_grid, work_list};
+use crate::shaders::cut;
 use crate::shaders::feedback::{self, FeedbackRoot};
 use crate::shaders::order::SORT_GRIDS;
 use crate::shaders::ptlas::PendingGpu;
@@ -56,7 +58,7 @@ use crate::{
 };
 
 /// `CutGpu.counters` entries (`cut.slang`), the BLAS build count after them.
-const COUNTERS: usize = 36;
+const COUNTERS: usize = cut::CUT_COUNTERS as usize + 1;
 const CUT_CANDIDATES: usize = 2;
 const CUT_CANDIDATE_CLUSTERS: usize = 3;
 const CUT_SHEDDABLE: usize = 4;
@@ -83,7 +85,8 @@ const CUT_HIDDEN_LEAVES: usize = 30;
 const CUT_RASTER_QUEUE_PEAK: usize = 31;
 const CUT_BLOCKS: usize = 33;
 const CUT_BLOCKS_ASKED: usize = 34;
-const CUT_BUILDS: u64 = 35;
+const CUT_BLOCKS_END: usize = 35;
+const CUT_BUILDS: u64 = cut::CUT_COUNTERS as u64;
 /// `traverse.slang` args layout.
 const ARGS_PASSES: u32 = 64;
 const ARGS_GATHER: u64 = 3 * ARGS_PASSES as u64;
@@ -1071,11 +1074,14 @@ impl Cuts {
         Ok(())
     }
 
-    /// The awake blocks of `frame`, which has completed, and how many would have been with room
-    /// for all; None when it traversed nothing here.
-    pub(crate) fn awake(&self, frame: u64) -> Option<(u32, u32)> {
+    /// The awake blocks of `frame`, which has completed; None when it traversed nothing here.
+    pub(crate) fn awake(&self, frame: u64) -> Option<Woken> {
         let data = self.readback(self.written.get(frame)?);
-        Some((data[CUT_BLOCKS], data[CUT_BLOCKS_ASKED]))
+        Some(Woken {
+            awake: data[CUT_BLOCKS],
+            asked: data[CUT_BLOCKS_ASKED],
+            end: data[CUT_BLOCKS_END],
+        })
     }
 
     /// Gives the feedback a bit and an error for each of `entries` entries of the mesh page

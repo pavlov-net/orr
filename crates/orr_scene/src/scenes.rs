@@ -1899,8 +1899,8 @@ impl Scenes {
                     *rt = rt.max(scale);
                     // A frame that did not run whole may not have written its count, and the
                     // tables need room for every awake block.
-                    if whole && let Some((awake, asked)) = cuts.awake(f.id) {
-                        cpu.awake.read(f.id, awake, asked);
+                    if whole && let Some(woken) = cuts.awake(f.id) {
+                        cpu.awake.read(f.id, woken);
                     }
                 }
                 if let Some(skin) = cpu.skin_frame.as_mut().and_then(|s| s.figures(f.id)) {
@@ -1965,9 +1965,12 @@ impl Scenes {
                 let done = frame <= completed;
                 if done {
                     cpu.slots.free(range.first, range.count);
+                    cpu.awake.freed(frame);
                 }
                 !done
             });
+            let taken = cpu.slots.end(cpu.slot_capacity());
+            cpu.ptlas.slots_end = cpu.ptlas.slots_end.min(cpu.awake.walked(taken));
             cpu.emissive_removed.retain(|&(frame, first, count)| {
                 let done = frame <= completed;
                 if done {
@@ -2040,7 +2043,7 @@ impl Scenes {
             .flatten()
             .filter_map(|s| {
                 let cpu = s.cpu.lock().unwrap();
-                (cpu.ptlas.high_water > 0).then_some(cpu.last_update)
+                (cpu.ptlas.slots_end > 0).then_some(cpu.last_update)
             })
             .min()
             .unwrap_or(frame);
@@ -2855,7 +2858,7 @@ impl<'a> Frame<'a> {
                 Err(e) if e.is_out_of_memory() => short.push(e),
                 r => r?,
             }
-            let tlas = cpu.ptlas.tlas(device, core.fif, producers)?;
+            let tlas = (cpu.ptlas).tlas(device, core.fif, producers)?;
             let layout = cpu.ptlas.layout();
             let detail = DetailTarget {
                 sphere_pixels: DetailTarget::spheres(cpu.detail()),
@@ -3450,7 +3453,7 @@ impl<'a> Frame<'a> {
                 let room = cpu.awake.most().min(held);
                 let ptlas = &cpu.ptlas;
                 let (zones, runs) = (ptlas.has_zones(), ptlas.holds_runs());
-                (ptlas.high_water, zones, runs, room, open)
+                (ptlas.slots_end, zones, runs, room, open)
             };
             if slots == 0 {
                 continue;
@@ -3517,7 +3520,7 @@ impl<'a> Frame<'a> {
         for &(id, .., views) in &roots {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
-            let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.high_water, views, self.id);
+            let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.slots_end, views, self.id);
             let all = cpu.expects_all();
             let Some(skin) = cpu.skin_frame.as_mut().filter(|_| cpu.skinned_end > 0) else {
                 continue;
@@ -3538,7 +3541,7 @@ impl<'a> Frame<'a> {
         for &(id, .., views) in &roots {
             let scene = core.scene(id)?;
             let cpu = &mut *scene.cpu.lock().unwrap();
-            let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.high_water, views, self.id);
+            let inputs = core.cut_inputs(&scene.tables, cpu.ptlas.slots_end, views, self.id);
             let cuts = cpu.cuts.as_mut().expect("made with the root");
             cuts.record(
                 device,
@@ -3972,7 +3975,7 @@ impl<'a> Frame<'a> {
             &[],
             self.id,
         )?;
-        let slots = cpu.ptlas.high_water;
+        let slots = cpu.ptlas.slots_end;
         let inputs = core.cut_inputs(&scene.tables, slots, views, self.id);
         let list = self.list.as_mut().expect("frame list");
         cuts.draw(device, window, list, self.pipelines, &core.cuts, &inputs)?;
@@ -4066,7 +4069,7 @@ impl<'a> Frame<'a> {
                 }
             }
             (
-                cpu.ptlas.high_water,
+                cpu.ptlas.slots_end,
                 cpu.slot_capacity(),
                 smoke,
                 features,

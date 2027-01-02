@@ -34,6 +34,7 @@ use orr_pack::instance::{POSITION_BITS, morton};
 use orr_pack::{Aabb, AffineRows};
 use rustc_hash::FxHashMap;
 
+use crate::awake::GIVE_BACK_FRAMES;
 use crate::features::SURFACE_MAY;
 use crate::memory::{SlotFrames, TableFill, UploadWindow};
 use crate::pipelines::{PipelineId, Pipelines};
@@ -697,8 +698,11 @@ pub(crate) struct Ptlas {
     assigned: BTreeSet<u32>,
     /// Partitions emptied in a frame, free once it has completed.
     emptied: Vec<(u64, u32)>,
-    /// Slots below it have been handed out at some time.
-    pub(crate) high_water: u32,
+    /// The slots the frame's kernels walk: every copy is below it, and those a few frames ago that
+    /// have gone since ([`crate::awake::Awake::walked`]).
+    pub(crate) slots_end: u32,
+    /// The updates in a row for which a PTLAS under a quarter of its size would have done.
+    spare: u32,
     /// [`crate::SceneDesc::part_instances`], at most [`MAX_PARTS`].
     part_cap: u32,
     partition_table: Allocation<PartitionGpu>,
@@ -1041,7 +1045,8 @@ impl Ptlas {
             changed: BTreeSet::new(),
             assigned: BTreeSet::new(),
             emptied: Vec::new(),
-            high_water: 0,
+            slots_end: 0,
+            spare: 0,
             part_cap: desc.part_instances.map_or(MAX_PARTS, |n| n.min(MAX_PARTS)),
             partition_table: device.gpu_malloc(dl, 1, "partitions")?,
             slot_table: Column::new(device, MemoryPriority::Normal, "slot partitions", false)?,
@@ -1516,7 +1521,7 @@ impl Ptlas {
     /// Puts `count` copies from slot `first` into partitions of `cell`, or into the zone tree if
     /// `zone`. The frame puts initial CPU placements in spatial order.
     pub(crate) fn place(&mut self, first: u32, count: u32, cell: IVec3, zone: bool) {
-        self.high_water = self.high_water.max(first + count);
+        self.slots_end = self.slots_end.max(first + count);
         if zone {
             let region = ZoneRegion {
                 cell,
@@ -1735,7 +1740,7 @@ impl Ptlas {
         zone: bool,
     ) {
         let total: u32 = runs.iter().sum();
-        self.high_water = self.high_water.max(first + total);
+        self.slots_end = self.slots_end.max(first + total);
         if zone {
             let region = ZoneRegion {
                 cell,
@@ -1796,7 +1801,7 @@ impl Ptlas {
     /// Takes slots `first..first + count` for skinned copies, which the PTLAS kernels write
     /// into the global partition; the GPU slot table holds no partition for them.
     pub(crate) fn place_skinned(&mut self, first: u32, count: u32) {
-        self.high_water = self.high_water.max(first + count);
+        self.slots_end = self.slots_end.max(first + count);
         self.slot_partition[first as usize..(first + count) as usize].fill(SlotHome::SKINNED);
     }
 
@@ -1870,39 +1875,42 @@ impl Ptlas {
     /// zone copies and the pool, and the spill partition. The first slots take a 64th more than they
     /// must, for the last copies of a scene that loads, slots that grow a quarter more, or what the
     /// scene's slot tables hold up to [`SLOTS_AHEAD`], and zone partitions that grow twice what they
-    /// held, so the builds that grow them stay few; zone partitions shrink to what they must hold
-    /// once that is under a quarter of them. Fails when the device's PTLAS cannot hold the slots
-    /// handed out and the entries in use.
-    fn wanted(&mut self, budget: Budget) -> Result<Layout> {
+    /// held, so the builds that grow them stay few. Also whether what either would take anew is
+    /// under a quarter of it, to which it goes if it `shrinks`. Fails when the device's PTLAS cannot
+    /// hold the slots handed out and the entries in use.
+    fn wanted(&mut self, budget: Budget, shrinks: bool) -> Result<(Layout, bool)> {
         let mut layout = self.layout;
         let mut shares = self.shares();
-        if self.high_water > budget.slots(shares) {
+        if self.slots_end > budget.slots(shares) {
             for i in [PROXIES, LIGHTS, PRODUCERS] {
                 shares[i] = shares[i].exact();
             }
             self.keep(shares);
         }
         let slots = budget.slots(shares);
-        if self.high_water > slots {
+        if self.slots_end > slots {
             return Err(Error::Capacity {
                 what: "PTLAS instances",
                 capacity: budget.instances,
             });
         }
         layout.slots = layout.slots.min(slots);
-        if self.high_water > layout.slots {
-            let held = self.slot_partition.len() as u32 - self.high_water;
-            let more = match layout.slots {
-                0 => self.high_water / 64,
-                _ => (self.high_water / 4).max(held.min(SLOTS_AHEAD)),
-            };
-            layout.slots = self.high_water.saturating_add(more).min(slots);
+        let held = self.slot_partition.len() as u32 - self.slots_end;
+        let more = match layout.slots {
+            0 => self.slots_end / 64,
+            _ => (self.slots_end / 4).max(held.min(SLOTS_AHEAD)),
+        };
+        let wanted = self.slots_end.saturating_add(more);
+        let mut spare = layout.slots / 4 > wanted;
+        if self.slots_end > layout.slots || (shrinks && spare) {
+            layout.slots = wanted.min(slots);
         }
         if !self.has_zones() {
-            return Ok(Layout {
+            let layout = Layout {
                 slots: layout.slots,
                 ..Layout::default()
-            });
+            };
+            return Ok((layout, spare));
         }
         self.pool_room = budget.pool(shares, layout.slots);
         layout.parts = if self.classes.is_empty() {
@@ -1922,18 +1930,23 @@ impl Ptlas {
         let few = needed / 2 > layout.zones || layout.zones == 0;
         if few || self.zone_pool > layout.zones || full {
             layout.zones = wanted.max(layout.zones.saturating_mul(2));
-        } else if u64::from(layout.zones) > 4 * u64::from(wanted) {
-            layout.zones = wanted;
+        } else if layout.zones / 4 > wanted {
+            spare = true;
+            if shrinks {
+                layout.zones = wanted;
+            }
         }
         layout.zones = budget.zones(shares, layout.zones);
         layout.spill = (shares[ZONED].reserved > 0).into();
-        Ok(layout)
+        Ok((layout, spare))
     }
 
     /// The scene's TLAS for the frame about to record. Its storage is made the first time a
     /// slot has been handed out or a producer entry or proxy is set, and made again, for the
     /// frame's build to fill anew, when what the scene holds has outgrown its layout or its cell
-    /// partitions, its pool's classes or size change, or its entries' instances move.
+    /// partitions, its pool's classes or size change, or its entries' instances move. It is made
+    /// smaller where memory allows, or given back by a scene that holds nothing, only after
+    /// [`GIVE_BACK_FRAMES`] updates, so that a scene that empties and fills again keeps it.
     pub(crate) fn tlas(
         &mut self,
         device: &Device,
@@ -1945,15 +1958,27 @@ impl Ptlas {
             self.layout.slots = self.slot_partition.len() as u32;
             return Ok(None);
         }
-        if self.high_water == 0
+        let empty = self.slots_end == 0
             && !producers
             && self.proxy_live.count == 0
-            && self.light_live.count == 0
-        {
+            && self.light_live.count == 0;
+        let shrinks = self.spare >= GIVE_BACK_FRAMES;
+        if empty && (shrinks || self.storage.is_none()) {
+            if let Some(s) = self.storage.take() {
+                self.rebuild |= s.built.is_some();
+                self.list = None;
+                self.layout = Layout::default();
+            }
+            self.spare = 0;
             return Ok(None);
         }
         let budget = self.budget(device);
-        let layout = self.wanted(budget)?;
+        let (layout, spare) = self.wanted(budget, shrinks)?;
+        self.spare = if (empty || spare) && !shrinks {
+            self.spare + 1
+        } else {
+            0
+        };
         let limits = self.limits(layout, self.partitions.len() as u32);
         let partitions = self.partition_table.gpu();
         let reserved = [self.producers.reserved, self.proxies.reserved];
@@ -1973,7 +1998,13 @@ impl Ptlas {
                 |s: &&Storage| s.layout.parts == layout.parts && s.classes == self.classes;
             let pooled = self.storage.as_ref().filter(same_pool);
             let pooled = pooled.and_then(|s| s.pooled);
-            let mut storage = self.create(device, limits, layout)?;
+            let mut storage = match self.create(device, limits, layout) {
+                // The one it has does for as long again.
+                Err(e) if shrinks && e.is_out_of_memory() => {
+                    return self.tlas(device, fif, producers);
+                }
+                made => made?,
+            };
             storage.pooled = pooled;
             self.rebuild = filled;
             self.storage = Some(storage);
@@ -2441,7 +2472,7 @@ impl Ptlas {
             updates,
             write_capacity,
             update_capacity,
-            slots: self.high_water,
+            slots: self.slots_end,
             budget: f.budget,
             flags,
             proxies: self.proxy_live.count + self.light_live.count,
