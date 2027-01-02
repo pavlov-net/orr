@@ -29,7 +29,7 @@ use orr_gpu::{
     CommandList, ComputePipeline, DecompressRegion, Device, GpuAddress, GpuPtr, Hazards,
     ImportedMemory, PipelineJobs, QueueKind, Stages, TimelinePoint,
 };
-use orr_pack::{Archive, Blob, Codec, Filter};
+use orr_pack::{Archive, Blob, Codec, Filter, MetalIoLoad};
 
 use crate::edit::{self, EditBatch, EditTask};
 use crate::memory::Block;
@@ -1167,18 +1167,32 @@ pub(crate) fn reads_straight(
 /// `dst` is mapped cached memory of at least the decoded length, which nothing else uses until
 /// `then` returns; where [`reads_straight`] holds and `dst` is as it asks, the read goes
 /// straight into `dst`. A read error goes to `then` on the thread that saw it. Without a
-/// loading side `then` is not called.
+/// loading side `then` is not called. A blob in the archive's Metal IO file loads once the
+/// caller starts `file_loads`.
 pub(crate) fn read_into(
     src: &BlobSource,
     b: Blob,
     chunk: Option<u32>,
     dst: Block,
     queue: Queue,
+    file_loads: &mut FileLoads,
     then: Decoded,
 ) {
     let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i)) as usize;
     assert!(len as u64 <= dst.size(), "a decode outside its slot");
     let at = dst.cpu().expect("mapped staging");
+    if b.codec() == Codec::MetalIo {
+        let to = NonNull::new(at as *mut u8).expect("mapped staging");
+        let done = move |r: Result<()>| {
+            // SAFETY: the caller gives this load the first `len` bytes at `at`, which the
+            // Metal IO load has filled.
+            let out = unsafe { std::slice::from_raw_parts(at as *const u8, len) };
+            then(r.map(|()| out), len as u64);
+            drop(dst);
+        };
+        file_loads.add(src, &b, chunk, to, queue, done);
+        return;
+    }
     // Vulkan maps memory at `minMemoryMapAlignment`, which may be below a sector.
     if reads_straight(src, &b, chunk, dst.own_pages())
         && at.is_multiple_of(SECTOR)
@@ -1492,6 +1506,86 @@ fn read_straight(
     );
 }
 
+/// Reads and decodes blob `b`, or its chunk `chunk`, for the CPU, and hands the decoded bytes
+/// to `then` in a job on `queue`. A read error goes to `then` on the thread that saw it.
+/// Without a loading side `then` is not called.
+pub(crate) fn read_decoded(
+    src: &BlobSource,
+    b: Blob,
+    chunk: Option<u32>,
+    queue: Queue,
+    then: impl FnOnce(Result<&[u8]>) + Send + 'static,
+) {
+    if b.codec() != Codec::MetalIo {
+        let a = Arc::clone(&src.archive);
+        read_stored(
+            src,
+            b,
+            chunk,
+            queue,
+            Box::new(move |stored| match stored {
+                Ok(s) => decoded(&a, &b, chunk, s, then),
+                Err(e) => then(Err(e)),
+            }),
+        );
+        return;
+    }
+    let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i)) as usize;
+    let mut buf = vec![0u8; len];
+    let dst = NonNull::from(buf.as_mut_slice()).cast::<u8>();
+    let mut loads = FileLoads::default();
+    loads.add(src, &b, chunk, dst, queue, move |r| {
+        then(r.map(|()| &buf[..]));
+    });
+    // SAFETY: `buf` holds the decoded length and moves into the callback, which runs once the
+    // load has landed; moving a `Vec` keeps its heap buffer where it is.
+    unsafe { loads.start() };
+}
+
+/// Loads of [`Codec::MetalIo`] blobs to memory the CPU maps, which Metal gets in one request for
+/// each archive.
+#[derive(Default)]
+pub(crate) struct FileLoads(Vec<(Arc<Archive>, Vec<MetalIoLoad>)>);
+
+impl FileLoads {
+    /// Adds the load of blob `b`, or of its chunk `chunk`, into `dst`, which calls `then` in a
+    /// job on `queue`. Without a loading side `then` is not called.
+    fn add(
+        &mut self,
+        src: &BlobSource,
+        b: &Blob,
+        chunk: Option<u32>,
+        dst: NonNull<u8>,
+        queue: Queue,
+        then: impl FnOnce(Result<()>) + Send + 'static,
+    ) {
+        let loading = Weak::clone(&src.loading);
+        let done = Box::new(move |r: std::io::Result<()>| {
+            if let Some(l) = loading.upgrade() {
+                l.queue(queue, move || then(r.map_err(Error::from)));
+            }
+        });
+        let load = src.archive.metal_io_load(b, chunk, dst, done);
+        match (self.0.iter_mut()).find(|(a, _)| Arc::ptr_eq(a, &src.archive)) {
+            Some((_, loads)) => loads.push(load),
+            None => self.0.push((Arc::clone(&src.archive), vec![load])),
+        }
+    }
+
+    /// Starts them.
+    ///
+    /// # Safety
+    ///
+    /// Each `dst` must hold the decoded length, written by nothing else until its `then` is
+    /// called.
+    pub(crate) unsafe fn start(self) {
+        for (archive, loads) in self.0 {
+            // SAFETY: the caller's contract.
+            unsafe { archive.load_metal_io(loads) };
+        }
+    }
+}
+
 /// Bytes a worker decodes into, kept between uses.
 pub(crate) type Scratch = std::cell::RefCell<Vec<u8>>;
 
@@ -1520,17 +1614,17 @@ pub(crate) fn with_scratch<T>(
 
 /// Decodes blob `b`, or its chunk `chunk`, from its stored bytes into the calling worker's
 /// scratch and hands the decoded bytes to `then`, for decoded bytes the CPU reads.
-pub(crate) fn decoded(
+pub(crate) fn decoded<R>(
     archive: &Archive,
     b: &Blob,
     chunk: Option<u32>,
     stored: &[u8],
-    then: impl FnOnce(&[u8]) -> Result<()>,
-) -> Result<()> {
+    then: impl FnOnce(Result<&[u8]>) -> R,
+) -> R {
     let len = chunk.map_or(b.raw_len, |i| b.chunk_len(i));
     with_scratch(&BLOB, len as usize, |s| {
-        archive.decode(b, chunk, stored, s)?;
-        then(s)
+        let r = archive.decode(b, chunk, stored, s);
+        then(r.map(|()| &s[..]).map_err(Error::from))
     })
 }
 

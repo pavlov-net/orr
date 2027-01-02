@@ -1411,6 +1411,39 @@ fn gdeflate_blobs_place_the_same_on_the_cpu_as_on_the_loading_queue() {
     assert_clean();
 }
 
+/// A pack whose payload blobs load from a Metal IO file places the same assets as the pack it
+/// was copied from.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn metal_io_packs_place_the_same_assets() {
+    let _serial = serial();
+    let bytes = pack();
+    let a = Archive::from_memory(Arc::clone(bytes)).unwrap();
+    let path = temp("metal_io.orr");
+    let mut w = ArchiveWriter::create(Target::File(path.clone())).unwrap();
+    w.set_metal_io(orr_pack::MetalIoMethod::Lz4).unwrap();
+    for e in a.entries() {
+        w.copy_entry(&a, e).unwrap();
+    }
+    w.finish().unwrap();
+    let io = Archive::open(&path).unwrap();
+    let mut blobs = io.entries().iter().flat_map(|e| io.blobs(e));
+    assert!(blobs.any(|b| b.codec() == Codec::MetalIo));
+    let mut scenes = Scenes::new(device(), &renderer_desc()).unwrap();
+    let _workers = Workers::start(&scenes, 3);
+    let file = scenes.mount(PackSource::File(path));
+    let memory = scenes.mount(PackSource::Memory(Arc::clone(bytes)));
+    ready_whole(&mut scenes, file, &a);
+    ready_whole(&mut scenes, memory, &a);
+    let gpu = Gpu(device());
+    let from_file = snapshot(&mut scenes, &gpu, file, &a);
+    assert!(
+        from_file == snapshot(&mut scenes, &gpu, memory, &a),
+        "Metal IO and zstd packs differ"
+    );
+    assert_clean();
+}
+
 /// The bytes of the memory that packs place their meshes in.
 fn mesh_bytes() -> u64 {
     let labels = device().memory_breakdown().labels;

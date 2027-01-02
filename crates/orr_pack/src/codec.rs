@@ -10,6 +10,7 @@ impl Codec {
             0 => Some(Self::None),
             1 => Some(Self::Zstd),
             2 => Some(Self::GDeflate),
+            3 => Some(Self::MetalIo),
             _ => None,
         }
     }
@@ -191,6 +192,7 @@ fn decompress(codec: Codec, src: &[u8], dst: &mut [u8]) -> Result<usize> {
             crate::gdeflate::decompress(src, dst)?;
             Ok(dst.len())
         }
+        Codec::MetalIo => unreachable!("Metal IO blobs are read from their file"),
     }
 }
 

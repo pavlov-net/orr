@@ -35,7 +35,7 @@ use orr_pack::subd::{Page as SubdPage, SubdInfo};
 use orr_pack::texture::{TextureHeader, TextureInfo};
 use orr_pack::tiles::TextureTiles;
 use orr_pack::volume::VolumeInfo;
-use orr_pack::{Aabb, Archive, AssetId, Blob, Class, Filter};
+use orr_pack::{Aabb, Archive, AssetId, Blob, Class, Codec, Filter};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::accel::{
@@ -52,8 +52,8 @@ use crate::groom::{Groom, ModelGroom};
 use crate::lights::GATHERED_CLUSTERS;
 use crate::loading::{
     ArchiveFile, BlobSource, Decompressions, Loading, Msg, Queue, Resumable, Scratch, Ticket,
-    completion, decoded, decodes_on_gpu, failure, landed, part_read, read_range, read_stored_into,
-    stored_room, with_scratch,
+    completion, decoded, decodes_on_gpu, failure, landed, part_read, read_decoded, read_range,
+    read_stored_into, stored_room, with_scratch,
 };
 use crate::material::{BoundTexture, MaterialId, MaterialTable, binding_sampler};
 use crate::medium_proxy::VolumeRef;
@@ -716,14 +716,26 @@ impl MountRead {
 /// Bytes of the longest read that several fetches share.
 const SHARED_READ: u64 = 1 << 20;
 
-/// Places what a mount fetched, from the piece of the file that holds it or from an archive in
-/// memory.
-type Place = Box<dyn FnOnce(&Arc<MountTask>, Option<&Piece>) -> Result<()> + Send>;
+/// Where a fetched blob's bytes are.
+#[derive(Clone, Copy)]
+enum Fetched<'a> {
+    /// In an archive in memory.
+    Memory,
+    /// In a piece of the file.
+    Piece(&'a Piece),
+    /// Decoded, from the archive's Metal IO file.
+    Decoded(&'a [u8]),
+}
+
+/// Places what a mount fetched.
+type Place = Box<dyn FnOnce(&Arc<MountTask>, Fetched<'_>) -> Result<()> + Send>;
 
 /// Blobs for a mount to read and place.
 struct Fetch {
     /// Where their stored bytes lie in the file.
     range: Range<u64>,
+    /// The one blob, where it loads from the archive's Metal IO file instead.
+    metal_io: Option<Blob>,
     /// Their decoded bytes, of which copies may be staged.
     staged: u64,
     place: Place,
@@ -738,12 +750,13 @@ impl Fetch {
         stage: bool,
         then: impl FnOnce(&Arc<MountTask>, &[u8]) -> Result<()> + Send + 'static,
     ) -> Self {
-        let place = move |t: &Arc<MountTask>, piece: Option<&Piece>| {
-            let stored = match piece {
-                Some(p) => p.stored(&blob)?,
-                None => (t.archive().stored(&blob, None)).expect("an archive in memory"),
+        let place = move |t: &Arc<MountTask>, from: Fetched<'_>| {
+            let stored = match from {
+                Fetched::Piece(p) => p.stored(&blob)?,
+                Fetched::Memory => (t.archive().stored(&blob, None)).expect("an archive in memory"),
+                Fetched::Decoded(bytes) => return then(t, bytes),
             };
-            decoded(t.archive(), &blob, None, stored, |bytes| then(t, bytes))
+            decoded(t.archive(), &blob, None, stored, |bytes| then(t, bytes?))
         };
         Self::of(blob, next, stage, Box::new(place))
     }
@@ -752,7 +765,9 @@ impl Fetch {
     fn of(first: Blob, next: &[Blob], stage: bool, place: Place) -> Self {
         let mut range = first.offset..end_of(&first);
         let mut raw = u64::from(first.raw_len);
-        for b in next {
+        let metal_io = first.codec() == Codec::MetalIo;
+        let in_file = next.iter().filter(|b| b.codec() != Codec::MetalIo);
+        for b in in_file.filter(|_| !metal_io) {
             let touches = range.end..=range.end.next_multiple_of(SECTOR as u64);
             if touches.contains(&b.offset) && end_of(b) - range.start <= SHARED_READ {
                 range.end = end_of(b);
@@ -762,13 +777,14 @@ impl Fetch {
         Self {
             range,
             staged: if stage { raw } else { 0 },
+            metal_io: metal_io.then_some(first),
             place,
         }
     }
 
     /// Places the blobs and ends one outstanding step of `t`.
-    fn run(self, t: &Arc<MountTask>, piece: Option<&Piece>) {
-        t.step(|| (self.place)(t, piece));
+    fn run(self, t: &Arc<MountTask>, from: Fetched<'_>) {
+        t.step(|| (self.place)(t, from));
     }
 }
 
@@ -901,7 +917,7 @@ fn fetch_all(task: &Arc<MountTask>, fetches: Vec<Fetch>) {
             let staged = f.staged;
             let place = move |room: Option<Ticket>| {
                 t.spawn(move |t| {
-                    f.run(t, None);
+                    f.run(t, Fetched::Memory);
                     drop(room);
                 });
             };
@@ -912,6 +928,21 @@ fn fetch_all(task: &Arc<MountTask>, fetches: Vec<Fetch>) {
             }
         }
         return;
+    }
+    let (metal_io, fetches): (Vec<_>, Vec<_>) =
+        fetches.into_iter().partition(|f| f.metal_io.is_some());
+    for f in metal_io {
+        let b = f.metal_io.expect("a Metal IO blob");
+        task.begin();
+        let (source, t) = (task.source(), Arc::clone(task));
+        let bytes = u64::from(b.raw_len) + f.staged;
+        let read = move |room: Option<Ticket>| {
+            read_decoded(&source, b, None, Queue::Mount, move |bytes| {
+                t.step(|| (f.place)(&t, Fetched::Decoded(bytes?)));
+                drop(room);
+            });
+        };
+        queue(bytes, Box::new(read));
     }
     let (mut held, mut unread) = (Vec::new(), Vec::new());
     let mut reads = task.reads.lock().unwrap();
@@ -933,7 +964,7 @@ fn fetch_all(task: &Arc<MountTask>, fetches: Vec<Fetch>) {
     drop(pieces);
     let place = |t: &Arc<MountTask>, f: Fetch, piece: Arc<Piece>| {
         t.begin();
-        t.spawn(move |t| f.run(t, Some(&piece)));
+        t.spawn(move |t| f.run(t, Fetched::Piece(&piece)));
     };
     for (f, piece) in held {
         place(task, f, piece);
@@ -961,7 +992,7 @@ fn fetch_all(task: &Arc<MountTask>, fetches: Vec<Fetch>) {
                 for f in shared.into_iter().chain(joined) {
                     place(&t, f, Arc::clone(&piece));
                 }
-                last.run(&t, Some(&piece));
+                last.run(&t, Fetched::Piece(&piece));
             });
         };
         queue(len + staged, Box::new(read));
@@ -1157,6 +1188,12 @@ pub(crate) fn start(loading: &Arc<Loading>, ring: bool, task: Arc<MountTask>, so
         PackSource::Memory(bytes) => task.spawn(move |t| {
             t.step(|| {
                 let archive = Archive::from_memory(bytes)?;
+                if archive.header().metal_io().is_some() {
+                    return Err(orr_pack::Error::MetalIo(
+                        "an archive with a Metal IO file mounts only from its file".into(),
+                    )
+                    .into());
+                }
                 plan(t, archive)
             });
         }),
@@ -1302,7 +1339,7 @@ fn plan_rest(t: &Arc<MountTask>, planned: Arc<Planned>) -> Result<()> {
         let stream = bound.contains(&id);
         let neural = linked.get(&id).copied();
         let head = head.clone();
-        let place = move |t: &Arc<MountTask>, _: Option<&Piece>| {
+        let place = move |t: &Arc<MountTask>, _: Fetched<'_>| {
             place_texture(t, i, id, &head, stream, neural)
         };
         // Its read takes in the mip tail; blob 0 may be another texture's, far from it.
@@ -6345,6 +6382,7 @@ mod tests {
         Fetch {
             range,
             staged,
+            metal_io: None,
             place: Box::new(|_, _| Ok(())),
         }
     }

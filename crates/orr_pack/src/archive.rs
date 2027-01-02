@@ -1,12 +1,19 @@
 use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 use std::sync::Arc;
 
-use orr_io::open_shared;
+use orr_io::{MetalIoFile, open_shared};
 
 use crate::codec::decode_chunk;
-use crate::format::{HEADER_LEN, Layout, PAGE, hash_blob, read_header, validate};
-use crate::{AssetId, Blob, Chunk, Class, Entry, Error, Hash32, Header, Result};
+use crate::format::{
+    HEADER_LEN, Layout, METAL_IO_HASH_LEN, PAGE, hash_blob, read_header, validate,
+};
+use crate::{
+    AssetId, Blob, Chunk, Class, Codec, Entry, Error, Hash32, Header, MetalIoDone, MetalIoLoad,
+    Result, metal_io_path,
+};
 
 /// A 4096-byte-aligned file range covering stored bytes, for unbuffered reads. The stored bytes
 /// start [`skip`](Self::skip) bytes into it, 0 for a payload blob, and for each chunk of a payload
@@ -70,6 +77,8 @@ pub struct Archive {
     file: Option<(File, PathBuf)>,
     header: Header,
     layout: Layout,
+    /// The Metal IO file of an archive that has one, or why it can't be read here.
+    metal_io: Option<Result<MetalIoFile, String>>,
 }
 
 impl Archive {
@@ -100,12 +109,14 @@ impl Archive {
             });
         }
         let layout = validate(&header, &toc)?;
+        let metal_io = open_metal_io(&header, path)?;
         Ok(Self {
             bytes: Bytes::boxed(toc),
             index_at: 0,
             file: Some((file, path.to_owned())),
             header,
             layout,
+            metal_io,
         })
     }
 
@@ -126,12 +137,16 @@ impl Archive {
             return Err(Error::CorruptToc);
         }
         let layout = validate(&header, index)?;
+        let metal_io = header
+            .metal_io()
+            .map(|_| Err("an archive in memory has no Metal IO file".into()));
         Ok(Self {
             bytes,
             index_at,
             file: None,
             header,
             layout,
+            metal_io,
         })
     }
 
@@ -229,7 +244,8 @@ impl Archive {
     }
 
     /// The 4096-byte-aligned range covering the stored bytes of a blob or one chunk. Panics if
-    /// `chunk` is not below `b.chunk_count`.
+    /// `chunk` is not below `b.chunk_count`. A [`Codec::MetalIo`] blob has none in the archive:
+    /// [`Self::load_metal_io`] loads it.
     pub fn stored_range(&self, b: &Blob, chunk: Option<u32>) -> StoredRange {
         let (offset, len) = self.span(b, chunk);
         let start = offset / PAGE * PAGE;
@@ -244,7 +260,7 @@ impl Archive {
     /// Stored bytes in place, for memory archives; `None` for file archives. Panics if `chunk` is
     /// not below `b.chunk_count`.
     pub fn stored(&self, b: &Blob, chunk: Option<u32>) -> Option<&[u8]> {
-        if self.file.is_some() {
+        if self.file.is_some() || b.codec() == Codec::MetalIo {
             return None;
         }
         let (offset, len) = self.span(b, chunk);
@@ -263,6 +279,11 @@ impl Archive {
     ) -> Result<()> {
         check_chunk(b, chunk)?;
         let (codec, filter) = (b.codec(), b.filter());
+        if codec == Codec::MetalIo {
+            return Err(Error::MetalIo(
+                "a blob in the Metal IO file has no stored bytes to decode".into(),
+            ));
+        }
         let (_, len) = self.span(b, chunk);
         let stored = stored.get(..len as usize).ok_or(Error::BufferSize {
             need: len as usize,
@@ -301,6 +322,11 @@ impl Archive {
     }
 
     fn read_part(&self, b: &Blob, chunk: Option<u32>, dst: &mut [u8]) -> Result<()> {
+        if b.codec() == Codec::MetalIo {
+            let (offset, len) = self.span(b, chunk);
+            check_len(dst, len as usize)?;
+            return Ok(self.metal_io_file()?.read(offset, dst)?);
+        }
         if let Some(s) = self.stored(b, chunk) {
             return self.decode(b, chunk, s, dst);
         }
@@ -310,7 +336,56 @@ impl Archive {
         self.decode(b, chunk, &stored, dst)
     }
 
-    /// Reads the stored bytes of a blob as they are (`b.stored_len` bytes).
+    /// The load of the decoded bytes of [`Codec::MetalIo`] blob `b`, or of its chunk `chunk`, to
+    /// `dst`, for [`Self::load_metal_io`]. It calls `done` once they have landed, or with why
+    /// they didn't, on a thread of Metal's.
+    pub fn metal_io_load(
+        &self,
+        b: &Blob,
+        chunk: Option<u32>,
+        dst: NonNull<u8>,
+        done: MetalIoDone,
+    ) -> MetalIoLoad {
+        assert_eq!(b.codec(), Codec::MetalIo);
+        let (offset, len) = self.span(b, chunk);
+        MetalIoLoad {
+            offset,
+            len: len as usize,
+            dst,
+            done,
+        }
+    }
+
+    /// Starts `loads`, each of [`Self::metal_io_load`], from the archive's Metal IO file. They
+    /// land together.
+    ///
+    /// # Safety
+    ///
+    /// Each `dst` holds the decoded length (`b.raw_len`, or `b.chunk_len(chunk)`), which stays
+    /// valid, and which nothing else reads or writes, until its `done` is called.
+    pub unsafe fn load_metal_io(&self, loads: Vec<MetalIoLoad>) {
+        match self.metal_io_file() {
+            // SAFETY: the caller's contract.
+            Ok(f) => unsafe { f.load(loads) },
+            Err(e) => {
+                for l in loads {
+                    (l.done)(Err(io::Error::other(e.to_string())));
+                }
+            }
+        }
+    }
+
+    /// The archive's open Metal IO file.
+    fn metal_io_file(&self) -> Result<&MetalIoFile> {
+        match &self.metal_io {
+            Some(Ok(f)) => Ok(f),
+            Some(Err(e)) => Err(Error::MetalIo(e.clone())),
+            None => Err(Error::Malformed("a Metal IO blob without a Metal IO file")),
+        }
+    }
+
+    /// Reads the stored bytes of a blob as they are (`b.stored_len` bytes). A
+    /// [`Codec::MetalIo`] blob has none in the archive.
     pub fn read_stored(&self, b: &Blob, dst: &mut [u8]) -> Result<()> {
         check_len(dst, b.stored_len as usize)?;
         self.read_stored_at(b, 0, dst)
@@ -318,6 +393,11 @@ impl Archive {
 
     /// Reads `dst.len()` of the stored bytes of a blob as they are, from `start` on.
     pub fn read_stored_at(&self, b: &Blob, start: u32, dst: &mut [u8]) -> Result<()> {
+        if b.codec() == Codec::MetalIo {
+            return Err(Error::MetalIo(
+                "a blob in the Metal IO file has no stored bytes in the archive".into(),
+            ));
+        }
         let end = u64::from(start) + dst.len() as u64;
         if end > u64::from(b.stored_len) {
             return Err(Error::BufferSize {
@@ -363,6 +443,30 @@ impl Archive {
         }
         Ok(())
     }
+}
+
+/// The Metal IO file beside the archive at `path`, when its header names one: open, and checked
+/// to end in the header's hash, so the two were written together. Where Metal IO files don't
+/// open, the reason, which reads of its blobs return.
+fn open_metal_io(h: &Header, path: &Path) -> Result<Option<Result<MetalIoFile, String>>> {
+    let Some(method) = h.metal_io() else {
+        return Ok(None);
+    };
+    let path = metal_io_path(path);
+    let f = match MetalIoFile::open(&path, method) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => return Ok(Some(Err(e.to_string()))),
+        Err(e) => return Err(e.into()),
+    };
+    let mut hash = Hash32([0; 32]);
+    f.read(h.metal_io_len - METAL_IO_HASH_LEN, &mut hash.0)?;
+    if hash != h.metal_io_hash {
+        return Err(Error::MetalIo(format!(
+            "{} was not written with this archive",
+            path.display()
+        )));
+    }
+    Ok(Some(Ok(f)))
 }
 
 fn check_chunk(b: &Blob, chunk: Option<u32>) -> Result<()> {

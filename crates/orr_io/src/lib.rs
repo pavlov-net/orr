@@ -14,6 +14,8 @@
 //! - Completion ring: [`Ring`] queues up to [`RING_DEPTH`] in-flight [`Read`]s, yields
 //!   [`ReadDone`] completions, and pairs with [`Wake`] to sleep the pumping thread between
 //!   batches.
+//! - Metal IO files: [`MetalIoWriter`] writes, and [`MetalIoFile`] reads, files that Metal's IO
+//!   command queues decompress as they load (Apple platforms only).
 //!
 //! # Platform backends
 //!
@@ -38,6 +40,7 @@ use std::time::Duration;
 mod buffers;
 #[cfg(target_os = "linux")]
 mod linux;
+mod metal_io;
 #[cfg(any(windows, target_os = "linux"))]
 mod native;
 mod range;
@@ -51,6 +54,7 @@ use crate::windows as sys;
 
 use crate::buffers::ReadAlloc;
 pub use crate::buffers::ReadBuffers;
+pub use crate::metal_io::{MetalIoDone, MetalIoFile, MetalIoLoad, MetalIoMethod, MetalIoWriter};
 pub use crate::range::RangeAllocator;
 
 /// Alignment and size granule of unbuffered reads. A [`ReadFile`] on a volume whose sectors do

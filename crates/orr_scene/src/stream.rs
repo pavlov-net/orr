@@ -71,8 +71,8 @@ use crate::clusters::ClusterEntries;
 use crate::detail::LOW;
 use crate::edit::Mirror;
 use crate::loading::{
-    BlobSource, Decompressions, Loading, Msg, Queue, Resumable, completion, decodes_on_gpu,
-    failure, landed, read_into, read_stored_into, reads_straight, stored_room,
+    BlobSource, Decompressions, FileLoads, Loading, Msg, Queue, Resumable, completion,
+    decodes_on_gpu, failure, landed, read_into, read_stored_into, reads_straight, stored_room,
 };
 use crate::memory::{Block, Pool, PoolSlot, SceneMemory};
 use crate::mount::{Apply, MeshPages, PageId, page_infos};
@@ -3339,6 +3339,7 @@ fn source_of(load: &StreamLoad) -> Result<(Blob, Option<u32>, u64, u64)> {
 pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
     let mut near = task.near.lock().unwrap();
     let units_staged = task.units.lock().unwrap().kind() == MemoryKind::Staging;
+    let mut file_loads = FileLoads::default();
     for (i, load) in task.loads.iter().enumerate() {
         let (b, chunk, len, slot_len) = match source_of(load) {
             Ok(s) => s,
@@ -3443,6 +3444,7 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
             chunk,
             staged.clone(),
             Queue::Stream,
+            &mut file_loads,
             Box::new(move |decoded, read| {
                 let load = &t.loads[i];
                 let mut mesh = None;
@@ -3507,6 +3509,8 @@ pub(crate) fn start(loading: &Arc<Loading>, task: &Arc<StreamTask>) {
             }),
         );
     }
+    // SAFETY: each load's staging holds its decoded bytes, and its callback keeps it.
+    unsafe { file_loads.start() };
     task.end(loading);
 }
 
