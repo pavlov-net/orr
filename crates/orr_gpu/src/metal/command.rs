@@ -27,7 +27,7 @@ use crate::{
     MemoryKind, QueueKind, Stages, TextureCopy, TextureLayers,
 };
 
-/// Bytes of each block inline roots are copied into.
+/// Bytes of a block that inline roots are copied into at least.
 const INLINE_BLOCK: u64 = 64 << 10;
 
 type ComputeEncoder = ProtocolObject<dyn MTL4ComputeCommandEncoder>;
@@ -216,13 +216,16 @@ fn join(barrier: &mut Option<(MTLStages, MTLStages)>, before: MTLStages, after: 
 /// Eight bytes of a list's inline memory, as its buffer and offset, for [`Encoding::carrier`].
 pub(super) struct Scratch(super::Obj<super::Buffer>, u64);
 
-/// What a list encodes with. Its queue hands it to a later list once the GPU has run this one:
-/// a new allocator takes its memory from the system again.
+/// What a list encodes with and copies inline roots into. Its queue hands it to a later list once
+/// the GPU has run this one: a new allocator takes its memory from the system again.
 pub(super) struct ListResources {
     allocator: Retained<ProtocolObject<dyn MTL4CommandAllocator>>,
     table: Retained<ProtocolObject<dyn MTL4ArgumentTable>>,
     /// The command buffers encoded so far.
     encoded: Vec<CommandBuffer>,
+    /// What inline roots are copied into, and the block and byte the next one goes to.
+    inline: Vec<Allocation<u8>>,
+    inline_at: (usize, u64),
 }
 
 // SAFETY: one list at a time holds them, and the objects may be used from any thread, one at a
@@ -254,13 +257,42 @@ impl ListResources {
             allocator,
             table,
             encoded: Vec::new(),
+            inline: Vec::new(),
+            inline_at: (0, 0),
         })
+    }
+
+    /// The device address of a copy of `parts` one after another, at a multiple of 16.
+    fn inline_parts(&mut self, shared: &Arc<Shared>, parts: &[&[u8]]) -> u64 {
+        let bytes: usize = parts.iter().map(|p| p.len()).sum();
+        let len = (bytes as u64).next_multiple_of(16);
+        let (block, at) = &mut self.inline_at;
+        while (self.inline.get(*block)).is_some_and(|b| *at + len > b.size()) {
+            (*block, *at) = (*block + 1, 0);
+        }
+        if *block == self.inline.len() {
+            let (kind, size) = (MemoryKind::Upload, len.max(INLINE_BLOCK));
+            let new = malloc::<u8>(shared, kind, size, "inline roots", false);
+            self.inline.push(new.expect("inline root block"));
+        }
+        let to = &mut self.inline[*block];
+        let address = to.gpu().address().0 + *at;
+        let mut mapped = &mut to.as_mut_slice().expect("mapped")[*at as usize..][..bytes];
+        for p in parts {
+            mapped
+                .split_off_mut(..p.len())
+                .expect("room for the parts")
+                .copy_from_slice(p);
+        }
+        *at += len;
+        address
     }
 
     /// Makes them ready for another list, once the GPU has run what they encoded.
     fn reset(&mut self) {
         self.encoded.clear();
         self.allocator.reset();
+        self.inline_at = (0, 0);
     }
 }
 
@@ -269,7 +301,6 @@ pub(super) struct Finished {
     /// The list's segments in order, not yet encoded.
     pub(super) segments: Vec<Segment>,
     pub(super) resources: ListResources,
-    pub(super) inline: Vec<Allocation<u8>>,
     pub(super) keep: Vec<Box<dyn Any + Send>>,
     /// The list's passes: each name and the sequence number of its begin timestamp.
     pub(super) passes: Vec<(&'static str, u64)>,
@@ -336,9 +367,6 @@ pub struct CommandList<'q> {
     commands: Vec<Command>,
     /// The render pass between `begin_rendering` and `end_rendering`.
     pub(super) pass: Option<PendingPass>,
-    inline: Vec<Allocation<u8>>,
-    /// Bytes used of the last inline block.
-    inline_used: u64,
     pub(super) keep: Vec<Box<dyn Any + Send>>,
     /// The segments before `commands`, each with the CPU step that follows it.
     segments: Vec<Segment>,
@@ -380,8 +408,6 @@ impl<'q> CommandList<'q> {
             resources: Some(resources),
             commands: Vec::new(),
             pass: None,
-            inline: Vec::new(),
-            inline_used: INLINE_BLOCK,
             keep: Vec::new(),
             segments: Vec::new(),
             passes: Vec::new(),
@@ -412,7 +438,6 @@ impl<'q> CommandList<'q> {
         Finished {
             segments,
             resources: self.resources.take().expect("a list is finished once"),
-            inline: std::mem::take(&mut self.inline),
             keep: std::mem::take(&mut self.keep),
             passes: std::mem::take(&mut self.passes),
             seq: self.seq.take().expect("a list is finished once"),
@@ -524,30 +549,8 @@ impl<'q> CommandList<'q> {
 
     /// As [`Self::inline_bytes`], for `parts` one after another.
     pub(super) fn inline_parts(&mut self, parts: &[&[u8]]) -> u64 {
-        let bytes: usize = parts.iter().map(|p| p.len()).sum();
-        let len = (bytes as u64).next_multiple_of(16);
-        if self.inline_used + len > INLINE_BLOCK {
-            let block = malloc::<u8>(
-                &self.queue.shared,
-                MemoryKind::Upload,
-                INLINE_BLOCK,
-                "inline roots",
-                false,
-            )
-            .expect("inline root block");
-            self.inline.push(block);
-            self.inline_used = 0;
-        }
-        let block = self.inline.last_mut().expect("an inline block");
-        let at = self.inline_used as usize;
-        let mapped = block.as_mut_slice().expect("mapped");
-        let mut end = at;
-        for p in parts {
-            mapped[end..end + p.len()].copy_from_slice(p);
-            end += p.len();
-        }
-        self.inline_used += len;
-        block.gpu().address().0 + at as u64
+        let resources = self.resources.as_mut().expect("a list that records");
+        resources.inline_parts(&self.queue.shared, parts)
     }
 
     /// Makes work of `before` stages, and its writes, visible to work of `after` stages

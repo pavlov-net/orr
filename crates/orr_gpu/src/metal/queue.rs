@@ -355,10 +355,8 @@ impl Queue {
         }
         finished.extend(steps);
         self.signal(point);
-        let (resources, kept): (Vec<_>, Vec<_>) = finished
-            .into_iter()
-            .map(|f| (f.resources, (f.inline, f.keep)))
-            .unzip();
+        let (resources, kept): (Vec<_>, Vec<_>) =
+            finished.into_iter().map(|f| (f.resources, f.keep)).unzip();
         self.leave_lists(point.value, resources);
         self.shared
             .defer_until(self.timeline(), point.value, Box::new(move |_| drop(kept)));
